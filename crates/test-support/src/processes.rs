@@ -7,12 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use evy_host::config::DataLayout;
-
 use crate::timing::TIMING;
 
-/// Ends every runtime process working inside its data folders on drop (also on panic), then
-/// opens the gates staged there, which are sealed read-only, so the folders can be removed.
+/// Ends every runtime process working inside its data folders on drop (also on panic).
 #[derive(Debug)]
 pub struct RuntimeGuard {
     roots: Vec<PathBuf>,
@@ -53,19 +50,7 @@ impl RuntimeGuard {
 impl Drop for RuntimeGuard {
     fn drop(&mut self) {
         signal_under(&self.roots, libc::SIGKILL);
-        for root in &self.roots {
-            let policies = DataLayout::new(root).policies_dir();
-            for entry in std::fs::read_dir(policies).into_iter().flatten().flatten() {
-                let _ = unseal_dir(&entry.path());
-            }
-        }
     }
-}
-
-pub fn unseal_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = evy_host::contracts::FILES.private_dir_mode;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
 }
 
 /// Sends `signal` to every process working inside `roots` and to its process group (the

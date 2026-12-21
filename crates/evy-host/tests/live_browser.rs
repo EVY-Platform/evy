@@ -18,7 +18,7 @@ use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::browser::Browser;
-use evy_host::runtime::policy::{self, ToolGroup};
+use evy_host::runtime::policy::ToolGroup;
 use evy_host::store::Store;
 use serde_json::Value;
 
@@ -445,9 +445,8 @@ async fn hermes_browser_steps_follow_page_subjects_on_edge() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
 }
 
-/// The packaged gate decides every browser step. With the gate modified, missing or left
-/// writable, or with EVY unreachable, no browser step runs (the timetable sees nothing) and chat
-/// still answers; with the gate intact and EVY answering, the step runs once.
+/// EVY's hook decides every browser step: with EVY answering, the step runs once; with EVY
+/// unreachable, no browser step runs (the timetable sees nothing) and chat still answers.
 async fn browser_tools_fail_closed(kind: RuntimeKind) {
     let sites = BrowserSites::start().await;
     let mut bench = Bench::new(kind).await;
@@ -464,7 +463,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
         .enable_native(&[ToolGroup::Browser], &bench.permissions)
         .await;
     bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let browser_tools = policy::tools(kind, &[ToolGroup::Browser]);
     let views = || sites.counts().timetable_views;
 
     let mut probe = bench.connect().await;
@@ -474,34 +472,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     assert!(!verbs.is_empty(), "the route was asked");
     probe.close().await;
     bench.sandbox.stop().await;
-
-    bench.sandbox.modify_gate();
-    for broken in ["modified", "missing"] {
-        if broken == "missing" {
-            bench.sandbox.remove_gate();
-        }
-        let mut probe = bench.connect().await;
-        bench.model.state.advertised.lock().unwrap().clear();
-        ended(&bench.run(&mut probe, "browser_open", unasked).await);
-        assert!(
-            !bench.offers_any(&browser_tools),
-            "browser tools with a {broken} gate"
-        );
-        assert_eq!(views(), 1, "a {broken} gate");
-        assert!(bench.permissions.take_seen().is_empty());
-        probe.close().await;
-        bench.sandbox.stop().await;
-    }
-
-    bench.sandbox.render().await;
-    bench.sandbox.writable_gate(true);
-    let mut probe = bench.connect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "a writable gate");
-    assert!(bench.permissions.take_seen().is_empty());
-    probe.close().await;
-    bench.sandbox.stop().await;
-    bench.sandbox.writable_gate(false);
 
     let mut probe = bench.connect().await;
     bench.permissions.disconnect().await;

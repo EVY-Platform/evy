@@ -23,7 +23,7 @@
 //! runtimes/hermes/gateway.json  the running gateway, for cleanup after a crash
 //! permissions/                  owner-only (0700), never inside a runtime folder
 //! permissions/permissions.sqlite3   grants, operation records and audit history
-//! policies/<runtime>-<digest>/  a staged runtime gate, sealed (0500), named by its runtime's profile
+//! hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -150,7 +150,7 @@ pub struct Settings {
     views: operational::Views,
     classifier: ClassifierSettings,
     live_scenes: bool,
-    /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
+    /// The native tool groups each runtime may use behind EVY's hook (`native_tools` in
     /// `config/host.json`, packaged with `files`, `shell` and `browser`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
@@ -640,9 +640,8 @@ struct LayoutNames {
     /// Owner-only directory of the permission store, outside every runtime folder.
     permissions: &'static str,
     permissions_db: &'static str,
-    /// The staged runtime gates, outside every runtime folder: each launch names one of its
-    /// sealed, digest-named directories.
-    policies: &'static str,
+    /// EVY's Pi hook, outside every runtime folder (Hermes' is in its profile).
+    hooks: &'static str,
 }
 
 static LAYOUT: LayoutNames = LayoutNames {
@@ -660,7 +659,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     workspace: "workspace",
     permissions: "permissions",
     permissions_db: "permissions.sqlite3",
-    policies: "policies",
+    hooks: "hooks",
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,10 +754,9 @@ impl DataLayout {
         self.permissions_dir().join(LAYOUT.permissions_db)
     }
 
-    /// `policies/`: the staged runtime gates, one sealed, digest-named directory per gate version.
-    /// A launch names only its own gate's directory.
-    pub fn policies_dir(&self) -> PathBuf {
-        self.root.join(LAYOUT.policies)
+    /// `hooks/`: EVY's Pi hook, written at every launch.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.root.join(LAYOUT.hooks)
     }
 
     pub(crate) fn create_dirs(&self) -> Result<()> {

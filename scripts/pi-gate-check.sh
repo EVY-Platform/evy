@@ -2,7 +2,7 @@
 # Type-check the Pi gate against the pinned Pi package and the types of the Node EVY installs
 # (config/runtimes/toolchain.json), then run its tests, in a scratch folder (never in
 # runtimes/pi). The tests load the gate as Pi does, as TypeScript: `node` must be one that runs
-# it (EVY installs Node 24).
+# it (EVY installs Node 24). They read the gate's rendered config, config/fixtures/gates/pi.json.
 #
 #   scripts/pi-gate-check.sh <scratch folder>
 set -euo pipefail

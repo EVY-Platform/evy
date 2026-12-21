@@ -4,7 +4,12 @@
     "data_dir": "/d"
   },
   "config_path": "/d/runtimes/hermes/data/profiles/evy/config.yaml",
-  "config_file": "config.yaml",
+  "profile_files": [
+    "config.yaml",
+    "plugins"
+  ],
+  "plugins_dir": "plugins",
+  "plugin_module": "__init__.py",
   "workspace_dir": "runtimes/hermes/workspace",
   "stale_config": "model: {}\n",
   "private_mode": "600",

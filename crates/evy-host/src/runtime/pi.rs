@@ -3,8 +3,8 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), as the ACP child; record it in `runtimes/pi/process.json` |
+//! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); write EVY's hook to `<data>/hooks/` and render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
+//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); write the hook and the profile again; start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`) and this launch's hook address and token, as the ACP child; record it in `runtimes/pi/process.json` |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL; then the same for every process a command left running (marked with this launch's `runtimes/pi/commands.mark`, see [`process::MarkPlace`]) |
@@ -14,16 +14,17 @@
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
 //! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
-//! Native tools (`native_tools.pi` in the settings, packaged with `files`, `shell` and `browser`) run only behind EVY's gate,
-//! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
-//! writes this launch's gate file, names the file in `EVY_GATE_CONFIG` and the extension in
-//! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
-//! tools only.
+//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`policy`]), which
+//! `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading anything
+//! else from `agent/extensions/`. A hook that does not load never attaches, and the engine sends
+//! no prompt to a session whose hook has not attached.
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools: []` keeps Pi's
-//! built-in tools off by themselves; EVY's gate extension activates the file tools and `bash` once
-//! its hook is installed, and the managed `mcp.json` supplies EVY's tools. Pi's own `HOME` stays in
-//! EVY's data folder; the gate runs each command with the owner's `HOME` and `PATH` instead (see
+//! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools` turns on the built-in tools of
+//! the enabled groups (`native_tools.pi` in the settings, packaged with `files`, `shell` and
+//! `browser`) and no other; the managed `mcp.json` supplies EVY's tools and the browser's server.
+//! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
+//! address and token. Pi's own `HOME` stays in EVY's data folder; an allowed command runs with the
+//! owner's `HOME` and `PATH` instead, through the prefix the engine puts before it (see
 //! `policy::CommandEnvironment`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
@@ -43,14 +44,12 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{
-    AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle, ToolSettings,
-};
+use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
+use crate::runtime::policy::{CommandEnvironment, GateEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -91,11 +90,8 @@ pub struct PiAdapter {
     installer: Installer,
     tools: Option<ToolEndpoint>,
     groups: Vec<ToolGroup>,
-    /// The permission route the gate asks; without one no native tool is activated.
-    gate: Option<GateEndpoint>,
     /// The browser the browser tools attach to, when not the owner's own.
     browser: Option<BrowserChoice>,
-    timing: ToolSettings,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
     /// lines.
     log: Mutex<LogSink>,
@@ -114,9 +110,7 @@ impl PiAdapter {
             lifecycle: config.settings.pi().clone(),
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
-            gate: None,
             browser: config.browser.clone(),
-            timing: config.settings.tools(),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
         }
@@ -124,13 +118,6 @@ impl PiAdapter {
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
-        self
-    }
-
-    /// The permission route the gate asks (the engine passes Pi's adapter credential).
-    #[must_use]
-    pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
-        self.gate = Some(gate);
         self
     }
 
@@ -148,65 +135,38 @@ impl PiAdapter {
         self
     }
 
-    /// Writes the profile and returns how the next start runs pi-acp from the verified install.
-    /// With a native tool group on, verifies the staged gate first: only an intact gate is named
-    /// in the profile and the environment; otherwise Pi starts with EVY's tools alone and `log`
-    /// says why.
-    pub fn launch(&self, log: &LogSink) -> Result<LaunchSpec> {
-        self.launch_from(&self.installed()?, log)
+    /// Writes the hook and the profile and returns how the next start runs pi-acp from the
+    /// verified install, with `hook`'s address and token.
+    pub fn launch(&self, hook: &GateEndpoint, log: &LogSink) -> Result<LaunchSpec> {
+        let (spec, _) = self.launch_from(&self.installed()?, hook, log)?;
+        Ok(spec)
+    }
+
+    /// How pi-acp runs the profile as it is on disk, with `hook`'s address and token: nothing
+    /// is written (tests that edit the profile or the hook before a start).
+    pub fn run_spec(&self, hook: &GateEndpoint) -> Result<LaunchSpec> {
+        self.spec(&self.installed()?, Some(hook))
     }
 
     fn installed(&self) -> Result<Installed> {
         self.installer.locate(install::packaged(RuntimeKind::Pi)?)
     }
 
-    fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<LaunchSpec> {
-        let (spec, _) = self.launch_gated(installed, log, self.gate.as_ref())?;
-        Ok(spec)
-    }
-
-    fn launch_gated(
+    fn launch_from(
         &self,
         installed: &Installed,
+        hook: &GateEndpoint,
         log: &LogSink,
-        gate: Option<&GateEndpoint>,
     ) -> Result<(LaunchSpec, CommandEnvironment)> {
-        let workspace = self.workspace();
         let commands =
             CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
                 .marked(self.command_marks().create()?);
-        let (groups, browser) = browser::launch_groups(
-            RuntimeKind::Pi,
-            &self.groups,
-            &self.installer,
-            self.browser.as_ref(),
-            log,
-        );
-        let activation = policy::activate(
-            &self.layout,
-            RuntimeKind::Pi,
-            &groups,
-            gate,
-            self.timing,
-            &GateLaunch {
-                workspace,
-                program: None,
-                commands: commands.clone(),
-                browser,
-            },
-            log,
-        );
-        self.write_config(activation.as_ref())?;
-        Ok((self.spec(installed, activation.as_ref())?, commands))
+        self.write_config(log)?;
+        Ok((self.spec(installed, Some(hook))?, commands))
     }
 
-    /// How pi-acp runs the profile as it is on disk, with no gate named: no profile write and no
-    /// staging (tests that edit the profile before a start).
-    pub fn run_spec(&self) -> Result<LaunchSpec> {
-        self.spec(&self.installed()?, None)
-    }
-
-    fn spec(&self, installed: &Installed, activation: Option<&Activation>) -> Result<LaunchSpec> {
+    /// pi-acp's command and environment; `hook` is `None` only to describe it.
+    fn spec(&self, installed: &Installed, hook: Option<&GateEndpoint>) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
@@ -217,10 +177,11 @@ impl PiAdapter {
             &LAUNCH.env,
             &extra,
         )?;
-        env.extend(activation.map(|a| {
-            let (name, value) = a.env();
-            (name.into(), value.into())
-        }));
+        env.extend(
+            (hook.into_iter())
+                .flat_map(GateEndpoint::env)
+                .map(|(name, value)| (name.into(), value.into())),
+        );
         Ok(LaunchSpec {
             program: installed.path(&LAUNCH.program, &extra)?,
             args: LAUNCH
@@ -309,7 +270,9 @@ impl PiAdapter {
             .clone()
     }
 
-    fn write_config(&self, gate: Option<&Activation>) -> Result<()> {
+    /// Writes EVY's hook and the profile that loads it, with the tool groups this launch can
+    /// have (the browser's only when its server resolves; `log` says why not).
+    fn write_config(&self, log: &LogSink) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -319,7 +282,19 @@ impl PiAdapter {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), gate)?;
+        let hook = policy::write_pi_hook(&self.layout)?;
+        let (groups, browser) = browser::launch_groups(
+            RuntimeKind::Pi,
+            &self.groups,
+            &self.installer,
+            self.browser.as_ref(),
+            log,
+        );
+        let native = profiles::NativeTools {
+            groups: &groups,
+            browser: browser.as_ref(),
+        };
+        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), native, &hook)?;
         write_atomic(
             &agent.join(&PI_SESSION.layout.models),
             profile.models_json.as_bytes(),
@@ -432,11 +407,7 @@ impl RuntimeAdapter for PiAdapter {
         )
         .await;
         progress.report("writing Pi settings…");
-        if !self.groups.is_empty() {
-            // A failure here shows at `start`, which then runs without native tools and logs why.
-            let _ = policy::stage(&self.layout, RuntimeKind::Pi);
-        }
-        self.write_config(None)
+        self.write_config(&self.log())
     }
 
     async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
@@ -449,7 +420,7 @@ impl RuntimeAdapter for PiAdapter {
         // Verified before anything runs from it.
         let installed = self.installed()?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let (spec, commands) = self.launch_gated(&installed, &log, Some(&hook))?;
+        let (spec, commands) = self.launch_from(&installed, &hook, &log)?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", spec.describe()),
@@ -568,6 +539,8 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use serde_json::json;
+
     use crate::contracts::fill;
 
     fn gate() -> GateEndpoint {
@@ -741,7 +714,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
-        let spec = a.launch_from(&installed, &LogSink::discard()).unwrap();
+        let (spec, _) = a
+            .launch_from(&installed, &gate(), &LogSink::discard())
+            .unwrap();
         let install = installed.dir().to_str().unwrap();
         let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
         assert_eq!(spec.program, at(&l.program));
@@ -799,9 +774,17 @@ mod tests {
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-        a.write_config(None).unwrap();
+        a.write_config(&LogSink::discard()).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        let expected = profiles::render_pi(&a.model, Some(&endpoint), None).unwrap();
+        // No browser server is installed here, so EVY's is the only one.
+        let hook = policy::write_pi_hook(&a.layout).unwrap();
+        let expected = profiles::render_pi(
+            &a.model,
+            Some(&endpoint),
+            profiles::NativeTools::default(),
+            &hook,
+        )
+        .unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -815,18 +798,28 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.layout;
         let a = adapter_in(tmp.path());
-        a.write_config(None).unwrap();
+        let log = LogSink::discard();
+        a.write_config(&log).unwrap();
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
-        let expected = profiles::render_pi(&a.model, None, None).unwrap();
+        // No browser server is installed here: the browser group stays off.
+        let groups: Vec<ToolGroup> = (a.groups.iter().copied())
+            .filter(|g| *g != ToolGroup::Browser)
+            .collect();
+        let native = profiles::NativeTools {
+            groups: &groups,
+            browser: None,
+        };
+        let hook = policy::write_pi_hook(&a.layout).unwrap();
+        let expected = profiles::render_pi(&a.model, None, native, &hook).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-        a.write_config(None).unwrap();
+        a.write_config(&log).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
@@ -929,91 +922,90 @@ mod tests {
         }
     }
 
-    #[test]
-    fn launch_activates_only_an_intact_gate() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (plain, installed) = launching(tmp.path());
+    fn with_groups(root: &Path, plain: &PiAdapter, groups: &[ToolGroup]) -> PiAdapter {
         let settings = crate::config::Settings::defaults()
-            .with_native_tools(RuntimeKind::Pi, &[ToolGroup::Files])
+            .with_native_tools(RuntimeKind::Pi, groups)
             .unwrap();
-        let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
-        let gate = gate();
-        let a = PiAdapter::new(&config)
-            .with_installer(plain.installer.clone())
-            .with_gate(gate);
-        let log = LogSink::discard();
-        // The same folders: launch the plain adapter first, or it rewrites the profile.
-        let program = plain.launch_from(&installed, &log).unwrap().program;
-        let staged = policy::stage(&a.layout, RuntimeKind::Pi).unwrap();
-        let (variable, credential) = staged.env();
-
-        let spec = a.launch_from(&installed, &log).unwrap();
-        assert_eq!(spec.program, program);
-        assert_eq!(
-            spec.env_value(&variable).map(PathBuf::from),
-            Some(PathBuf::from(&credential))
-        );
-        assert!(staged.credential().is_file());
-        let settings_file = a.agent_dir().join(&PI_SESSION.layout.settings);
-        let extension = staged.source().display().to_string();
-        assert!(
-            std::fs::read_to_string(&settings_file)
-                .unwrap()
-                .contains(&extension)
-        );
-
-        std::fs::write(staged.source(), "export default function () {}\n").unwrap();
-        let spec = a.launch_from(&installed, &log).unwrap();
-        assert_eq!(spec.env_value(&variable), None);
-        assert!(
-            !std::fs::read_to_string(&settings_file)
-                .unwrap()
-                .contains(&extension)
-        );
+        let config = HostConfig::new(&FX.host.name, root).with_settings(settings);
+        PiAdapter::new(&config).with_installer(plain.installer.clone())
     }
 
-    /// Turning native tools off over a profile a launch with them on wrote (README "To turn
-    /// commands off"): with `native_tools.pi` empty and the gate still intact, the next launch
-    /// names no gate in the environment and rewrites the profile to the one without native
-    /// tools, EVY's tool server included. Turning them on again names the gate again.
+    /// Every launch writes EVY's hook, names it in the settings beside the pattern that keeps
+    /// Pi from loading anything else from its agent folder, and gives pi-acp this launch's
+    /// address and token; the enabled groups' built-in tools are Pi's default tools.
     #[test]
-    fn a_launch_with_native_tools_off_drops_the_gate_from_an_existing_profile() {
+    fn every_launch_loads_the_hook_with_this_launchs_address_and_token() {
         let tmp = tempfile::tempdir().unwrap();
         let (plain, installed) = launching(tmp.path());
-        let gate = gate();
-        let tools = ToolEndpoint::fixture();
-        let adapter = |groups: &[ToolGroup]| {
-            let settings = crate::config::Settings::defaults()
-                .with_native_tools(RuntimeKind::Pi, groups)
-                .unwrap();
-            let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
-            PiAdapter::new(&config)
-                .with_installer(plain.installer.clone())
-                .with_gate(gate.clone())
-                .with_tools(tools.clone())
+        let read = |file: &str| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(plain.agent_dir().join(file)).unwrap())
+                .unwrap()
         };
-        let on = [ToolGroup::Files, ToolGroup::Shell];
-        let staged = policy::stage(&plain.layout, RuntimeKind::Pi).unwrap();
-        let (variable, _) = staged.env();
-        let extension = staged.source().display().to_string();
-        let agent = plain.agent_dir();
-        let read = |file: &str| std::fs::read_to_string(agent.join(file)).unwrap();
+        let hook = gate();
         let log = LogSink::discard();
+        for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
+            let a = with_groups(tmp.path(), &plain, groups);
+            let path = policy::write_pi_hook(&a.layout).unwrap();
+            std::fs::write(&path, "export default function () {}\n").unwrap();
+            let (spec, _) = a.launch_from(&installed, &hook, &log).unwrap();
+            for (name, value) in hook.env() {
+                assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
+            }
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                include_str!("../../../../runtimes/pi/evy-hook.ts")
+            );
+            let settings = read(&PI_SESSION.layout.settings);
+            let extensions = settings["extensions"].as_array().unwrap();
+            assert!(extensions.contains(&json!(path.to_str().unwrap())));
+            assert!(extensions.contains(&json!("!extensions/**")));
+            assert_eq!(
+                settings["defaultTools"],
+                json!(policy::tools(RuntimeKind::Pi, groups))
+            );
+        }
+    }
 
-        let spec = adapter(&on).launch_from(&installed, &log).unwrap();
-        assert!(spec.env_value(&variable).is_some());
-        assert!(read(&PI_SESSION.layout.settings).contains(&extension));
+    /// A hook that cannot be written fails the launch: nothing is started without it.
+    #[tokio::test]
+    async fn a_hook_that_cannot_be_written_fails_the_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, installed) = launching(tmp.path());
+        std::fs::write(a.layout.hooks_dir(), "").unwrap();
+        let error = a
+            .launch_from(&installed, &gate(), &LogSink::discard())
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
+        assert!(a.start(LogSink::discard(), gate()).await.is_err());
+        assert!(a.group.lock().unwrap().is_none());
+    }
 
-        let off = adapter(&[]);
-        let spec = off.launch_from(&installed, &log).unwrap();
-        assert_eq!(spec.env_value(&variable), None);
-        let expected = profiles::render_pi(&off.model, Some(&tools), None).unwrap();
-        assert_eq!(read(&PI_SESSION.layout.settings), expected.settings_json);
-        assert_eq!(read(&PI_SESSION.layout.mcp), expected.mcp_json);
-        assert!(!read(&PI_SESSION.layout.settings).contains(&extension));
-
-        let spec = adapter(&on).launch_from(&installed, &log).unwrap();
-        assert!(spec.env_value(&variable).is_some());
-        assert!(read(&PI_SESSION.layout.settings).contains(&extension));
+    /// A command's prefix sets the owner's `HOME` and `PATH`, removes what the launch set for
+    /// Pi and the hook's variables, and marks it with this launch's mark.
+    #[test]
+    fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, installed) = launching(tmp.path());
+        let (spec, commands) = a
+            .launch_from(&installed, &gate(), &LogSink::discard())
+            .unwrap();
+        assert_eq!(
+            commands.set.get("HOME").map(String::as_str),
+            FX.launch.host_env.get("HOME").map(String::as_str)
+        );
+        for (name, _) in &spec.env {
+            let name = name.to_str().unwrap();
+            let launched = LAUNCH.env.contains_key(name) || gate().env().iter().any(|(n, _)| n == name);
+            if launched && !commands.set.contains_key(name) {
+                assert!(commands.unset.iter().any(|u| u == name), "{name}");
+            }
+        }
+        assert!(commands.unset.iter().any(|u| u == "PI_CODING_AGENT_DIR"));
+        assert!(commands.unset.iter().any(|u| u == "PI_OFFLINE"));
+        assert!(!commands.unset_prefixes.is_empty());
+        let mark = commands.mark.as_ref().unwrap();
+        assert_eq!(mark.variable, a.command_marks().variable);
+        assert!(crate::runtime::commands::prefix(&commands).is_some());
     }
 }

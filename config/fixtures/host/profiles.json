@@ -1,4 +1,5 @@
 {
+  "hook": "/evy-fixture/hooks/evy-hook.ts",
   "default": {
     "env": {},
     "pi_models": {
@@ -48,7 +49,9 @@
       "extensions": [
         "-builtin:llama.cpp",
         "-builtin:codemode",
-        "-builtin:tool-search"
+        "-builtin:tool-search",
+        "!extensions/**",
+        "/evy-fixture/hooks/evy-hook.ts"
       ],
       "enableSkillCommands": false,
       "quietStartup": true,
@@ -96,6 +99,12 @@
         "title_generation": {
           "model_upgrade_enabled": false
         }
+      },
+      "plugins": {
+        "enabled": [
+          "evy"
+        ],
+        "hook_callback_timeout": 130
       }
     }
   },
@@ -153,7 +162,9 @@
       "extensions": [
         "-builtin:llama.cpp",
         "-builtin:codemode",
-        "-builtin:tool-search"
+        "-builtin:tool-search",
+        "!extensions/**",
+        "/evy-fixture/hooks/evy-hook.ts"
       ],
       "enableSkillCommands": false,
       "quietStartup": true,
@@ -201,6 +212,12 @@
         "title_generation": {
           "model_upgrade_enabled": false
         }
+      },
+      "plugins": {
+        "enabled": [
+          "evy"
+        ],
+        "hook_callback_timeout": 130
       }
     }
   },
@@ -240,14 +257,26 @@
   "other_model": "x:1b",
   "reasoning_effort": "none",
   "presentation_only": [
-    { "EVY_PI_CONTEXT_LENGTH": "24576" },
-    { "EVY_OLLAMA_CONTEXT_LENGTH": "131072" }
+    {
+      "EVY_PI_CONTEXT_LENGTH": "24576"
+    },
+    {
+      "EVY_OLLAMA_CONTEXT_LENGTH": "131072"
+    }
   ],
   "identity_digests": {
     "pi": "1e42ab5822be7977c194cf49e83c3deafe5be8e4d87fe6a67dd3a0fe47e033f2",
     "hermes": "93c0c486da3a4cf14a549a08d85c56968f84500780e650407a3cc9349a231f8a"
   },
   "native_tools": {
-    "hermes_acp": ["file", "evy-schedule"]
+    "pi_default_tools": [
+      "read",
+      "write",
+      "edit"
+    ],
+    "hermes_acp": [
+      "file",
+      "evy-schedule"
+    ]
   }
 }

@@ -1089,12 +1089,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
-pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .with_context(|| format!("setting the mode of {}", path.display()))
-}
-
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
 /// writable first (npm and uv leave some).
 pub(crate) fn remove_path(path: &Path) -> Result<()> {

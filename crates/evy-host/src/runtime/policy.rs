@@ -1,47 +1,34 @@
-//! EVY's gates for the runtimes' native tools: which tools each group enables, how a gate is
-//! packaged, staged and verified, and what it is told at launch.
+//! The runtimes' native tool groups, EVY's hooks as the host packages them, and the environment
+//! a command runs with.
 //!
-//! A gate is trusted code that runs *inside* a runtime (Pi: an extension, `runtimes/pi/
-//! evy-approval.ts`; Hermes: the gateway's launcher, `runtimes/hermes/evy_policy.py`) and asks the
-//! host's permission route (`tools::permissions`) before every native tool call. The sources are
-//! compiled into the host:
+//! **Hooks.** A hook is a small piece of code that runs *inside* a runtime and asks the host's
+//! permission route (`tools::permissions`) before every tool call: Pi's is an extension
+//! (`runtimes/pi/evy-hook.ts`), Hermes' a plugin (`runtimes/hermes/evy/`). The runtime does the
+//! work; the hook only asks and obeys. The sources are compiled into the host and written again
+//! at every launch: Pi's to `<data>/hooks/`, named in its settings; Hermes' into its profile's
+//! plugin folder, enabled in its config. A hook that cannot be written fails the launch, and a
+//! hook that does not load never attaches, so the engine sends it no prompt. Nothing is sealed
+//! or compared by digest: what is on disk at launch is EVY's copy.
 //!
-//! | step | what happens | on failure |
-//! | --- | --- | --- |
-//! | stage (`prepare`) | the source is written to `<data>/policies/<runtime>-<digest>/` through a temporary directory and one rename; older copies of that runtime's gate are removed | the launch below finds no gate |
-//! | verify (every `start`) | the directory holds only the source and the credential, as regular files, and the source has the packaged digest | native tools stay off; chat and EVY's tools work |
-//! | credential (every `start`) | the adapter rewrites owner-only `gate.json` with the endpoint, the existing token and the rules | as above |
-//! | seal | the directory is left readable but not writable (`sealed_dir_mode`); the profile names its real path | the gate refuses to run if it can write there |
-//!
-//! The policy directory is outside both runtime folders, so the runtimes' own files never mix
-//! with a gate. A gate change alters the directory name, never the runtime install: an install
-//! is rebuilt only for its own inputs.
-//!
-//! **Credential.** The token is the one issued when the tool server starts. An adapter restart
-//! rewrites `gate.json` with that same token. It travels only in that file, in the sealed policy
-//! directory of its own runtime; the runtime is told the file's path (`EVY_GATE_CONFIG`), never
-//! the token. It is not in the MCP config or the environment (a process's environment is readable
-//! through `/proc/<pid>/environ` by every process of the same user, which an owner-only file is
-//! not more exposed than). The file tools stay inside the workspace, but a command does not: it
-//! runs as the owner, so in Phase 1 it can reach the owner's files, the network, the runtime's
-//! profile and credentials, and this file. EVY's check of a command is information, not a
-//! boundary; isolating commands is Phase 2.
+//! **Credential.** The route's address and a token for this launch alone travel in the launch
+//! environment (`EVY_HOOK_URL`, `EVY_HOOK_TOKEN`, from `config/contracts/preflight.json`). The
+//! hook takes the token out of its own environment when it loads, so a command does not inherit
+//! it. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
+//! network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`). EVY's check
+//! of a command is information, not a boundary; isolating commands is Phase 2.
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
 //! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
 //! browser's own MCP server ([`super::browser`]); without a supported browser or its server the
-//! launch leaves it out and the other groups stay. Its tools are not the
-//! runtime's built-in tools: the gate tells them apart by the server's tool prefix, asks the
-//! route before each one like any other native tool, and refuses one the group does not list.
-//! Without a working gate the browser server is never started: Pi's gate registers it itself,
-//! and Hermes' profile names it only when the gate activated.
+//! launch leaves it out and the other groups stay. The hook sends every call, whatever its group;
+//! the engine refuses a tool no enabled group lists.
 //!
-//! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
-//! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
-//! runtime's own launch variables and `EVY_GATE_CONFIG` (`CommandEnvironment`). Pi's own `HOME`
-//! stays in EVY's data folder. The one variable EVY adds is this launch's command mark
-//! (`commands.mark`): with the mark file the command's shell holds open, it lets the runtime's
-//! stop end what a command left running ([`process::MarkPlace`]).
+//! **Commands.** A command runs as the owner, in the workspace: the engine puts a prefix before
+//! an allowed command ([`super::commands`]) that sets the owner's own `commands.owner_variables`
+//! (`HOME`, `PATH`) from the host's environment, removes the runtime's own launch variables and
+//! the hook's (`CommandEnvironment`), and sets this launch's command mark (`commands.mark`): with
+//! the mark file the command's shell holds open, it lets the runtime's stop end what a command
+//! left running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -51,17 +38,16 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::api::LogSink;
-use crate::config::{DataLayout, ToolSettings};
-use crate::contracts::{MCP, PREFLIGHT};
-use crate::runtime::browser::BrowserServer;
-use crate::runtime::install::{self, HostEnvironment};
+use crate::config::DataLayout;
+use crate::contracts::PREFLIGHT;
+use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::PermissionEndpoint;
 
-const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
-const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
+const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
+const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
+const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -80,22 +66,16 @@ struct Catalog {
     /// Each group's built-in tools, by runtime. The browser group is [`BrowserRules::tools`].
     groups: BTreeMap<ToolGroup, BTreeMap<RuntimeKind, Vec<String>>>,
     commands: CommandRules,
-    /// Every built-in tool of each runtime: refused by the gate unless its group is on.
-    builtin_tools: BTreeMap<RuntimeKind, Vec<String>>,
     /// Hermes' toolset for each group of built-in tools (`platform_toolsets.acp`).
     hermes_toolsets: BTreeMap<ToolGroup, String>,
     browser: BrowserRules,
     hermes: HermesRules,
-    staging: Staging,
-    /// The gate's argument names and texts, passed through to it.
-    gate: GateRules,
+    hooks: HookFiles,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct HermesRules {
-    /// Tools that change a file: the gate sends the file's version with them.
-    changes: Vec<String>,
     /// The path a tool uses when the call names none.
     path_defaults: BTreeMap<String, String>,
     /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
@@ -111,8 +91,6 @@ struct HermesRules {
 struct BrowserRules {
     /// The browser group's tools: the browser server's, named the same in every runtime.
     tools: Vec<String>,
-    /// The most characters of a browser tool's reply the gate sends with `complete`.
-    reply_chars: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,6 +114,35 @@ struct MarkRules {
     variable: String,
     /// The mark file's name in the runtime's folder, next to its process record.
     file: String,
+}
+
+/// Where each hook is written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HookFiles {
+    pi: PiHookFile,
+    hermes: HermesPlugin,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PiHookFile {
+    /// The extension's file name in `<data>/hooks/`.
+    file: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HermesPlugin {
+    /// Below the profile: where Hermes looks for plugins.
+    plugins_dir: String,
+    /// The plugin's folder name and the name `plugins.enabled` lists.
+    plugin: String,
+    /// The manifest and the module Hermes loads from the plugin's folder.
+    manifest: String,
+    module: String,
+    /// The longest `plugins.hook_callback_timeout` Hermes accepts, in seconds.
+    max_hook_timeout_s: u64,
 }
 
 /// The path a Hermes file tool uses when the call names none.
@@ -164,36 +171,6 @@ pub(crate) fn command_marks_in(dir: &Path) -> process::MarkPlace {
         path: dir.join(&rules.file),
         variable: rules.variable.clone(),
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Staging {
-    /// The launch credential's file name in the policy directory.
-    credential: String,
-    /// The variable naming the credential file.
-    config_variable: String,
-    /// Hex characters of the source digest in the directory name.
-    digest_chars: usize,
-    /// Prefix of a directory being staged.
-    temporary_prefix: String,
-    /// The source's file name, by runtime.
-    sources: BTreeMap<RuntimeKind, String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GateRules {
-    /// The arguments a gate reads a call's path and command from.
-    argument_keys: BTreeMap<String, String>,
-    messages: BTreeMap<String, String>,
-}
-
-/// What a gate reads arguments by, and the texts it answers with.
-#[derive(Debug, Serialize)]
-struct GateNames {
-    argument_keys: BTreeMap<String, String>,
-    messages: &'static BTreeMap<String, String>,
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
@@ -225,12 +202,10 @@ impl Catalog {
                     .get(&kind)
                     .with_context(|| format!("{group:?} lists no {kind:?} tools"))?;
                 ensure!(!tools.is_empty(), "{group:?} lists no {kind:?} tools");
-                for tool in tools {
-                    ensure!(
-                        self.builtin_tools[&kind].contains(tool),
-                        "{tool} is not a {kind:?} built-in tool"
-                    );
-                }
+                ensure!(
+                    !tools.iter().any(|tool| is_browser_tool(tool)),
+                    "a built-in tool has a browser server's prefix"
+                );
             }
         }
         ensure!(!self.browser.tools.is_empty(), "no browser tools");
@@ -240,25 +215,10 @@ impl Catalog {
                 "{tool} is not a browser server's tool"
             );
         }
-        ensure!(self.browser.reply_chars > 0, "browser.reply_chars is zero");
-        for tools in self.builtin_tools.values() {
-            ensure!(
-                !tools.iter().any(|tool| is_browser_tool(tool)),
-                "a built-in tool has a browser server's prefix"
-            );
-        }
-        for kind in RuntimeKind::ALL {
-            ensure!(
-                self.staging.sources.contains_key(&kind),
-                "no {kind:?} gate source"
-            );
-        }
-        for tool in &self.hermes.changes {
-            ensure!(
-                self.builtin_tools[&RuntimeKind::Hermes].contains(tool),
-                "{tool} is not a Hermes tool"
-            );
-        }
+        ensure!(
+            self.hooks.hermes.max_hook_timeout_s > 0,
+            "hooks.hermes.max_hook_timeout_s is zero"
+        );
         Ok(())
     }
 }
@@ -295,13 +255,13 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     out
 }
 
-pub fn blocked(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
-    let enabled = tools(kind, groups);
-    CATALOG.builtin_tools[&kind]
-        .iter()
-        .filter(|tool| !enabled.contains(tool))
-        .cloned()
-        .collect()
+/// The runtime's own built-in tools `groups` turn on (Pi's `defaultTools`): the browser group's
+/// come from its server.
+pub(crate) fn builtin_tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
+    let builtin: Vec<ToolGroup> = (groups.iter().copied())
+        .filter(|g| *g != ToolGroup::Browser)
+        .collect();
+    tools(kind, &builtin)
 }
 
 /// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own).
@@ -320,17 +280,17 @@ pub(crate) fn hermes_allowlist_key() -> &'static str {
     &CATALOG.hermes.allowlist_key
 }
 
-fn source(kind: RuntimeKind) -> &'static str {
-    match kind {
-        RuntimeKind::Pi => PI_GATE,
-        RuntimeKind::Hermes => HERMES_GATE,
-    }
+/// The name of EVY's Hermes plugin, as `plugins.enabled` lists it.
+pub(crate) fn hermes_plugin() -> &'static str {
+    &CATALOG.hooks.hermes.plugin
 }
 
-fn digest(kind: RuntimeKind) -> String {
-    install::sha256_hex(source(kind).as_bytes())
+/// The longest hook timeout Hermes accepts, in seconds.
+pub(crate) fn hermes_max_hook_timeout_s() -> u64 {
+    CATALOG.hooks.hermes.max_hook_timeout_s
 }
 
+/// Where a launch's hook asks, with this launch's token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GateEndpoint {
     url: String,
@@ -353,9 +313,13 @@ impl GateEndpoint {
         &self.token
     }
 
-    /// The whole header value (`Bearer <token>`).
-    pub(crate) fn authorization(&self) -> String {
-        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
+    /// `EVY_HOOK_URL` and `EVY_HOOK_TOKEN` for the launch environment.
+    pub(crate) fn env(&self) -> [(String, String); 2] {
+        let names = &PREFLIGHT.environment;
+        [
+            (names.url.clone(), self.url.clone()),
+            (names.token.clone(), self.token.clone()),
+        ]
     }
 }
 
@@ -373,288 +337,36 @@ impl From<PermissionEndpoint> for GateEndpoint {
     }
 }
 
-/// A runtime's gate directory under `<data>/policies/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StagedPolicy {
-    kind: RuntimeKind,
-    dir: PathBuf,
+/// Writes EVY's Pi extension to `<data>/hooks/` and returns its path, for `extensions` in Pi's
+/// settings.
+pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
+    let dir = layout.hooks_dir();
+    crate::config::create_private_dir(&dir)?;
+    let path = dir.join(&CATALOG.hooks.pi.file);
+    write_atomic_private(&path, PI_HOOK.as_bytes())
+        .with_context(|| format!("writing EVY's Pi hook to {}", path.display()))?;
+    Ok(path)
 }
 
-/// `kind`'s gate directory for the packaged source (staged or not).
-#[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
-pub fn staged(layout: &DataLayout, kind: RuntimeKind) -> StagedPolicy {
-    let short = &digest(kind)[..CATALOG.staging.digest_chars];
-    StagedPolicy {
-        kind,
-        dir: layout
-            .policies_dir()
-            .join(format!("{}-{short}", kind.as_str())),
+/// Writes EVY's Hermes plugin into the plugin folder of the profile at `profile`, where Hermes
+/// loads it from once `plugins.enabled` names it.
+pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
+    let plugin = &CATALOG.hooks.hermes;
+    let dir = profile.join(&plugin.plugins_dir).join(&plugin.plugin);
+    crate::config::create_private_dir(&dir)?;
+    for (name, source) in [
+        (&plugin.manifest, HERMES_MANIFEST),
+        (&plugin.module, HERMES_MODULE),
+    ] {
+        let path = dir.join(name);
+        write_atomic_private(&path, source.as_bytes())
+            .with_context(|| format!("writing EVY's Hermes hook to {}", path.display()))?;
     }
+    Ok(dir)
 }
 
-/// Writes `kind`'s packaged gate to its directory, unless an intact copy is already there, and
-/// removes older copies. The directory appears whole or not at all.
-pub(crate) fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
-    let policy = staged(layout, kind);
-    let root = layout.policies_dir();
-    crate::config::create_private_dir(&root)?;
-    if policy.dir.symlink_metadata().is_ok() && policy.verify().is_err() {
-        install::remove_path(&policy.dir)?;
-    }
-    if policy.dir.symlink_metadata().is_err() {
-        let temporary = root.join(format!(
-            "{}{}-{}",
-            CATALOG.staging.temporary_prefix,
-            kind.as_str(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        crate::config::create_private_dir(&temporary)?;
-        let written = write_atomic_private(
-            &temporary.join(&CATALOG.staging.sources[&kind]),
-            source(kind).as_bytes(),
-        )
-        .and_then(|()| seal(&temporary))
-        .and_then(|()| {
-            std::fs::rename(&temporary, &policy.dir)
-                .with_context(|| format!("staging {}", policy.dir.display()))
-        });
-        if let Err(error) = written {
-            let _ = install::remove_path(&temporary);
-            return Err(error);
-        }
-    }
-    seal(&policy.dir)?;
-    policy.verify()?;
-    // Older gates of this runtime, and staging left by an interrupted run.
-    let own = format!("{}-", kind.as_str());
-    let leftover = format!("{}{own}", CATALOG.staging.temporary_prefix);
-    for entry in std::fs::read_dir(&root).with_context(|| format!("reading {}", root.display()))? {
-        let path = entry?.path();
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if path != policy.dir && (name.starts_with(&own) || name.starts_with(&leftover)) {
-            install::remove_path(&path)?;
-        }
-    }
-    Ok(policy)
-}
-
-/// Leaves `dir` readable but not writable, as a gate requires of its directory.
-fn seal(dir: &Path) -> Result<()> {
-    install::set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
-}
-
-/// Lets the owner change `dir` again (to rewrite the credential).
-fn unseal(dir: &Path) -> Result<()> {
-    install::set_mode(dir, crate::contracts::FILES.private_dir_mode)
-}
-
-impl StagedPolicy {
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    pub fn source(&self) -> PathBuf {
-        self.dir.join(&CATALOG.staging.sources[&self.kind])
-    }
-
-    /// This launch's gate file.
-    pub(crate) fn credential(&self) -> PathBuf {
-        self.dir.join(&CATALOG.staging.credential)
-    }
-
-    /// The directory is a real directory holding only the gate source and the credential, as
-    /// regular files, and the source is the packaged one.
-    #[expect(
-        clippy::unnecessary_debug_formatting,
-        reason = "the quoted form shows the exact unexpected file name"
-    )]
-    pub(crate) fn verify(&self) -> Result<()> {
-        let staging = &CATALOG.staging;
-        let meta = self
-            .dir
-            .symlink_metadata()
-            .with_context(|| format!("EVY's gate is missing at {}", self.dir.display()))?;
-        ensure!(meta.is_dir(), "{} is not a directory", self.dir.display());
-        let source = &staging.sources[&self.kind];
-        for entry in std::fs::read_dir(&self.dir)
-            .with_context(|| format!("reading {}", self.dir.display()))?
-        {
-            let entry = entry?;
-            let name = entry.file_name();
-            ensure!(
-                name == source.as_str() || name == staging.credential.as_str(),
-                "{} holds an unexpected {name:?}",
-                self.dir.display()
-            );
-            ensure!(
-                entry.path().symlink_metadata()?.is_file(),
-                "{} is not a regular file",
-                entry.path().display()
-            );
-        }
-        let path = self.dir.join(source);
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("EVY's gate is missing at {}", path.display()))?;
-        ensure!(
-            install::sha256_hex(&bytes) == digest(self.kind),
-            "{} is not the gate EVY packaged",
-            path.display()
-        );
-        Ok(())
-    }
-
-    fn write_credential(&self, launch: &GateConfig) -> Result<()> {
-        self.verify()?;
-        let bytes = serde_json::to_vec(launch).context("encoding the gate file")?;
-        unseal(&self.dir)?;
-        let written = write_atomic_private(&self.credential(), &bytes);
-        seal(&self.dir)?;
-        written?;
-        self.verify()
-    }
-
-    /// `EVY_GATE_CONFIG=<path of gate.json>`.
-    pub fn env(&self) -> (String, String) {
-        (
-            CATALOG.staging.config_variable.clone(),
-            self.credential().to_string_lossy().into_owned(),
-        )
-    }
-}
-
-/// The JSON file a gate reads at launch (`gate.json`): its endpoint, credential and rules.
-#[derive(Debug, Serialize)]
-struct GateConfig {
-    url: String,
-    authorization: String,
-    timeouts_ms: BTreeMap<&'static str, u64>,
-    /// The workspace: the only directory the file tools reach.
-    workspace: String,
-    /// The policy directory: the gate refuses to run if it can write it.
-    policy_dir: String,
-    tools: Vec<String>,
-    commands: CommandEnvironment,
-    /// Pi: the built-in tools it keeps out of the active tools.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    blocked: Option<Vec<String>>,
-    gate: GateNames,
-    /// Hermes: the tools that run a command (the `shell` group's).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command_tools: Option<Vec<String>>,
-    /// Hermes: tools that change a file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    changes: Option<&'static [String]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path_defaults: Option<&'static BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refused_arguments: Option<&'static BTreeMap<String, Vec<String>>>,
-    /// Hermes: EVY's MCP server, whose tools pass (the tool server checks them itself). Pi's
-    /// gate passes the MCP tools Pi names as such, apart from the browser server's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mcp_server: Option<&'static str>,
-    /// Hermes: the program the launcher runs as.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    program: Option<String>,
-    /// The browser tools, when their group is on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    browser: Option<BrowserGate>,
-}
-
-#[derive(Debug, Serialize)]
-struct BrowserGate {
-    /// The browser's MCP server: Pi's gate starts it (Hermes' profile names it).
-    server: BrowserServer,
-    /// The browser tools the group turns on, as the runtime names them.
-    tools: Vec<String>,
-    /// The tools whose reply lists the open pages: the gate sends that reply with `complete`.
-    reply_tools: Vec<String>,
-    reply_chars: usize,
-}
-
-impl GateConfig {
-    /// What `kind`'s gate is told for one launch. `program` is Hermes' executable.
-    fn new(
-        kind: RuntimeKind,
-        endpoint: &GateEndpoint,
-        groups: &[ToolGroup],
-        timing: ToolSettings,
-        launch: &GateLaunch,
-        policy_dir: &Path,
-    ) -> GateConfig {
-        let millis = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
-        let hermes = kind == RuntimeKind::Hermes;
-        let rules = &CATALOG.hermes;
-        let builtin: Vec<ToolGroup> = (groups.iter().copied())
-            .filter(|g| *g != ToolGroup::Browser)
-            .collect();
-        let browser = (launch.browser.clone())
-            .filter(|_| groups.contains(&ToolGroup::Browser))
-            .map(|server| BrowserGate {
-                server,
-                tools: tools(kind, &[ToolGroup::Browser]),
-                reply_tools: crate::engine::facts::reply_tools(),
-                reply_chars: CATALOG.browser.reply_chars,
-            });
-        let argument_keys = CATALOG.gate.argument_keys.clone();
-        GateConfig {
-            url: endpoint.url.clone(),
-            authorization: endpoint.authorization(),
-            timeouts_ms: BTreeMap::from([
-                ("prepare", millis(timing.check_wait)),
-                ("call", millis(timing.tool_wait)),
-            ]),
-            workspace: launch.workspace.to_string_lossy().into_owned(),
-            policy_dir: policy_dir.to_string_lossy().into_owned(),
-            tools: tools(kind, &builtin),
-            commands: launch.commands.clone(),
-            blocked: (!hermes).then(|| blocked(kind, groups)),
-            gate: GateNames {
-                argument_keys,
-                messages: &CATALOG.gate.messages,
-            },
-            command_tools: hermes.then(|| tools(kind, &[ToolGroup::Shell])),
-            changes: hermes.then_some(rules.changes.as_slice()),
-            path_defaults: hermes.then_some(&rules.path_defaults),
-            refused_arguments: hermes.then_some(&rules.refused_arguments),
-            mcp_server: hermes.then_some(MCP.server_name.as_str()),
-            program: launch.program.clone().filter(|_| hermes),
-            browser,
-        }
-    }
-}
-
-/// A launch's gate: staged, verified, credential written.
-#[derive(Clone, Debug)]
-pub(crate) struct Activation {
-    pub policy: StagedPolicy,
-    pub groups: Vec<ToolGroup>,
-    /// The browser's MCP server, when the browser group is on.
-    pub browser: Option<BrowserServer>,
-}
-
-impl Activation {
-    pub fn env(&self) -> (String, String) {
-        self.policy.env()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GateLaunch {
-    /// The workspace the file tools may reach, and where every command starts.
-    pub workspace: PathBuf,
-    /// Hermes: the program its launcher runs as.
-    pub program: Option<String>,
-    pub commands: CommandEnvironment,
-    /// The browser's MCP server for this launch, when the browser group is on and it resolved
-    /// ([`super::browser::launch_groups`]). Without it the browser group stays off.
-    pub browser: Option<BrowserServer>,
-}
-
-/// The environment a command runs with: the owner's, not the runtime's. The gate applies it on
-/// top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
+/// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
+/// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
@@ -676,8 +388,7 @@ impl CommandEnvironment {
     }
 
     /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
-    /// variables) or the variable naming the gate file. Where the host has no value of its own,
-    /// the runtime's stays.
+    /// variables) or the hook's. Where the host has no value of its own, the runtime's stays.
     pub fn owner<'a>(
         kind: RuntimeKind,
         host: &HostEnvironment,
@@ -689,9 +400,10 @@ impl CommandEnvironment {
             .iter()
             .filter_map(|name| host.get(name).map(|value| (name.clone(), value)))
             .collect();
+        let hook = &PREFLIGHT.environment;
         let unset: BTreeSet<String> = launched
             .into_iter()
-            .chain([&CATALOG.staging.config_variable])
+            .chain([&hook.url, &hook.token])
             .filter(|name| !CATALOG.commands.owner_variables.contains(name))
             .cloned()
             .collect();
@@ -709,38 +421,6 @@ impl CommandEnvironment {
     }
 }
 
-/// The gate for one launch of `kind`, or `None` when native tools stay off.
-/// No group or no endpoint activates nothing. A group that is on, but whose staged gate is
-/// missing or not the packaged one, is logged on `log` and the launch continues without it.
-pub(crate) fn activate(
-    layout: &DataLayout,
-    kind: RuntimeKind,
-    groups: &[ToolGroup],
-    endpoint: Option<&GateEndpoint>,
-    timing: ToolSettings,
-    launch: &GateLaunch,
-    log: &LogSink,
-) -> Option<Activation> {
-    // The browser group needs its server.
-    let groups: Vec<ToolGroup> = (groups.iter().copied())
-        .filter(|g| *g != ToolGroup::Browser || launch.browser.is_some())
-        .collect();
-    let endpoint = endpoint.filter(|_| !groups.is_empty())?;
-    let policy = staged(layout, kind);
-    let config = GateConfig::new(kind, endpoint, &groups, timing, launch, policy.dir());
-    match policy.write_credential(&config) {
-        Ok(()) => Some(Activation {
-            policy,
-            browser: config.browser.map(|b| b.server),
-            groups,
-        }),
-        Err(error) => {
-            log.warn(kind.as_str(), format!("native tools stay off: {error:#}"));
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -752,39 +432,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path());
         (dir, layout)
-    }
-
-    fn endpoint() -> GateEndpoint {
-        GateEndpoint::from(PermissionEndpoint::fixture())
-    }
-
-    fn gate_launch(layout: &DataLayout, kind: RuntimeKind) -> GateLaunch {
-        GateLaunch {
-            workspace: match kind {
-                RuntimeKind::Pi => layout.pi_workspace(),
-                RuntimeKind::Hermes => layout.hermes_workspace(),
-            },
-            program: (kind == RuntimeKind::Hermes).then(|| kind.as_str().to_owned()),
-            commands: CommandEnvironment::default(),
-            browser: None,
-        }
-    }
-
-    fn activate_with(
-        layout: &DataLayout,
-        kind: RuntimeKind,
-        groups: &[ToolGroup],
-        endpoint: Option<&GateEndpoint>,
-    ) -> Option<Activation> {
-        activate(
-            layout,
-            kind,
-            groups,
-            endpoint,
-            Settings::defaults().tools(),
-            &gate_launch(layout, kind),
-            &LogSink::discard(),
-        )
     }
 
     #[test]
@@ -823,15 +470,11 @@ mod tests {
                 .with_native_tools(kind, &[ToolGroup::Shell])
                 .unwrap();
             assert_eq!(shell.native_tools(kind), [ToolGroup::Shell], "{kind}");
-            assert!(
-                blocked(kind, &[ToolGroup::Files, ToolGroup::Shell]).len()
-                    < blocked(kind, &[ToolGroup::Files]).len()
-            );
         }
     }
 
     #[test]
-    fn a_command_runs_with_the_owners_home_and_path() {
+    fn a_command_runs_with_the_owners_home_and_path_without_the_hooks_variables() {
         let host = HostEnvironment::from_vars(
             [("HOME", "/owner"), ("PATH", "/owner/bin"), ("LANG", "C")]
                 .map(|(k, v)| (k.into(), v.into())),
@@ -845,7 +488,8 @@ mod tests {
         );
         assert_eq!(commands.set[&owner[0]], host.get(&owner[0]).unwrap());
         assert!(commands.unset.contains(&launched[1]));
-        assert!(commands.unset.contains(&CATALOG.staging.config_variable));
+        assert!(commands.unset.contains(&PREFLIGHT.environment.url));
+        assert!(commands.unset.contains(&PREFLIGHT.environment.token));
         assert!(
             !commands
                 .unset
@@ -871,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn every_command_carries_the_launchs_mark() {
+    fn the_mark_is_none_of_the_owners_or_the_runtimes_variables() {
         let (_dir, layout) = layout();
         let rules = &CATALOG.commands;
         for kind in RuntimeKind::ALL {
@@ -885,277 +529,65 @@ mod tests {
                 !(rules.runtime_prefixes.values().flatten())
                     .any(|prefix| place.variable.starts_with(prefix.as_str()))
             );
-            let mark = place.create().unwrap();
-            let commands = CommandEnvironment::owner(kind, &HostEnvironment::from_vars([]), &[])
-                .marked(mark.clone());
-            let config = GateConfig::new(
-                kind,
-                &endpoint(),
-                &[ToolGroup::Shell],
-                Settings::defaults().tools(),
-                &GateLaunch {
-                    commands,
-                    ..gate_launch(&layout, kind)
-                },
-                &layout.runtime_dir(kind),
-            );
-            let written = serde_json::to_value(&config).unwrap();
-            assert_eq!(written["commands"]["mark"]["value"], mark.value.as_str());
-            assert_eq!(written["commands"]["mark"]["prefix"], mark.prefix.as_str());
         }
     }
 
     #[test]
-    fn blocked_tools_are_the_builtins_left_off() {
-        for kind in RuntimeKind::ALL {
-            let off = blocked(kind, &[]);
-            assert_eq!(off, CATALOG.builtin_tools[&kind]);
-            let files = tools(kind, &[ToolGroup::Files]);
-            let rest = blocked(kind, &[ToolGroup::Files]);
-            assert!(files.iter().all(|tool| !rest.contains(tool)));
-            assert_eq!(files.len() + rest.len(), off.len());
-        }
-    }
-
-    #[test]
-    fn the_policy_directory_is_outside_every_runtime_folder() {
+    fn the_hooks_are_written_from_the_packaged_sources_at_every_launch() {
         let (_dir, layout) = layout();
+        let pi = write_pi_hook(&layout).unwrap();
+        assert!(pi.starts_with(layout.hooks_dir()));
+        assert_eq!(std::fs::read_to_string(&pi).unwrap(), PI_HOOK);
+        // An edited copy is replaced by the next launch.
+        std::fs::write(&pi, "export default function () {}\n").unwrap();
+        assert_eq!(write_pi_hook(&layout).unwrap(), pi);
+        assert_eq!(std::fs::read_to_string(&pi).unwrap(), PI_HOOK);
         for mount in layout.runtime_folders() {
-            assert!(!layout.policies_dir().starts_with(&mount));
-            assert!(!mount.starts_with(layout.policies_dir()));
+            assert!(!pi.starts_with(&mount), "{}", mount.display());
+        }
+
+        let profile = layout.hermes_data().join("profile");
+        let plugin = write_hermes_plugin(&profile).unwrap();
+        assert!(plugin.ends_with(hermes_plugin()));
+        let hooks = &CATALOG.hooks.hermes;
+        std::fs::remove_file(plugin.join(&hooks.module)).unwrap();
+        write_hermes_plugin(&profile).unwrap();
+        for (name, source) in [
+            (&hooks.manifest, HERMES_MANIFEST),
+            (&hooks.module, HERMES_MODULE),
+        ] {
+            assert_eq!(std::fs::read_to_string(plugin.join(name)).unwrap(), source);
         }
     }
 
+    /// A hook that cannot be written fails the launch: here its folder is a file.
     #[test]
-    #[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
-    fn staging_writes_the_packaged_source_once_and_replaces_older_gates() {
+    fn a_hook_that_cannot_be_written_is_an_error() {
         let (_dir, layout) = layout();
-        for kind in RuntimeKind::ALL {
-            let older = layout
-                .policies_dir()
-                .join(format!("{}-0000", kind.as_str()));
-            let interrupted = layout.policies_dir().join(format!(
-                "{}{}-x",
-                CATALOG.staging.temporary_prefix,
-                kind.as_str()
-            ));
-            std::fs::create_dir_all(&older).unwrap();
-            std::fs::create_dir_all(&interrupted).unwrap();
-            let policy = stage(&layout, kind).unwrap();
-            policy.verify().unwrap();
-            let staged_source = policy.dir().join(&CATALOG.staging.sources[&kind]);
-            assert_eq!(
-                std::fs::read_to_string(&staged_source).unwrap(),
-                source(kind)
-            );
-            assert!(!older.exists() && !interrupted.exists());
-            assert!(
-                policy
-                    .dir()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .ends_with(&digest(kind)[..CATALOG.staging.digest_chars])
-            );
-            assert_eq!(stage(&layout, kind).unwrap(), policy);
-        }
-        // Each runtime keeps its own gate.
-        let names: BTreeSet<_> = std::fs::read_dir(layout.policies_dir())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names.len(), RuntimeKind::ALL.len());
+        std::fs::write(layout.hooks_dir(), "").unwrap();
+        assert!(write_pi_hook(&layout).is_err());
+        let profile = layout.hermes_data().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join(&CATALOG.hooks.hermes.plugins_dir), "").unwrap();
+        assert!(write_hermes_plugin(&profile).is_err());
     }
 
+    /// The names the host writes the hooks under are the sources' own: Hermes loads a plugin's
+    /// manifest and module by these names.
     #[test]
-    fn the_gate_is_sealed_and_its_credential_owner_only() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        for kind in RuntimeKind::ALL {
-            let (_dir, layout) = layout();
-            let policy = stage(&layout, kind).unwrap();
-            let activation =
-                activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
-            let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
-            let files = &crate::contracts::FILES;
-            assert_eq!(mode(policy.dir()), files.sealed_dir_mode);
-            assert_eq!(mode(&layout.policies_dir()), files.private_dir_mode);
-            for entry in std::fs::read_dir(policy.dir()).unwrap() {
-                assert_eq!(mode(&entry.unwrap().path()), files.private_mode);
-            }
-            let (variable, path) = activation.env();
-            assert_eq!(variable, CATALOG.staging.config_variable);
-            assert_eq!(Path::new(&path), policy.credential());
-            assert!(policy.credential().is_file());
-            stage(&layout, kind).unwrap();
-            activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
-            assert_eq!(mode(policy.dir()), files.sealed_dir_mode);
-        }
-    }
-
-    #[test]
-    fn a_tampered_or_missing_gate_is_not_activated() {
-        let (_dir, layout) = layout();
-        let kind = RuntimeKind::Hermes;
-        let go = || activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).is_some();
-        assert!(!go(), "nothing staged yet");
-        let policy = stage(&layout, kind).unwrap();
-        assert!(go());
-        let source_path = policy.source();
-
-        std::fs::write(&source_path, format!("{}\n#", source(kind))).unwrap();
-        assert!(!go(), "modified");
-        stage(&layout, kind).unwrap();
-        assert!(go());
-
-        // Anything running as the owner can unseal the directory first.
-        unseal(policy.dir()).unwrap();
-        std::fs::write(policy.dir().join("extra.py"), "").unwrap();
-        assert!(!go(), "extra file");
-        stage(&layout, kind).unwrap();
-
-        #[cfg(unix)]
-        {
-            let elsewhere = layout.policies_dir().join("copy");
-            std::fs::write(&elsewhere, source(kind)).unwrap();
-            unseal(policy.dir()).unwrap();
-            std::fs::remove_file(&source_path).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, &source_path).unwrap();
-            assert!(!go(), "a link to an intact copy");
-            std::fs::remove_file(&elsewhere).unwrap();
-            stage(&layout, kind).unwrap();
-        }
-
-        install::remove_path(policy.dir()).unwrap();
-        assert!(!go(), "missing");
-    }
-
-    #[test]
-    fn nothing_is_activated_without_a_group_and_an_endpoint() {
-        let (_dir, layout) = layout();
-        let kind = RuntimeKind::Pi;
-        assert!(activate_with(&layout, kind, &[], Some(&endpoint())).is_none());
-        assert!(activate_with(&layout, kind, &[ToolGroup::Files], None).is_none());
-        assert!(!layout.policies_dir().exists());
-    }
-
-    #[test]
-    fn the_gate_file_carries_the_launch_and_its_rules() {
-        for kind in RuntimeKind::ALL {
-            let (_dir, layout) = layout();
-            let launch = gate_launch(&layout, kind);
-            let policy = staged(&layout, kind);
-            let config = serde_json::to_value(GateConfig::new(
-                kind,
-                &endpoint(),
-                &[ToolGroup::Files],
-                Settings::defaults().tools(),
-                &launch,
-                policy.dir(),
-            ))
-            .unwrap();
-            assert_eq!(config["authorization"], endpoint().authorization());
-            assert_eq!(
-                config["tools"],
-                serde_json::json!(tools(kind, &[ToolGroup::Files]))
-            );
-            assert_eq!(config["policy_dir"], policy.dir().to_str().unwrap());
-            assert_eq!(config["workspace"], launch.workspace.to_str().unwrap());
-            assert_eq!(
-                config["commands"],
-                serde_json::to_value(&launch.commands).unwrap()
-            );
-            let hermes = kind == RuntimeKind::Hermes;
-            assert_eq!(config.get("mcp_server").is_some(), hermes);
-            assert_eq!(config.get("blocked").is_some(), !hermes);
-            assert_eq!(config.get("program").is_some(), hermes);
-            assert_eq!(config.get("changes").is_some(), hermes);
-        }
-    }
-
-    fn repo_file(path: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(path)
-    }
-
-    /// The gates' own suites load the part of a gate file that is the same for every launch
-    /// (`config/fixtures/gates/<runtime>.json`). The host no longer renders the route protocol
-    /// those gates speak (its verbs and reply fields), so the recorded files keep it only until
-    /// the gates are deleted; everything else still matches what the host renders with the files and the shell on.
-    #[test]
-    fn the_gate_suites_load_what_the_host_renders_except_the_old_protocol() {
-        for kind in RuntimeKind::ALL {
-            let (_dir, layout) = layout();
-            let mut rendered = serde_json::to_value(GateConfig::new(
-                kind,
-                &endpoint(),
-                &[ToolGroup::Files, ToolGroup::Shell],
-                Settings::defaults().tools(),
-                &gate_launch(&layout, kind),
-                staged(&layout, kind).dir(),
-            ))
-            .unwrap();
-            let fields = rendered.as_object_mut().unwrap();
-            for launch in [
-                "url",
-                "authorization",
-                "workspace",
-                "policy_dir",
-                "commands",
-                "program",
-            ] {
-                fields.remove(launch);
-            }
-            let path = repo_file(match kind {
-                RuntimeKind::Pi => "config/fixtures/gates/pi.json",
-                RuntimeKind::Hermes => "config/fixtures/gates/hermes.json",
-            });
-            let mut recorded: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            recorded.as_object_mut().unwrap().remove("protocol");
-            let gate = recorded["gate"].as_object_mut().unwrap();
-            for field in [
-                "decision_field",
-                "proceed",
-                "operation_field",
-                "permit_field",
-                "claimed_field",
-                "reason_field",
-            ] {
-                gate.remove(field);
-            }
-            assert_eq!(recorded, rendered, "{}", path.display());
-        }
-    }
-
-    /// The cases both gate suites run (`config/fixtures/gates/cases.json`) name real tools and
-    /// real refusals.
-    #[test]
-    fn the_shared_gate_cases_name_real_tools_and_refusals() {
-        let cases: Value = serde_json::from_str(
-            &std::fs::read_to_string(repo_file("config/fixtures/gates/cases.json")).unwrap(),
-        )
-        .unwrap();
-        for kind in RuntimeKind::ALL {
-            let names = &cases["tools"][kind.as_str()];
-            let on = tools(kind, &[ToolGroup::Files, ToolGroup::Shell]);
-            let name = |role: &str| names[role].as_str().unwrap().to_owned();
-            assert!(on.contains(&name("read")), "{kind:?} read");
-            assert!(
-                blocked(kind, &[ToolGroup::Files, ToolGroup::Shell]).contains(&name("off")),
-                "{kind:?} off"
-            );
-            assert!(
-                !CATALOG.builtin_tools[&kind].contains(&name("unknown")),
-                "{kind:?} unknown"
-            );
-        }
-        for case in cases["cases"].as_array().unwrap() {
-            if let Some(refused) = case["refused"].as_str() {
-                assert!(CATALOG.gate.messages.contains_key(refused), "{refused}");
-            }
+    fn the_hook_files_keep_their_source_names() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtimes");
+        let hooks = &CATALOG.hooks;
+        assert_eq!(
+            std::fs::read_to_string(repo.join("pi").join(&hooks.pi.file)).unwrap(),
+            PI_HOOK
+        );
+        let plugin = repo.join("hermes").join(&hooks.hermes.plugin);
+        for (name, source) in [
+            (&hooks.hermes.manifest, HERMES_MANIFEST),
+            (&hooks.hermes.module, HERMES_MODULE),
+        ] {
+            assert_eq!(std::fs::read_to_string(plugin.join(name)).unwrap(), source);
         }
     }
 
@@ -1165,91 +597,46 @@ mod tests {
             let browser = tools(kind, &[ToolGroup::Browser]);
             assert!(!browser.is_empty());
             assert!(browser.iter().all(|tool| is_browser_tool(tool)), "{kind}");
-            assert_eq!(blocked(kind, &[ToolGroup::Browser]), blocked(kind, &[]));
+            assert!(builtin_tools(kind, &[ToolGroup::Browser]).is_empty());
+            assert_eq!(
+                builtin_tools(kind, &[ToolGroup::Files, ToolGroup::Browser]),
+                tools(kind, &[ToolGroup::Files])
+            );
         }
         assert!(hermes_toolsets(&[ToolGroup::Browser]).is_empty());
     }
 
     #[test]
     fn the_catalog_keeps_browser_and_builtin_tools_apart() {
-        let mut catalog: Value = serde_json::from_str(NATIVE_TOOLS_JSON).unwrap();
+        let catalog: Value = serde_json::from_str(NATIVE_TOOLS_JSON).unwrap();
         let load = |catalog: &Value| {
             serde_json::from_value::<Catalog>(catalog.clone())
                 .unwrap()
                 .validate()
         };
         load(&catalog).unwrap();
-        let builtin = catalog["builtin_tools"]["pi"][0].clone();
+        let builtin = catalog["groups"]["files"]["pi"][0].clone();
         let browser = catalog["browser"]["tools"][0].clone();
         let mut renamed = catalog.clone();
         renamed["browser"]["tools"][0] = builtin;
         assert!(load(&renamed).is_err());
-        catalog["builtin_tools"]["pi"]
+        let mut mixed = catalog;
+        mixed["groups"]["files"]["pi"]
             .as_array_mut()
             .unwrap()
             .push(browser);
-        assert!(load(&catalog).is_err());
-    }
-
-    #[test]
-    fn the_gate_file_names_the_browser_server_only_with_the_group() {
-        for kind in RuntimeKind::ALL {
-            let (dir, layout) = layout();
-            stage(&layout, kind).unwrap();
-            let server = crate::runtime::browser::fixture_server(dir.path());
-            let mut launch = gate_launch(&layout, kind);
-            launch.browser = Some(server.clone());
-            let groups = [ToolGroup::Files, ToolGroup::Browser];
-            let config = serde_json::to_value(GateConfig::new(
-                kind,
-                &endpoint(),
-                &groups,
-                Settings::defaults().tools(),
-                &launch,
-                layout.policies_dir().as_path(),
-            ))
-            .unwrap();
-            let browser = &config["browser"];
-            assert_eq!(browser["server"]["command"], server.command);
-            assert_eq!(browser["server"]["first_step"], server.first_step);
-            assert_eq!(
-                browser["tools"],
-                serde_json::json!(tools(kind, &[ToolGroup::Browser]))
-            );
-            assert!(!browser["reply_tools"].as_array().unwrap().is_empty());
-            assert_eq!(browser["reply_chars"], CATALOG.browser.reply_chars);
-            assert_eq!(
-                config["tools"],
-                serde_json::json!(tools(kind, &[ToolGroup::Files]))
-            );
-            let on = activate(
-                &layout,
-                kind,
-                &groups,
-                Some(&endpoint()),
-                Settings::defaults().tools(),
-                &launch,
-                &LogSink::discard(),
-            )
-            .unwrap();
-            assert_eq!(on.groups, groups);
-            assert_eq!(on.browser, Some(server));
-            // No server (no install, no supported browser): the other groups still activate.
-            let off = activate_with(&layout, kind, &groups, Some(&endpoint())).unwrap();
-            assert_eq!(off.groups, [ToolGroup::Files]);
-            assert!(off.browser.is_none());
-            let written: Value =
-                serde_json::from_slice(&std::fs::read(off.policy.credential()).unwrap()).unwrap();
-            assert!(written.get("browser").is_none());
-            assert!(
-                activate_with(&layout, kind, &[ToolGroup::Browser], Some(&endpoint())).is_none()
-            );
-        }
+        assert!(load(&mixed).is_err());
     }
 
     #[test]
     fn the_endpoint_debug_hides_the_credential() {
-        let endpoint = endpoint();
-        assert!(!format!("{endpoint:?}").contains(&endpoint.authorization()));
+        let endpoint = GateEndpoint::from(PermissionEndpoint::fixture());
+        assert!(!format!("{endpoint:?}").contains(endpoint.token()));
+        let env = endpoint.env();
+        assert_eq!(env[0], (PREFLIGHT.environment.url.clone(), endpoint.url().to_owned()));
+        assert_eq!(
+            env[1],
+            (PREFLIGHT.environment.token.clone(), endpoint.token().to_owned())
+        );
     }
 }

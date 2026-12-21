@@ -63,7 +63,7 @@ def _ruling(status, raw):
         return None
     if not isinstance(answer, dict):
         return None
-    reason, operation, replaced = answer.get("reason"), answer.get("operation"), answer.get("arguments", {})
+    reason, operation, replaced = answer.get("reason"), answer.get("operation"), answer.get("arguments")
     if answer.get("decision") == "deny" and isinstance(reason, str) and reason:
         return answer
     if (
@@ -71,7 +71,7 @@ def _ruling(status, raw):
         and isinstance(operation, str)
         and operation
         and isinstance(answer.get("result"), bool)
-        and isinstance(replaced, dict)
+        and (replaced is None or isinstance(replaced, dict))
     ):
         return answer
     return None

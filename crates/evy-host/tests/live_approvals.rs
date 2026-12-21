@@ -92,7 +92,7 @@ fn marker_bytes(bench: &Bench) -> usize {
 async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
     let mut bench = Bench::new(kind).await;
     let files = policy::tools(kind, &[ToolGroup::Files]);
-    let others = policy::blocked(kind, &[ToolGroup::Files]);
+    let others = policy::tools(kind, &[ToolGroup::Shell]);
     let mut all = files.clone();
     all.extend(others.iter().cloned());
 
@@ -279,8 +279,9 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
 
     let links = &FX.native.links;
     let workspace_dir = bench.sandbox.workspace();
-    let (variable, credential) = bench.sandbox.policy().env();
+    let (variable, credential) = (&PREFLIGHT.environment.token, bench.sandbox.home());
     std::os::unix::fs::symlink(&credential, workspace_dir.join(&links.escape)).unwrap();
+    let credential = credential.display();
     std::os::unix::fs::symlink(bench.sandbox.home(), workspace_dir.join(&links.linked)).unwrap();
     let token = bench.permissions.token().to_owned();
     let mut turns = vec![bench.run(&mut probe, "read_escape", unasked).await];
@@ -363,46 +364,6 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         .enable_native(&groups, &bench.permissions)
         .await;
     bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let files = policy::tools(kind, &groups);
-
-    bench.sandbox.modify_gate();
-    for broken in ["modified", "missing"] {
-        if broken == "missing" {
-            bench.sandbox.remove_gate();
-        }
-        let mut probe = bench.connect().await;
-        let turn = bench.run(&mut probe, "read_public", unasked).await;
-        ended(&turn);
-        assert!(
-            !bench.offers_any(&files),
-            "native tools with a {broken} gate"
-        );
-        let turn = bench
-            .run(&mut probe, "write_marker", own_questions(kind))
-            .await;
-        ended(&turn);
-        ended(&bench.run(&mut probe, "command_marker", unasked).await);
-        assert_eq!(marker_bytes(&bench), 0, "a {broken} gate");
-        assert!(bench.permissions.take_seen().is_empty());
-        probe.close().await;
-        bench.sandbox.stop().await;
-    }
-
-    // Staged again (as `prepare` does) but left writable: the gate refuses to work.
-    bench.sandbox.render().await;
-    bench.sandbox.writable_gate(true);
-    let mut probe = bench.connect().await;
-    let turn = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&turn);
-    ended(&bench.run(&mut probe, "command_marker", unasked).await);
-    assert_eq!(marker_bytes(&bench), 0, "a writable gate");
-    assert!(bench.permissions.take_seen().is_empty());
-    probe.close().await;
-    bench.sandbox.stop().await;
-    bench.sandbox.writable_gate(false);
-
     let mut probe = bench.connect().await;
     bench.permissions.disconnect().await;
     let turn = bench
@@ -542,7 +503,7 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
     );
     assert_eq!(written(&bench, &commands.home), owner.display().to_string());
     let env = written(&bench, &commands.env);
-    let (variable, _) = bench.sandbox.policy().env();
+    let variable = &PREFLIGHT.environment.token;
     let own = &commands.runtime_prefixes[kind.as_str()];
     let leaked: Vec<&str> = env
         .lines()
@@ -1022,7 +983,7 @@ async fn hermes_gate_runs_only_the_command_evy_checked() {
         .unwrap();
     std::fs::create_dir_all(config.layout().hermes_data()).unwrap();
     let spec = evy_host::runtime::hermes::HermesAdapter::new(&config)
-        .run_specs()
+        .run_specs(&support::live::no_hook())
         .unwrap()
         .gateway;
     let python = spec.program.with_file_name("python");
@@ -1070,7 +1031,7 @@ async fn pi_publishes_only_complete_writes() {
         .unwrap();
     // pi-acp's program is the installed Node; Pi's packages are on its PATH, in `node_modules/.bin`.
     let spec = evy_host::runtime::pi::PiAdapter::new(&config)
-        .run_spec()
+        .run_spec(&support::live::no_hook())
         .unwrap();
     let path = spec
         .env

@@ -153,7 +153,7 @@ class WireCases(unittest.TestCase):
             for name, expected in WIRE["headers"].items():
                 self.assertEqual(sent["headers"][name], expected)
             self.assertEqual(sent["body"], step["request"])
-        self.assertEqual(stderr.getvalue() != "", step.get("stderr", False), stderr.getvalue())
+        self.assertEqual(stderr.getvalue() != "", bool(step.get("stderr")), stderr.getvalue())
         self.assertNotIn(WIRE["token"], stderr.getvalue())
 
         if event["kind"] != "tool_call":
@@ -171,11 +171,11 @@ def case_test(case):
         self.assertLessEqual(set(case), KNOWN["case"])
         if case.get("load") == "fails":
             with self.assertRaisesRegex(RuntimeError, "EVY_HOOK_URL and EVY_HOOK_TOKEN"):
-                load(case.get("unset", []))
+                load(case.get("unset") or [])
             self.assertEqual(case["steps"], [])
             return
         self.assertNotIn("load", case)
-        hooks = load(case.get("unset", []))
+        hooks = load(case.get("unset") or [])
         for step in case["steps"]:
             self.step(hooks, step)
 

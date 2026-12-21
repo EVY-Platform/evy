@@ -205,15 +205,12 @@ pub struct FilesContract {
     pub private_mode: u32,
     /// Mode of a directory only the owner may enter (the permission store).
     pub private_dir_mode: u32,
-    /// Mode of a directory the owner may read but not change (a staged runtime gate).
-    pub sealed_dir_mode: u32,
     pub executable_bits: u32,
 }
 
 pub static FILES: FilesContract = FilesContract {
     private_mode: 0o600,
     private_dir_mode: 0o700,
-    sealed_dir_mode: 0o500,
     executable_bits: 0o111,
 };
 

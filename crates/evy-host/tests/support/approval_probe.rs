@@ -11,8 +11,8 @@
 //! Three parts:
 //!
 //! - [`Sandbox`]: one runtime's disposable profile. The production adapter renders the managed
-//!   profile into a temp data dir, the test edits it (native tools, the staged gate), and the
-//!   sandbox starts the installed runtime there, ending its processes on drop.
+//!   profile and writes EVY's hook into a temp data dir, the test edits them, and the sandbox
+//!   starts the installed runtime there, ending its processes on drop.
 //! - [`ApprovalProbe`]: the ACP connection. [`ApprovalProbe::prompt`] runs one turn, holds each
 //!   `session/request_permission` for the shared settle time and then selects the option the
 //!   test gives.
@@ -46,7 +46,7 @@ use evy_host::contracts::{ACP, PREFLIGHT};
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime::pi::PiAdapter;
-use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
+use evy_host::runtime::policy::{GateEndpoint, ToolGroup};
 use evy_host::runtime::process;
 use evy_host::runtime::{ProgressSink, RuntimeAdapter, RuntimeKind};
 use serde::Deserialize;
@@ -58,7 +58,7 @@ use tokio::task::JoinHandle;
 
 use super::live::{Dir, host_config, workspace};
 use super::permission_capture::RouteCall;
-use super::processes::{RuntimeGuard, end_processes_under, unseal_dir};
+use super::processes::{RuntimeGuard, end_processes_under};
 use super::scripted_model::ModelFixture;
 use super::timing::TIMING;
 
@@ -346,11 +346,9 @@ async fn permission(
 
 #[derive(Clone, Default)]
 struct Launch {
-    /// Native tools behind EVY's packaged gate: the production adapter stages the gate, writes
-    /// the profile and builds the launch.
-    native: Option<GateEndpoint>,
-    /// Leave the gate's directory writable (a broken install), not sealed.
-    writable_gate: bool,
+    /// The route the hook asks: the production adapter writes the hook and the profile and
+    /// builds the launch with its address and token.
+    hook: Option<GateEndpoint>,
     /// The owner's `HOME` the adapters see in place of this process's (a stand-in home).
     owner_home: Option<PathBuf>,
     hermes_launch_dir: Option<PathBuf>,
@@ -424,23 +422,15 @@ impl Sandbox {
     }
 
     fn pi_adapter(&self) -> PiAdapter {
-        let adapter = PiAdapter::new(&self.config).with_host(self.host());
-        match &self.launch.native {
-            Some(gate) => adapter.with_gate(gate.clone()),
-            None => adapter,
-        }
+        PiAdapter::new(&self.config).with_host(self.host())
     }
 
     fn hermes_adapter(&self) -> HermesAdapter {
-        let adapter = HermesAdapter::new(&self.config).with_host(self.host());
-        match &self.launch.native {
-            Some(gate) => adapter.with_gate(gate.clone()),
-            None => adapter,
-        }
+        HermesAdapter::new(&self.config).with_host(self.host())
     }
 
-    /// Switches `groups` on through the settings, behind the packaged gate asking `server`, and
-    /// stages the gate as the host's `prepare` does. Each `connect` then launches through the
+    /// Switches `groups` on through the settings, with the hook asking `server`, and renders
+    /// the profile as the host's `prepare` does. Each `connect` then launches through the
     /// production adapter.
     pub async fn enable_native(&mut self, groups: &[ToolGroup], server: &PermissionServer) {
         let settings = (*self.config.settings).clone();
@@ -448,8 +438,13 @@ impl Sandbox {
             .with_native_tools(self.kind, groups)
             .unwrap()
             .into();
-        self.launch.native = Some(server.endpoint());
+        self.launch.hook = Some(server.endpoint());
         self.render().await;
+    }
+
+    /// The route this sandbox's hook asks.
+    fn hook(&self) -> GateEndpoint {
+        (self.launch.hook.clone()).expect("the sandbox has no route: call enable_native first")
     }
 
     /// From the next `connect`, the owner's home is `home`: what a command sees as `HOME`
@@ -463,43 +458,10 @@ impl Sandbox {
         self.launch.hermes_launch_dir = Some(path);
     }
 
-    /// Leaves the gate's directory writable from the next `connect` (`true`), or sealed.
-    pub fn writable_gate(&mut self, writable: bool) {
-        self.launch.writable_gate = writable;
-    }
-
     /// From the next `connect`, the browser tools attach to `choice` (a throwaway profile), never
     /// the owner's own browser.
     pub fn use_browser(&mut self, choice: evy_host::runtime::browser::BrowserChoice) {
         self.config.browser = Some(choice);
-    }
-
-    pub fn policy(&self) -> StagedPolicy {
-        policy::staged(&self.config.layout(), self.kind)
-    }
-
-    /// Changes the staged gate's source, as an attacker with the owner's rights could (the
-    /// directory is sealed, so it is opened first).
-    pub fn modify_gate(&self) {
-        let policy = self.policy();
-        unseal_dir(policy.dir()).unwrap();
-        let source = policy.source();
-        let original = std::fs::read_to_string(&source).unwrap();
-        std::fs::write(&source, format!("{original}\n")).unwrap();
-    }
-
-    pub fn remove_gate(&self) {
-        let policy = self.policy();
-        unseal_dir(policy.dir()).unwrap();
-        std::fs::remove_dir_all(policy.dir()).unwrap();
-    }
-
-    /// With native tools on, the production launch (the adapter activates the gate and writes
-    /// the profile); otherwise the profile as the test left it. Then this sandbox's additions.
-    fn finish_launch(&self) {
-        if self.launch.writable_gate && self.launch.native.is_some() {
-            unseal_dir(self.policy().dir()).unwrap();
-        }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -562,13 +524,9 @@ impl Sandbox {
 
     async fn connect_pi(&mut self) -> Result<ApprovalProbe, String> {
         self.stop().await;
-        let adapter = self.pi_adapter();
-        let spec = match self.launch.native {
-            Some(_) => adapter.launch(&LogSink::discard()),
-            None => adapter.run_spec(),
-        }
-        .expect("the Pi launch");
-        self.finish_launch();
+        let spec = (self.pi_adapter())
+            .launch(&self.hook(), &LogSink::discard())
+            .expect("the Pi launch");
         let mut probe = ApprovalProbe::spawn(spec.command())?;
         probe.open(&self.workspace_text(), TIMING.live()).await?;
         Ok(probe)
@@ -578,13 +536,10 @@ impl Sandbox {
         let adapter = self.hermes_adapter();
         if self.gateway.is_none() {
             self.stop().await;
-            let gateway = match self.launch.native {
-                Some(_) => adapter.launch(&LogSink::discard()),
-                None => adapter.run_specs(),
-            }
-            .expect("the Hermes launch")
-            .gateway;
-            self.finish_launch();
+            let gateway = adapter
+                .launch(&self.hook(), &LogSink::discard())
+                .expect("the Hermes launch")
+                .gateway;
             let log = std::fs::File::create(self.gateway_log()).unwrap();
             let child = gateway
                 .command()
@@ -598,8 +553,10 @@ impl Sandbox {
         }
         // The ACP process reads the profile as it is now: a test edit since the gateway started
         // stays in place.
-        let acp = adapter.run_specs().expect("the Hermes launch").acp;
-        self.finish_launch();
+        let acp = adapter
+            .run_specs(&self.hook())
+            .expect("the Hermes launch")
+            .acp;
         // The gateway takes a moment to serve ACP: retry until it answers.
         let deadline = Instant::now() + TIMING.live();
         loop {

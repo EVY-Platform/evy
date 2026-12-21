@@ -325,21 +325,6 @@ pub(crate) fn derive(
     }
 }
 
-pub(crate) fn reply_tools() -> Vec<String> {
-    (TOOL_FACTS.browser.tools.iter())
-        .filter(|(_, rule)| {
-            matches!(
-                rule,
-                ToolRule::Browser {
-                    lists_pages: true,
-                    ..
-                }
-            )
-        })
-        .map(|(tool, _)| tool.clone())
-        .collect()
-}
-
 pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
     let nature = op.resource().nature.as_deref();
     nature == Some(TOOL_FACTS.shell.unestablished.as_str())
@@ -958,7 +943,6 @@ mod tests {
         assert_ne!(table.shell.nature, table.shell.unestablished);
         assert!(known(&table.browser.nature));
         assert!(known(&table.browser.unestablished));
-        assert!(!reply_tools().is_empty());
         let subjects = &table.browser.subjects;
         assert_eq!(
             subjects
