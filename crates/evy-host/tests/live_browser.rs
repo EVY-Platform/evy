@@ -6,14 +6,14 @@
 //! `cargo test -p evy-host --test live_browser -- --ignored --nocapture --test-threads=1`.
 //! The site-count test needs no install.
 //!
-//! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`; the
-//! gate checks reuse the native tool scenarios of `config/fixtures/host/live_approvals.json`.
+//! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::sync::Arc;
 
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
+use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
@@ -26,16 +26,12 @@ use serde_json::Value;
 mod browser_fixture;
 use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, ThrowawayBrowser};
 
-#[allow(dead_code, reason = "each binary uses a different part of the harness")]
-#[path = "support/approval_harness.rs"]
-mod harness;
 #[allow(
     dead_code,
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
-use harness::*;
-use support::approval_probe::PROBE;
+use support::approval_probe::{Fault, Hooked};
 use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
@@ -445,40 +441,81 @@ async fn hermes_browser_steps_follow_page_subjects_on_edge() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
 }
 
-/// EVY's hook decides every browser step: with EVY answering, the step runs once; with EVY
-/// unreachable, no browser step runs (the timetable sees nothing) and chat still answers.
+/// Runs `prompt` in `conversation` (a new one when `None`) to its end, approving every
+/// question. Returns the conversation and how many questions were asked.
+async fn approved_turn(
+    host: &mut EngineHandle,
+    conversation: Option<String>,
+    prompt: &str,
+) -> (String, usize) {
+    send_prompt(host, conversation, prompt);
+    tokio::time::timeout(TIMING.live(), async {
+        let mut asked: Vec<ApprovalView> = Vec::new();
+        loop {
+            let pending = host.snapshot.borrow().pending_approvals.clone();
+            for question in pending {
+                if asked.iter().all(|seen| seen.request != question.request) {
+                    host.commands
+                        .send(Command::ResolvePermission {
+                            request: question.request.clone(),
+                            decision: OwnerDecision::Approve,
+                        })
+                        .unwrap();
+                    asked.push(question);
+                }
+            }
+            tokio::select! {
+                event = host.events.recv() => match event.expect("engine closed") {
+                    Event::TurnFinished { conversation_id, .. } => {
+                        return (conversation_id, asked.len());
+                    }
+                    Event::TurnFailed { error, .. } => panic!("{prompt} failed: {error}"),
+                    _ => {}
+                },
+                changed = host.snapshot.changed() => changed.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{prompt} timed out"))
+}
+
+/// EVY's hook decides every browser step. With EVY answering, the bank page asks and, approved,
+/// opens. With EVY unreachable, the same step in the same chat is blocked by the hook: no
+/// question, nothing reaches the bank, and chat still answers.
 async fn browser_tools_fail_closed(kind: RuntimeKind) {
     let sites = BrowserSites::start().await;
-    let mut bench = Bench::new(kind).await;
-    let throwaway = ThrowawayBrowser::start(Browser::Chrome, &bench.sandbox.dir.path).await;
-    bench
-        .script
-        .values
-        .lock()
-        .unwrap()
-        .push(("public".to_owned(), sites.timetable()));
-    bench.sandbox.use_browser(throwaway.choice());
-    bench
-        .sandbox
-        .enable_native(&[ToolGroup::Browser], &bench.permissions)
-        .await;
-    bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let views = || sites.counts().timetable_views;
+    let script = Arc::new(BrowserScript::new(&sites));
+    let model = ModelFixture::start(script.clone()).await;
+    let dir = Dir::new();
+    let runtimes = RuntimeGuard::new([&dir.path]);
+    let throwaway = ThrowawayBrowser::start(Browser::Chrome, &dir.path).await;
+    let settings = (model.settings.clone())
+        .with_native_tools(kind, &[ToolGroup::Browser])
+        .unwrap();
+    let mut config = host_config(&BROWSER.host_name, &dir.path, settings, kind);
+    config.browser = Some(throwaway.choice());
+    let (wrap, proxy) = Hooked::wrap(Fault::Proxied, &config);
+    let (mut host, _observed) = Engine::start_observed_wrapped(config, wrap).unwrap();
+    wait_until_ready(&mut host, kind).await;
 
-    let mut probe = bench.connect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "the intact gate let the step run");
-    let verbs = bench.permissions.take_verbs();
-    assert!(!verbs.is_empty(), "the route was asked");
-    probe.close().await;
-    bench.sandbox.stop().await;
+    let prompt = script.text(&scenario("bank").prompt);
+    let (chat, asked) = approved_turn(&mut host, None, &prompt).await;
+    assert_eq!(asked, 1, "EVY asked about the bank page");
+    let opened = sites.counts().bank_requests;
+    assert!(opened > 0, "the approved step ran");
 
-    let mut probe = bench.connect().await;
-    bench.permissions.disconnect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "an unreachable route");
-    bench.permissions.reconnect().await;
-    bench.finish(probe).await;
+    // The session is open and attached: only its checks can fail now.
+    let proxy = (proxy.lock().unwrap().clone()).expect("the launch's proxy");
+    tokio::task::spawn_blocking(move || proxy.cut())
+        .await
+        .unwrap();
+    let (_, asked) = approved_turn(&mut host, Some(chat), &prompt).await;
+    assert_eq!(asked, 0, "a question with EVY unreachable");
+    assert_eq!(sites.counts().bank_requests, opened, "an unreachable route");
+    assert!(model.saw(&PREFLIGHT.denials[&PREFLIGHT.reasons.unavailable]) > 0);
+    shut_down(host).await;
+    runtimes.assert_none_left().await;
     throwaway.stop().await;
 }
 

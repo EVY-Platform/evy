@@ -370,6 +370,22 @@ impl Engine {
         observed(config, Self::real_parts)
     }
 
+    /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
+    /// between the engine and a real runtime, such as one that breaks the runtime's hook.
+    #[cfg(feature = "test-support")]
+    pub fn start_observed_wrapped(
+        config: HostConfig,
+        wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
+    ) -> Result<(EngineHandle, Observed)> {
+        observed(config, |config, tools| {
+            let mut parts = Self::real_parts(config, tools);
+            parts.adapters = (parts.adapters.into_iter())
+                .map(|(kind, adapter)| (kind, wrap(adapter)))
+                .collect();
+            parts
+        })
+    }
+
     fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
         let pi: Arc<dyn RuntimeAdapter> =
             Arc::new(PiAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Pi)));

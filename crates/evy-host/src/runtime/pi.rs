@@ -996,7 +996,8 @@ mod tests {
         );
         for (name, _) in &spec.env {
             let name = name.to_str().unwrap();
-            let launched = LAUNCH.env.contains_key(name) || gate().env().iter().any(|(n, _)| n == name);
+            let launched =
+                LAUNCH.env.contains_key(name) || gate().env().iter().any(|(n, _)| n == name);
             if launched && !commands.set.contains_key(name) {
                 assert!(commands.unset.iter().any(|u| u == name), "{name}");
             }

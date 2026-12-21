@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{Command, LogLevel, LogLine, RuntimeState, ToolActivity};
+use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::{ACP, RUNTIMES};
+use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
@@ -21,9 +22,87 @@ use serde::de::DeserializeOwned;
 
 use super::timing::TIMING;
 
-/// A hook endpoint for a start with no native tools: nothing calls it.
-pub fn no_hook() -> GateEndpoint {
-    GateEndpoint::new(String::new(), String::new())
+/// A stand-in for the engine's permission route, for a test that drives an adapter without the
+/// engine: it accepts each attach on its token and refuses every check, as the engine does when
+/// no turn runs. A launch given its endpoint loads its hook as the app's does, and every
+/// session that hook opens attaches here.
+pub struct HookRoute {
+    endpoint: GateEndpoint,
+    attached: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+struct RouteState {
+    authorization: String,
+    attached: Arc<Mutex<Vec<String>>>,
+}
+
+impl HookRoute {
+    pub async fn start() -> HookRoute {
+        let listener = tokio::net::TcpListener::bind(LIVE.hook_route)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let attached = Arc::default();
+        let state = Arc::new(RouteState {
+            authorization: format!("{} {token}", PREFLIGHT.authorization_scheme),
+            attached: Arc::clone(&attached),
+        });
+        let router = axum::Router::new()
+            .route(&PREFLIGHT.route, axum::routing::post(answer))
+            .with_state(state);
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        HookRoute {
+            endpoint: GateEndpoint::new(permission_url(addr).to_string(), token),
+            attached,
+            task,
+        }
+    }
+
+    /// What a launch is given: this route's address and token.
+    pub fn endpoint(&self) -> GateEndpoint {
+        self.endpoint.clone()
+    }
+
+    /// Every session a hook attached, oldest first.
+    pub fn attached(&self) -> Vec<String> {
+        self.attached.lock().unwrap().clone()
+    }
+}
+
+impl Drop for HookRoute {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn answer(
+    axum::extract::State(state): axum::extract::State<Arc<RouteState>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(request): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    let authorized = (headers.get(header::AUTHORIZATION))
+        .is_some_and(|value| value.as_bytes() == state.authorization.as_bytes());
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let [attach, check, _] = PREFLIGHT.verbs();
+    let verb = request[&PREFLIGHT.envelope.verb].as_str();
+    if verb == Some(attach)
+        && let Some(session) = request["session_id"].as_str()
+    {
+        state.attached.lock().unwrap().push(session.to_owned());
+        return axum::Json(serde_json::json!({})).into_response();
+    }
+    if verb == Some(check) {
+        let reason = &PREFLIGHT.denials[&PREFLIGHT.reasons.no_active_turn];
+        return axum::Json(serde_json::json!({"decision": "deny", "reason": reason}))
+            .into_response();
+    }
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
@@ -66,6 +145,8 @@ pub struct Live {
     /// Below `target/tmp`: where the live suites write the classifier inputs they captured
     /// (`support::permission_capture`).
     pub permission_capture: String,
+    /// Where a [`HookRoute`] listens.
+    pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
     pub unload: Unload,
 }

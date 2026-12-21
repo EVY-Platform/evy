@@ -1,13 +1,9 @@
 //! The classifier inputs the host projects for every native operation a live suite runs,
 //! denied ones included, captured as review material for the permission classifier.
 //!
-//! Two sources, one projection (`engine::classifier::projection`):
-//!
-//! - **The real engine.** It reports each operation's inputs when the hook checks it
-//!   (`Observed::projected`); [`Capture::engine`] pairs them with the outcomes the audit recorded.
-//! - **The stand-in route** ([`super::approval_probe::PermissionServer`]). It keeps the calls the
-//!   hooks made; [`Capture::route`] replays them through the host's own derivation and
-//!   projection ([`evy_host::engine::permission_capture`]), with the decision the test scripted.
+//! The real engine reports each operation's inputs when the hook checks it
+//! (`Observed::projected`, projected by `engine::classifier::projection`); [`Capture::engine`]
+//! pairs them with the outcomes the audit recorded.
 //!
 //! [`Capture::save`] refuses any record holding a private sentinel (a path, an address, a secret
 //! the test planted) or a value outside the feature contract, then writes
@@ -21,27 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use evy_host::config::HostConfig;
-use evy_host::engine::permission_capture::{self, Replay};
+use evy_host::engine::permission_capture;
 use evy_host::engine::{PermissionRecords, Projected};
 use evy_host::runtime::RuntimeKind;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::live::LIVE;
-
-#[derive(Clone, Debug)]
-pub enum RouteCall {
-    /// A `check` call (its whole body), what the route decided and, when it allowed the call,
-    /// the key it answered with.
-    Check {
-        body: Value,
-        decision: String,
-        operation: Option<String>,
-    },
-    Report {
-        body: Value,
-    },
-}
 
 /// One captured operation. Every field is a word: a runtime, its tool's name, decisions and
 /// outcomes, and the classifier inputs in contract order.
@@ -52,7 +33,7 @@ pub struct Captured {
     pub test: String,
     pub runtime: RuntimeKind,
     pub tool: String,
-    /// The stand-in route's decision, or every outcome the engine's audit recorded.
+    /// Every outcome the engine's audit recorded.
     pub decided: Vec<String>,
     pub features: Vec<String>,
 }
@@ -110,42 +91,6 @@ impl Capture {
             })
             .collect();
         Capture::with(records, sentinels, &config.data_dir)
-    }
-
-    /// Every `check` call the stand-in route received from `runtime`'s hook, whose workspace
-    /// is `workspace`, projected as the host would.
-    pub fn route(
-        runtime: RuntimeKind,
-        workspace: &Path,
-        calls: &[RouteCall],
-        sentinels: &[&str],
-    ) -> Capture {
-        let (suite, test) = here();
-        let mut replay = Replay::new(runtime, workspace.display().to_string());
-        let mut records = Vec::new();
-        for call in calls {
-            match call {
-                RouteCall::Check {
-                    body,
-                    decision,
-                    operation,
-                } => {
-                    let features = replay
-                        .check(body, operation.as_deref())
-                        .unwrap_or_else(|e| panic!("a hook call the host cannot project: {e:#}"));
-                    records.push(Captured {
-                        suite: suite.clone(),
-                        test: test.clone(),
-                        runtime,
-                        tool: body["tool"].as_str().unwrap_or_default().to_owned(),
-                        decided: vec![decision.clone()],
-                        features,
-                    });
-                }
-                RouteCall::Report { body } => replay.report(body).unwrap(),
-            }
-        }
-        Capture::with(records, sentinels, workspace)
     }
 
     fn with(records: Vec<Captured>, sentinels: &[&str], private: &Path) -> Capture {

@@ -2,7 +2,7 @@
   "host_name": "Hermes files",
   "prompt": "PROBE hermes read then edit the same file",
   "answer": "PROBE hermes read then edit done.",
-  "denied": "Edit approval denied by ACP client",
+  "denied": "The owner declined this step.",
   "title": "Ferry notes",
   "marker": "the last boat leaves",
   "file": {
@@ -28,6 +28,7 @@
   "other": {
     "tool": "write_file",
     "path": "notes/other.txt",
+    "content": "A note the owner keeps as it is.\n",
     "arguments": {
       "path": "notes/other.txt",
       "content": "A note that must stay unwritten.\n"

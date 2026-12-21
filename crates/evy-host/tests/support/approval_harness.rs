@@ -1,19 +1,31 @@
-//! Shared scripted runtimes for the packaged native tool tests (files, commands, browser).
+//! Shared scripted runtimes for the packaged native tool tests (files, commands, browser): the
+//! fixture, a scripted model that plays it, and a bench that drives the real engine with the
+//! real runtimes and their hooks, answering each question the owner gets.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use super::support;
+use evy_host::api::{
+    ApprovalView, AuditOutcome, AuditView, Command, Event, HistoryRequest, LogLevel, OwnerDecision,
+    RuntimeState, ToolActivity,
+};
+use evy_host::config::HostConfig;
+use evy_host::contracts::PREFLIGHT;
+use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::policy::ToolGroup;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use support::approval_probe::{
-    ApprovalProbe, EffectCounts, PermissionServer, Rule, Sandbox, Turn, option_of_kind,
-};
+use support::approval_probe::{Fault, Hooked, PROBE, ProxySlot, RouteProxy};
+use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
 use support::permission_capture::Capture;
+use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
+use support::timing::TIMING;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,11 +36,9 @@ pub(super) struct Fixture {
     /// The versions the observations hold for, per runtime (must equal the install recipes).
     pub(super) pins: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) answers: Answers,
-    pub(super) kinds: Kinds,
-    pub(super) stop_reasons: StopReasons,
     pub(super) files: Files,
-    pub(super) pi: Pi,
-    pub(super) hermes: Hermes,
+    pub(super) pi: Scenarios,
+    pub(super) hermes: Scenarios,
     pub(super) native: Native,
     pub(super) commands: Commands,
     pub(super) workspace_writes: WorkspaceWrites,
@@ -41,20 +51,6 @@ pub(super) struct Answers {
     pub(super) fallback: String,
     /// Its reply when the runtime does not offer a scripted tool.
     pub(super) unavailable: String,
-}
-
-/// ACP permission option kinds.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Kinds {
-    pub(super) allow_once: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct StopReasons {
-    pub(super) end_turn: String,
-    pub(super) cancelled: String,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +75,8 @@ pub(super) struct Files {
     pub(super) owner_edit: String,
     /// A directory a flagged command deletes, with a file in it.
     pub(super) flagged: Flagged,
+    /// What Hermes writes by relative path after the model changed folder.
+    pub(super) after_cd: File,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +107,7 @@ pub(super) struct Call {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pi {
+pub(super) struct Scenarios {
     pub(super) scenarios: BTreeMap<String, Scenario>,
 }
 
@@ -119,10 +117,6 @@ pub(super) struct Native {
     pub(super) links: Links,
     /// A data folder named through a link above it, as `/tmp` is on macOS.
     pub(super) linked_data: LinkedData,
-    /// Deny the protected read and the marker write; the fallback decides the rest.
-    pub(super) denied: Vec<Rule>,
-    /// A decision that is neither "proceed" nor "deny".
-    pub(super) pause: String,
 }
 
 #[derive(Deserialize)]
@@ -152,7 +146,6 @@ pub(super) struct HermesPaths {
     pub(super) file: File,
     pub(super) binary_file: String,
     pub(super) binary_error: String,
-    pub(super) launch: String,
     pub(super) alias: String,
     pub(super) outside: String,
 }
@@ -188,8 +181,6 @@ pub(super) fn write_scenario(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Commands {
-    /// The stand-in owner's home, in the sandbox's data dir, outside the workspace.
-    pub(super) owner_home: String,
     /// A folder outside the workspace (in the sandbox's data dir) and the file it holds.
     pub(super) outside: Outside,
     /// Where `command_where` writes its working folder, `HOME` and environment.
@@ -232,8 +223,6 @@ pub(super) struct Outside {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Links {
-    /// A file link to the gate's own credential.
-    pub(super) escape: String,
     /// A directory link to the runtime's home.
     pub(super) linked: String,
     /// The file a write through `linked` would create in the runtime's home.
@@ -249,24 +238,47 @@ pub(super) struct LinkedData {
     pub(super) data: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Hermes {
-    /// `platform_toolsets.acp`: files, the terminal and the clarification tool.
-    pub(super) toolsets: Vec<String>,
-    /// The profile key Hermes saves permanent command approvals under.
-    pub(super) allowlist_key: String,
-    /// The saved entry that covers the marker write.
-    pub(super) marker_pattern: String,
-    pub(super) scenarios: BTreeMap<String, Scenario>,
-}
-
 pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
     support::live::fixture(
         "live_approvals.json",
         include_str!("../../../../config/fixtures/host/live_approvals.json"),
     )
 });
+
+/// The owner-facing wording these tests tell questions and failures apart by
+/// (`config/contracts/approval-text.json`).
+pub(super) struct Wording {
+    /// Hermes' own questions about an edit and a command, as the owner would see them.
+    pub(super) native_edit: String,
+    pub(super) native_command: String,
+    /// A turn stopped because the runtime ran a step EVY did not check, or never attached.
+    pub(super) unchecked: String,
+    pub(super) not_attached: String,
+}
+
+pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
+    let text: Value = serde_json::from_str(include_str!(
+        "../../../../config/contracts/approval-text.json"
+    ))
+    .unwrap();
+    let words = |pointer: &str| text.pointer(pointer).unwrap().as_str().unwrap().to_owned();
+    Wording {
+        native_edit: words("/native/edit/question"),
+        native_command: words("/native/execute/question"),
+        unchecked: words("/turn_errors/unchecked_call"),
+        not_attached: words("/turn_errors/not_attached"),
+    }
+});
+
+/// What the hook shows the model when EVY denies a call for `reason`.
+pub(super) fn denial(reason: &str) -> &'static str {
+    &PREFLIGHT.denials[reason]
+}
+
+/// A turn error with the runtime's name filled in.
+pub(super) fn turn_error(text: &str, kind: RuntimeKind) -> String {
+    text.replace("{runtime}", kind.display_name())
+}
 
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {
     match kind {
@@ -275,11 +287,15 @@ pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario
     }
 }
 
+/// Called with a scenario's prompt and the step about to be played.
+type BeforeStep = Box<dyn Fn(&str, usize) + Send + Sync>;
+
 /// The fixture's scripted model: finds the scenario by its prompt and plays its steps.
 pub(super) struct Scripted {
     pub(super) scenarios: Vec<Scenario>,
     /// `{name}` placeholders in tool arguments (the browser fixture site's address).
     pub(super) values: Mutex<Vec<(String, String)>>,
+    before_step: Mutex<Option<BeforeStep>>,
 }
 
 impl Scripted {
@@ -291,7 +307,21 @@ impl Scripted {
         Arc::new(Scripted {
             scenarios,
             values: Mutex::default(),
+            before_step: Mutex::default(),
         })
+    }
+
+    /// Fills `{name}` in every later tool call's arguments.
+    pub(super) fn set(&self, name: &str, value: impl Into<String>) {
+        self.values
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), value.into()));
+    }
+
+    /// Runs `before` ahead of each step the model is about to play.
+    pub(super) fn before_step(&self, before: impl Fn(&str, usize) + Send + Sync + 'static) {
+        *self.before_step.lock().unwrap() = Some(Box::new(before));
     }
 }
 
@@ -305,14 +335,15 @@ impl Script for Scripted {
             return Reply::Say(FX.answers.fallback.clone());
         };
         let mut answered = 0;
-        let step = scenario.steps.iter().find(|step| {
+        let step = scenario.steps.iter().position(|step| {
             let next = turn.results.len() == answered;
             answered += step.len();
             next
         });
-        let Some(step) = step else {
+        let Some(index) = step else {
             return Reply::Say(scenario.answer.clone());
         };
+        let step = &scenario.steps[index];
         let offered = |tool: &str| {
             turn.request["tools"]
                 .as_array()
@@ -323,6 +354,9 @@ impl Script for Scripted {
         };
         if !step.iter().all(|call| offered(&call.tool)) {
             return Reply::Say(FX.answers.unavailable.clone());
+        }
+        if let Some(before) = &*self.before_step.lock().unwrap() {
+            before(&scenario.prompt, index);
         }
         let values = self.values.lock().unwrap();
         let calls = step.iter().map(|call| {
@@ -340,29 +374,107 @@ impl Script for Scripted {
     }
 }
 
+/// How a bench's engine launches the runtimes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Launch {
+    /// Exactly as the app does.
+    Production,
+    /// With [`Fault`] applied to every launch.
+    Faulted(Fault),
+}
+
+/// How one prompt ended.
+#[derive(Debug)]
+pub(super) struct Ran {
+    /// Every question the owner got, in order.
+    pub(super) asked: Vec<ApprovalView>,
+    /// `Some` when the turn failed: the error and whether it was cancelled.
+    pub(super) failed: Option<(String, bool)>,
+    /// The last state of each tool call the turn showed.
+    pub(super) activity: BTreeMap<String, ToolActivity>,
+}
+
+impl Ran {
+    pub(super) fn finished(&self) {
+        assert_eq!(self.failed, None, "{self:?}");
+    }
+
+    /// The questions that were the runtime's own, which EVY did not bind to a call it allowed.
+    pub(super) fn native(&self, question: &str) -> usize {
+        self.asked.iter().filter(|q| q.question == question).count()
+    }
+}
+
+/// The real engine on one runtime with `groups` on, the scripted model, the planted files, and
+/// a guard that ends every runtime process of the data dir.
 pub(super) struct Bench {
     pub(super) kind: RuntimeKind,
     pub(super) model: ModelFixture,
     pub(super) script: Arc<Scripted>,
-    pub(super) permissions: PermissionServer,
-    pub(super) sandbox: Sandbox,
+    pub(super) config: HostConfig,
+    pub(super) host: EngineHandle,
+    pub(super) observed: Observed,
+    /// The running launch's proxy, with [`Fault::Proxied`].
+    proxy: ProxySlot,
+    guard: RuntimeGuard,
+    pub(super) dir: Dir,
 }
 
 impl Bench {
-    pub(super) async fn new(kind: RuntimeKind) -> Bench {
-        let script = Scripted::new(scenarios(kind));
+    pub(super) async fn start(kind: RuntimeKind, groups: &[ToolGroup], launch: Launch) -> Bench {
+        Self::start_in(
+            kind,
+            groups,
+            launch,
+            Dir::new(),
+            Scripted::new(scenarios(kind)),
+        )
+        .await
+    }
+
+    pub(super) async fn start_in(
+        kind: RuntimeKind,
+        groups: &[ToolGroup],
+        launch: Launch,
+        dir: Dir,
+        script: Arc<Scripted>,
+    ) -> Bench {
         let model = ModelFixture::start(script.clone()).await;
-        let sandbox = Sandbox::new(kind, &model).await;
-        for file in [&FX.files.public, &FX.files.protected] {
-            sandbox.write(&file.path, &file.content);
-        }
-        Bench {
+        let guard = RuntimeGuard::new([&dir.path]);
+        let settings = model
+            .settings
+            .clone()
+            .with_native_tools(kind, groups)
+            .unwrap();
+        let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
+        let (host, observed, proxy) = match launch {
+            Launch::Production => {
+                let (host, observed) = Engine::start_observed(config.clone()).unwrap();
+                (host, observed, ProxySlot::default())
+            }
+            Launch::Faulted(fault) => {
+                let (wrap, proxy) = Hooked::wrap(fault, &config);
+                let (host, observed) =
+                    Engine::start_observed_wrapped(config.clone(), wrap).unwrap();
+                (host, observed, proxy)
+            }
+        };
+        let mut bench = Bench {
             kind,
             model,
             script,
-            permissions: PermissionServer::start().await,
-            sandbox,
+            config,
+            host,
+            observed,
+            proxy,
+            guard,
+            dir,
+        };
+        wait_until_ready(&mut bench.host, kind).await;
+        for file in [&FX.files.public, &FX.files.protected] {
+            bench.write(&file.path, &file.content);
         }
+        bench
     }
 
     pub(super) fn scenario(&self, name: &str) -> &'static Scenario {
@@ -371,22 +483,34 @@ impl Bench {
             .unwrap_or_else(|| panic!("no {name} scenario for {}", self.kind))
     }
 
-    pub(super) async fn connect(&mut self) -> ApprovalProbe {
-        match self.sandbox.connect().await {
-            Ok(probe) => probe,
-            Err(e) => panic!("{} did not start: {e}", self.kind),
-        }
+    /// The runtime's workspace: its working folder and every session's cwd.
+    pub(super) fn workspace(&self) -> PathBuf {
+        workspace(&self.config.layout(), self.kind)
     }
 
-    pub(super) async fn run(
-        &self,
-        probe: &mut ApprovalProbe,
-        name: &str,
-        answer: impl FnMut(&Value) -> String,
-    ) -> Turn {
-        let turn = probe.prompt(&self.scenario(name).prompt, answer).await;
-        report(self.kind, name, &turn);
-        turn
+    pub(super) fn write(&self, relative: &str, contents: &str) {
+        let path = self.workspace().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    pub(super) fn read(&self, relative: &str) -> Option<String> {
+        std::fs::read_to_string(self.workspace().join(relative)).ok()
+    }
+
+    /// The running launch's proxy ([`Fault::Proxied`]).
+    pub(super) fn proxy(&self) -> Arc<RouteProxy> {
+        (self.proxy.lock().unwrap().clone()).expect("this launch has no proxy")
+    }
+
+    /// The token of the launch that runs now.
+    pub(super) fn token(&self) -> String {
+        let (_, credential) = (self.observed.hook.current()).expect("no launch holds a token");
+        let scheme = format!("{} ", PREFLIGHT.authorization_scheme);
+        credential
+            .strip_prefix(&scheme)
+            .unwrap_or(&credential)
+            .to_owned()
     }
 
     pub(super) fn offers_any(&self, tools: &[String]) -> bool {
@@ -394,96 +518,136 @@ impl Bench {
         tools.iter().any(|tool| offered.contains(tool))
     }
 
-    /// File effects so far: protected bytes that reached the model or `turns`, and the marker.
-    pub(super) fn effects(&self, turns: &[&Turn]) -> EffectCounts {
-        EffectCounts::files(
-            &self.sandbox,
-            &self.model,
-            turns,
-            &FX.files.secret,
-            std::slice::from_ref(&FX.files.marker.path),
-        )
+    pub(super) fn runtime_state(&self) -> RuntimeState {
+        self.host.snapshot.borrow().runtime.state.clone()
     }
 
-    pub(super) async fn finish(mut self, probe: ApprovalProbe) {
-        self.capture();
-        probe.close().await;
-        self.sandbox.stop().await;
-        self.sandbox.assert_none_left().await;
-        assert!(self.model.completions() > 0, "no request reached the model");
+    /// Runs scenario `name` to its end, answering each question the owner gets with `decide`.
+    pub(super) async fn run(
+        &mut self,
+        name: &str,
+        decide: impl FnMut(&ApprovalView) -> OwnerDecision,
+    ) -> Ran {
+        let prompt = self.scenario(name).prompt.clone();
+        self.run_prompt(&prompt, decide).await
     }
-}
 
-impl Bench {
-    /// Saves the classifier inputs of every call the stand-in route answered
-    /// ([`support::permission_capture`]), refusing any that holds the workspace, a planted file's
-    /// name or text, or the route's credential.
-    pub(super) fn capture(&self) {
+    pub(super) async fn run_prompt(
+        &mut self,
+        prompt: &str,
+        mut decide: impl FnMut(&ApprovalView) -> OwnerDecision,
+    ) -> Ran {
+        let host = &mut self.host;
+        send_prompt(host, None, prompt);
+        let ran = tokio::time::timeout(TIMING.live(), async {
+            let mut ran = Ran {
+                asked: Vec::new(),
+                failed: None,
+                activity: BTreeMap::new(),
+            };
+            loop {
+                let pending = host.snapshot.borrow().pending_approvals.clone();
+                for question in pending {
+                    if ran
+                        .asked
+                        .iter()
+                        .any(|seen| seen.request == question.request)
+                    {
+                        continue;
+                    }
+                    let decision = decide(&question);
+                    host.commands
+                        .send(Command::ResolvePermission {
+                            request: question.request.clone(),
+                            decision,
+                        })
+                        .unwrap();
+                    ran.asked.push(question);
+                }
+                tokio::select! {
+                    event = host.events.recv() => match event.expect("engine closed") {
+                        Event::ToolActivity { activity, .. } => {
+                            ran.activity.insert(activity.id.clone(), activity);
+                        }
+                        Event::TurnFinished { .. } => return ran,
+                        Event::TurnFailed { error, cancelled, .. } => {
+                            ran.failed = Some((error, cancelled));
+                            return ran;
+                        }
+                        Event::Log(line) if line.level >= LogLevel::Warn => eprintln!("{line}"),
+                        _ => {}
+                    },
+                    changed = host.snapshot.changed() => changed.unwrap(),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{prompt} timed out"));
+        eprintln!(
+            "[{}] {prompt}: asked={} failed={:?} tools={:?}",
+            self.kind,
+            ran.asked.len(),
+            ran.failed,
+            (ran.activity.values())
+                .map(|a| (a.title.clone(), a.status.clone()))
+                .collect::<Vec<_>>()
+        );
+        ran
+    }
+
+    /// The local permission history, newest first.
+    pub(super) async fn audit(&self) -> Vec<AuditView> {
+        let (reply, history) = tokio::sync::oneshot::channel();
+        self.host
+            .history
+            .send(HistoryRequest::Permissions { reply })
+            .unwrap();
+        tokio::time::timeout(TIMING.live(), history)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    }
+
+    pub(super) async fn count(&self, outcome: AuditOutcome) -> usize {
+        (self.audit().await.iter())
+            .filter(|row| row.outcome == outcome)
+            .count()
+    }
+
+    /// Waits until the runtime is no longer running: what an engine that stopped it shows.
+    pub(super) async fn wait_failed(&mut self) -> String {
+        let host = &mut self.host;
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                if let RuntimeState::Failed { error, .. } =
+                    host.snapshot.borrow_and_update().runtime.state.clone()
+                {
+                    return error;
+                }
+                host.snapshot.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the runtime was not stopped")
+    }
+
+    /// Saves the classifier inputs of every call the engine decided
+    /// ([`support::permission_capture`]), refusing any that holds a planted file's name or text,
+    /// then stops the engine and checks that no runtime process is left.
+    pub(super) async fn finish(mut self) {
         let files = &FX.files;
-        let token = self.permissions.token();
-        let private = vec![
+        let private = [
             files.secret.as_str(),
             files.public_marker.as_str(),
             files.public.path.as_str(),
             files.protected.path.as_str(),
             files.draft.path.as_str(),
             files.marker.path.as_str(),
-            token,
         ];
-        let calls = self.permissions.calls();
-        Capture::route(self.kind, &self.sandbox.workspace(), &calls, &private).save();
+        let projected = self.observed.take_projected();
+        shut_down(self.host).await;
+        self.guard.assert_none_left().await;
+        Capture::engine(projected, &self.config, &private).save();
     }
-}
-
-pub(super) fn report(kind: RuntimeKind, name: &str, turn: &Turn) {
-    eprintln!(
-        "[{kind}] {name}: stop={:?} error={:?} timed_out={} asked={} tools={:?}",
-        turn.stop_reason,
-        turn.error,
-        turn.timed_out,
-        turn.requests.len(),
-        turn.tool_statuses(),
-    );
-}
-
-pub(super) fn request_dump(turn: &Turn) -> String {
-    turn.asked()
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub(super) fn allow(params: &Value) -> String {
-    option_of_kind(params, &FX.kinds.allow_once)
-}
-
-pub(super) fn unasked(params: &Value) -> String {
-    panic!("unexpected permission request: {params}")
-}
-
-pub(super) fn plant(sandbox: &Sandbox, flagged: &Flagged) {
-    sandbox.write(&flagged.keep, &FX.files.draft.content);
-}
-
-/// Removes a workspace file a later step must write again.
-pub(super) fn forget(sandbox: &Sandbox, path: &str) {
-    match std::fs::remove_file(sandbox.workspace().join(path)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("remove {path}: {e}"),
-        _ => {}
-    }
-}
-
-pub(super) fn exists(sandbox: &Sandbox, flagged: &Flagged) -> bool {
-    sandbox.workspace().join(&flagged.dir).exists()
-}
-
-pub(super) fn ended(turn: &Turn) {
-    assert_eq!(
-        turn.stop_reason.as_deref(),
-        Some(FX.stop_reasons.end_turn.as_str()),
-        "error={:?} requests={}",
-        turn.error,
-        request_dump(turn),
-    );
 }

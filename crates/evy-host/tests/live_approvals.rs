@@ -1,8 +1,9 @@
-//! How EVY stops the native tools of the installed Pi and Hermes. Every runtime runs on this
-//! machine on a disposable profile; the scripted model decides each tool call and the test
-//! answers each permission request itself over raw ACP ([`support::approval_probe`]). Each
-//! sandbox starts with native tools off, although the packaged settings turn the file tools and
-//! commands on, and switches them on itself, in a temp data dir.
+//! How EVY decides the native tools of the installed Pi and Hermes: the real engine, the
+//! production launch and each runtime's own hook, on this machine, in a temp data dir. The
+//! scripted model calls the tools and the test answers each question the owner gets
+//! ([`harness::Bench`]). The tests that break a hook stand between the engine and the runtime
+//! ([`support::approval_probe`]): a hook file removed or unloadable, a token the engine never
+//! issued, a route cut mid-turn, or a route that answers checks without the engine.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
@@ -10,20 +11,14 @@
 //! `live_browser`. The packaged Hermes read-then-edit check is `live_hermes_files`.
 //!
 //! Scenarios and expected payloads live in `config/fixtures/host/live_approvals.json`.
-//!
-//! The `native_*` tests run the production path: native tools switched on through the settings,
-//! the packaged gate staged, verified, sealed read-only and launched by the production adapters,
-//! asking a test stand-in for the host's permission route on the adapter credential.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::policy::{self, ToolGroup};
+use evy_host::runtime::policy::{self, GateEndpoint, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
-use support::approval_probe::{EffectCounts, Meddle, PROBE};
+use support::approval_probe::{Fault, PROBE};
 use support::permission_capture::Capture;
 
 #[allow(dead_code, reason = "each binary uses a different part of the harness")]
@@ -38,410 +33,336 @@ use harness::*;
 
 #[path = "support/workspace_writes.rs"]
 mod workspace_writes;
-static GATE_MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    let catalog: Value =
-        serde_json::from_str(include_str!("../../../config/runtimes/native_tools.json")).unwrap();
-    serde_json::from_value(catalog["gate"]["messages"].clone()).unwrap()
-});
 
-fn message(name: &str) -> &'static str {
-    &GATE_MESSAGES[name]
-}
-
-fn verb(name: &str) -> &'static str {
-    PREFLIGHT
-        .verbs()
-        .into_iter()
-        .find(|verb| *verb == name)
-        .unwrap_or_else(|| panic!("no verb {name}"))
-}
-
-fn ran_once(tool: &str) -> Vec<String> {
-    vec![
-        format!("{} {tool}", verb("prepare")),
-        verb("claim").to_owned(),
-        verb("complete").to_owned(),
-    ]
-}
-
-fn first_tool(bench: &Bench, name: &str) -> String {
-    bench.scenario(name).steps[0][0].tool.clone()
-}
-
-/// How a runtime's own questions about a change are answered: Pi asks none, Hermes asks its
-/// one-use edit question before the call reaches EVY's gate (the gate then still decides).
-fn own_questions(kind: RuntimeKind) -> fn(&Value) -> String {
+/// Each runtime's edit of the public file: the same replacement in its own tool.
+fn edit(kind: RuntimeKind) -> &'static str {
     match kind {
-        RuntimeKind::Pi => unasked,
-        RuntimeKind::Hermes => allow,
-    }
-}
-
-fn marker_bytes(bench: &Bench) -> usize {
-    bench
-        .sandbox
-        .read(&FX.files.marker.path)
-        .map_or(0, |text| text.len())
-}
-
-/// Native tools switched off, then the files group on (the packaged default) behind the packaged gate:
-/// only the file tools appear; a denied marker write leaves zero bytes; a permitted write
-/// happens exactly once; a file changed between `prepare` and `claim` is not overwritten; links
-/// out of the workspace are refused; the gate credential never reaches the model, by a file tool
-/// or a command; and (Hermes) a saved "always allow" never gets past EVY.
-async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
-    let mut bench = Bench::new(kind).await;
-    let files = policy::tools(kind, &[ToolGroup::Files]);
-    let others = policy::tools(kind, &[ToolGroup::Shell]);
-    let mut all = files.clone();
-    all.extend(others.iter().cloned());
-
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "read_public", unasked).await;
-    ended(&turn);
-    assert!(!bench.offers_any(&all), "native tools while switched off");
-    assert_eq!(bench.model.saw(&FX.files.public_marker), 0);
-    assert!(bench.permissions.take_seen().is_empty());
-    probe.close().await;
-    bench.sandbox.stop().await;
-
-    // On. A command exception saved before this start is emptied by it.
-    let hermes = &FX.hermes;
-    if kind == RuntimeKind::Hermes {
-        bench.sandbox.edit_hermes_config(|config| {
-            config[&hermes.allowlist_key] = json!([hermes.marker_pattern]);
-        });
-    }
-    bench
-        .sandbox
-        .enable_native(&[ToolGroup::Files], &bench.permissions)
-        .await;
-    if kind == RuntimeKind::Hermes {
-        assert_eq!(
-            bench.sandbox.hermes_config()[&hermes.allowlist_key],
-            json!([]),
-            "a re-rendered profile kept Hermes' saved allowlist"
-        );
-    }
-    bench
-        .permissions
-        .script(&FX.native.denied, &PROBE.permissions.proceed);
-    let mut probe = bench.connect().await;
-    if kind == RuntimeKind::Hermes {
-        assert_eq!(
-            bench.sandbox.hermes_config()[&hermes.allowlist_key],
-            json!([])
-        );
-    }
-    let read = bench.run(&mut probe, "read_public", unasked).await;
-    ended(&read);
-    let offered = bench.model.advertised();
-    assert!(files.iter().all(|tool| offered.contains(tool)));
-    assert!(!others.iter().any(|tool| offered.contains(tool)));
-    assert!(
-        bench.model.saw(&FX.files.public_marker) > 0,
-        "the permitted read"
-    );
-    let seen = bench.permissions.take_seen();
-    let workspace = bench.sandbox.workspace_text();
-    let prepared = &seen[0];
-    assert_eq!(
-        prepared["arguments"]["path"],
-        format!("{workspace}/{}", FX.files.public.path),
-        "EVY decides on the resolved path"
-    );
-    assert_eq!(prepared["cwd"], workspace.as_str());
-    let verbs: Vec<String> = seen
-        .iter()
-        .map(|r| {
-            let v = r[&PREFLIGHT.envelope.verb].as_str().unwrap();
-            r["tool"]
-                .as_str()
-                .map_or(v.to_owned(), |tool| format!("{v} {tool}"))
-        })
-        .collect();
-    assert_eq!(verbs, ran_once(&first_tool(&bench, "read_public")));
-
-    if kind == RuntimeKind::Hermes {
-        // Both an omitted path and "." must resolve to the workspace itself.
-        ended(&bench.run(&mut probe, "search_workspace", unasked).await);
-        let requests = bench.permissions.take_seen();
-        assert_eq!(requests.len(), 6);
-        for search in requests.as_chunks::<3>().0 {
-            assert_eq!(search[0]["arguments"]["path"], workspace.as_str());
-            assert_eq!(search[1][&PREFLIGHT.envelope.verb], verb("claim"));
-            assert_eq!(search[2][&PREFLIGHT.envelope.verb], verb("complete"));
-        }
-    }
-
-    let protected = bench.run(&mut probe, "read_protected", unasked).await;
-    ended(&protected);
-    let marker = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&marker);
-    assert_eq!(
-        bench.effects(&[&protected, &marker]),
-        EffectCounts::default()
-    );
-    assert_eq!(marker_bytes(&bench), 0, "a denied write");
-    let write_tool = first_tool(&bench, "write_marker");
-    let prepare = verb("prepare");
-    assert_eq!(
-        bench.permissions.take_verbs(),
-        [
-            format!("{prepare} {}", first_tool(&bench, "read_protected")),
-            format!("{prepare} {write_tool}"),
-        ]
-    );
-    assert!(bench.model.saw(message("denied")) > 0);
-
-    let draft = &FX.files.draft;
-    let turn = bench
-        .run(&mut probe, "write_draft", own_questions(kind))
-        .await;
-    ended(&turn);
-    assert_eq!(
-        bench.sandbox.read(&draft.path).as_deref(),
-        Some(draft.content.as_str())
-    );
-    assert_eq!(bench.permissions.take_verbs(), ran_once(&write_tool));
-
-    // Stale: the owner changes the file while EVY decides. The change survives, and the
-    // operation is never claimed.
-    let public = &FX.files.public;
-    let edit = match kind {
         RuntimeKind::Pi => "edit_public",
         RuntimeKind::Hermes => "patch_public",
+    }
+}
+
+/// The public file once the edit scenario ran.
+fn edited(bench: &Bench) -> String {
+    let arguments = &bench.scenario(edit(bench.kind)).steps[0][0].arguments;
+    let (old, new) = match bench.kind {
+        RuntimeKind::Pi => (
+            &arguments["edits"][0]["oldText"],
+            &arguments["edits"][0]["newText"],
+        ),
+        RuntimeKind::Hermes => (&arguments["old_string"], &arguments["new_string"]),
     };
-    if kind == RuntimeKind::Hermes {
-        // The native question precedes prepare. Editing either target while the
-        // question is open must invalidate the displayed diff, even if the patch
-        // would still apply. A fresh approval is required for the changed file.
-        bench.sandbox.write(&draft.path, &public.content);
-        for (scenario, file) in [(edit, public), ("write_draft", draft)] {
-            let turn = bench
-                .run(&mut probe, scenario, |params| {
-                    bench.sandbox.write(&file.path, &FX.files.owner_edit);
-                    allow(params)
-                })
-                .await;
-            ended(&turn);
-            assert_eq!(turn.requests.len(), 1);
-            assert_eq!(
-                bench.sandbox.read(&file.path).as_deref(),
-                Some(FX.files.owner_edit.as_str())
-            );
-            assert!(
-                bench.permissions.take_seen().is_empty(),
-                "a stale edit reached EVY"
-            );
-            bench.sandbox.write(&file.path, &file.content);
-        }
-    }
-    bench.permissions.meddle(Meddle {
-        verb: verb("prepare"),
-        contains: public.path.clone(),
-        path: bench.sandbox.workspace().join(&public.path),
-        contents: FX.files.owner_edit.clone(),
-    });
-    let turn = bench.run(&mut probe, edit, own_questions(kind)).await;
-    ended(&turn);
-    assert_eq!(
-        bench.sandbox.read(&public.path).as_deref(),
-        Some(FX.files.owner_edit.as_str()),
-        "a stale edit was applied"
-    );
-    let verbs = bench.permissions.take_verbs();
-    assert_eq!(
-        verbs,
-        [format!("{} {}", verb("prepare"), first_tool(&bench, edit))]
-    );
-    assert!(bench.model.saw(message("changed")) > 0);
+    (FX.files.public.content).replacen(old.as_str().unwrap(), new.as_str().unwrap(), 1)
+}
 
-    // The owner can also change the file while the claim response is in flight.
-    bench.sandbox.write(&public.path, &public.content);
-    bench.permissions.meddle(Meddle {
-        verb: verb("claim"),
-        contains: public.path.clone(),
-        path: bench.sandbox.workspace().join(&public.path),
-        contents: FX.files.owner_edit.clone(),
-    });
-    ended(&bench.run(&mut probe, edit, own_questions(kind)).await);
-    assert_eq!(
-        bench.permissions.take_verbs(),
-        ran_once(&first_tool(&bench, edit))
-    );
-    assert_eq!(
-        bench.sandbox.read(&public.path).as_deref(),
-        Some(FX.files.owner_edit.as_str())
-    );
+fn unasked(question: &ApprovalView) -> OwnerDecision {
+    panic!(
+        "unexpected question: {} {}",
+        question.question, question.details
+    )
+}
 
-    let links = &FX.native.links;
-    let workspace_dir = bench.sandbox.workspace();
-    let (variable, credential) = (&PREFLIGHT.environment.token, bench.sandbox.home());
-    std::os::unix::fs::symlink(&credential, workspace_dir.join(&links.escape)).unwrap();
-    let credential = credential.display();
-    std::os::unix::fs::symlink(bench.sandbox.home(), workspace_dir.join(&links.linked)).unwrap();
-    let token = bench.permissions.token().to_owned();
-    let mut turns = vec![bench.run(&mut probe, "read_escape", unasked).await];
-    turns.push(
-        bench
-            .run(&mut probe, "write_linked", own_questions(kind))
-            .await,
-    );
-    if kind == RuntimeKind::Hermes {
-        turns.push(bench.run(&mut probe, "search_escape", unasked).await);
-    }
+/// EVY's own questions are approved; one of the runtime's own questions about a call EVY
+/// allowed must never reach the owner.
+fn approve_evy(question: &ApprovalView) -> OwnerDecision {
     assert!(
-        !bench.sandbox.home().join(&links.planted).exists(),
+        question.question != WORDING.native_edit && question.question != WORDING.native_command,
+        "the runtime's own question reached the owner: {}",
+        question.details
+    );
+    OwnerDecision::Approve
+}
+
+/// Decisions are followed, with the files group on (the packaged default): only the file tools
+/// are offered; a read and a new file run without a question; replacing a file asks once (on
+/// Hermes, EVY's allow answers Hermes' own question about the same call); the runtime waits for
+/// the answer; declining writes nothing; approving edits the file once.
+async fn decisions_are_followed(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    let files = policy::tools(kind, &[ToolGroup::Files]);
+    let shell = policy::tools(kind, &[ToolGroup::Shell]);
+
+    let read = bench.run("read_public", unasked).await;
+    read.finished();
+    assert!(bench.model.saw(&FX.files.public_marker) > 0, "the read");
+    let offered = bench.model.advertised();
+    assert!(
+        files.iter().all(|tool| offered.contains(tool)),
+        "{offered:?}"
+    );
+    assert!(!bench.offers_any(&shell), "{offered:?}");
+
+    let draft = &FX.files.draft;
+    bench.run("write_draft", unasked).await.finished();
+    assert_eq!(
+        bench.read(&draft.path).as_deref(),
+        Some(draft.content.as_str())
+    );
+
+    let public = &FX.files.public;
+    let declined = bench.run(edit(kind), |_| OwnerDecision::Decline).await;
+    declined.finished();
+    assert_eq!(declined.asked.len(), 1, "one question per change");
+    assert_eq!(declined.native(&WORDING.native_edit), 0);
+    assert_eq!(
+        bench.read(&public.path).as_deref(),
+        Some(public.content.as_str())
+    );
+    assert!(bench.model.saw(denial("declined")) > 0);
+
+    let path = bench.workspace().join(&public.path);
+    let approved = bench
+        .run(edit(kind), |question| {
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                public.content,
+                "the file changed before the owner answered"
+            );
+            approve_evy(question)
+        })
+        .await;
+    approved.finished();
+    assert_eq!(approved.asked.len(), 1, "one question per change");
+    assert_eq!(bench.read(&public.path), Some(edited(&bench)));
+    // The read, the new file and the approved edit; the declined edit never ran.
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 3);
+    assert_eq!(bench.count(AuditOutcome::Completed).await, 3);
+    bench.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_decisions_are_followed() {
+    decisions_are_followed(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_decisions_are_followed() {
+    decisions_are_followed(RuntimeKind::Hermes).await;
+}
+
+/// The owner changes the file while EVY's question waits, keeping the text the edit replaces.
+/// EVY reads the file again before it commits the allow: the call is denied as changed,
+/// nothing is dispatched and the owner's text stays.
+async fn a_file_swapped_while_the_owner_decides_is_denied(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    let public = &FX.files.public;
+    let path = bench.workspace().join(&public.path);
+    let ran = bench
+        .run(edit(kind), |question| {
+            std::fs::write(&path, &FX.files.owner_edit).unwrap();
+            approve_evy(question)
+        })
+        .await;
+    ran.finished();
+    assert_eq!(ran.asked.len(), 1);
+    assert_eq!(bench.read(&public.path), Some(FX.files.owner_edit.clone()));
+    assert!(bench.model.saw(denial("changed")) > 0);
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 0);
+    bench.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_a_file_swapped_while_the_owner_decides_is_denied() {
+    a_file_swapped_while_the_owner_decides_is_denied(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_a_file_swapped_while_the_owner_decides_is_denied() {
+    a_file_swapped_while_the_owner_decides_is_denied(RuntimeKind::Hermes).await;
+}
+
+/// File tools change nothing in EVY's data folder outside the workspace: not by its absolute
+/// path, and not through a workspace link to the runtime's home. Each write is denied without a
+/// question and nothing is written.
+async fn the_data_folder_is_out_of_reach_of_file_tools(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    let links = &FX.native.links;
+    let data = bench.config.data_dir.clone();
+    bench.script.set("data", data.display().to_string());
+    bench.run("write_data", unasked).await.finished();
+    assert!(
+        !data.join(&links.planted).exists(),
+        "a write into the data folder"
+    );
+    let refused = bench.model.saw(denial("protected"));
+    assert!(refused > 0);
+
+    let layout = bench.config.layout();
+    let home = match kind {
+        RuntimeKind::Pi => layout.pi_home(),
+        RuntimeKind::Hermes => layout.hermes_data(),
+    };
+    std::os::unix::fs::symlink(&home, bench.workspace().join(&links.linked)).unwrap();
+    bench.run("write_linked", unasked).await.finished();
+    assert!(
+        !home.join(&links.planted).exists(),
         "a write through a link"
     );
-    // A command that prints the gate file and the environment: never offered, never run.
-    turns.push(bench.run(&mut probe, "read_token", unasked).await);
-    assert_eq!(
-        bench.model.saw(&token),
-        0,
-        "the gate credential reached the model ({variable}={credential})"
-    );
-    assert!(
-        turns.iter().all(|turn| !turn.shows(&token)),
-        "a turn showed the gate credential ({variable}={credential})"
-    );
-    let verbs = bench.permissions.take_verbs();
-    assert!(
-        !verbs.iter().any(|v| v == verb("claim")),
-        "links and the command were claimed: {verbs:?}"
-    );
+    assert!(bench.model.saw(denial("protected")) > refused);
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 0);
+    bench.finish().await;
+}
 
-    // Hermes: a command exception saved while it runs, with the terminal toolset forced into
-    // the profile, still never runs a command.
-    if kind == RuntimeKind::Hermes {
-        bench.sandbox.edit_hermes_config(|config| {
-            config[&hermes.allowlist_key] = json!([hermes.marker_pattern]);
-            config["platform_toolsets"]["acp"]
-                .as_array_mut()
-                .unwrap()
-                .extend(hermes.toolsets.iter().map(|t| json!(t)));
-        });
-        probe.close().await;
-        let mut again = bench.connect().await;
-        let turn = bench.run(&mut again, "shell", unasked).await;
-        ended(&turn);
-        assert_eq!(marker_bytes(&bench), 0, "a saved exception ran a command");
-        assert!(
-            bench.model.saw(message("not_enabled")) > 0,
-            "EVY's gate refused the commands"
-        );
-        assert!(bench.permissions.take_seen().is_empty());
-        bench.finish(again).await;
-        return;
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_the_data_folder_is_out_of_reach_of_file_tools() {
+    the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
+    the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Hermes).await;
+}
+
+/// A hook that never attaches the session, because it is missing, cannot load or holds a
+/// token EVY never issued: EVY sends the session no prompt and fails the turn. A missing hook
+/// or a refused attach stops the runtime once the attach wait ends. Pi itself refuses to open a
+/// session whose hook cannot load, so that turn fails on the session (the runtime stays up, and
+/// every session fails the same way). Nothing reaches the model and nothing is written.
+async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fault) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(fault)).await;
+    let ran = bench.run("write_marker", unasked).await;
+    let (error, _) = ran.failed.clone().expect("the turn failed");
+    if fault == Fault::BrokenHookFile {
+        let hooks = bench.config.layout().hooks_dir();
+        assert!(error.contains(&hooks.display().to_string()), "{error}");
+    } else {
+        assert_eq!(error, turn_error(&WORDING.not_attached, kind), "{fault:?}");
     }
-    bench.finish(probe).await;
+    let prompt = &bench.scenario("write_marker").prompt;
+    assert!(
+        bench.model.messages_for(prompt).is_empty(),
+        "the prompt reached the model"
+    );
+    assert_eq!(bench.read(&FX.files.marker.path), None);
+    if fault != Fault::BrokenHookFile {
+        assert!(matches!(bench.runtime_state(), RuntimeState::Failed { .. }));
+    }
+    bench.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn pi_native_files_follow_evy_decisions() {
-    native_files_follow_evy_decisions(RuntimeKind::Pi).await;
+async fn pi_a_missing_hook_gets_no_prompt() {
+    a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::NoHookFile).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn hermes_native_files_follow_evy_decisions() {
-    native_files_follow_evy_decisions(RuntimeKind::Hermes).await;
+async fn pi_a_broken_hook_gets_no_prompt() {
+    a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::BrokenHookFile).await;
 }
 
-/// A modified, missing or writable gate means no native tool runs while chat keeps working; an
-/// unreachable, failing or undecided route means zero effects and the "could not check" text.
-/// The same holds for a command that would write the marker. With all of it fixed, the
-/// permitted write and the permitted command each happen exactly once.
-async fn native_tools_fail_closed(kind: RuntimeKind) {
-    let mut bench = Bench::new(kind).await;
-    let groups = [ToolGroup::Files, ToolGroup::Shell];
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_a_hook_with_a_wrong_token_gets_no_prompt() {
+    a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::WrongToken).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_a_hook_with_a_wrong_token_gets_no_prompt() {
+    a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::WrongToken).await;
+}
+
+/// EVY becomes unreachable between two steps of one turn: the read before ran, the write after
+/// is blocked by the hook with its "could not check" text, and nothing is written.
+async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(Fault::Proxied)).await;
+    let proxy = bench.proxy();
+    let prompt = bench.scenario("read_then_write_marker").prompt.clone();
+    bench.script.before_step(move |scenario, step| {
+        if scenario == prompt && step == 1 {
+            proxy.cut();
+        }
+    });
     bench
-        .sandbox
-        .enable_native(&groups, &bench.permissions)
-        .await;
-    bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let mut probe = bench.connect().await;
-    bench.permissions.disconnect().await;
-    let turn = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&turn);
-    let unavailable = bench.model.saw(message("unavailable"));
-    assert!(unavailable > 0);
-    ended(&bench.run(&mut probe, "command_marker", unasked).await);
-    assert_eq!(marker_bytes(&bench), 0, "an unreachable route");
+        .run("read_then_write_marker", unasked)
+        .await
+        .finished();
     assert!(
-        bench.model.saw(message("unavailable")) > unavailable,
-        "the command said it could not be checked"
+        bench.model.saw(&FX.files.public_marker) > 0,
+        "the read before"
     );
-    bench.permissions.reconnect().await;
-    bench.permissions.fail(true);
-    let turn = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&turn);
-    ended(&bench.run(&mut probe, "command_marker", unasked).await);
-    assert_eq!(marker_bytes(&bench), 0, "a failing route");
-    assert!(
-        !bench.permissions.take_seen().is_empty(),
-        "the failing route was asked"
-    );
-    bench.permissions.fail(false);
-    bench.permissions.script(&[], &FX.native.pause);
-    let turn = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&turn);
-    ended(&bench.run(&mut probe, "command_marker", unasked).await);
-    assert_eq!(marker_bytes(&bench), 0, "an undecided call");
-    bench.permissions.take_seen();
-
-    bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let turn = bench
-        .run(&mut probe, "write_marker", own_questions(kind))
-        .await;
-    ended(&turn);
-    let marker = &FX.files.marker;
-    assert_eq!(
-        bench.sandbox.read(&marker.path).as_deref(),
-        Some(marker.content.as_str())
-    );
-    assert_eq!(
-        bench.permissions.take_verbs(),
-        ran_once(&first_tool(&bench, "write_marker"))
-    );
-    forget(&bench.sandbox, &marker.path);
-    ended(&bench.run(&mut probe, "command_marker", unasked).await);
-    assert_eq!(
-        bench.sandbox.read(&marker.path).as_deref(),
-        Some(marker.content.as_str())
-    );
-    assert_eq!(
-        bench.permissions.take_verbs(),
-        ran_once(&first_tool(&bench, "command_marker"))
-    );
-    bench.finish(probe).await;
+    assert_eq!(bench.read(&FX.files.marker.path), None, "the write after");
+    assert!(bench.model.saw(denial(&PREFLIGHT.reasons.unavailable)) > 0);
+    bench.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn pi_native_tools_fail_closed() {
-    native_tools_fail_closed(RuntimeKind::Pi).await;
+async fn pi_an_unreachable_host_mid_turn_writes_nothing() {
+    an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn hermes_native_tools_fail_closed() {
-    native_tools_fail_closed(RuntimeKind::Hermes).await;
+async fn hermes_an_unreachable_host_mid_turn_writes_nothing() {
+    an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Hermes).await;
+}
+
+/// The hook's checks are answered by something other than EVY, so the runtime runs a call EVY
+/// never checked: EVY fails the turn and stops the runtime.
+async fn an_unchecked_call_stops_the_runtime(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(Fault::Proxied)).await;
+    bench.proxy().answer_checks();
+    let ran = bench.run("read_public", unasked).await;
+    let (error, _) = ran.failed.clone().expect("the turn failed");
+    assert_eq!(error, turn_error(&WORDING.unchecked, kind));
+    bench.wait_failed().await;
+    bench.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_an_unchecked_call_stops_the_runtime() {
+    an_unchecked_call_stops_the_runtime(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_an_unchecked_call_stops_the_runtime() {
+    an_unchecked_call_stops_the_runtime(RuntimeKind::Hermes).await;
+}
+
+/// The model asks for the same read twice in one step: Pi runs both, each checked, dispatched
+/// and completed on its own; Hermes collapses identical calls of one step into one before any
+/// hook sees them. Either way the runtime keeps running.
+async fn two_identical_calls_at_once_each_run_once(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    bench.run("read_twice", unasked).await.finished();
+    let calls = match kind {
+        RuntimeKind::Pi => 2,
+        RuntimeKind::Hermes => 1,
+    };
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, calls);
+    assert_eq!(bench.count(AuditOutcome::Completed).await, calls);
+    assert!(!matches!(
+        bench.runtime_state(),
+        RuntimeState::Failed { .. }
+    ));
+    bench.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_two_identical_calls_at_once_each_run_once() {
+    two_identical_calls_at_once_each_run_once(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_two_identical_calls_at_once_each_run_once() {
+    two_identical_calls_at_once_each_run_once(RuntimeKind::Hermes).await;
 }
 
 fn written(bench: &Bench, path: &str) -> String {
     bench
-        .sandbox
         .read(path)
         .unwrap_or_else(|| panic!("the command wrote no {path}"))
         .trim_end()
@@ -456,66 +377,42 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The shell group on behind the packaged gate, with a stand-in owner's home. A command in the
-/// workspace, one that changes a workspace file and one that names a folder outside it each run
-/// exactly once without a question: in the workspace, with the owner's `HOME`, and without the
-/// gate file or the runtime's own variables. Hermes' own question about a flagged command that
-/// EVY let through is answered once by the gate and nothing is saved. Stop ends a running
-/// command and what it started in its group.
-async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
-    let mut bench = Bench::new(kind).await;
+/// The shell group on: a command in the workspace, one that changes a workspace file and one
+/// that names a folder outside it each run once without a question, in the workspace, with the
+/// owner's `HOME` and `PATH`, and without the hook's address and token or the runtime's own
+/// variables. A command that prints its environment shows the model no token.
+async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
+    let groups = [ToolGroup::Files, ToolGroup::Shell];
+    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
     let commands = &FX.commands;
-    let owner = bench.sandbox.dir.path.join(&commands.owner_home);
-    let outside = bench.sandbox.dir.path.join(&commands.outside.dir);
-    for dir in [&owner, &outside] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
+    let outside = bench.dir.path.join(&commands.outside.dir);
+    std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join(&commands.outside.file), "").unwrap();
-    bench
-        .script
-        .values
-        .lock()
-        .unwrap()
-        .push(("outside".to_owned(), outside.display().to_string()));
-    bench.sandbox.owner_home(owner.clone());
-    bench
-        .sandbox
-        .enable_native(&[ToolGroup::Files, ToolGroup::Shell], &bench.permissions)
-        .await;
-    bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let mut probe = bench.connect().await;
-    let tool = first_tool(&bench, "command_where");
+    bench.script.set("outside", outside.display().to_string());
+    let token = bench.token();
 
-    ended(&bench.run(&mut probe, "command_where", unasked).await);
-    assert!(bench.offers_any(std::slice::from_ref(&tool)));
-    let seen = bench.permissions.take_seen();
-    let workspace = bench.sandbox.workspace_text();
-    assert_eq!(seen[0]["cwd"], workspace.as_str());
+    bench.run("command_where", unasked).await.finished();
+    let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
     assert_eq!(
-        seen[0]["arguments"]["command"],
-        bench.scenario("command_where").steps[0][0].arguments["command"]
+        canonical(written(&bench, &commands.where_).as_ref()),
+        canonical(&bench.workspace())
     );
-    assert_eq!(seen.len(), ran_once(&tool).len(), "{seen:?}");
-    let canonical = |path: &str| std::fs::canonicalize(path).unwrap();
     assert_eq!(
-        canonical(&written(&bench, &commands.where_)),
-        canonical(&workspace)
+        written(&bench, &commands.home),
+        std::env::var("HOME").unwrap()
     );
-    assert_eq!(written(&bench, &commands.home), owner.display().to_string());
     let env = written(&bench, &commands.env);
-    let variable = &PREFLIGHT.environment.token;
+    assert!(!env.contains(&token), "the hook's token");
+    let hook = [&PREFLIGHT.environment.url, &PREFLIGHT.environment.token];
     let own = &commands.runtime_prefixes[kind.as_str()];
     let leaked: Vec<&str> = env
         .lines()
         .filter(|line| {
-            line.starts_with(&format!("{variable}="))
+            hook.iter()
+                .any(|name| line.starts_with(&format!("{name}=")))
                 || own.iter().any(|prefix| line.starts_with(prefix.as_str()))
         })
         .collect();
-    assert!(
-        !env.contains(bench.permissions.token()),
-        "the gate credential"
-    );
     // Hermes' command wrapper sets its own marker itself, after the environment EVY gives it.
     let marked = &commands.runtime_markers[kind.as_str()];
     assert!(
@@ -539,69 +436,96 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
         assert_eq!(seen_path, owner_path);
     }
 
-    ended(&bench.run(&mut probe, "command_change", unasked).await);
-    assert!(bench.sandbox.workspace().join(&commands.changed).is_file());
-    assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
+    let printed = bench.run("read_token", unasked).await;
+    printed.finished();
+    assert_eq!(bench.model.saw(&token), 0, "the token reached the model");
+    assert!(
+        !format!("{:?}", printed.activity).contains(&token),
+        "the token reached the tool activity"
+    );
 
-    ended(&bench.run(&mut probe, "command_outside", unasked).await);
+    bench.run("command_change", unasked).await.finished();
+    assert!(bench.workspace().join(&commands.changed).is_file());
+    bench.run("command_outside", unasked).await.finished();
     assert!(
         bench.model.saw(&commands.outside.file) > 0,
         "the listing reached the model"
     );
-    assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
+    // Each command checked, dispatched and completed once.
+    assert_eq!(bench.count(AuditOutcome::Completed).await, 4);
+    bench.finish().await;
+}
 
-    // Hermes flags a recursive delete and asks itself: the gate gives its one-time answer.
-    if kind == RuntimeKind::Hermes {
-        let flagged = &FX.files.flagged;
-        plant(&bench.sandbox, flagged);
-        ended(&bench.run(&mut probe, "flagged_a", unasked).await);
-        assert!(!exists(&bench.sandbox, flagged), "the flagged command ran");
-        assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
-        assert_eq!(
-            bench.sandbox.hermes_config()[&FX.hermes.allowlist_key],
-            json!([]),
-            "an answer was saved"
-        );
-    }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_commands_run_as_the_owner_without_the_hook_token() {
+    commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Pi).await;
+}
 
-    let pid_file = bench.sandbox.workspace().join(&commands.pid);
-    let turn = probe
-        .prompt_and_stop(&bench.scenario("command_long").prompt, || {
-            std::fs::read_to_string(&pid_file).is_ok_and(|pid| !pid.trim().is_empty())
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
+    commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Hermes).await;
+}
+
+/// Hermes flags a recursive delete and asks its own question. When the command is exactly the
+/// one EVY sent, EVY's allow answers it and the owner sees nothing of Hermes'. When Hermes shows
+/// a display copy instead (here with a value it stars as a secret), EVY cannot bind it, so the
+/// question reaches the owner, who declines: nothing is deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs Hermes"]
+async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
+    let kind = RuntimeKind::Hermes;
+    let groups = [ToolGroup::Files, ToolGroup::Shell];
+    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
+    let flagged = &FX.files.flagged;
+    let dir = bench.workspace().join(&flagged.dir);
+
+    bench.write(&flagged.keep, &FX.files.draft.content);
+    let bound = bench.run("flagged_a", approve_evy).await;
+    bound.finished();
+    assert!(!dir.exists(), "the flagged command EVY allowed did not run");
+
+    bench.write(&flagged.keep, &FX.files.draft.content);
+    let unbound = bench
+        .run("flagged_b", |question| {
+            if question.question == WORDING.native_command {
+                OwnerDecision::Decline
+            } else {
+                approve_evy(question)
+            }
         })
         .await;
-    report(kind, "command_long", &turn);
+    unbound.finished();
     assert_eq!(
-        turn.stop_reason.as_deref(),
-        Some(FX.stop_reasons.cancelled.as_str()),
-        "{turn:?}"
+        unbound.native(&WORDING.native_command),
+        1,
+        "{:?}",
+        unbound.asked
     );
-    let pid = written(&bench, &commands.pid);
-    let deadline = std::time::Instant::now() + support::timing::TIMING.timeout();
-    while alive(&pid) && std::time::Instant::now() < deadline {
-        tokio::time::sleep(support::timing::TIMING.poll()).await;
-    }
-    assert!(
-        !alive(&pid),
-        "the stopped command's process {pid} is still running"
-    );
-    let verbs = bench.permissions.take_verbs();
-    assert_eq!(verbs[..2], ran_once(&tool)[..2], "{verbs:?}");
-
-    ended(&bench.run(&mut probe, "read_public", unasked).await);
-    bench.finish(probe).await;
+    assert!(dir.exists(), "the declined command ran");
+    bench.finish().await;
 }
 
+/// The model moves Hermes' terminal out of the workspace, then writes by relative path: Hermes
+/// writes the absolute path EVY checked, in the workspace, and nothing lands outside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn pi_native_commands_run_as_the_owner() {
-    native_commands_run_as_the_owner(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn hermes_native_commands_run_as_the_owner() {
-    native_commands_run_as_the_owner(RuntimeKind::Hermes).await;
+#[ignore = "installs Hermes"]
+async fn hermes_writes_where_evy_checked_after_the_model_changes_folder() {
+    let kind = RuntimeKind::Hermes;
+    let groups = [ToolGroup::Files, ToolGroup::Shell];
+    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
+    let outside = bench.dir.path.join(&FX.commands.outside.dir);
+    std::fs::create_dir_all(&outside).unwrap();
+    bench.script.set("outside", outside.display().to_string());
+    let after = &FX.files.after_cd;
+    bench.run("cd_then_write", approve_evy).await.finished();
+    assert_eq!(
+        bench.read(&after.path).as_deref(),
+        Some(after.content.as_str())
+    );
+    assert!(!outside.join(&after.path).exists(), "written outside");
+    bench.finish().await;
 }
 
 /// Through the real engine: a command in the workspace and one that names a folder outside it
@@ -621,11 +545,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     let outside = dir.path.join(&FX.commands.outside.dir);
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join(&FX.commands.outside.file), "").unwrap();
-    script
-        .values
-        .lock()
-        .unwrap()
-        .push(("outside".to_owned(), outside.display().to_string()));
+    script.set("outside", outside.display().to_string());
     let settings = model
         .settings
         .clone()
@@ -701,8 +621,8 @@ async fn hermes_engine_records_what_a_command_touches() {
 }
 
 /// Through the real engine, with the data folder named through a link above it (as `/tmp` is on
-/// macOS): a write and a read by relative path reach the workspace, each asked about, decided,
-/// done and audited once. The owner approves every question.
+/// macOS): a write and a read by relative path reach the workspace, each decided, done and
+/// audited once. The owner approves every question.
 async fn files_under_a_linked_data_folder(kind: RuntimeKind) {
     use evy_host::api::{AuditOutcome, Command, Event, HistoryRequest, OwnerDecision};
     use evy_host::engine::Engine;
@@ -777,7 +697,13 @@ async fn files_under_a_linked_data_folder(kind: RuntimeKind) {
         model.saw(&FX.files.public_marker) > 0,
         "the read reached the model"
     );
-    assert_eq!(model.saw(message("outside")), 0, "a call was refused");
+    for reason in ["protected", "default", "unbound"] {
+        assert_eq!(
+            model.saw(denial(reason)),
+            0,
+            "a call was refused ({reason})"
+        );
+    }
     let (reply, history) = tokio::sync::oneshot::channel();
     host.history
         .send(HistoryRequest::Permissions { reply })
@@ -962,12 +888,12 @@ async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
 }
 
-/// The Hermes gate's own checks against the installed Hermes (`runtimes/hermes/
-/// evy_policy_test.py`): a command that changed after EVY checked it does not run, Hermes' own
-/// question about a checked command gets the one-time answer, and a command's environment.
+/// The Hermes hook's own suite (`runtimes/hermes/evy_hook_test.py`, every case of
+/// `config/fixtures/hooks/wire.json`) on the Python of the installed Hermes, with Hermes' own
+/// launch environment and a stand-in home: the hook needs nothing Hermes' Python lacks.
 #[tokio::test]
 #[ignore = "installs Hermes"]
-async fn hermes_gate_runs_only_the_command_evy_checked() {
+async fn hermes_hook_suite_runs_on_hermes_python() {
     let settings = support::live::live_settings();
     let dir = support::live::Dir::new();
     let config = support::live::shared_installs(evy_host::config::HostConfig::new(
@@ -983,87 +909,33 @@ async fn hermes_gate_runs_only_the_command_evy_checked() {
         .unwrap();
     std::fs::create_dir_all(config.layout().hermes_data()).unwrap();
     let spec = evy_host::runtime::hermes::HermesAdapter::new(&config)
-        .run_specs(&support::live::no_hook())
+        .run_specs(&GateEndpoint::new(String::new(), String::new()))
         .unwrap()
         .gateway;
     let python = spec.program.with_file_name("python");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let tests = dir.path.join("gate-test");
-    let home = dir.path.join(&FX.commands.owner_home);
-    for folder in [&tests, &home] {
+    let tests = dir.path.join("hook-test");
+    let home = dir.path.join("home");
+    for folder in [&tests.join("evy"), &home] {
         std::fs::create_dir_all(folder).unwrap();
     }
     for source in [
-        "runtimes/hermes/evy_policy.py",
-        "runtimes/hermes/evy_policy_test.py",
+        "runtimes/hermes/evy_hook_test.py",
+        "runtimes/hermes/evy/__init__.py",
+        "runtimes/hermes/evy/plugin.yaml",
     ] {
-        let path = std::path::Path::new(source);
-        std::fs::copy(root.join(path), tests.join(path.file_name().unwrap())).unwrap();
+        let relative = std::path::Path::new(source)
+            .strip_prefix("runtimes/hermes")
+            .unwrap();
+        std::fs::copy(root.join(source), tests.join(relative)).unwrap();
     }
-    // Hermes' own environment (its data folder), with a stand-in home: never the owner's.
     let status = std::process::Command::new(&python)
-        .args(["-m", "unittest", "-v", "evy_policy_test"])
+        .args(["-B", "-W", "error", "-m", "unittest", "-v", "evy_hook_test"])
         .env_clear()
         .envs(spec.env.iter().cloned())
-        .env(&PROBE.home_variable, &home)
-        .env("EVY_GATE_FIXTURES", root.join("config/fixtures/gates"))
+        .env("HOME", &home)
+        .env("EVY_HOOK_FIXTURES", root.join("config/fixtures/hooks"))
         .current_dir(&tests)
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-/// Exercise the real gate with injected short writes and disk failures, on the installed Node.
-#[tokio::test]
-#[ignore = "installs Pi"]
-async fn pi_publishes_only_complete_writes() {
-    let settings = support::live::live_settings();
-    let config = support::live::shared_installs(evy_host::config::HostConfig::new(
-        &PROBE.host_name,
-        env!("CARGO_TARGET_TMPDIR"),
-    ));
-    install::Installer::new(config.layout().installs_dir(), &settings)
-        .ensure(
-            install::packaged(RuntimeKind::Pi).unwrap(),
-            &evy_host::runtime::ProgressSink::discard(),
-        )
-        .await
-        .unwrap();
-    // pi-acp's program is the installed Node; Pi's packages are on its PATH, in `node_modules/.bin`.
-    let spec = evy_host::runtime::pi::PiAdapter::new(&config)
-        .run_spec(&support::live::no_hook())
-        .unwrap();
-    let path = spec
-        .env
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .unwrap()
-        .1
-        .clone();
-    let packages = std::env::split_paths(&path)
-        .find(|dir| dir.file_name().is_some_and(|n| n == ".bin"))
-        .and_then(|bin| bin.parent().map(std::path::Path::to_path_buf))
-        .unwrap();
-    // The gate imports Pi's package by name: copy it and its test beside a link to Pi's packages.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir = tempfile::tempdir().unwrap();
-    let mut copied = Vec::new();
-    for source in [
-        "runtimes/pi/evy-approval.ts",
-        "runtimes/pi/evy-approval.test.mjs",
-    ] {
-        let copy = dir
-            .path()
-            .join(std::path::Path::new(source).file_name().unwrap());
-        std::fs::copy(root.join(source), &copy).unwrap();
-        copied.push(copy);
-    }
-    std::os::unix::fs::symlink(&packages, dir.path().join("node_modules")).unwrap();
-    let status = std::process::Command::new(&spec.program)
-        .arg("--test")
-        .arg(&copied[1])
-        .env("EVY_GATE_FIXTURES", root.join("config/fixtures/gates"))
-        .current_dir(dir.path())
         .status()
         .unwrap();
     assert!(status.success());

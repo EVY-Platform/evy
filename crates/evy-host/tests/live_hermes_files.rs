@@ -1,13 +1,16 @@
-//! Packaged Hermes through the real engine: one turn reads a workspace file, edits that file,
-//! then tries a different edit. The read does not ask. Each edit asks on its own; the owner
-//! approves the first and declines the second.
+//! Packaged Hermes through the real engine, with EVY's hook: one turn reads a workspace file,
+//! edits that file, then tries to overwrite a different one. The read does not ask. Each change
+//! of an existing file asks the owner once: EVY asks, and its allow answers Hermes' own question
+//! about the same call, which never reaches the owner. The owner approves the first and declines
+//! the second, which leaves that file as it was.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_hermes_files -- --ignored --nocapture --test-threads=1`.
 //! The fixture check needs no install.
 //!
 //! The scripted model and waits match `live_tools`. Question wording is
-//! `config/contracts/approval-text.json` (`native.edit.question`, `native.read.question`).
+//! `config/contracts/approval-text.json` (`native.edit.question` and `native.read.question` are
+//! Hermes' own questions as the owner would see them).
 //! The scenario itself is `config/fixtures/host/live_hermes_files.json`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
@@ -69,6 +72,8 @@ struct Call {
 struct Other {
     tool: String,
     path: String,
+    /// What the file holds before the turn, and after it: the owner declines the overwrite.
+    content: String,
     arguments: Value,
 }
 
@@ -118,6 +123,8 @@ fn planted_edit_is_the_replacement_the_script_asks_for() {
     assert!(FX.file.content.contains(&FX.marker));
     assert!(!FX.prompt.contains(&FX.marker));
     assert!(!other_body.contains(&FX.marker));
+    assert_ne!(other_body, FX.other.content);
+    assert!(!FX.other.content.contains(&FX.marker));
     assert_eq!(FX.read.arguments["path"], FX.file.path.as_str());
     assert_eq!(FX.edit.arguments["path"], FX.file.path.as_str());
     assert_eq!(FX.other.arguments["path"], FX.other.path.as_str());
@@ -165,15 +172,16 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
 
     let timetable = std::fs::read_to_string(workspace.join(&FX.file.path)).unwrap();
     assert_eq!(timetable, FX.file.edited);
-    assert!(
-        !workspace.join(&FX.other.path).exists(),
-        "the declined edit was written"
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(&FX.other.path)).unwrap(),
+        FX.other.content,
+        "the declined overwrite was written"
     );
     assert!(
         model.saw(&FX.marker) > 0,
         "the read never reached the model"
     );
-    // The native prompts alone cannot prove the staged gate reached EVY.
+    // The questions alone cannot prove each call went through EVY's hook.
     let (reply, history) = tokio::sync::oneshot::channel();
     host.history
         .send(HistoryRequest::Permissions { reply })
@@ -198,14 +206,13 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
         .expect("the turn was recorded");
     assert_eq!(turn.runtime, RuntimeKind::Hermes);
     assert_eq!(turn.user_text, FX.prompt);
-    // Hermes can repeat the scripted reply and append its own edit-verification notice.
     assert!(
         turn.assistant_text.contains(&FX.answer),
         "{:?}",
         turn.assistant_text
     );
-    assert!(turn.assistant_text.contains(&FX.other.path));
-    assert!(turn.assistant_text.contains(&FX.denied));
+    // The hook blocked the declined call with EVY's reason, which the model then read.
+    assert!(model.saw(&FX.denied) > 0, "the model never saw the refusal");
 
     shut_down(host).await;
     runtimes.assert_none_left().await;
@@ -285,9 +292,9 @@ fn answer_new(host: &EngineHandle, asked: &mut Vec<Asked>) {
             "a read asked the owner: {}",
             question.details
         );
-        assert_eq!(
-            question.question, QUESTIONS.edit,
-            "unexpected question: {}",
+        assert!(
+            question.question != QUESTIONS.edit,
+            "Hermes' own question reached the owner: {}",
             question.details
         );
         let (path, decision) = if question.details.contains(&FX.file.path) {
@@ -316,9 +323,14 @@ fn answer_new(host: &EngineHandle, asked: &mut Vec<Asked>) {
 }
 
 fn plant(workspace: &std::path::Path) {
-    let path = workspace.join(&FX.file.path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, &FX.file.content).unwrap();
+    for (relative, content) in [
+        (&FX.file.path, &FX.file.content),
+        (&FX.other.path, &FX.other.content),
+    ] {
+        let path = workspace.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+    }
 }
 
 fn note_log(line: &LogLine) {

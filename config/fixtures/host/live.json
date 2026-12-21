@@ -9,5 +9,6 @@
   "unload": {
     "path": "/api/generate",
     "keep_alive": 0
-  }
+  },
+  "hook_route": "127.0.0.1:0"
 }

@@ -27,7 +27,7 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    Dir, collect_reply, host_config, no_hook, refuse_approval_log, send_prompt, shut_down,
+    Dir, HookRoute, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down,
     wait_until_ready,
 };
 use support::processes::RuntimeGuard;
@@ -222,8 +222,9 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
     );
     let adapter = PiAdapter::new(&config);
     adapter.prepare(&ProgressSink::discard()).await.unwrap();
+    let route = HookRoute::start().await;
     let conn = adapter
-        .start(LogSink::discard(), no_hook())
+        .start(LogSink::discard(), route.endpoint())
         .await
         .unwrap()
         .conn;
@@ -231,6 +232,10 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
         .new_session(&adapter.describe().session_cwd)
         .await
         .unwrap();
+    assert!(
+        route.attached().contains(&session),
+        "the session's hook attached"
+    );
     let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
     let reply = collect_reply(&conn, &session, &prompt).await;
     conn.shutdown(TIMING.short_timeout()).await;

@@ -583,7 +583,8 @@ mod tests {
             groups: &groups,
             browser: Some(&server),
         };
-        let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
+        let hermes =
+            parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
         let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
         assert_eq!(acp.last().unwrap(), &json!(server.name));
         let entry = &hermes["mcp_servers"][&server.name];
@@ -644,10 +645,17 @@ mod tests {
             let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
             let extensions = pi_settings["extensions"].as_array().unwrap();
             assert_eq!(extensions.last().unwrap(), &json!(f.hook.to_str().unwrap()));
-            assert!(extensions.contains(&json!("!extensions/**")), "{extensions:?}");
-            let hermes =
-                parse_yaml(&render_hermes(settings.model(), Some(&tools), native, &timing).unwrap());
-            assert_eq!(hermes["plugins"]["enabled"], json!([policy::hermes_plugin()]));
+            assert!(
+                extensions.contains(&json!("!extensions/**")),
+                "{extensions:?}"
+            );
+            let hermes = parse_yaml(
+                &render_hermes(settings.model(), Some(&tools), native, &timing).unwrap(),
+            );
+            assert_eq!(
+                hermes["plugins"]["enabled"],
+                json!([policy::hermes_plugin()])
+            );
             assert_eq!(
                 hermes["plugins"]["hook_callback_timeout"],
                 json!(hermes_hook_timeout(&timing))
@@ -657,9 +665,16 @@ mod tests {
         let pi = render_pi(settings.model(), Some(&tools), on, &f.hook).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         assert_eq!(pi_settings["defaultTools"], f.native_tools.pi_default_tools);
-        assert_eq!(pi.mcp_json, plain_pi(settings.model(), Some(&tools)).unwrap().mcp_json);
-        let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
-        assert_eq!(hermes["platform_toolsets"]["acp"], f.native_tools.hermes_acp);
+        assert_eq!(
+            pi.mcp_json,
+            plain_pi(settings.model(), Some(&tools)).unwrap().mcp_json
+        );
+        let hermes =
+            parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
+        assert_eq!(
+            hermes["platform_toolsets"]["acp"],
+            f.native_tools.hermes_acp
+        );
     }
 
     #[test]

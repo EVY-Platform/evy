@@ -1138,9 +1138,9 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 /// Gate decisions that the shared table does not express.
 ///
 /// A scheduled turn may read a workspace file and must not create or change one, and it runs no
-/// command at all. An interactive Pi replacement of an existing file (a write onto one, or an
-/// edit) is confirmed once, for that call only. A saved grant does not cover it, and neither does
-/// the turn's request. Hermes keeps the ordinary decision; its own prompt is answered separately.
+/// command at all. An interactive replacement of an existing file (a write onto one, or an edit)
+/// is confirmed once, for that call only. A saved grant does not cover it, and neither does the
+/// turn's request. Hermes' own question about the same call is then answered by EVY's allow.
 /// Any other call, a command included, uses [`decide`]: the table rates a command by the resource
 /// it touches and its effect, exactly as it rates the same facts through a file or a browser, so
 /// a command never asks just for being a command.
@@ -1164,7 +1164,7 @@ pub(crate) fn decide_gate(
 
 /// A workspace file change, when the shared table is not the rule for it.
 ///
-/// `None` means the ordinary decision applies: a read, a new file, or a Hermes change.
+/// `None` means the ordinary decision applies: a read or a new file.
 fn workspace_change(
     op: &Operation,
     assessment: &Assessment,
@@ -1181,10 +1181,7 @@ fn workspace_change(
         return Some(Decision::Deny(Reason::ScheduledMutation).into());
     }
     // Only a version the gate reported makes this a replacement of an existing file.
-    if assessment.risk == Some(Risk::High)
-        || op.runtime() != RuntimeKind::Pi
-        || op.target_version().is_none()
-    {
+    if assessment.risk == Some(Risk::High) || op.target_version().is_none() {
         return None;
     }
     let applies = coverage.operation == op.id();

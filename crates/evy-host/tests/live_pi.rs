@@ -20,7 +20,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings, no_hook,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -80,6 +80,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: PiAdapter,
+    /// What each launch's hook attaches to.
+    route: HookRoute,
     /// Dropped before `dir` is removed: ends Pi even on a failed test.
     _guard: RuntimeGuard,
     dir: tempfile::TempDir,
@@ -99,6 +101,7 @@ impl Harness {
         adapter.cleanup(LogSink::discard()).await.unwrap();
         Harness {
             adapter,
+            route: HookRoute::start().await,
             _guard: RuntimeGuard::new([dir.path()]),
             dir,
         }
@@ -119,7 +122,10 @@ impl Harness {
         );
         eprintln!("prepare: {:.2?}", t.elapsed());
         let t = Instant::now();
-        let started = self.adapter.start(test_log(), no_hook()).await.unwrap();
+        let started = (self.adapter)
+            .start(test_log(), self.route.endpoint())
+            .await
+            .unwrap();
         eprintln!("start (launch + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
     }
@@ -368,9 +374,16 @@ async fn f_stop_and_cleanup_leave_no_process() {
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
-    let started = h.adapter.start(test_log(), no_hook()).await.unwrap();
+    let started = (h.adapter)
+        .start(test_log(), h.route.endpoint())
+        .await
+        .unwrap();
     let sid = started.conn.new_session(&h.cwd()).await.unwrap();
     assert!(!sid.is_empty());
+    assert!(
+        h.route.attached().contains(&sid),
+        "the session's hook attached"
+    );
     h.finish(started.conn).await;
     // Both are idempotent.
     h.adapter.stop().await.unwrap();

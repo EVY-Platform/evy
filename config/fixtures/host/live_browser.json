@@ -32,6 +32,7 @@
       "--headless=new",
       "--user-data-dir={profile}",
       "--remote-debugging-port=0",
+      "--use-mock-keychain",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-background-networking",

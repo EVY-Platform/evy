@@ -23,7 +23,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings, no_hook,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -77,6 +77,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: HermesAdapter,
+    /// What each launch's hook attaches to.
+    route: HookRoute,
     /// Dropped before `dir` is removed: ends Hermes even on a failed test.
     _guard: RuntimeGuard,
     dir: tempfile::TempDir,
@@ -96,6 +98,7 @@ impl Harness {
         let adapter = HermesAdapter::new(&config);
         let harness = Harness {
             adapter,
+            route: HookRoute::start().await,
             _guard: RuntimeGuard::new([dir.path()]),
             dir,
         };
@@ -121,7 +124,7 @@ impl Harness {
         let started = Instant::now();
         let rt = self
             .adapter
-            .start(LogSink::stderr(), no_hook())
+            .start(LogSink::stderr(), self.route.endpoint())
             .await
             .unwrap_or_else(|e| panic!("start: {e:#}"));
         eprintln!("start → ACP ready: {:?}", started.elapsed());
@@ -277,6 +280,10 @@ async fn cancel_then_prompt_a_fresh_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
     let session = conn.new_session(&h.cwd()).await.unwrap();
+    assert!(
+        h.route.attached().contains(&session),
+        "the session's hook attached"
+    );
     let mut rx = conn.prompt(&session, &FX.cancel_prompt);
     let started = Instant::now();
     let outcome = tokio::time::timeout(TIMING.live(), async {

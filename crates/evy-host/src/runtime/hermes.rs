@@ -1238,7 +1238,8 @@ mod tests {
         let l = &FX.launch;
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
-        let specs = a.launch_from(&installed, &gate(), &LogSink::discard())
+        let specs = a
+            .launch_from(&installed, &gate(), &LogSink::discard())
             .unwrap()
             .0;
         let bin = at(&l.bin, &installed);
@@ -1588,7 +1589,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
-        let specs = a.launch_from(&installed, &gate(), &LogSink::discard())
+        let specs = a
+            .launch_from(&installed, &gate(), &LogSink::discard())
             .unwrap()
             .0;
         let recorded_acp: Vec<String> =
@@ -1629,7 +1631,8 @@ mod tests {
                 .unwrap();
             let a = hosted(tmp.path(), settings, &[]);
             let installed = seeded(&a, "", "");
-            let plugin = policy::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
+            let plugin =
+                policy::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
             let module = plugin.join(&FX.plugin_module);
             std::fs::write(&module, "").unwrap();
             let (specs, _) = a.launch_from(&installed, &hook, &log).unwrap();
@@ -1647,7 +1650,10 @@ mod tests {
             );
             let profile: Value =
                 serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
-            assert_eq!(profile["plugins"]["enabled"], json!([policy::hermes_plugin()]));
+            assert_eq!(
+                profile["plugins"]["enabled"],
+                json!([policy::hermes_plugin()])
+            );
             assert_eq!(
                 profile["plugins"]["hook_callback_timeout"],
                 json!(profiles::hermes_hook_timeout(&a.timing))
@@ -1668,7 +1674,10 @@ mod tests {
         let plugins = profile_dir(&a.layout.hermes_data()).join(&FX.plugins_dir);
         std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
         std::fs::write(&plugins, "").unwrap();
-        assert!(a.launch_from(&installed, &gate(), &LogSink::discard()).is_err());
+        assert!(
+            a.launch_from(&installed, &gate(), &LogSink::discard())
+                .is_err()
+        );
         assert!(a.start(LogSink::discard(), gate()).await.is_err());
         assert!(a.gateway.lock().await.is_none());
         assert!(!a.record_path().exists());
@@ -1695,13 +1704,17 @@ mod tests {
             if launched && !commands.set.contains_key(name) {
                 assert!(
                     commands.unset.iter().any(|u| u == name)
-                        || commands.unset_prefixes.iter().any(|p| name.starts_with(p.as_str())),
+                        || commands
+                            .unset_prefixes
+                            .iter()
+                            .any(|p| name.starts_with(p.as_str())),
                     "{name}"
                 );
             }
         }
         assert!(
-            (commands.unset_prefixes.iter()).any(|p| FX.launch.home_variable.starts_with(p.as_str()))
+            (commands.unset_prefixes.iter())
+                .any(|p| FX.launch.home_variable.starts_with(p.as_str()))
         );
         let mark = commands.mark.as_ref().unwrap();
         assert_eq!(

@@ -628,10 +628,16 @@ mod tests {
         let endpoint = GateEndpoint::from(PermissionEndpoint::fixture());
         assert!(!format!("{endpoint:?}").contains(endpoint.token()));
         let env = endpoint.env();
-        assert_eq!(env[0], (PREFLIGHT.environment.url.clone(), endpoint.url().to_owned()));
+        assert_eq!(
+            env[0],
+            (PREFLIGHT.environment.url.clone(), endpoint.url().to_owned())
+        );
         assert_eq!(
             env[1],
-            (PREFLIGHT.environment.token.clone(), endpoint.token().to_owned())
+            (
+                PREFLIGHT.environment.token.clone(),
+                endpoint.token().to_owned()
+            )
         );
     }
 }
