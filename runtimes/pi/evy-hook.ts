@@ -1,0 +1,112 @@
+// EVY's hook for Pi (protocol version 2, examples in config/fixtures/hooks/wire.json). It tells EVY
+// when a session starts, asks EVY before every tool call and obeys the answer, and reports how an
+// allowed call ended. Pi runs the tools itself. The hook knows no tool names, paths or rules, and
+// does not confine, stage or rewrite anything: EVY decides, and sends any replacement arguments.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+// Model-facing. The Hermes hook and wire.json carry the same text.
+const FAILED = "EVY could not check this step, so it did not run.";
+
+type Allowed = { operation: string; result: boolean; arguments?: Record<string, unknown> };
+type Ruling = Allowed | { reason: string };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The host's answer to a check, or undefined when it is not one. */
+function ruling(status: number, text: string): Ruling | undefined {
+	if (status !== 200) return undefined;
+	let answer: unknown;
+	try {
+		answer = JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+	if (!isObject(answer)) return undefined;
+	const { decision, reason, operation, result, arguments: replaced } = answer;
+	if (decision === "deny" && typeof reason === "string" && reason !== "") return { reason };
+	if (
+		decision === "allow" &&
+		typeof operation === "string" &&
+		operation !== "" &&
+		typeof result === "boolean" &&
+		(replaced === undefined || isObject(replaced))
+	) {
+		return replaced === undefined ? { operation, result } : { operation, result, arguments: replaced };
+	}
+	return undefined;
+}
+
+export default function (pi: ExtensionAPI) {
+	const url = process.env.EVY_HOOK_URL;
+	const token = process.env.EVY_HOOK_TOKEN;
+	// Before anything else: no command Pi starts may inherit the token.
+	delete process.env.EVY_HOOK_TOKEN;
+	// Throwing here is what makes `pi` exit instead of running without the hook.
+	if (!url || !token) throw new Error("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN");
+	// By tool call id, from an allowed check to its result. EVY refuses an empty or repeated id.
+	const allowed = new Map<string, { operation: string; result: boolean }>();
+
+	const send = async (body: Record<string, unknown>, signal?: AbortSignal) => {
+		const response = await fetch(url, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ version: 2, ...body }),
+			signal,
+		});
+		return { status: response.status, text: await response.text() };
+	};
+
+	// EVY notices a missing attach or report itself, so a failure here only leaves a line in the log.
+	const tell = async (body: Record<string, unknown>) => {
+		try {
+			const { status } = await send(body);
+			if (status !== 200) process.stderr.write(`EVY hook: ${body.verb} answered ${status}\n`);
+		} catch (error) {
+			process.stderr.write(`EVY hook: ${body.verb} failed: ${String(error)}\n`);
+		}
+	};
+
+	pi.on("session_start", async (_event, ctx) => {
+		await tell({ verb: "attach", session_id: ctx.sessionManager.getSessionId() });
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		let answer: Ruling | undefined;
+		try {
+			const { status, text } = await send(
+				{
+					verb: "check",
+					session_id: ctx.sessionManager.getSessionId(),
+					tool_call_id: event.toolCallId,
+					tool: event.toolName,
+					arguments: event.input,
+				},
+				ctx.signal,
+			);
+			answer = ruling(status, text);
+		} catch {
+			answer = undefined;
+		}
+		// A returned block rather than a throw, so the model sees the same text on both runtimes.
+		if (answer === undefined) return { block: true, reason: FAILED };
+		if ("reason" in answer) return { block: true, reason: answer.reason };
+		if (answer.arguments) Object.assign(event.input, answer.arguments);
+		allowed.set(event.toolCallId, { operation: answer.operation, result: answer.result });
+		return undefined;
+	});
+
+	pi.on("tool_result", async (event) => {
+		const call = allowed.get(event.toolCallId);
+		if (!call) return;
+		allowed.delete(event.toolCallId);
+		const text = event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		await tell({
+			verb: "report",
+			operation: call.operation,
+			outcome: event.isError ? "failed" : "completed",
+			...(call.result ? { result: text } : {}),
+		});
+	});
+}

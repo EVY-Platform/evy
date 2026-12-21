@@ -1,0 +1,151 @@
+// Run with node --test beside evy-hook.ts, with EVY_HOOK_FIXTURES naming config/fixtures/hooks
+// (scripts/pi-hook-check.sh does this). Every case in wire.json runs against the real hook, loaded as
+// Pi loads it, through a stand-in for Pi's extension API and a stub of EVY's permission route.
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import hook from "./evy-hook.ts";
+
+assert.ok(process.env.EVY_HOOK_FIXTURES, "EVY_HOOK_FIXTURES names config/fixtures/hooks");
+const wire = JSON.parse(fs.readFileSync(join(process.env.EVY_HOOK_FIXTURES, "wire.json"), "utf8"));
+
+const KNOWN = {
+	wire: ["about", "version", "path", "environment", "token", "headers", "failed", "cases"],
+	case: ["name", "unset", "load", "steps"],
+	step: ["event", "request", "answer", "expect", "stderr"],
+};
+function known(what, value) {
+	for (const field of Object.keys(value)) assert.ok(KNOWN[what].includes(field), `unknown ${what} field ${field}`);
+}
+
+/** The route's stub: answers each request with `answer` and records what it was sent. */
+const route = { answer: undefined, seen: [] };
+const server = createServer((req, res) => {
+	let body = "";
+	req.on("data", (chunk) => {
+		body += chunk;
+	});
+	req.on("end", () => {
+		route.seen.push({ method: req.method, path: req.url, headers: req.headers, body: JSON.parse(body) });
+		const answer = route.answer;
+		if (answer === "unreachable") return req.socket.destroy();
+		// A request the step does not expect is answered at once: the step then fails, rather than
+		// waiting forever on a hook that sets no timeout.
+		if (answer === undefined) return res.writeHead(500).end();
+		if ("text" in answer) return res.writeHead(answer.status, { "content-type": "text/html" }).end(answer.text);
+		res.writeHead(answer.status, { "content-type": "application/json" }).end(JSON.stringify(answer.body));
+	});
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+after(() => server.close());
+const url = `http://127.0.0.1:${server.address().port}${wire.path}`;
+
+/** Loads the hook as Pi does: the factory gets the extension API. Anything but `on` is a failure. */
+function load(unset) {
+	process.env[wire.environment.url] = url;
+	process.env[wire.environment.token] = wire.token;
+	for (const name of unset) delete process.env[name];
+	const handlers = new Map();
+	const on = (name, handler) => {
+		assert.ok(!handlers.has(name), `${name} registered twice`);
+		handlers.set(name, handler);
+	};
+	const pi = new Proxy({ on }, { get: (api, name) => api[name] ?? assert.fail(`the hook used pi.${String(name)}`) });
+	try {
+		hook(pi);
+		assert.deepEqual([...handlers.keys()].sort(), ["session_start", "tool_call", "tool_result"]);
+		return handlers;
+	} finally {
+		assert.equal(process.env[wire.environment.token], undefined, "the token is still in the environment");
+	}
+}
+
+/** Runs `fn`, returning its value and what it wrote to stderr. */
+async function capturing(fn) {
+	const lines = [];
+	const write = process.stderr.write;
+	process.stderr.write = (chunk) => lines.push(String(chunk)) > 0;
+	try {
+		return { value: await fn(), stderr: lines.join("") };
+	} finally {
+		process.stderr.write = write;
+	}
+}
+
+async function run(handlers, step) {
+	known("step", step);
+	const { event } = step;
+	const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => event.session_id } };
+	route.answer = step.answer;
+	route.seen = [];
+	let call;
+	const { value, stderr } = await capturing(async () => {
+		switch (event.kind) {
+			case "session_start":
+				return handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+			case "tool_call":
+				call = {
+					type: "tool_call",
+					toolCallId: event.tool_call_id,
+					toolName: event.tool,
+					input: structuredClone(event.arguments),
+				};
+				return handlers.get("tool_call")(call, ctx);
+			case "tool_result":
+				return handlers.get("tool_result")(
+					{
+						type: "tool_result",
+						toolCallId: event.tool_call_id,
+						toolName: event.tool,
+						input: {},
+						content: [{ type: "text", text: event.text }],
+						isError: event.status !== "ok",
+					},
+					ctx,
+				);
+			default:
+				assert.fail(`unhandled event ${event.kind}`);
+		}
+	});
+
+	if (step.request === null) {
+		assert.deepEqual(route.seen, []);
+	} else {
+		assert.equal(route.seen.length, 1);
+		const [sent] = route.seen;
+		assert.equal(sent.method, "POST");
+		assert.equal(sent.path, wire.path);
+		for (const [name, expected] of Object.entries(wire.headers)) assert.equal(sent.headers[name], expected);
+		assert.deepEqual(sent.body, step.request);
+	}
+	assert.equal(stderr !== "", step.stderr === true, `stderr: ${stderr}`);
+	assert.ok(!stderr.includes(wire.token), "the token reached stderr");
+
+	if (event.kind !== "tool_call") {
+		assert.equal(step.expect, undefined);
+		assert.equal(value, undefined);
+	} else if (step.expect.outcome === "pass") {
+		assert.equal(value, undefined);
+		assert.deepEqual(call.input, step.expect.arguments);
+	} else {
+		assert.equal(step.expect.outcome, "block");
+		assert.deepEqual(value, { block: true, reason: step.expect.message });
+	}
+}
+
+known("wire", wire);
+for (const scenario of wire.cases) {
+	test(scenario.name, async () => {
+		known("case", scenario);
+		if (scenario.load === "fails") {
+			assert.throws(() => load(scenario.unset ?? []), /EVY_HOOK_URL and EVY_HOOK_TOKEN/);
+			assert.deepEqual(scenario.steps, []);
+			return;
+		}
+		assert.equal(scenario.load, undefined);
+		const handlers = load(scenario.unset ?? []);
+		for (const step of scenario.steps) await run(handlers, step);
+	});
+}

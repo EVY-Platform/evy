@@ -1,0 +1,124 @@
+"""EVY's hook for Hermes (protocol version 2, examples in ``config/fixtures/hooks/wire.json``).
+
+It tells EVY when a session opens, asks EVY before every tool call and obeys the answer, and reports
+how an allowed call ended. Hermes runs the tools itself. The hook knows no tool names, paths or
+rules, and does not confine, stage or rewrite anything: EVY decides, and sends any replacement
+arguments. The hooks fire in the gateway; each ``hermes acp`` process imports the plugin too, unused.
+Standard library only, as it runs in Hermes' own environment.
+"""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+# Model-facing. The Pi hook and wire.json carry the same text.
+FAILED = "EVY could not check this step, so it did not run."
+
+_URL = os.environ.get("EVY_HOOK_URL")
+# Before anything else: no command Hermes starts may inherit the token.
+_TOKEN = os.environ.pop("EVY_HOOK_TOKEN", None)
+if not _URL or not _TOKEN:
+    raise RuntimeError("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN")
+
+# No proxy from the environment: the token goes to EVY and nowhere else.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# By tool call id, from an allowed check to its result. EVY refuses an empty or repeated id.
+_allowed: dict[str, tuple[str, bool]] = {}
+
+
+def _send(body):
+    request = urllib.request.Request(
+        _URL,
+        data=json.dumps({"version": 2, **body}).encode(),
+        headers={"Authorization": f"Bearer {_TOKEN}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _OPENER.open(request) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.read()
+
+
+def _tell(body):
+    """EVY notices a missing attach or report itself, so a failure only leaves a line in the log."""
+    try:
+        status, _ = _send(body)
+        if status != 200:
+            print(f"EVY hook: {body['verb']} answered {status}", file=sys.stderr)
+    except Exception as error:
+        print(f"EVY hook: {body['verb']} failed: {error!r}", file=sys.stderr)
+
+
+def _ruling(status, raw):
+    """The host's answer to a check, or None when it is not one."""
+    if status != 200:
+        return None
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(answer, dict):
+        return None
+    reason, operation, replaced = answer.get("reason"), answer.get("operation"), answer.get("arguments", {})
+    if answer.get("decision") == "deny" and isinstance(reason, str) and reason:
+        return answer
+    if (
+        answer.get("decision") == "allow"
+        and isinstance(operation, str)
+        and operation
+        and isinstance(answer.get("result"), bool)
+        and isinstance(replaced, dict)
+    ):
+        return answer
+    return None
+
+
+def on_session_open(session_id, **_):
+    _tell({"verb": "attach", "session_id": session_id})
+
+
+def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
+    try:
+        answer = _ruling(
+            *_send(
+                {
+                    "verb": "check",
+                    "session_id": session_id,
+                    "tool_call_id": tool_call_id,
+                    "tool": tool_name,
+                    "arguments": args,
+                }
+            )
+        )
+    except Exception:
+        answer = None
+    # Hermes runs a call whose block has no message, so every block carries one.
+    if answer is None:
+        return {"action": "block", "message": FAILED}
+    if answer["decision"] == "deny":
+        return {"action": "block", "message": answer["reason"]}
+    _allowed[tool_call_id] = (answer["operation"], answer["result"])
+    # Hermes merges these keys over the call's own arguments.
+    return {"action": "modify", "args": answer["arguments"]} if answer.get("arguments") else None
+
+
+def post_tool_call(tool_call_id, status, result, **_):
+    # Hermes calls this for blocked calls too; those have no operation.
+    allowed = _allowed.pop(tool_call_id, None)
+    if allowed is None:
+        return
+    operation, wanted = allowed
+    body = {"verb": "report", "operation": operation, "outcome": "completed" if status == "ok" else "failed"}
+    if wanted:
+        body["result"] = result
+    _tell(body)
+
+
+def register(ctx):
+    ctx.register_hook("on_session_open", on_session_open)
+    ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_hook("post_tool_call", post_tool_call)
