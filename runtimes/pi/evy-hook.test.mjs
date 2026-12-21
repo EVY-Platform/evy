@@ -94,6 +94,8 @@ async function run(handlers, step) {
 				};
 				return handlers.get("tool_call")(call, ctx);
 			case "tool_result":
+				// Pi fires no tool_result for a call its hook blocked.
+				if (event.status === "blocked") return undefined;
 				return handlers.get("tool_result")(
 					{
 						type: "tool_result",

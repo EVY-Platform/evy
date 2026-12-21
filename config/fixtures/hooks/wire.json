@@ -1,5 +1,5 @@
 {
-  "about": "Protocol version 2 between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error or blocked (Hermes reports blocked calls too; Pi's isError is any status but ok). A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
+  "about": "Protocol version 2 between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error or blocked. Hermes reports blocked calls too; Pi fires no tool result for a call its hook blocked, so its suite only checks that a blocked step sends nothing, and Pi's isError is any other status but ok. A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
   "version": 2,
   "path": "/permissions",
   "environment": { "url": "EVY_HOOK_URL", "token": "EVY_HOOK_TOKEN" },
@@ -663,7 +663,7 @@
       ]
     },
     {
-      "name": "a blocked call's result leaves another call's operation in place",
+      "name": "a blocked repeat of a running call leaves the running call's operation in place",
       "steps": [
         {
           "event": {
@@ -688,7 +688,7 @@
           "event": {
             "kind": "tool_call",
             "session_id": "ses-1",
-            "tool_call_id": "call-2",
+            "tool_call_id": "call-1",
             "tool": "write",
             "arguments": { "path": "b.txt" }
           },
@@ -696,7 +696,7 @@
             "version": 2,
             "verb": "check",
             "session_id": "ses-1",
-            "tool_call_id": "call-2",
+            "tool_call_id": "call-1",
             "tool": "write",
             "arguments": { "path": "b.txt" }
           },
@@ -707,10 +707,57 @@
           "event": {
             "kind": "tool_result",
             "session_id": "ses-1",
-            "tool_call_id": "call-2",
+            "tool_call_id": "call-1",
             "tool": "write",
             "status": "blocked",
             "text": "The owner declined this edit."
+          },
+          "request": null
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "status": "ok",
+            "text": "a"
+          },
+          "request": { "version": 2, "verb": "report", "operation": "op-a", "outcome": "completed" },
+          "answer": { "status": 200, "body": {} }
+        }
+      ]
+    },
+    {
+      "name": "a result with the same call id in another session is not this session's call",
+      "steps": [
+        {
+          "event": {
+            "kind": "tool_call",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "arguments": { "path": "a.txt" }
+          },
+          "request": {
+            "version": 2,
+            "verb": "check",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "arguments": { "path": "a.txt" }
+          },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": false} },
+          "expect": { "outcome": "pass", "arguments": {"path": "a.txt"} }
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-2",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "status": "ok",
+            "text": "b"
           },
           "request": null
         },

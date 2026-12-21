@@ -45,8 +45,10 @@ export default function (pi: ExtensionAPI) {
 	delete process.env.EVY_HOOK_TOKEN;
 	// Throwing here is what makes `pi` exit instead of running without the hook.
 	if (!url || !token) throw new Error("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN");
-	// By tool call id, from an allowed check to its result. EVY refuses an empty or repeated id.
+	// By session and tool call id, from an allowed check to its result. EVY refuses an empty or
+	// repeated id within a turn. Pi fires no tool_result for a call this hook blocked.
 	const allowed = new Map<string, { operation: string; result: boolean }>();
+	const key = (session: string, call: string) => JSON.stringify([session, call]);
 
 	const send = async (body: Record<string, unknown>, signal?: AbortSignal) => {
 		const response = await fetch(url, {
@@ -93,14 +95,18 @@ export default function (pi: ExtensionAPI) {
 		if (answer === undefined) return { block: true, reason: FAILED };
 		if ("reason" in answer) return { block: true, reason: answer.reason };
 		if (answer.arguments) Object.assign(event.input, answer.arguments);
-		allowed.set(event.toolCallId, { operation: answer.operation, result: answer.result });
+		allowed.set(key(ctx.sessionManager.getSessionId(), event.toolCallId), {
+			operation: answer.operation,
+			result: answer.result,
+		});
 		return undefined;
 	});
 
-	pi.on("tool_result", async (event) => {
-		const call = allowed.get(event.toolCallId);
+	pi.on("tool_result", async (event, ctx) => {
+		const called = key(ctx.sessionManager.getSessionId(), event.toolCallId);
+		const call = allowed.get(called);
 		if (!call) return;
-		allowed.delete(event.toolCallId);
+		allowed.delete(called);
 		const text = event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 		await tell({
 			verb: "report",

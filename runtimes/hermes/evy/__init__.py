@@ -24,8 +24,9 @@ if not _URL or not _TOKEN:
 
 # No proxy from the environment: the token goes to EVY and nowhere else.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# By tool call id, from an allowed check to its result. EVY refuses an empty or repeated id.
-_allowed: dict[str, tuple[str, bool]] = {}
+# By session and tool call id, from an allowed check to its result. EVY refuses an empty or
+# repeated id within a turn.
+_allowed: dict[tuple[str, str], tuple[str, bool]] = {}
 
 
 def _send(body):
@@ -101,14 +102,17 @@ def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
         return {"action": "block", "message": FAILED}
     if answer["decision"] == "deny":
         return {"action": "block", "message": answer["reason"]}
-    _allowed[tool_call_id] = (answer["operation"], answer["result"])
+    _allowed[(session_id, tool_call_id)] = (answer["operation"], answer["result"])
     # Hermes merges these keys over the call's own arguments.
     return {"action": "modify", "args": answer["arguments"]} if answer.get("arguments") else None
 
 
-def post_tool_call(tool_call_id, status, result, **_):
-    # Hermes calls this for blocked calls too; those have no operation.
-    allowed = _allowed.pop(tool_call_id, None)
+def post_tool_call(session_id, tool_call_id, status, result, **_):
+    # Hermes calls this for calls refused before they ran too. Such a call may repeat the id of
+    # one still running, so it must not take that call's operation.
+    if status == "blocked":
+        return
+    allowed = _allowed.pop((session_id, tool_call_id), None)
     if allowed is None:
         return
     operation, wanted = allowed
