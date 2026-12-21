@@ -4,7 +4,7 @@
 //!
 //! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
 //! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
-//! A contract something else reads too (the gates, the training scripts, SQL, owner-facing
+//! A contract something else reads too (the hooks, the training scripts, SQL, owner-facing
 //! text) stays a file under `config/contracts/`, embedded at compile time, parsed strictly and
 //! validated once. `force_all` loads every one, so a malformed resource fails `cargo test`
 //! before it can ship.
@@ -668,7 +668,7 @@ impl McpContract {
     }
 }
 
-/// `config/contracts/preflight.json`: the private route a managed adapter's gate calls before a
+/// `config/contracts/preflight.json`: the private route a managed runtime's hook calls before a
 /// native tool runs (`tools/permissions.rs`). It shares the MCP listener and nothing else: its own
 /// route, its own credentials and no entry in the MCP tool list.
 #[derive(Debug, Deserialize)]

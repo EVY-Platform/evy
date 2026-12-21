@@ -60,7 +60,7 @@ use crate::config::{
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{CommandEnvironment, GateEndpoint, ToolGroup};
+use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -199,7 +199,7 @@ impl HermesAdapter {
 
     /// Writes the plugin and the profile and returns how the next start runs the gateway and an
     /// ACP process from the verified install, with `hook`'s address and token.
-    pub fn launch(&self, hook: &GateEndpoint, log: &LogSink) -> Result<HermesLaunchSpecs> {
+    pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<HermesLaunchSpecs> {
         let (specs, _) = self.launch_from(&self.installed()?, hook, log)?;
         Ok(specs)
     }
@@ -207,7 +207,7 @@ impl HermesAdapter {
     /// How the gateway and an ACP process run the profile as it is on disk, with `hook`'s
     /// address and token: nothing is written (tests that edit the profile or the plugin before
     /// a start).
-    pub fn run_specs(&self, hook: &GateEndpoint) -> Result<HermesLaunchSpecs> {
+    pub fn run_specs(&self, hook: &HookEndpoint) -> Result<HermesLaunchSpecs> {
         self.specs(&self.installed()?, Some(hook))
     }
 
@@ -219,7 +219,7 @@ impl HermesAdapter {
     fn launch_from(
         &self,
         installed: &Installed,
-        hook: &GateEndpoint,
+        hook: &HookEndpoint,
         log: &LogSink,
     ) -> Result<(HermesLaunchSpecs, CommandEnvironment)> {
         let commands = CommandEnvironment::owner(
@@ -237,13 +237,13 @@ impl HermesAdapter {
     fn specs(
         &self,
         installed: &Installed,
-        hook: Option<&GateEndpoint>,
+        hook: Option<&HookEndpoint>,
     ) -> Result<HermesLaunchSpecs> {
         let hermes = hermes_program(installed)?;
         let mut env = self.environment(installed)?;
         env.extend(
             (hook.into_iter())
-                .flat_map(GateEndpoint::env)
+                .flat_map(HookEndpoint::env)
                 .map(|(name, value)| (name.into(), value.into())),
         );
         let spec = |args: Vec<String>| LaunchSpec {
@@ -631,7 +631,7 @@ impl RuntimeAdapter for HermesAdapter {
         self.write_files(&self.log())
     }
 
-    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -866,8 +866,8 @@ mod tests {
     use super::*;
     use evy_test_support::timing::TIMING;
 
-    fn gate() -> GateEndpoint {
-        GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
+    fn hook_endpoint() -> HookEndpoint {
+        HookEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
     }
 
     /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
@@ -1277,7 +1277,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap()
             .0;
         let bin = at(&l.bin, &installed);
@@ -1490,7 +1490,7 @@ mod tests {
         );
 
         let (log, mut lines) = LogSink::channel();
-        let result = a.start(log, gate()).await;
+        let result = a.start(log, hook_endpoint()).await;
         // The gateway's process group, as the start announced it.
         let group: u32 = std::iter::from_fn(|| lines.try_recv().ok())
             .find_map(|line| {
@@ -1536,7 +1536,7 @@ mod tests {
         );
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
         let (specs, _) = crashed
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
@@ -1628,7 +1628,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap()
             .0;
         let recorded_acp: Vec<String> =
@@ -1661,7 +1661,7 @@ mod tests {
     #[test]
     fn every_launch_runs_the_plain_gateway_with_the_plugin_and_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
-        let hook = gate();
+        let hook = hook_endpoint();
         let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let settings = crate::config::Settings::defaults()
@@ -1713,10 +1713,10 @@ mod tests {
         std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
         std::fs::write(&plugins, "").unwrap();
         assert!(
-            a.launch_from(&installed, &gate(), &LogSink::discard())
+            a.launch_from(&installed, &hook_endpoint(), &LogSink::discard())
                 .is_err()
         );
-        assert!(a.start(LogSink::discard(), gate()).await.is_err());
+        assert!(a.start(LogSink::discard(), hook_endpoint()).await.is_err());
         assert!(a.gateway.lock().await.is_none());
         assert!(!a.record_path().exists());
     }
@@ -1729,7 +1729,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let (specs, commands) = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         assert_eq!(
             commands.set.get(&FX.launch.kept_home),
@@ -1737,8 +1737,8 @@ mod tests {
         );
         for (name, _) in &specs.gateway.env {
             let name = name.to_str().unwrap();
-            let launched =
-                LAUNCH.env.contains_key(name) || gate().env().iter().any(|(n, _)| n == name);
+            let launched = LAUNCH.env.contains_key(name)
+                || hook_endpoint().env().iter().any(|(n, _)| n == name);
             if launched && !commands.set.contains_key(name) {
                 assert!(
                     commands.unset.iter().any(|u| u == name)

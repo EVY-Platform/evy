@@ -3,12 +3,12 @@
 //! (pid, start time and command line), so a host that starts after a crash can end what the last
 //! one left running, and never signals an unrelated process that was given the same pid.
 //!
-//! **What commands leave running.** A command the gate lets run may leave processes behind (a
+//! **What commands leave running.** A command EVY allows may leave processes behind (a
 //! server started with `&`, Hermes' background option). They keep running while the runtime
 //! runs, and end when it stops: on a switch, when EVY quits, and at cleanup after a crash. Each
 //! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]); the
-//! gate gives every command two signs of it, which every process the command starts inherits,
-//! whatever group or parent it ends up with:
+//! prefix EVY puts before every command (`runtime::commands`) gives it two signs of it, which
+//! every process the command starts inherits, whatever group or parent it ends up with:
 //!
 //! - an environment variable holding the mark's value. macOS does not show the environment of
 //!   its own system programs (`sleep`, `sh`) to other processes, so this sign alone is not enough;
@@ -307,7 +307,7 @@ pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
-    /// Shell text the gate puts before every command, after `variable` is set: it opens the mark
+    /// Shell text EVY's prefix runs before every command, after `variable` is set: it opens the mark
     /// file on the descriptor and reads this launch's value from it there, and the command does
     /// not run if it cannot.
     pub prefix: String,
@@ -343,8 +343,8 @@ pub(crate) fn shell_word(text: &str) -> String {
 }
 
 impl MarkPlace {
-    /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how the gate
-    /// applies it. The value is unique to this data folder and this launch.
+    /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how a
+    /// command carries it. The value is unique to this data folder and this launch.
     pub(crate) fn create(&self) -> Result<CommandMark> {
         let value = uuid::Uuid::new_v4().simple().to_string();
         let path = path_text(&self.path)?;
@@ -853,7 +853,7 @@ mod tests {
         }
     }
 
-    /// Runs `script` in `dir` as the gate runs a command (with `mark`, when given: its variable
+    /// Runs `script` in `dir` as a runtime runs a command (with `mark`, when given: its variable
     /// and its prefix), and returns the shell's pid and the pid the script wrote to the pid file.
     async fn run_command(dir: &Path, script: &str, mark: Option<&CommandMark>) -> (u32, u32) {
         let script = script

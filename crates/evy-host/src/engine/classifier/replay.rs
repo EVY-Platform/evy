@@ -32,7 +32,7 @@ use crate::contracts::wire_name;
 use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
-    Operation, assess, category_grant, decide_gate, join, spelled,
+    Operation, assess, category_grant, decide_check, join, spelled,
 };
 use crate::runtime::RuntimeKind;
 
@@ -291,12 +291,12 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
         let grants: Vec<Grant> = (case.grants.iter())
             .map(|name| FX.grants[name].clone())
             .collect();
-        let alone = decide_gate(&op, &Joined::table(&table), &coverage, &grants).decision;
+        let alone = decide_check(&op, &Joined::table(&table), &coverage, &grants).decision;
         let vector =
             projection::project(op.facts()).unwrap_or_else(|e| panic!("{}: {e:#}", case.name));
         let prediction = score(classifier, vector, &mut counts.scored).await;
         let joined = join(&table, prediction.as_ref());
-        let ruled = decide_gate(&op, &joined, &coverage, &grants).decision;
+        let ruled = decide_check(&op, &joined, &coverage, &grants).decision;
         *counts.scored.table.entry(Outcome::of(&alone)).or_default() += 1;
         *counts.joined.entry(Outcome::of(&ruled)).or_default() += 1;
         counts.added_checks += Kind::ALL
@@ -475,7 +475,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
             let mut coverage = Coverage::of(&op, step.requested.iter().copied());
             coverage.mismatch = step.mismatch.is_some();
             let joined = join(&table, prediction.as_ref());
-            let ruling = decide_gate(&op, &joined, &coverage, &grants);
+            let ruling = decide_check(&op, &joined, &coverage, &grants);
             let decision = ruling.decision;
             let asked = asked(&decision);
             let expected = expected_kinds(&step.expect);

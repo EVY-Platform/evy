@@ -485,7 +485,7 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Case {
         name: String,
-        gate: Option<Gate>,
+        call: Option<Call>,
         facts: Value,
         features: Map<String, Value>,
         vector: Vec<String>,
@@ -493,14 +493,14 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Gate {
+    struct Call {
         runtime: RuntimeKind,
         request: Value,
     }
 
     /// The context of `config/fixtures/host/tool-facts.json`: workspace, open pages, subjects.
     #[derive(Deserialize)]
-    struct GateContext {
+    struct FactsContext {
         workspace: String,
         subjects: Subjects,
         open_pages: String,
@@ -513,7 +513,7 @@ mod tests {
         .unwrap()
     });
 
-    static GATE: LazyLock<GateContext> = LazyLock::new(|| {
+    static CONTEXT: LazyLock<FactsContext> = LazyLock::new(|| {
         serde_json::from_str(include_str!(
             "../../../../../config/fixtures/host/tool-facts.json"
         ))
@@ -537,15 +537,15 @@ mod tests {
             "mcp__chrome_devtools__list_pages",
             &Value::Null,
             true,
-            Some(&GATE.open_pages),
+            Some(&CONTEXT.open_pages),
         );
         pages
     }
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
-        let gate = case.gate.as_ref()?;
-        let call = FixtureCall::new(&gate.request);
-        let paths = fixture_paths(gate.runtime, &GATE.workspace);
+        let hooked = case.call.as_ref()?;
+        let call = FixtureCall::new(&hooked.request);
+        let paths = fixture_paths(hooked.runtime, &CONTEXT.workspace);
         let observed = call.observed(&paths);
         let derived = derive(
             &paths,
@@ -576,8 +576,11 @@ mod tests {
             assert_eq!(case.features.keys().collect::<Vec<_>>(), columns, "{name}");
             assert_eq!(named, case.vector, "{name}");
             let facts = facts(case);
-            if let Some(derived) = derived(case, &GATE.subjects) {
-                assert_eq!(derived, facts, "{name}: the gate call derives these facts");
+            if let Some(derived) = derived(case, &CONTEXT.subjects) {
+                assert_eq!(
+                    derived, facts,
+                    "{name}: the hook's call derives these facts"
+                );
             }
             assert_eq!(project(&facts).unwrap(), case.vector, "{name}");
         }

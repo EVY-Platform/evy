@@ -1,7 +1,7 @@
 //! Reply verification for a bounded set of direct, single-file owner requests.
 //!
-//! This classification guides the runtime and delays reply delivery. The native gate still
-//! decides whether the operation may run and reports its outcome.
+//! This classification guides the runtime and delays reply delivery. The hook's check still
+//! decides whether the operation may run, and its report gives the outcome.
 
 use super::facts::{self, TOOL_FACTS, ToolRule};
 use super::policy::{EffectKind, Operation};

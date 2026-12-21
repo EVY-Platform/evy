@@ -302,7 +302,7 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
-    async fn start(&self, log: LogSink, hook: policy::GateEndpoint) -> Result<StartedRuntime>;
+    async fn start(&self, log: LogSink, hook: policy::HookEndpoint) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the

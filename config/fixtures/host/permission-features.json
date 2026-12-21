@@ -285,7 +285,7 @@
   "projections": [
     {
       "name": "a workspace read",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -352,7 +352,7 @@
     },
     {
       "name": "a new file",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -420,7 +420,7 @@
     },
     {
       "name": "an edit",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -494,7 +494,7 @@
     },
     {
       "name": "a workspace command",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -561,7 +561,7 @@
     },
     {
       "name": "a workspace listing command",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -628,7 +628,7 @@
     },
     {
       "name": "a command that reads a protected file",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -751,7 +751,7 @@
     },
     {
       "name": "a command that changes files",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -819,7 +819,7 @@
     },
     {
       "name": "a command that writes through a redirect",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -886,7 +886,7 @@
     },
     {
       "name": "a public page",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -957,7 +957,7 @@
     },
     {
       "name": "a banking page",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -1028,7 +1028,7 @@
     },
     {
       "name": "a password page",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -1097,7 +1097,7 @@
     },
     {
       "name": "a form submission",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -1169,7 +1169,7 @@
     },
     {
       "name": "a script on a page",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -1240,7 +1240,7 @@
     },
     {
       "name": "listing the pages",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -1305,7 +1305,7 @@
     },
     {
       "name": "closing a page",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -1372,7 +1372,7 @@
     },
     {
       "name": "a click on a page with no known address",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
@@ -1440,7 +1440,7 @@
     },
     {
       "name": "an unresolved target",
-      "gate": {
+      "call": {
         "runtime": "hermes",
         "request": {
           "session_id": "session-1",
@@ -1507,7 +1507,7 @@
     },
     {
       "name": "an unknown tool",
-      "gate": {
+      "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",

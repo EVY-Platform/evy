@@ -16,7 +16,7 @@ use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::{GateEndpoint, ToolGroup};
+use evy_host::runtime::policy::{HookEndpoint, ToolGroup};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -27,7 +27,7 @@ use super::timing::TIMING;
 /// no turn runs. A launch given its endpoint loads its hook as the app's does, and every
 /// session that hook opens attaches here.
 pub struct HookRoute {
-    endpoint: GateEndpoint,
+    endpoint: HookEndpoint,
     attached: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -54,14 +54,14 @@ impl HookRoute {
             .with_state(state);
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         HookRoute {
-            endpoint: GateEndpoint::new(permission_url(addr).to_string(), token),
+            endpoint: HookEndpoint::new(permission_url(addr).to_string(), token),
             attached,
             task,
         }
     }
 
     /// What a launch is given: this route's address and token.
-    pub fn endpoint(&self) -> GateEndpoint {
+    pub fn endpoint(&self) -> HookEndpoint {
         self.endpoint.clone()
     }
 

@@ -520,7 +520,7 @@ impl Settings {
         self.live_scenes
     }
 
-    /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
+    /// The native tool groups `kind` may use, each call checked by EVY. The packaged settings give
     /// `files`, `shell` and `browser`; an empty list means the runtime's native tools are off.
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)

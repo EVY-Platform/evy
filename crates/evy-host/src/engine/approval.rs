@@ -89,7 +89,7 @@ pub(super) enum Intent {
     /// An interactive turn whose first native step has not arrived yet. Extraction starts with
     /// that step, when the model is no longer busy with the agent's first reply.
     Deferred(OwnerInput),
-    /// Extraction runs; gate calls wait for it.
+    /// Extraction runs; checks wait for it.
     Pending,
     Ready {
         input: OwnerInput,
@@ -110,31 +110,31 @@ impl Drop for AbortOnDrop {
 /// The turn's operations in the order they were checked, found by id through one index.
 #[derive(Default)]
 struct Ops {
-    by_order: BTreeMap<u64, GateOp>,
+    by_order: BTreeMap<u64, CheckedOp>,
     order_of: HashMap<String, u64>,
     next: u64,
 }
 
 impl Ops {
-    fn push(&mut self, gate: GateOp) {
+    fn push(&mut self, entry: CheckedOp) {
         self.next += 1;
-        self.order_of.insert(gate.op.id().to_owned(), self.next);
-        self.by_order.insert(self.next, gate);
+        self.order_of.insert(entry.op.id().to_owned(), self.next);
+        self.by_order.insert(self.next, entry);
     }
 
-    fn get(&self, id: &str) -> Option<&GateOp> {
+    fn get(&self, id: &str) -> Option<&CheckedOp> {
         self.by_order.get(self.order_of.get(id)?)
     }
 
-    fn get_mut(&mut self, id: &str) -> Option<&mut GateOp> {
+    fn get_mut(&mut self, id: &str) -> Option<&mut CheckedOp> {
         self.by_order.get_mut(self.order_of.get(id)?)
     }
 
-    fn iter(&self) -> impl Iterator<Item = &GateOp> {
+    fn iter(&self) -> impl Iterator<Item = &CheckedOp> {
         self.by_order.values()
     }
 
-    fn iter_mut(&mut self) -> impl Iterator<Item = &mut GateOp> {
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut CheckedOp> {
         self.by_order.values_mut()
     }
 
@@ -179,11 +179,11 @@ impl Approvals {
         &self,
         write: &super::write_verification::WriteVerification,
     ) -> bool {
-        self.ops.iter().any(|gate| {
+        self.ops.iter().any(|entry| {
             matches!(
-                gate.state,
+                entry.state,
                 OpState::Dispatched | OpState::Questioned | OpState::Ended
-            ) && write.matches(&gate.op, &gate.tool)
+            ) && write.matches(&entry.op, &entry.tool)
         })
     }
 
@@ -191,7 +191,7 @@ impl Approvals {
         self.questions.iter().map(|q| q.deadline).min()
     }
 
-    /// Reply handles of gate calls still waiting, to notice a gate that hangs up.
+    /// Reply handles of checks still waiting, to notice a hook that hangs up.
     pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
         (self.ops.iter_mut())
             .filter_map(|op| match &mut op.state {
@@ -206,40 +206,40 @@ impl Approvals {
     fn ready(&self, id: &str) -> bool {
         !matches!(self.intent, Intent::Pending)
             && (self.op(id))
-                .is_some_and(|gate| matches!(gate.state, OpState::Held { .. }) && !gate.waits())
+                .is_some_and(|entry| matches!(entry.state, OpState::Held { .. }) && !entry.waits())
     }
 
-    fn op(&self, id: &str) -> Option<&GateOp> {
+    fn op(&self, id: &str) -> Option<&CheckedOp> {
         self.ops.get(id)
     }
 
-    fn op_mut(&mut self, id: &str) -> Option<&mut GateOp> {
+    fn op_mut(&mut self, id: &str) -> Option<&mut CheckedOp> {
         self.ops.get_mut(id)
     }
 
     /// The stream showed the call `tool_call_id` end: no question can use its allow any more.
     pub(super) fn ended(&mut self, tool_call_id: &str) {
-        for gate in self.ops.iter_mut() {
-            if gate.tool_call_id == tool_call_id && gate.state.running() {
-                gate.state = OpState::Ended;
+        for entry in self.ops.iter_mut() {
+            if entry.tool_call_id == tool_call_id && entry.state.running() {
+                entry.state = OpState::Ended;
             }
         }
     }
 
     /// The allowed call `operation` was reported: no question can use it any more.
     pub(super) fn reported(&mut self, operation: &str) {
-        if let Some(gate) = self.op_mut(operation) {
-            gate.state = OpState::Reported;
+        if let Some(entry) = self.op_mut(operation) {
+            entry.state = OpState::Reported;
         }
     }
 
     pub(super) fn was_reported(&self, operation: &str) -> bool {
         self.op(operation)
-            .is_some_and(|gate| matches!(gate.state, OpState::Reported))
+            .is_some_and(|entry| matches!(entry.state, OpState::Reported))
     }
 }
 
-struct GateOp {
+struct CheckedOp {
     op: Operation,
     /// Set while a browser step waits for its site's subject. The page's address and title stay
     /// here, in memory only.
@@ -268,7 +268,7 @@ struct GateOp {
     state: OpState,
 }
 
-impl GateOp {
+impl CheckedOp {
     fn waits(&self) -> bool {
         self.naming.is_some() || self.scoring.is_some()
     }
@@ -331,7 +331,7 @@ enum Asks {
         op: String,
         check: Check,
     },
-    /// An independent ACP request. Its option IDs never confer gate authority.
+    /// An independent ACP request. Its option IDs never confer a check's authority.
     Native {
         key: RequestKey,
         allow: Option<String>,
@@ -345,19 +345,19 @@ struct Question {
     asks: Asks,
 }
 
-/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `gate`:
+/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `entry`:
 /// the checked tool, arguments and path, replacing the text EVY read.
 fn edit_asked_about(
-    gate: &GateOp,
+    entry: &CheckedOp,
     tool: &str,
     arguments: &serde_json::Value,
     diff: &crate::acp::NativeDiff,
 ) -> bool {
-    let Some(target) = &gate.target else {
+    let Some(target) = &entry.target else {
         return false;
     };
-    let mut checked = gate.op.parameters().clone();
-    if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &gate.replaced) {
+    let mut checked = entry.op.parameters().clone();
+    if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &entry.replaced) {
         fields.extend(replaced.clone());
     }
     let baseline = match (&target.version, &diff.old_text) {
@@ -367,7 +367,7 @@ fn edit_asked_about(
         (Some(facts::Version::Missing), None) => true,
         _ => false,
     };
-    gate.tool == tool && checked == *arguments && diff.path == target.path && baseline
+    entry.tool == tool && checked == *arguments && diff.path == target.path && baseline
 }
 
 /// The narrowest option that allows: allow once. A request offering only broader ones gets
@@ -722,7 +722,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        turn.approvals.ops.push(GateOp {
+        turn.approvals.ops.push(CheckedOp {
             assessment,
             scoring,
             prediction: None,
@@ -814,7 +814,7 @@ impl Core {
             return;
         }
         let wanted: Vec<PageQuery> = (turn.approvals.ops.iter())
-            .filter_map(|gate| gate.naming.clone())
+            .filter_map(|entry| entry.naming.clone())
             .collect();
         let timeout = self.config.settings.engine().page_subject.timeout;
         for PageQuery { site, question } in wanted {
@@ -874,22 +874,22 @@ impl Core {
             return;
         };
         let mut named = Vec::new();
-        for gate in turn.approvals.ops.iter_mut() {
-            if (gate.naming.as_ref()).is_none_or(|query| query.site != site) {
+        for entry in turn.approvals.ops.iter_mut() {
+            if (entry.naming.as_ref()).is_none_or(|query| query.site != site) {
                 continue;
             }
-            gate.naming = None;
-            let id = gate.op.id().to_owned();
+            entry.naming = None;
+            let id = entry.op.id().to_owned();
             // The same id, turn and arguments: only the page's nature is new, and the digest
             // binds the new facts.
             if let Ok(op) = Operation::new(
                 id.clone(),
-                gate.op.context().clone(),
-                facts::named(gate.op.facts(), &subject),
-                gate.op.parameters().clone(),
+                entry.op.context().clone(),
+                facts::named(entry.op.facts(), &subject),
+                entry.op.parameters().clone(),
             ) {
-                gate.assessment = policy::assess(&op);
-                gate.op = op;
+                entry.assessment = policy::assess(&op);
+                entry.op = op;
             }
             named.push(id);
         }
@@ -900,18 +900,18 @@ impl Core {
 
     /// Commands can arrive in the same tick as a disconnect. Recheck before
     /// publishing another question or saving the answer.
-    fn gate_waiting(&mut self, id: &str) -> bool {
-        let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
+    fn check_waiting(&mut self, id: &str) -> bool {
+        let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return false;
         };
-        let Some(reply) = gate.state.reply() else {
+        let Some(reply) = entry.state.reply() else {
             return false;
         };
         if reply.is_closed() {
-            self.on_gate_left();
+            self.on_check_left();
             return false;
         }
-        if gate.deadline <= self.clock.now() {
+        if entry.deadline <= self.clock.now() {
             self.close_operation(id, &TOOL_FACTS.reasons.expired, None);
             return false;
         }
@@ -919,7 +919,7 @@ impl Core {
     }
 
     fn decide_operation(&mut self, id: &str) {
-        if !self.gate_waiting(id) {
+        if !self.check_waiting(id) {
             return;
         }
         let owner = self.owner();
@@ -927,10 +927,10 @@ impl Core {
             return;
         };
         let approvals = &turn.approvals;
-        let Some(gate) = approvals.op(id) else {
+        let Some(entry) = approvals.op(id) else {
             return;
         };
-        let op = &gate.op;
+        let op = &entry.op;
         let coverage = match &approvals.intent {
             Intent::Ready { input, candidates } => {
                 policy::match_intent(candidates, input, op, &approvals.consumed)
@@ -950,16 +950,16 @@ impl Core {
         };
         let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
             saved.into_iter().map(|s| (s.id, s.grant)).unzip();
-        let category = gate.assessment.category.clone();
+        let category = entry.assessment.category.clone();
         let unestablished = facts::unestablished(op);
-        let joined = policy::join(&gate.assessment, gate.prediction.as_ref());
+        let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
         if joined.added() {
             self.log.info(
                 Component::Engine,
                 format!("the local permission model adds a check to operation {id}"),
             );
         }
-        let ruling = policy::decide_gate(op, &joined, &coverage, &grants);
+        let ruling = policy::decide_check(op, &joined, &coverage, &grants);
 
         let Ruling { decision, met } = ruling;
         let spends: Vec<usize> = (coverage.requests.iter())
@@ -1006,10 +1006,10 @@ impl Core {
             ),
             Decision::Proceed => {
                 if unestablished
-                    && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
+                    && let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
                 {
                     self.audit(
-                        &gate.op,
+                        &entry.op,
                         &Audit::decided(
                             category,
                             Source::Policy,
@@ -1032,13 +1032,13 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        let Some(gate) = approvals.ops.get_mut(id) else {
+        let Some(entry) = approvals.ops.get_mut(id) else {
             return;
         };
-        let OpState::Held { reply } = std::mem::replace(&mut gate.state, OpState::Closed) else {
+        let OpState::Held { reply } = std::mem::replace(&mut entry.state, OpState::Closed) else {
             return;
         };
-        gate.state = OpState::Asking {
+        entry.state = OpState::Asking {
             reply,
             pending: checks.into(),
             authority,
@@ -1050,23 +1050,23 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Some(gate) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
         if let Some(write) = &mut turn.write_verification
             && reason == TOOL_FACTS.reasons.declined
-            && write.matches(&gate.op, &gate.tool)
+            && write.matches(&entry.op, &entry.tool)
         {
             write.declined = true;
         }
-        gate.scoring = None;
-        if let Some(reply) = gate.state.take_reply(OpState::Closed) {
+        entry.scoring = None;
+        if let Some(reply) = entry.state.take_reply(OpState::Closed) {
             let _ = reply.send(CheckReply::denied(reason));
         }
         if let Some(audit) = audit
-            && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
+            && let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
         {
-            self.audit(&gate.op, &audit);
+            self.audit(&entry.op, &audit);
         }
         self.drop_questions_of(id);
     }
@@ -1076,8 +1076,8 @@ impl Core {
     /// time, nothing is dispatched (review 4).
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         let committing = (self.turn.as_ref().and_then(|t| t.approvals.op(id)))
-            .is_some_and(|gate| matches!(gate.state, OpState::Committing { .. }));
-        if committing || !self.gate_waiting(id) {
+            .is_some_and(|entry| matches!(entry.state, OpState::Committing { .. }));
+        if committing || !self.check_waiting(id) {
             return;
         }
         let Some(runtime) = self.turn.as_ref().map(|turn| turn.runtime) else {
@@ -1088,14 +1088,14 @@ impl Core {
             return;
         };
         let generation = turn.generation;
-        let Some(gate) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        let Some(target) = gate.target.clone().filter(|t| t.version.is_some()) else {
+        let Some(target) = entry.target.clone().filter(|t| t.version.is_some()) else {
             return self.commit_operation(id, authority, store_ok);
         };
-        if let Some(reply) = gate.state.take_reply(OpState::Closed) {
-            gate.state = OpState::Committing { reply };
+        if let Some(reply) = entry.state.take_reply(OpState::Closed) {
+            entry.state = OpState::Committing { reply };
         }
         self.drop_questions_of(id);
         let operation = id.to_owned();
@@ -1139,11 +1139,11 @@ impl Core {
             return;
         };
         let current = turn.generation == generation && !turn.cancelling;
-        let committing = |g: &&mut GateOp| matches!(g.state, OpState::Committing { .. });
-        let Some(gate) = turn.approvals.op_mut(operation).filter(committing) else {
+        let committing = |g: &&mut CheckedOp| matches!(g.state, OpState::Committing { .. });
+        let Some(entry) = turn.approvals.op_mut(operation).filter(committing) else {
             return;
         };
-        if !current || Some(gate.op.context().connection) != connection {
+        if !current || Some(entry.op.context().connection) != connection {
             return self.close_operation(operation, &TOOL_FACTS.reasons.cancelled, None);
         }
         if !unchanged {
@@ -1159,14 +1159,14 @@ impl Core {
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
     /// allow leaves the operation dispatched, so it ends unknown.
     fn commit_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
-        if !self.gate_waiting(id) {
+        if !self.check_waiting(id) {
             return;
         }
         let reasons = &TOOL_FACTS.reasons;
-        let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
+        let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
-        let joined = policy::join(&gate.assessment, gate.prediction.as_ref());
+        let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
@@ -1175,14 +1175,14 @@ impl Core {
             Some(store) if store_ok => Some(
                 store
                     .begin_checked(
-                        &gate.op,
-                        &gate.assessment.category,
+                        &entry.op,
+                        &entry.assessment.category,
                         authority,
                         &checks,
                         store.policy_version(),
                         now_ms,
                     )
-                    .and_then(|_| store.claim_dispatch(id, gate.op.digest(), now_ms)),
+                    .and_then(|_| store.claim_dispatch(id, entry.op.digest(), now_ms)),
             ),
             _ => None,
         };
@@ -1225,26 +1225,26 @@ impl Core {
             return;
         };
         let write = (turn.write_verification.as_ref()).and_then(|write| {
-            let gate = turn.approvals.op(id)?;
+            let entry = turn.approvals.op(id)?;
             write
-                .matches(&gate.op, &gate.tool)
-                .then(|| super::hooks::written(&gate.op, &gate.tool, gate.target.as_ref()))?
+                .matches(&entry.op, &entry.tool)
+                .then(|| super::hooks::written(&entry.op, &entry.tool, entry.target.as_ref()))?
         });
-        let Some(gate) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        let reply = gate.state.take_reply(OpState::Dispatched);
-        turn.calls.allow(&gate.tool_call_id);
+        let reply = entry.state.take_reply(OpState::Dispatched);
+        turn.calls.allow(&entry.tool_call_id);
         if let (Some(prefix), Some((field, sent)), super::Runtime::Running(running)) = (
-            gate.prefix.as_deref(),
-            (gate.replaced.as_ref()).and_then(|replaced| replaced.iter().next()),
+            entry.prefix.as_deref(),
+            (entry.replaced.as_ref()).and_then(|replaced| replaced.iter().next()),
             &self.runtime,
         ) && let Some(sent) = sent.as_str()
         {
             let command = crate::runtime::commands::shown(sent, prefix);
             running
                 .conn
-                .issued_prefix(&gate.tool_call_id, field, prefix, command);
+                .issued_prefix(&entry.tool_call_id, field, prefix, command);
         }
         let order = self.hook.as_mut().map_or(0, |hook| {
             hook.dispatches += 1;
@@ -1252,26 +1252,26 @@ impl Core {
         });
         let allow = CheckReply::Allow {
             operation: key.clone(),
-            arguments: gate.replaced.clone(),
-            result: gate.wants_result,
+            arguments: entry.replaced.clone(),
+            result: entry.wants_result,
         };
         let dispatched = super::hooks::Dispatched {
             operation: permit
                 .map_or(id, DispatchPermit::idempotency_key)
                 .to_owned(),
             generation: turn.generation,
-            connection: gate.op.context().connection,
-            session: gate.op.context().session.clone(),
-            runtime: gate.op.runtime(),
+            connection: entry.op.context().connection,
+            session: entry.op.context().session.clone(),
+            runtime: entry.op.runtime(),
             order,
-            tool: gate.tool.clone(),
+            tool: entry.tool.clone(),
             parameters: matches!(
-                TOOL_FACTS.rule(gate.op.runtime(), &gate.tool),
+                TOOL_FACTS.rule(entry.op.runtime(), &entry.tool),
                 Some(ToolRule::Browser { .. })
             )
-            .then(|| gate.op.parameters().clone()),
+            .then(|| entry.op.parameters().clone()),
             recorded: permit.is_some(),
-            staged: std::mem::take(&mut gate.staged),
+            staged: std::mem::take(&mut entry.staged),
             write,
         };
         self.drop_questions_of(id);
@@ -1335,17 +1335,17 @@ impl Core {
     }
 
     fn ask_next(&mut self, id: &str) {
-        if !self.gate_waiting(id) {
+        if !self.check_waiting(id) {
             return;
         }
         let max = self.config.settings.engine().approvals.limits.max_pending;
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        let Some(gate) = turn.approvals.op(id) else {
+        let Some(entry) = turn.approvals.op(id) else {
             return;
         };
-        let OpState::Asking { pending, .. } = &gate.state else {
+        let OpState::Asking { pending, .. } = &entry.state else {
             return;
         };
         let Some(check) = pending.front().cloned() else {
@@ -1355,9 +1355,9 @@ impl Core {
             self.overflow();
             return;
         }
-        let deadline = gate.deadline;
-        let view = self.gate_view(turn, gate, &check, ApprovalKey(new_id()));
-        self.audit(&gate.op, &Audit::prompted(&check, Verdict::Requested));
+        let deadline = entry.deadline;
+        let view = self.check_view(turn, entry, &check, ApprovalKey(new_id()));
+        self.audit(&entry.op, &Audit::prompted(&check, Verdict::Requested));
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1391,8 +1391,8 @@ impl Core {
         if let Some(option) = allow_once(&request)
             && let Some(id) = self.allowed_call_asked_about(&request)
         {
-            if let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) {
-                gate.state = OpState::Questioned;
+            if let Some(entry) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) {
+                entry.state = OpState::Questioned;
             }
             return answer(PermissionReply::Selected(option));
         }
@@ -1430,15 +1430,15 @@ impl Core {
         let turn = self.turn.as_ref()?;
         let words = &TOOL_FACTS.native_questions;
         let raw = request.raw_input.as_ref()?;
-        let running = (turn.approvals.ops.iter()).filter(|gate| {
-            gate.state.running()
-                && gate.op.context().connection == connection
-                && gate.op.context().session == request.session_id
+        let running = (turn.approvals.ops.iter()).filter(|entry| {
+            entry.state.running()
+                && entry.op.context().connection == connection
+                && entry.op.context().session == request.session_id
         });
-        let candidates: Vec<&GateOp> =
+        let candidates: Vec<&CheckedOp> =
             if let Some(command) = raw.get(&words.command).and_then(serde_json::Value::as_str) {
-                let commands: Vec<&GateOp> = running
-                    .filter(|gate| gate.op.facts().route == policy::Route::Shell)
+                let commands: Vec<&CheckedOp> = running
+                    .filter(|entry| entry.op.facts().route == policy::Route::Shell)
                     .collect();
                 let [only] = commands.as_slice() else {
                     return None;
@@ -1452,7 +1452,7 @@ impl Core {
                     return None;
                 };
                 running
-                    .filter(|gate| edit_asked_about(gate, tool, arguments, diff))
+                    .filter(|entry| edit_asked_about(entry, tool, arguments, diff))
                     .collect()
             };
         let [only] = candidates.as_slice() else {
@@ -1524,7 +1524,7 @@ impl Core {
     }
 
     fn answer_check(&mut self, id: &str, check: &Check, decision: OwnerDecision, expires: i64) {
-        if !self.gate_waiting(id) {
+        if !self.check_waiting(id) {
             return;
         }
         let reasons = &TOOL_FACTS.reasons;
@@ -1544,8 +1544,8 @@ impl Core {
             self.turn
                 .as_ref()
                 .and_then(|t| t.approvals.op(id))
-                .map(|gate| {
-                    let op = &gate.op;
+                .map(|entry| {
+                    let op = &entry.op;
                     NewGrant {
                         owner,
                         host,
@@ -1563,17 +1563,17 @@ impl Core {
             None
         };
         let done = {
-            let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) else {
+            let Some(entry) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) else {
                 return;
             };
             let OpState::Asking {
                 pending, authority, ..
-            } = &mut gate.state
+            } = &mut entry.state
             else {
                 return;
             };
             if let Some(grant) = remembered {
-                gate.staged.push(grant);
+                entry.staged.push(grant);
             }
             pending.pop_front();
             authority.push((
@@ -1761,14 +1761,14 @@ impl Core {
         if turn.generation != generation {
             return;
         }
-        let Some(gate) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        if gate.scoring.take().is_none() || !matches!(gate.state, OpState::Held { .. }) {
+        if entry.scoring.take().is_none() || !matches!(entry.state, OpState::Held { .. }) {
             return;
         }
         match result {
-            Ok(prediction) => gate.prediction = Some(prediction),
+            Ok(prediction) => entry.prediction = Some(prediction),
             Err(reason) => self.log.info(
                 Component::Engine,
                 format!(
@@ -1942,7 +1942,7 @@ impl Core {
         self.cancel_turn();
     }
 
-    pub(super) fn on_gate_left(&mut self) {
+    pub(super) fn on_check_left(&mut self) {
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())
                 .filter(|g| g.state.reply().is_some_and(oneshot::Sender::is_closed))
@@ -1993,8 +1993,8 @@ impl Core {
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
-        for gate in approvals.ops.iter_mut() {
-            gate.scoring = None;
+        for entry in approvals.ops.iter_mut() {
+            entry.scoring = None;
         }
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;

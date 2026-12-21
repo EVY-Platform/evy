@@ -41,7 +41,7 @@ use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
-use crate::runtime::policy::GateEndpoint;
+use crate::runtime::policy::HookEndpoint;
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
@@ -683,7 +683,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         if take(&mut self.knobs().fail_start) {
             bail!("scripted start failure");

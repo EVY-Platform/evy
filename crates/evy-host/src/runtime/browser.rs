@@ -8,7 +8,6 @@
 //! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: browser support is not downloaded, the group is unavailable and the launch logs why |
 //! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
 //! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and `CrUX` lookups; `env` turns off its update check |
-//! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The gate adds it to a browser tool's reply that carries one of the server's `unreachable` texts, so the agent can pass it on |
 //!
 //! Tests choose a throwaway browser profile with [`BrowserChoice`] in
 //! [`crate::config::HostConfig::browser`]; nothing here starts or stops a browser.
@@ -79,8 +78,6 @@ struct Entry {
     installed: HashMap<Os, Vec<String>>,
     /// Its user data folder; `{home}` is the owner's home.
     user_data_dir: HashMap<Os, String>,
-    /// What the owner does once so the server can attach.
-    first_step: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,8 +118,6 @@ struct ServerRules {
     /// After the install's own arguments; `{user_data_dir}` is the profile.
     args: Vec<String>,
     env: BTreeMap<String, String>,
-    /// Texts of the server's replies that mean it could not attach to the browser.
-    unreachable: Vec<String>,
 }
 
 /// The install recipe's `launch` section: each server's program and arguments.
@@ -188,10 +183,6 @@ impl Catalog {
                     os.as_str()
                 );
             }
-            ensure!(
-                !entry.first_step.trim().is_empty(),
-                "{browser:?} has no first step"
-            );
         }
         let mut listed = self.preference.clone();
         listed.sort();
@@ -215,10 +206,6 @@ impl Catalog {
                     .any(|a| a.contains(&placeholder(&self.placeholders.user_data_dir))),
                 "{name} must attach to the profile ({})",
                 placeholder(&self.placeholders.user_data_dir)
-            );
-            ensure!(
-                !rules.unreachable.is_empty(),
-                "{name} names no unreachable text"
             );
             ensure!(!rules.tools_prefix.is_empty(), "{name} has no tools prefix");
         }
@@ -350,10 +337,6 @@ pub(crate) struct BrowserServer {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// What the owner does once when the server cannot attach.
-    pub first_step: String,
-    /// Texts of the server's replies that mean it could not attach.
-    pub unreachable: Vec<String>,
 }
 
 pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
@@ -382,8 +365,6 @@ pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<Br
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
-        first_step: entry.first_step.clone(),
-        unreachable: rules.unreachable.clone(),
     })
 }
 
@@ -600,10 +581,6 @@ mod tests {
             assert!(server.command.starts_with(dir.path().to_str().unwrap()));
             assert_eq!(server.env, f.server.env);
             assert_eq!(server.tools_prefix, f.server.tools_prefix);
-            assert_eq!(
-                server.first_step,
-                CATALOG.browsers[&case.browser].first_step
-            );
         }
     }
 

@@ -1206,7 +1206,7 @@ mod tests {
 
     #[test]
     fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
-        use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_gate};
+        use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_check};
         let table = &*TOOL_FACTS;
         let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
         assert!(!FX.page_rulings.is_empty());
@@ -1233,7 +1233,7 @@ mod tests {
                 let op = derive_on(&ruling.arguments);
                 let assessment = assess(&op);
                 let ruled =
-                    decide_gate(&op, &Joined::table(&assessment), &Coverage::none(&op), &[]);
+                    decide_check(&op, &Joined::table(&assessment), &Coverage::none(&op), &[]);
                 let checks = match ruled.decision {
                     Decision::Proceed => Vec::new(),
                     Decision::Ask(checks) => checks,
@@ -1261,7 +1261,7 @@ mod tests {
                         revoked: false,
                     })
                     .collect();
-                let again = decide_gate(
+                let again = decide_check(
                     &op,
                     &Joined::table(&assessment),
                     &Coverage::none(&op),
@@ -1289,7 +1289,7 @@ mod tests {
                         .unwrap()
                 };
                 let assessed = assess(&elsewhere);
-                let there = decide_gate(
+                let there = decide_check(
                     &elsewhere,
                     &Joined::table(&assessed),
                     &Coverage::none(&elsewhere),

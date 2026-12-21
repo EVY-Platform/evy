@@ -49,7 +49,7 @@ use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{CommandEnvironment, GateEndpoint, ToolGroup};
+use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -137,14 +137,14 @@ impl PiAdapter {
 
     /// Writes the hook and the profile and returns how the next start runs pi-acp from the
     /// verified install, with `hook`'s address and token.
-    pub fn launch(&self, hook: &GateEndpoint, log: &LogSink) -> Result<LaunchSpec> {
+    pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<LaunchSpec> {
         let (spec, _) = self.launch_from(&self.installed()?, hook, log)?;
         Ok(spec)
     }
 
     /// How pi-acp runs the profile as it is on disk, with `hook`'s address and token: nothing
     /// is written (tests that edit the profile or the hook before a start).
-    pub fn run_spec(&self, hook: &GateEndpoint) -> Result<LaunchSpec> {
+    pub fn run_spec(&self, hook: &HookEndpoint) -> Result<LaunchSpec> {
         self.spec(&self.installed()?, Some(hook))
     }
 
@@ -155,7 +155,7 @@ impl PiAdapter {
     fn launch_from(
         &self,
         installed: &Installed,
-        hook: &GateEndpoint,
+        hook: &HookEndpoint,
         log: &LogSink,
     ) -> Result<(LaunchSpec, CommandEnvironment)> {
         let commands =
@@ -166,7 +166,7 @@ impl PiAdapter {
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
-    fn spec(&self, installed: &Installed, hook: Option<&GateEndpoint>) -> Result<LaunchSpec> {
+    fn spec(&self, installed: &Installed, hook: Option<&HookEndpoint>) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
@@ -179,7 +179,7 @@ impl PiAdapter {
         )?;
         env.extend(
             (hook.into_iter())
-                .flat_map(GateEndpoint::env)
+                .flat_map(HookEndpoint::env)
                 .map(|(name, value)| (name.into(), value.into())),
         );
         Ok(LaunchSpec {
@@ -414,7 +414,7 @@ impl RuntimeAdapter for PiAdapter {
         self.write_config(&self.log())
     }
 
-    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -547,8 +547,8 @@ mod tests {
 
     use crate::contracts::fill;
 
-    fn gate() -> GateEndpoint {
-        GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
+    fn hook_endpoint() -> HookEndpoint {
+        HookEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
     }
 
     #[derive(Deserialize)]
@@ -719,7 +719,7 @@ mod tests {
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
         let (spec, _) = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         let install = installed.dir().to_str().unwrap();
         let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
@@ -759,7 +759,11 @@ mod tests {
     async fn a_start_without_an_install_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let (a, _) = launching(tmp.path());
-        let error = a.start(LogSink::discard(), gate()).await.err().unwrap();
+        let error = a
+            .start(LogSink::discard(), hook_endpoint())
+            .await
+            .err()
+            .unwrap();
         assert!(
             format!("{error:#}").contains(&FX.launch.not_installed),
             "{error:#}"
@@ -945,7 +949,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(plain.agent_dir().join(file)).unwrap())
                 .unwrap()
         };
-        let hook = gate();
+        let hook = hook_endpoint();
         let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
@@ -977,11 +981,11 @@ mod tests {
         let (a, installed) = launching(tmp.path());
         std::fs::write(a.layout.hooks_dir(), "").unwrap();
         let error = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
-        assert!(a.start(LogSink::discard(), gate()).await.is_err());
+        assert!(a.start(LogSink::discard(), hook_endpoint()).await.is_err());
         assert!(a.group.lock().unwrap().is_none());
     }
 
@@ -992,7 +996,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (a, installed) = launching(tmp.path());
         let (spec, commands) = a
-            .launch_from(&installed, &gate(), &LogSink::discard())
+            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         assert_eq!(
             commands.set.get("HOME").map(String::as_str),
@@ -1000,8 +1004,8 @@ mod tests {
         );
         for (name, _) in &spec.env {
             let name = name.to_str().unwrap();
-            let launched =
-                LAUNCH.env.contains_key(name) || gate().env().iter().any(|(n, _)| n == name);
+            let launched = LAUNCH.env.contains_key(name)
+                || hook_endpoint().env().iter().any(|(n, _)| n == name);
             if launched && !commands.set.contains_key(name) {
                 assert!(commands.unset.iter().any(|u| u == name), "{name}");
             }

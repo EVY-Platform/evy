@@ -24,7 +24,7 @@
 //! the engine refuses a tool no enabled group lists.
 //!
 //! **Commands.** A command runs as the owner, in the workspace: the engine puts a prefix before
-//! an allowed command ([`super::commands`]) that sets the owner's own `commands.owner_variables`
+//! an allowed command (`runtime::commands`) that sets the owner's own `commands.owner_variables`
 //! (`HOME`, `PATH`) from the host's environment, removes the runtime's own launch variables and
 //! the hook's (`CommandEnvironment`), and sets this launch's command mark (`commands.mark`): with
 //! the mark file the command's shell holds open, it lets the runtime's stop end what a command
@@ -287,14 +287,14 @@ pub(crate) fn hermes_max_hook_timeout_s() -> u64 {
 
 /// Where a launch's hook asks, with this launch's token.
 #[derive(Clone, PartialEq, Eq)]
-pub struct GateEndpoint {
+pub struct HookEndpoint {
     url: String,
     token: String,
 }
 
-impl GateEndpoint {
+impl HookEndpoint {
     pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
-        GateEndpoint {
+        HookEndpoint {
             url: url.into(),
             token: token.into(),
         }
@@ -318,17 +318,17 @@ impl GateEndpoint {
     }
 }
 
-impl fmt::Debug for GateEndpoint {
+impl fmt::Debug for HookEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GateEndpoint")
+        f.debug_struct("HookEndpoint")
             .field("url", &self.url)
             .finish_non_exhaustive()
     }
 }
 
-impl From<PermissionEndpoint> for GateEndpoint {
+impl From<PermissionEndpoint> for HookEndpoint {
     fn from(endpoint: PermissionEndpoint) -> Self {
-        GateEndpoint::new(endpoint.url(), endpoint.token())
+        HookEndpoint::new(endpoint.url(), endpoint.token())
     }
 }
 
@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn the_endpoint_debug_hides_the_credential() {
-        let endpoint = GateEndpoint::from(PermissionEndpoint::fixture());
+        let endpoint = HookEndpoint::from(PermissionEndpoint::fixture());
         assert!(!format!("{endpoint:?}").contains(endpoint.token()));
         let env = endpoint.env();
         assert_eq!(

@@ -260,7 +260,7 @@ pub struct EngineHooks {
     pub history_gate: Option<HistoryGate>,
     /// Each hash of a reported write first waits at this gate, the way a history read does.
     pub write_hash_gate: Option<HistoryGate>,
-    /// Receives the classifier inputs of every operation the gate asks about, whether or not
+    /// Receives the classifier inputs of every operation a hook asks about, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
 }
@@ -292,13 +292,13 @@ pub struct Observed {
 
 #[cfg(feature = "test-support")]
 impl Observed {
-    /// The classifier inputs of the next operation the gate asks about (`None`: the engine is
+    /// The classifier inputs of the next operation a hook asks about (`None`: the engine is
     /// gone).
     pub async fn next_projected(&mut self) -> Option<Projected> {
         self.projected.recv().await
     }
 
-    /// The classifier inputs of every operation the gate asked about since the last call.
+    /// The classifier inputs of every operation a hook asked about since the last call.
     pub fn take_projected(&mut self) -> Vec<Projected> {
         std::iter::from_fn(|| self.projected.try_recv().ok()).collect()
     }
@@ -734,7 +734,7 @@ enum Input {
     Task(TaskMsg),
     Tool(ToolRequest),
     Permission(ExecutorRequest),
-    GateLeft,
+    CheckLeft,
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
     ConnClosed {
@@ -949,7 +949,7 @@ impl Core {
             cmd = self.commands.recv(), if !self.commands_closed => Input::Command(cmd),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
-            () = gate_left(waiting) => Input::GateLeft,
+            () = check_left(waiting) => Input::CheckLeft,
             Some(request) = self.tool_requests.recv() => Input::Tool(request),
             Some(request) = self.permission_requests.recv() => Input::Permission(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
@@ -970,7 +970,7 @@ impl Core {
             Input::Turn(event) => return self.on_turn_event(event),
             Input::Tool(request) => self.on_tool_request(request),
             Input::Permission(request) => self.on_permission(request),
-            Input::GateLeft => self.on_gate_left(),
+            Input::CheckLeft => self.on_check_left(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
                 self.store_changed = true;
@@ -1254,7 +1254,7 @@ impl Core {
                 let _ = tx.send(TaskMsg::Prepared { op });
             }
             let result = target
-                .start(log, crate::runtime::policy::GateEndpoint::from(hook))
+                .start(log, crate::runtime::policy::HookEndpoint::from(hook))
                 .await
                 .with_context(|| format!("starting {kind}"));
             TaskMsg::Started { op, result }
@@ -1662,7 +1662,7 @@ async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> O
     }
 }
 
-async fn gate_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::CheckReply>>) {
+async fn check_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::CheckReply>>) {
     if waiting.is_empty() {
         return std::future::pending().await;
     }
@@ -1696,10 +1696,10 @@ fn hook_set(flag: &AtomicBool) -> bool {
 }
 
 /// Creates the data folder and its folders, and names it in `config` by its real path from then
-/// on. Runtime launches, gate configs and installs need absolute paths, and the snapshot should
+/// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should
 /// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
-/// each workspace two names: the one EVY tells the gates and decides on, and the real one the
-/// runtimes work in and every open file reports, which the gates then take for outside it.
+/// each workspace two names: the one EVY decides on, and the real one the runtimes work in and
+/// every open file reports, which EVY would then take for outside it.
 /// The folder may not exist before this, so it is created first.
 impl Core {
     /// What `runtime`'s file tools resolve paths against on this launch. Its session folder is

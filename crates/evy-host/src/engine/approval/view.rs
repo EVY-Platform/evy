@@ -6,7 +6,7 @@ use super::super::{
     policy::{Category, Check, Kind, Risk},
     turn::Turn,
 };
-use super::{GateOp, allow_once};
+use super::{CheckedOp, allow_once};
 use crate::acp::{PermissionRequest, ToolKind};
 use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
@@ -189,10 +189,10 @@ impl Core {
         )
     }
 
-    pub(super) fn gate_view(
+    pub(super) fn check_view(
         &self,
         turn: &Turn,
-        gate: &GateOp,
+        entry: &CheckedOp,
         check: &Check,
         key: ApprovalKey,
     ) -> ApprovalView {
@@ -209,7 +209,7 @@ impl Core {
             value,
         };
         let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
-            match (&gate.shown, check.kind) {
+            match (&entry.shown, check.kind) {
                 // A page names its subject and its site; the step itself is in the details.
                 (Shown::Page { site, url }, kind) => (
                     match kind {
@@ -222,7 +222,7 @@ impl Core {
                         fact(&labels.page, url.clone()),
                     ],
                 ),
-                (Shown::File { path }, Kind::Action) if gate.op.target_version().is_some() => {
+                (Shown::File { path }, Kind::Action) if entry.op.target_version().is_some() => {
                     let file = file_name(path).to_owned();
                     (
                         &text.questions.overwrite,
@@ -256,12 +256,12 @@ impl Core {
                 }
             };
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let arguments = serde_json::to_string_pretty(gate.op.parameters()).unwrap_or_default();
+        let arguments = serde_json::to_string_pretty(entry.op.parameters()).unwrap_or_default();
         let header = fill(
             &text.details,
             &[
-                ("runtime", gate.op.runtime().display_name()),
-                ("tool", gate.tool.as_str()),
+                ("runtime", entry.op.runtime().display_name()),
+                ("tool", entry.tool.as_str()),
             ],
         );
         let (details, clipped) = clip(&format!("{header}\n{arguments}"), self.details_budget(turn));
@@ -293,7 +293,7 @@ impl Core {
         ApprovalView {
             request: key,
             conversation_id: turn.conversation_id.clone(),
-            runtime: gate.op.runtime(),
+            runtime: entry.op.runtime(),
             scheduled: turn.scheduled.is_some(),
             kind: approval_kind(check.kind),
             risk: approval_risk(check.risk),
@@ -305,7 +305,7 @@ impl Core {
             details,
             details_clipped: clipped,
             choices,
-            expires_at_ms: gate.expires_at_ms,
+            expires_at_ms: entry.expires_at_ms,
         }
     }
 

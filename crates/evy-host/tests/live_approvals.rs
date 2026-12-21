@@ -16,7 +16,7 @@
 
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::policy::{self, GateEndpoint, ToolGroup};
+use evy_host::runtime::policy::{self, HookEndpoint, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
 use support::approval_probe::{Fault, PROBE};
 use support::permission_capture::Capture;
@@ -902,7 +902,7 @@ async fn hermes_hook_suite_runs_on_hermes_python() {
         .unwrap();
     std::fs::create_dir_all(config.layout().hermes_data()).unwrap();
     let spec = evy_host::runtime::hermes::HermesAdapter::new(&config)
-        .run_specs(&GateEndpoint::new(String::new(), String::new()))
+        .run_specs(&HookEndpoint::new(String::new(), String::new()))
         .unwrap()
         .gateway;
     let python = spec.program.with_file_name("python");

@@ -33,7 +33,7 @@ use evy_host::api::LogSink;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::policy::GateEndpoint;
+use evy_host::runtime::policy::HookEndpoint;
 use evy_host::runtime::{
     HistoryTurn, LeftRunning, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind,
     StartedRuntime,
@@ -147,7 +147,7 @@ impl RuntimeAdapter for Hooked {
         self.inner.prepare(progress).await
     }
 
-    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         match self.fault {
             Fault::Proxied => {
                 let proxy = RouteProxy::start(&hook).await;
@@ -159,7 +159,7 @@ impl RuntimeAdapter for Hooked {
                 let token = uuid::Uuid::new_v4().simple().to_string();
                 assert_ne!(token, hook.token());
                 (self.inner)
-                    .start(log, GateEndpoint::new(hook.url(), token))
+                    .start(log, HookEndpoint::new(hook.url(), token))
                     .await
             }
             Fault::NoHookFile | Fault::BrokenHookFile => {
@@ -202,14 +202,14 @@ struct ProxyState {
 /// A pass-through to the engine's permission route on its own port, with the launch's token.
 pub struct RouteProxy {
     /// What the hook is given in place of the engine's route.
-    pub endpoint: GateEndpoint,
+    pub endpoint: HookEndpoint,
     state: Arc<ProxyState>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     down: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl RouteProxy {
-    pub async fn start(target: &GateEndpoint) -> Arc<RouteProxy> {
+    pub async fn start(target: &HookEndpoint) -> Arc<RouteProxy> {
         let listener = tokio::net::TcpListener::bind(PROBE.proxy).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(ProxyState {
@@ -232,7 +232,7 @@ impl RouteProxy {
             let _ = went_down.send(());
         });
         Arc::new(RouteProxy {
-            endpoint: GateEndpoint::new(permission_url(addr).to_string(), target.token()),
+            endpoint: HookEndpoint::new(permission_url(addr).to_string(), target.token()),
             state,
             stop: Mutex::new(Some(stop)),
             down: Mutex::new(down),
