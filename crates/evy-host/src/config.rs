@@ -198,6 +198,8 @@ pub(crate) struct ToolSettings {
     /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
     /// `report`.
     pub tool_wait: Duration,
+    /// How long EVY may read a file for a hook's call (its first look, a written file's hash).
+    pub observe_wait: Duration,
     /// How long a hook's `check` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
     /// always answers first, and each question is capped at the time left after that margin.
@@ -602,6 +604,7 @@ fn tool_settings(o: &Operational) -> ToolSettings {
         limits: o.limits.tools,
         body_wait: o.timing.tools.body_wait,
         tool_wait: o.timing.tools.tool_wait,
+        observe_wait: o.timing.tools.observe_wait,
         check_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
         reply_margin: o.timing.approvals.reply_margin,
     }

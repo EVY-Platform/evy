@@ -610,6 +610,10 @@ mod tests {
                 Box::new(|o| o.timing.page_subject.timeout = o.timing.approvals.timeout),
             ),
             (
+                "tools.observe_wait_ms must be shorter than tools.tool_wait_ms",
+                Box::new(|o| o.timing.tools.observe_wait = o.timing.tools.tool_wait),
+            ),
+            (
                 "store subscriber capacity",
                 Box::new(|o| o.limits.store.subscribe_capacity = 0),
             ),

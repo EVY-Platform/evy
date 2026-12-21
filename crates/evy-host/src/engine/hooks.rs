@@ -57,10 +57,29 @@ pub(super) struct HookState {
     pub own: HashSet<String>,
     /// What a command of this launch runs with, once the runtime started.
     pub commands: Option<CommandEnvironment>,
-    /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known.
-    pub hashing: HashMap<String, oneshot::Sender<ReportReply>>,
+    /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known or
+    /// `tools.observe_wait` ran out.
+    pub hashing: HashMap<String, Hashing>,
     /// How many calls this launch allowed: each allowed call's order.
     pub dispatches: u64,
+}
+
+/// The report of a write whose file EVY is hashing, and the turn that allowed it.
+pub(super) struct Hashing {
+    generation: u64,
+    reply: oneshot::Sender<ReportReply>,
+}
+
+/// A reported whole-file write whose content EVY checked: who allowed it, and its order.
+#[derive(Debug)]
+pub(super) struct WriteReport {
+    pub generation: u64,
+    pub connection: u64,
+    pub session: String,
+    pub operation: String,
+    /// The key the report came under.
+    pub key: String,
+    pub order: u64,
 }
 
 /// One attach of a session.
@@ -157,6 +176,17 @@ impl ToolCalls {
         (self.0.iter())
             .find(|(_, c)| c.starts > c.ended && c.starts > c.checks)
             .map(|(id, _)| id.as_str())
+    }
+}
+
+fn write_report(call: &Dispatched, key: &str) -> WriteReport {
+    WriteReport {
+        generation: call.generation,
+        connection: call.connection,
+        session: call.session.clone(),
+        operation: call.operation.clone(),
+        key: key.to_owned(),
+        order: call.order,
     }
 }
 
@@ -408,14 +438,27 @@ impl Core {
         match call.write.clone() {
             Some(write) if completed => {
                 if let Some(hook) = self.hook.as_mut() {
-                    hook.hashing.insert(request.operation.clone(), reply);
+                    let generation = call.generation;
+                    hook.hashing
+                        .insert(request.operation.clone(), Hashing { generation, reply });
                 }
                 self.hash_write(&call, &request.operation, write);
             }
-            _ => {
+            Some(_) => {
+                let _ = reply.send(ReportReply::Recorded);
+                // A failed write of the target may still have changed it.
+                self.settle_write(&write_report(&call, &request.operation), false);
+            }
+            None => {
                 let _ = reply.send(ReportReply::Recorded);
             }
         }
+    }
+
+    /// Whether a report of `generation`'s turn waits for the hash of its write.
+    pub(super) fn evidence_pending(&self, generation: u64) -> bool {
+        (self.hook.as_ref())
+            .is_some_and(|hook| hook.hashing.values().any(|h| h.generation == generation))
     }
 
     /// What a browser step teaches about the open pages of its session, when it was allowed
@@ -452,72 +495,69 @@ impl Core {
         Some(&self.running()?.pages.get(session)?.pages)
     }
 
-    /// EVY hashes the written file itself, off the loop.
+    /// EVY hashes the written file itself, off the loop, within `tools.observe_wait`: a file it
+    /// cannot read in that time is not verified.
     fn hash_write(&mut self, call: &Dispatched, key: &str, (target, sha): (facts::Target, String)) {
         let paths = self.path_context(call.runtime);
-        let (generation, connection, session, operation, key) = (
-            call.generation,
-            call.connection,
-            call.session.clone(),
-            call.operation.clone(),
-            key.to_owned(),
-        );
-        let failed = (session.clone(), operation.clone(), key.clone());
+        let wait = self.config.settings.tools().observe_wait;
+        let gate = self.hooks.write_hash_gate.clone();
+        let report = write_report(call, key);
+        let failed = write_report(call, key);
         self.spawn_task(
             async move {
-                let found =
-                    tokio::task::spawn_blocking(move || facts::written_digest(&target, &paths))
-                        .await
-                        .ok()
-                        .flatten();
+                let hash = tokio::task::spawn_blocking(move || {
+                    if let Some(gate) = gate {
+                        gate.pass();
+                    }
+                    facts::written_digest(&target, &paths)
+                });
+                let found = tokio::time::timeout(wait, hash).await;
                 TaskMsg::WriteHashed {
-                    generation,
-                    connection,
-                    session,
-                    operation,
-                    key,
-                    verified: found.as_deref() == Some(sha.as_str()),
+                    report,
+                    verified: matches!(found, Ok(Ok(Some(found))) if found == sha),
                 }
             },
             move |_| TaskMsg::WriteHashed {
-                generation,
-                connection,
-                session: failed.0,
-                operation: failed.1,
-                key: failed.2,
+                report: failed,
                 verified: false,
             },
         );
     }
 
-    /// Only the live turn that allowed the write, on the same connection and session, uses it.
-    /// The report is answered either way: its outcome is recorded.
-    pub(super) fn on_write_hashed(
-        &mut self,
-        generation: u64,
-        connection: u64,
-        (session, operation, key): (&str, &str, &str),
-        verified: bool,
-    ) {
-        if let Some(reply) = self.hook.as_mut().and_then(|hook| hook.hashing.remove(key)) {
-            let _ = reply.send(ReportReply::Recorded);
+    /// The hash of a reported write is known, or ran out of time: its report is answered (its
+    /// outcome is recorded either way), and its turn learns whether the file holds the content.
+    pub(super) fn on_write_hashed(&mut self, report: &WriteReport, verified: bool) {
+        if let Some(hashing) =
+            (self.hook.as_mut()).and_then(|hook| hook.hashing.remove(&report.key))
+        {
+            let _ = hashing.reply.send(ReportReply::Recorded);
         }
+        self.settle_write(report, verified);
+        self.settle_turn(report.generation);
+    }
+
+    /// The latest whole-file write of the requested file decides whether the turn wrote it.
+    /// Only the live turn that allowed the write, on the same connection and session, uses it.
+    fn settle_write(&mut self, report: &WriteReport, verified: bool) {
         let live_connection = self.running().map(|r| r.conn.id());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let streaming =
-            matches!(&turn.phase, TurnPhase::Streaming { session_id, .. } if session_id == session);
-        if turn.generation != generation
+        let streaming = matches!(&turn.phase,
+            TurnPhase::Streaming { session_id, .. } if *session_id == report.session);
+        if turn.generation != report.generation
             || turn.cancelling
             || !streaming
-            || live_connection != Some(connection)
-            || !turn.approvals.was_reported(operation)
+            || live_connection != Some(report.connection)
+            || !turn.approvals.was_reported(&report.operation)
         {
             return;
         }
-        if let Some(write) = &mut turn.write_verification {
-            write.completed |= verified;
+        if let Some(write) = &mut turn.write_verification
+            && report.order > write.latest
+        {
+            write.latest = report.order;
+            write.completed = verified;
         }
     }
 

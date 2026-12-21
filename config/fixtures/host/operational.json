@@ -43,7 +43,8 @@
     },
     "tools": {
       "body_wait_ms": 10000,
-      "tool_wait_ms": 30000
+      "tool_wait_ms": 30000,
+      "observe_wait_ms": 10000
     },
     "sync": {
       "dial_timeout_ms": 2000,

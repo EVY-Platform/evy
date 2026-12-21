@@ -9,7 +9,10 @@ use super::policy::{EffectKind, Operation};
 pub(super) struct WriteVerification {
     target: String,
     relative: String,
+    /// The latest whole-file write of the target that was reported (its order) wrote the
+    /// content it was allowed with.
     pub completed: bool,
+    pub latest: u64,
     pub declined: bool,
     pub overflowed: bool,
 }
@@ -42,6 +45,7 @@ impl WriteVerification {
             target,
             relative,
             completed: false,
+            latest: 0,
             declined: false,
             overflowed: false,
         })

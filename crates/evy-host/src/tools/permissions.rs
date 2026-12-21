@@ -350,9 +350,12 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
             };
             let paths = hook.paths.clone();
             let (tool, arguments) = (request.tool.clone(), request.arguments.clone());
-            let observed =
-                tokio::task::spawn_blocking(move || observe(&tool, &arguments, &paths)).await;
-            let Ok(observed) = observed else {
+            let observed = tokio::time::timeout(
+                state.tools.observe_wait,
+                tokio::task::spawn_blocking(move || observe(&tool, &arguments, &paths)),
+            )
+            .await;
+            let Ok(Ok(observed)) = observed else {
                 return Json(CheckReply::denied(&PREFLIGHT.reasons.unavailable)).into_response();
             };
             let deadline = hook.clock.now() + state.tools.check_wait;

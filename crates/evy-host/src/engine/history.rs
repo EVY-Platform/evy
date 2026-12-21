@@ -31,6 +31,16 @@ pub struct HistoryGate {
     pub release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
+impl HistoryGate {
+    /// Says it arrived, then blocks until let through.
+    pub(super) fn pass(&self) {
+        let _ = self.arrived.send(());
+        let _ = (self.release.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv();
+    }
+}
+
 /// Published only after recovery succeeds. A read never takes the writer's mutex.
 #[derive(Clone)]
 struct PermissionHistory {
@@ -177,12 +187,7 @@ async fn answer<T: Send + 'static>(
     }
     let gated = move || {
         if let Some(gate) = gate {
-            let _ = gate.arrived.send(());
-            let _ = gate
-                .release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recv();
+            gate.pass();
         }
         read()
     };

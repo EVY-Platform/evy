@@ -219,6 +219,98 @@ async fn write_verification_requires_a_completed_whole_file_write_at_the_request
     host.shutdown().await;
 }
 
+/// Review finding 10: the latest whole-file write of the requested file decides, so a later
+/// write that did not write its content, or failed, undoes an earlier verified one.
+#[tokio::test]
+async fn write_verification_follows_the_latest_write_of_the_file() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let mut host = fixture.ready().await;
+    let write = call("workspace_write");
+    let mut changed = write.clone();
+    changed["arguments"]["content"] = json!(fx.wrong_target);
+    let failed = json!(PREFLIGHT.outcomes()[1]);
+    for (later, call, outcome) in [
+        ("changed", &changed, &GATE["report"]["outcome"]),
+        ("failed", write, &failed),
+    ] {
+        let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+        let first = gate.check("first", write).await;
+        assert!(allowed(&first), "{first}");
+        publish_fake_write(pi, write);
+        assert!(gate.report(&first).await.is_some());
+        // The file exists now: writing it again is the owner's choice.
+        let waiting = gate.ask(later, call);
+        let question = host.questions(1).await;
+        host.answer(&question, OwnerDecision::Approve);
+        let second = waiting.await.unwrap().unwrap();
+        assert!(allowed(&second), "{second}");
+        assert!(gate.report_with(&second, outcome, None).await.is_some());
+        pi.release_reply(&gate.session).unwrap();
+        let reply = host.finish(&chat).await;
+        assert_unverified(&host, &reply, &fx.fallback);
+        std::fs::remove_file(publish_fake_write(pi, write)).unwrap();
+    }
+    host.shutdown().await;
+}
+
+/// Review finding 10: a turn the runtime ended waits for the hash of a write it reported. A
+/// hash that cannot finish within `tools.observe_wait` answers the report and leaves the write
+/// unverified; one that finishes lets the turn commit.
+#[tokio::test]
+async fn write_verification_waits_for_the_hash_of_a_reported_write() {
+    let fx = &FX.write_verification;
+    let wait = FX.approvals.short.observe_wait_ms;
+    for released in [false, true] {
+        let fixture = HostFixture::new();
+        let pi = &fixture.fakes.pi;
+        pi.hold_replies(&fx.split);
+        let held = HistoryGate::new();
+        let opts = Opts {
+            hooks: EngineHooks {
+                write_hash_gate: Some(held.gate.clone()),
+                ..EngineHooks::default()
+            },
+            settings: Some(
+                evy_host::config::Settings::defaults_with(|o| {
+                    o.timing.tools.observe_wait = wait;
+                })
+                .unwrap(),
+            ),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+        let write = call("workspace_write");
+        let allow = gate.check("write", write).await;
+        assert!(allowed(&allow), "{allow}");
+        publish_fake_write(pi, write);
+        let sent = std::time::Instant::now();
+        let report = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.report(&allow).await }
+        });
+        held.wait_held().await;
+        pi.release_reply(&gate.session).unwrap();
+        if released {
+            held.release.send(()).unwrap();
+            assert!(report.await.unwrap().is_some());
+            assert_eq!(host.finish(&chat).await.ok(), fx.split);
+        } else {
+            let reply = host.finish(&chat).await;
+            assert!(
+                sent.elapsed() >= wait,
+                "the turn ended before the hash ran out"
+            );
+            assert_unverified(&host, &reply, &fx.fallback);
+            assert!(report.await.unwrap().is_some(), "the report was answered");
+        }
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn write_verification_keeps_approval_live_without_treating_it_as_completion() {
     let fx = &FX.write_verification;
@@ -558,6 +650,8 @@ struct ShortApprovals {
     intent_timeout_ms: Duration,
     #[serde(deserialize_with = "millis")]
     page_subject_timeout_ms: Duration,
+    #[serde(deserialize_with = "millis")]
+    observe_wait_ms: Duration,
 }
 
 #[derive(Deserialize)]

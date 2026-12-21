@@ -88,7 +88,8 @@ pub(super) enum TurnPhase {
     },
     Streaming {
         session_id: String,
-        stream: mpsc::UnboundedReceiver<TurnEvent>,
+        /// `None` once the runtime ended the turn while EVY still hashes a write it reported.
+        stream: Option<mpsc::UnboundedReceiver<TurnEvent>>,
     },
 }
 
@@ -136,7 +137,7 @@ impl Turn {
         Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {
-            TurnPhase::Streaming { stream, .. } => Some(stream),
+            TurnPhase::Streaming { stream, .. } => stream.as_mut(),
             TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => None,
         };
         (stream, self.approvals.waiting_replies())
@@ -612,7 +613,10 @@ impl Core {
             .turn
             .as_mut()
             .expect("session prepared for the active turn");
-        turn.phase = TurnPhase::Streaming { session_id, stream };
+        turn.phase = TurnPhase::Streaming {
+            session_id,
+            stream: Some(stream),
+        };
         if turn.scheduled.is_some() {
             let event = turn.started_event();
             self.emit(event);
@@ -671,20 +675,15 @@ impl Core {
                 if !turn.cancelling && self.unchecked_at_end() {
                     return None;
                 }
-                let turn = self.turn.as_mut()?;
-                // An accepted Stop, or a reply that went on after its questions were
-                // cancelled, is not committed. A late normal end still loses.
-                if turn.cancelling || turn.approvals.interrupted {
-                    let end = stopped(turn.approvals.end_error.take());
-                    self.finish_turn(end);
-                } else if let Some(error) = turn.write_reply_error() {
-                    self.finish_turn(TurnEnd::Failed {
-                        error,
-                        cancelled: false,
-                    });
-                } else {
-                    self.commit();
+                let generation = self.turn.as_ref()?.generation;
+                if self.evidence_pending(generation) {
+                    let turn = self.turn.as_mut()?;
+                    if let TurnPhase::Streaming { stream, .. } = &mut turn.phase {
+                        *stream = None;
+                    }
+                    return None;
                 }
+                self.end_normally();
             }
             Some(TurnEvent::Done(TurnOutcome::Cancelled)) => {
                 let end = stopped(turn.approvals.end_error.take());
@@ -709,6 +708,38 @@ impl Core {
             }),
         }
         None
+    }
+
+    /// The runtime ended the turn and the hash of every write it reported is known.
+    fn end_normally(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        // An accepted Stop, or a reply that went on after its questions were cancelled, is not
+        // committed. A late normal end still loses.
+        if turn.cancelling || turn.approvals.interrupted {
+            let end = stopped(turn.approvals.end_error.take());
+            self.finish_turn(end);
+        } else if let Some(error) = turn.write_reply_error() {
+            self.finish_turn(TurnEnd::Failed {
+                error,
+                cancelled: false,
+            });
+        } else {
+            self.commit();
+        }
+    }
+
+    /// `generation`'s turn ends once the runtime ended it and no write it reported is still
+    /// being hashed.
+    pub(super) fn settle_turn(&mut self, generation: u64) {
+        let ended = self.turn.as_ref().is_some_and(|turn| {
+            turn.generation == generation
+                && matches!(turn.phase, TurnPhase::Streaming { stream: None, .. })
+        });
+        if ended && !self.evidence_pending(generation) {
+            self.end_normally();
+        }
     }
 
     /// A tool call's start or progress, as the owner sees it: a command without the text EVY
@@ -825,7 +856,15 @@ impl Core {
             return;
         };
         match (&turn.phase, conn) {
-            (TurnPhase::Streaming { session_id, .. }, Some(conn)) => conn.cancel(session_id),
+            (
+                TurnPhase::Streaming {
+                    session_id,
+                    stream: Some(_),
+                },
+                Some(conn),
+            ) => conn.cancel(session_id),
+            // The runtime already ended the turn; only EVY's hash of a write was awaited.
+            (TurnPhase::Streaming { stream: None, .. }, _) => self.end_normally(),
             // Nothing was prompted, so nothing else ends this turn.
             (TurnPhase::Attaching { .. }, _) => {
                 let end = stopped(turn.approvals.end_error.take());

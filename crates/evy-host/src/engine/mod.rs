@@ -258,6 +258,8 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<HistoryGate>,
+    /// Each hash of a reported write first waits at this gate, the way a history read does.
+    pub write_hash_gate: Option<HistoryGate>,
     /// Receives the classifier inputs of every operation the gate asks about, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
@@ -692,12 +694,7 @@ enum TaskMsg {
     },
     /// EVY's own hash of a reported write equals the hash of the content it checked.
     WriteHashed {
-        generation: u64,
-        connection: u64,
-        session: String,
-        operation: String,
-        /// The key the report came under.
-        key: String,
+        report: hooks::WriteReport,
         verified: bool,
     },
     /// A stop EVY made itself ([`Core::stop_runtime_itself`]) ended.
@@ -1068,19 +1065,7 @@ impl Core {
                 authority,
                 store_ok,
             } => self.on_reobserved(generation, &operation, unchanged, &authority, store_ok),
-            TaskMsg::WriteHashed {
-                generation,
-                connection,
-                session,
-                operation,
-                key,
-                verified,
-            } => self.on_write_hashed(
-                generation,
-                connection,
-                (&session, &operation, &key),
-                verified,
-            ),
+            TaskMsg::WriteHashed { report, verified } => self.on_write_hashed(&report, verified),
             TaskMsg::StoppedItself {
                 op,
                 kind,
