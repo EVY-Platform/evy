@@ -1,5 +1,5 @@
-//! The hooks of one launch: which sessions attached, which allowed calls await their report,
-//! and the tool calls the ACP stream shows that no check allowed.
+//! The hooks of one launch: which sessions attached, the record of each call it allowed, and
+//! the tool calls the ACP stream shows that no check allowed.
 //!
 //! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]).
 //!   A call is acted on only when it carries this launch ([`Core::hook_is`]); the token of an
@@ -8,13 +8,17 @@
 //!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
 //!   counts for the open in flight when the route authenticated it after that open started.
 //!   An open that is abandoned or fails admits nothing.
+//! - **Calls.** Each allowed call has one record ([`Call`]) until its report: it is all that
+//!   accepts the report, shapes what the owner is shown of the call in its own session and
+//!   turn, and lets a runtime question use the allow. A check of a call id whose record in the
+//!   same session still waits for its report is refused, whatever the turn.
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
-//!   the open pages, whether the browser server could not reach the browser (the owner is then
-//!   shown the one step that fixes it, once in a turn), and the evidence of a write, which EVY
-//!   hashes itself off the loop. The
-//!   report of a write is answered once the hash is known, so the runtime cannot end the turn
-//!   before EVY saw what was written.
+//!   whether the browser server could not reach the browser (the owner is then shown the one
+//!   step that fixes it, once in a turn), the open pages from the session's latest listing, and
+//!   whether the turn's latest write of the requested file holds its content, which EVY hashes
+//!   itself off the loop. The report of that write is answered once the hash is known, so the
+//!   runtime cannot end the turn before EVY saw what was written.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
 //!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
 //!   call completed. Pi hides the end of a call with an empty id, so one still open when the
@@ -25,6 +29,7 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_client_protocol_schema::v1::ToolCallStatus;
+use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::approval::turn_errors;
@@ -34,7 +39,7 @@ use super::operations::Outcome as Observed;
 use super::policy::Operation;
 use super::turn::{TurnEnd, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
-use crate::acp::Stopped;
+use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
 use crate::config::Component;
 use crate::contracts::wire_name;
@@ -52,38 +57,13 @@ pub(super) struct HookState {
     pub sessions: Vec<Session>,
     /// The ACP open in flight.
     pub opening: Option<Opening>,
-    /// Allowed calls whose report has not arrived, by key. Bounded by
+    /// The allowed calls whose report has not arrived, oldest first. Bounded by
     /// `tools.max_unreported_calls`.
-    pub dispatched: HashMap<String, Dispatched>,
-    /// Keys of EVY's own tools' calls, which have no record.
-    pub own: HashSet<String>,
+    pub calls: Vec<Call>,
     /// What a command of this launch runs with, once the runtime started.
     pub commands: Option<CommandEnvironment>,
     /// What the owner does once so this launch's browser server can attach.
     pub first_step: Option<FirstStep>,
-    /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known or
-    /// `tools.observe_wait` ran out.
-    pub hashing: HashMap<String, Hashing>,
-    /// How many calls this launch allowed: each allowed call's order.
-    pub dispatches: u64,
-}
-
-/// The report of a write whose file EVY is hashing, and the turn that allowed it.
-pub(super) struct Hashing {
-    generation: u64,
-    reply: oneshot::Sender<ReportReply>,
-}
-
-/// A reported whole-file write whose content EVY checked: who allowed it, and its order.
-#[derive(Debug)]
-pub(super) struct WriteReport {
-    pub generation: u64,
-    pub connection: u64,
-    pub session: String,
-    pub operation: String,
-    /// The key the report came under.
-    pub key: String,
-    pub order: u64,
 }
 
 /// One ACP open: the attempt the route's requests are compared with, and the sessions whose
@@ -93,33 +73,113 @@ pub(super) struct Opening {
     attached: HashSet<String>,
 }
 
-/// A session loaded in this connection, with the pages its browser has open and the order of
-/// the allowed call they were last learned from (or of the last call allowed before the session
-/// was admitted).
+/// A session loaded in this connection, and the pages its browser has open.
 pub(super) struct Session {
     id: String,
-    since: u64,
     pages: facts::Pages,
+    /// The key of the latest listing allowed in the session, until its report arrives: no page
+    /// is known meanwhile, and only that report says which are open.
+    listing: Option<String>,
 }
 
-/// An allowed call, as its report needs it.
-pub(super) struct Dispatched {
-    pub operation: String,
+/// One call this launch allowed, until its report.
+pub(super) struct Call {
+    pub key: String,
     pub generation: u64,
-    pub connection: u64,
     pub session: String,
-    pub runtime: RuntimeKind,
-    /// Allowed after every call of this launch with a lower order.
-    pub order: u64,
-    pub tool: String,
-    /// The arguments of a browser step, which its report may teach the open pages from.
-    pub parameters: Option<serde_json::Value>,
+    pub tool_call_id: String,
+    /// `None` for one of EVY's own tools, which runs under its own rules.
+    pub allowed: Option<Allowed>,
+}
+
+/// What EVY allowed a call of the runtime's own tools to do.
+pub(super) struct Allowed {
+    /// The operation's id in the store.
+    pub operation: String,
     /// Recorded in the store (not memory only).
     pub recorded: bool,
     /// Saved when the report proves the hook received the allow.
     pub staged: Vec<NewGrant>,
-    /// For the write the turn must verify: the checked target and the hash of the content.
-    pub write: Option<(facts::Target, String)>,
+    pub runtime: RuntimeKind,
+    pub tool: String,
+    /// The arguments the call runs with: the model's, with EVY's replacements.
+    pub arguments: Value,
+    /// The file a file tool acts on, as EVY checked it.
+    pub target: Option<facts::Target>,
+    /// The text put before a command.
+    pub prefix: Option<String>,
+    /// The hash of the content of the turn's expected write, when it is that write.
+    pub writes: Option<String>,
+    pub state: CallState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallState {
+    Running,
+    /// A runtime question used its allow.
+    Questioned,
+    /// The stream showed it end.
+    Ended,
+}
+
+impl Allowed {
+    /// For a command EVY put its prefix before: the argument holding it, the prefix and the
+    /// command as sent.
+    pub(super) fn command(&self) -> Option<(&str, &str, &str)> {
+        let Some(ToolRule::Shell { command, .. }) = TOOL_FACTS.rule(self.runtime, &self.tool)
+        else {
+            return None;
+        };
+        let sent = self.arguments.get(command)?.as_str()?;
+        Some((command, self.prefix.as_deref()?, sent))
+    }
+
+    /// What the owner is shown of `activity`, an update of this call: its command without the
+    /// prefix EVY put before it (only where the command argument starts with it, or where a
+    /// text quotes the exact command sent, and then also as its title), and the file a file
+    /// tool acts on as EVY checked it, without a change shown for another path.
+    fn shown(&self, mut activity: ToolActivity) -> ToolActivity {
+        if let Some((field, prefix, sent)) = self.command() {
+            let original = crate::runtime::commands::shown(sent, prefix);
+            let mut quoted = None;
+            if let Some(Value::String(text)) =
+                activity.input.as_mut().and_then(|i| i.get_mut(field))
+                && let Some(own) = text.strip_prefix(prefix)
+            {
+                *text = own.to_owned();
+                quoted = Some(text.clone());
+            }
+            for item in activity
+                .output
+                .as_mut()
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(Value::String(text)) = item.pointer_mut("/content/text")
+                    && text.contains(sent)
+                {
+                    *text = text.replace(sent, original);
+                    quoted.get_or_insert_with(|| original.to_owned());
+                }
+            }
+            if activity.title.is_some() && quoted.is_some() {
+                activity.title = quoted;
+            }
+        } else if let Some(ToolRule::File { path, .. }) = TOOL_FACTS.rule(self.runtime, &self.tool)
+            && let Some(target) = &self.target
+        {
+            if let Some(named) = activity.input.as_mut().and_then(|i| i.get_mut(path))
+                && named.is_string()
+            {
+                *named = target.path.clone().into();
+            }
+            if let Some(items) = activity.output.as_mut().and_then(Value::as_array_mut) {
+                items.retain(|item| item.get("path").is_none_or(|p| *p == *target.path));
+            }
+        }
+        activity
+    }
 }
 
 /// Each tool call id of a turn: the checks its hook asked for and the occurrences the stream
@@ -185,23 +245,8 @@ impl ToolCalls {
     }
 }
 
-fn write_report(call: &Dispatched, key: &str) -> WriteReport {
-    WriteReport {
-        generation: call.generation,
-        connection: call.connection,
-        session: call.session.clone(),
-        operation: call.operation.clone(),
-        key: key.to_owned(),
-        order: call.order,
-    }
-}
-
-/// The checked target and the hash of the whole content of `op`, a write of `tool`.
-pub(super) fn written(
-    op: &Operation,
-    tool: &str,
-    target: Option<&facts::Target>,
-) -> Option<(facts::Target, String)> {
+/// The hash of the whole content of `op`, a write of `tool`.
+pub(super) fn written(op: &Operation, tool: &str) -> Option<String> {
     let Some(ToolRule::File {
         content: Some(content),
         ..
@@ -210,15 +255,12 @@ pub(super) fn written(
         return None;
     };
     let text = op.parameters().get(content)?.as_str()?;
-    Some((
-        target?.clone(),
-        crate::runtime::install::sha256_hex(text.as_bytes()),
-    ))
+    Some(crate::runtime::install::sha256_hex(text.as_bytes()))
 }
 
 /// The terminal statuses of a tool call on the ACP stream.
 fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
-    serde_json::from_value(serde_json::Value::String(activity.status.clone()?)).ok()
+    serde_json::from_value(Value::String(activity.status.clone()?)).ok()
 }
 
 impl Core {
@@ -235,31 +277,60 @@ impl Core {
             runtime: kind,
             sessions: Vec::new(),
             opening: None,
-            dispatched: HashMap::new(),
-            own: HashSet::new(),
+            calls: Vec::new(),
             commands: None,
             first_step: None,
-            hashing: HashMap::new(),
-            dispatches: 0,
         });
         endpoint
     }
 
-    /// Waits for the report of the call allowed under `key`, forgetting the oldest one past the
-    /// limit.
-    pub(super) fn await_report(&mut self, key: String, call: Dispatched) {
+    /// Keeps `call` until its report, forgetting the oldest call past the limit. An allowed
+    /// listing makes its session's pages unknown until its report.
+    pub(super) fn remember_call(&mut self, call: Call) {
         let max = self.config.settings.tools().limits.max_unreported_calls;
         let Some(hook) = self.hook.as_mut() else {
             return;
         };
-        if hook.dispatched.len() >= max
-            && let Some(oldest) = (hook.dispatched.iter())
-                .min_by_key(|(_, call)| call.order)
-                .map(|(key, _)| key.clone())
-        {
-            hook.dispatched.remove(&oldest);
+        let lists = (call.allowed.as_ref()).is_some_and(|allowed| {
+            matches!(
+                TOOL_FACTS.rule(allowed.runtime, &allowed.tool),
+                Some(ToolRule::Browser {
+                    lists_pages: true,
+                    ..
+                })
+            )
+        });
+        if lists && let Some(session) = hook.sessions.iter_mut().find(|s| s.id == call.session) {
+            session.pages = facts::Pages::default();
+            session.listing = Some(call.key.clone());
         }
-        hook.dispatched.insert(key, call);
+        if hook.calls.len() >= max {
+            hook.calls.remove(0);
+        }
+        hook.calls.push(call);
+    }
+
+    /// Whether `session`'s call `tool_call_id` was allowed on this launch and has not been
+    /// reported.
+    pub(super) fn unreported(&self, session: &str, tool_call_id: &str) -> bool {
+        (self.hook.as_ref()).is_some_and(|hook| {
+            (hook.calls.iter()).any(|c| c.session == session && c.tool_call_id == tool_call_id)
+        })
+    }
+
+    /// The calls the live turn allowed in its session, by tool call id.
+    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = (&str, &mut Allowed)> {
+        let live = self.turn.as_ref().and_then(|turn| match &turn.phase {
+            TurnPhase::Streaming { session_id, .. } => Some((turn.generation, session_id.clone())),
+            _ => None,
+        });
+        (self.hook.as_mut().map(|hook| hook.calls.iter_mut()))
+            .into_iter()
+            .flatten()
+            .filter(move |call| {
+                (live.as_ref()).is_some_and(|(g, s)| call.generation == *g && call.session == *s)
+            })
+            .filter_map(|call| Some((call.tool_call_id.as_str(), call.allowed.as_mut()?)))
     }
 
     pub(super) fn hook_is(&self, caller: Caller) -> bool {
@@ -355,8 +426,8 @@ impl Core {
         }
         hook.sessions.push(Session {
             id: session.to_owned(),
-            since: hook.dispatches,
             pages: facts::Pages::default(),
+            listing: None,
         });
         true
     }
@@ -386,16 +457,17 @@ impl Core {
             let _ = reply.send(ReportReply::NotRecorded);
             return;
         };
-        if hook.own.remove(&request.operation) {
-            let _ = reply.send(ReportReply::Recorded);
-            return;
-        }
-        let Some(call) = hook.dispatched.remove(&request.operation) else {
+        let Some(at) = hook.calls.iter().position(|c| c.key == request.operation) else {
             let _ = reply.send(ReportReply::NotRecorded);
             return;
         };
+        let call = hook.calls.remove(at);
+        let Some(allowed) = call.allowed else {
+            let _ = reply.send(ReportReply::Recorded);
+            return;
+        };
         let completed = request.outcome == Outcome::Completed;
-        if call.recorded {
+        if allowed.recorded {
             let outcome = if completed {
                 Observed::Completed { provider_ref: None }
             } else {
@@ -404,67 +476,91 @@ impl Core {
             };
             let recorded = match self.permissions.as_ref() {
                 Some(store) => store
-                    .record_outcome(&call.operation, &outcome, self.clock.now_ms())
+                    .record_outcome(&allowed.operation, &outcome, self.clock.now_ms())
                     .map_err(|e| e.to_string()),
                 None => Err("the permission store is unavailable".to_owned()),
             };
             if let Err(e) = recorded {
                 self.log.warn(
                     Component::Engine,
-                    format!("outcome of operation {} not recorded: {e}", call.operation),
+                    format!(
+                        "outcome of operation {} not recorded: {e}",
+                        allowed.operation
+                    ),
                 );
                 let _ = reply.send(ReportReply::NotRecorded);
                 return;
             }
         }
-        if let Some(turn) = self.turn.as_mut()
-            && turn.generation == call.generation
+        self.save_staged(&allowed.staged);
+        let max = self.config.settings.tools().limits.max_result_bytes;
+        let result = request.result.as_deref().filter(|r| r.len() <= max);
+        if let Some(ToolRule::Browser { lists_pages, .. }) =
+            TOOL_FACTS.rule(allowed.runtime, &allowed.tool)
         {
-            turn.approvals.reported(&call.operation);
-        }
-        self.save_staged(&call.staged);
-        self.learn_pages(&call, completed, request.result.as_deref());
-        if !completed {
-            self.show_first_step(&call, request.result.as_deref());
-        }
-        match call.write.clone() {
-            Some(write) if completed => {
-                if let Some(hook) = self.hook.as_mut() {
-                    let generation = call.generation;
-                    hook.hashing
-                        .insert(request.operation.clone(), Hashing { generation, reply });
-                }
-                self.hash_write(&call, &request.operation, write);
+            if *lists_pages {
+                let whole = result.filter(|_| completed && !request.truncated);
+                let listing = whole.and_then(|result| result_text(allowed.runtime, result));
+                self.receive_listing(&call.session, &call.key, listing.as_deref());
             }
-            Some(_) => {
-                let _ = reply.send(ReportReply::Recorded);
-                // A failed write of the target may still have changed it.
-                self.settle_write(&write_report(&call, &request.operation), false);
+            if !completed {
+                let text = match result {
+                    Some(result) if request.truncated => Some(result.to_owned()),
+                    Some(result) => reply_text(allowed.runtime, result),
+                    None => None,
+                };
+                self.show_first_step(call.generation, text.as_deref());
             }
-            None => {
+        }
+        let expected = (self.turn.as_mut())
+            .filter(|turn| turn.generation == call.generation)
+            .and_then(|turn| turn.write_verification.as_mut())
+            .is_some_and(|write| completed && write.write.hash(&call.key));
+        match (allowed.writes, allowed.target) {
+            (Some(sha), Some(target)) if expected => {
+                self.hash_write(
+                    allowed.runtime,
+                    (call.generation, call.key),
+                    (target, sha),
+                    reply,
+                );
+            }
+            _ => {
                 let _ = reply.send(ReportReply::Recorded);
             }
         }
     }
 
-    /// Shows the owner the browser's first-time step, once in the turn that allowed `call`, when
-    /// the failed browser step's result says the server could not reach the browser. The step
-    /// is an entry of the turn's tool activity of its own, so it is saved with the turn.
-    fn show_first_step(&mut self, call: &Dispatched, result: Option<&str>) {
-        let max = self.config.settings.tools().limits.max_result_bytes;
+    /// The pages `session`'s browser has open, from the report of the listing `key`: believed
+    /// only from the session's latest listing. A listing that is missing, cut or not a whole
+    /// list leaves no page known (audit 9, review 11).
+    fn receive_listing(&mut self, session: &str, key: &str, listing: Option<&str>) {
+        let Some(known) = (self.hook.as_mut())
+            .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == session))
+            .filter(|s| s.listing.as_deref() == Some(key))
+        else {
+            return;
+        };
+        known.listing = None;
+        known.pages = listing
+            .and_then(facts::Pages::from_listing)
+            .unwrap_or_default();
+    }
+
+    /// Shows the owner the browser's first-time step, once in the turn `generation`, when a
+    /// failed browser step's result `text` says the server could not reach the browser. The
+    /// step is an entry of the turn's tool activity of its own, so it is saved with the turn.
+    fn show_first_step(&mut self, generation: u64, text: Option<&str>) {
         let Some(step) = self.hook.as_ref().and_then(|hook| hook.first_step.clone()) else {
             return;
         };
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if turn.generation != call.generation || turn.first_step_shown {
-            return;
-        }
-        let reply = result
-            .filter(|r| r.len() <= max)
-            .and_then(|result| reply_text(call.runtime, result));
-        if !reply.is_some_and(|reply| step.needed_for(&reply)) {
+        if turn.generation != generation
+            || turn.first_step_shown
+            || !text.is_some_and(|text| step.needed_for(text))
+        {
             return;
         }
         turn.first_step_shown = true;
@@ -477,56 +573,25 @@ impl Core {
         });
     }
 
-    /// Whether a report of `generation`'s turn waits for the hash of its write.
-    pub(super) fn evidence_pending(&self, generation: u64) -> bool {
-        (self.hook.as_ref())
-            .is_some_and(|hook| hook.hashing.values().any(|h| h.generation == generation))
-    }
-
-    /// What a browser step teaches about the open pages of its session, when it was allowed
-    /// after whatever they were last learned from and after the session was last loaded. A
-    /// listing that is too long, not decodable or not a whole list leaves no pages known (audit
-    /// 9, review 11).
-    fn learn_pages(&mut self, call: &Dispatched, completed: bool, result: Option<&str>) {
-        let max = self.config.settings.tools().limits.max_result_bytes;
-        let Some(known) = (self.hook.as_mut())
-            .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == call.session))
-        else {
-            return;
-        };
-        if call.order <= known.since {
-            return;
-        }
-        known.since = call.order;
-        let text = completed
-            .then(|| result.filter(|r| r.len() <= max))
-            .flatten()
-            .and_then(|result| result_text(call.runtime, result));
-        let Some(parameters) = &call.parameters else {
-            return;
-        };
-        known.pages.learn(
-            call.runtime,
-            &call.tool,
-            parameters,
-            completed,
-            text.as_deref(),
-        );
-    }
-
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
         let hook = self.hook.as_ref()?;
         Some(&hook.sessions.iter().find(|s| s.id == session)?.pages)
     }
 
-    /// EVY hashes the written file itself, off the loop, within `tools.observe_wait`: a file it
-    /// cannot read in that time is not verified.
-    fn hash_write(&mut self, call: &Dispatched, key: &str, (target, sha): (facts::Target, String)) {
-        let paths = self.path_context(call.runtime);
+    /// EVY hashes the file of the turn's expected write itself, off the loop, within
+    /// `tools.observe_wait` (a file it cannot read in that time is not verified), then answers
+    /// the write's report, so the runtime cannot end the turn before EVY saw what was written.
+    fn hash_write(
+        &mut self,
+        runtime: RuntimeKind,
+        (generation, key): (u64, String),
+        (target, sha): (facts::Target, String),
+        reply: oneshot::Sender<ReportReply>,
+    ) {
+        let paths = self.path_context(runtime);
         let wait = self.config.settings.tools().observe_wait;
         let gate = self.hooks.write_hash_gate.clone();
-        let report = write_report(call, key);
-        let failed = write_report(call, key);
+        let failed = key.clone();
         self.spawn_task(
             async move {
                 let hash = tokio::task::spawn_blocking(move || {
@@ -536,71 +601,84 @@ impl Core {
                     facts::written_digest(&target, &paths)
                 });
                 let found = tokio::time::timeout(wait, hash).await;
+                let _ = reply.send(ReportReply::Recorded);
                 TaskMsg::WriteHashed {
-                    report,
+                    generation,
+                    key,
                     verified: matches!(found, Ok(Ok(Some(found))) if found == sha),
                 }
             },
             move |_| TaskMsg::WriteHashed {
-                report: failed,
+                generation,
+                key: failed,
                 verified: false,
             },
         );
     }
 
-    /// The hash of a reported write is known, or ran out of time: its report is answered (its
-    /// outcome is recorded either way), and its turn learns whether the file holds the content.
-    pub(super) fn on_write_hashed(&mut self, report: &WriteReport, verified: bool) {
-        if let Some(hashing) =
-            (self.hook.as_mut()).and_then(|hook| hook.hashing.remove(&report.key))
+    /// The hash of the expected write `key` is known, or ran out of time: the turn learns
+    /// whether the file holds its content.
+    pub(super) fn on_write_hashed(&mut self, generation: u64, key: &str, verified: bool) {
+        if let Some(turn) = self.turn.as_mut()
+            && turn.generation == generation
+            && let Some(write) = &mut turn.write_verification
         {
-            let _ = hashing.reply.send(ReportReply::Recorded);
+            write.write.hashed(key, verified);
         }
-        self.settle_write(report, verified);
-        self.settle_turn(report.generation);
-    }
-
-    /// The latest whole-file write of the requested file decides whether the turn wrote it.
-    /// Only the live turn that allowed the write, on the same connection and session, uses it.
-    fn settle_write(&mut self, report: &WriteReport, verified: bool) {
-        let live_connection = self.running().map(|r| r.conn.id());
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let streaming = matches!(&turn.phase,
-            TurnPhase::Streaming { session_id, .. } if *session_id == report.session);
-        if turn.generation != report.generation
-            || turn.cancelling
-            || !streaming
-            || live_connection != Some(report.connection)
-            || !turn.approvals.was_reported(&report.operation)
-        {
-            return;
-        }
-        if let Some(write) = &mut turn.write_verification
-            && report.order > write.latest
-        {
-            write.latest = report.order;
-            write.completed = verified;
-        }
+        self.settle_turn(generation);
     }
 
     /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
     /// updated.
     pub(super) fn watch_tool_call(&mut self, activity: &ToolActivity, started: bool) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
         let end = status(activity);
         if matches!(
             end,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
         ) {
-            turn.approvals.ended(&activity.id);
+            for (_, call) in self.turn_calls().filter(|(id, _)| *id == activity.id) {
+                call.state = CallState::Ended;
+            }
         }
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
         if turn.calls.saw(turn.runtime, &activity.id, started, end) {
             self.stop_unchecked(&activity.id);
         }
+    }
+
+    /// What the owner is shown of a tool call update of the live turn ([`Allowed::shown`]),
+    /// bounded.
+    pub(super) fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
+        let limits = self.config.settings.engine().acp.limits;
+        let shaped = match self.turn_calls().find(|(id, _)| *id == activity.id) {
+            Some((_, call)) => call.shown(activity),
+            None => activity,
+        };
+        ToolActivity {
+            title: (shaped.title).map(|title| crate::acp::clip(&title, limits.clip_bytes)),
+            input: crate::acp::tool_payload(shaped.input.as_ref(), limits.tool_payload_bytes),
+            output: crate::acp::tool_payload(shaped.output.as_ref(), limits.tool_payload_bytes),
+            ..shaped
+        }
+    }
+
+    /// What the owner is shown of a runtime question: each command the live turn allowed in
+    /// its session, where the question quotes it as sent, without the prefix EVY put before it.
+    pub(super) fn shown_question(&mut self, mut request: PermissionRequest) -> PermissionRequest {
+        let commands: Vec<(String, String)> = (self.turn_calls())
+            .filter_map(|(_, call)| {
+                let (_, prefix, sent) = call.command()?;
+                let original = crate::runtime::commands::shown(sent, prefix);
+                Some((sent.to_owned(), original.to_owned()))
+            })
+            .collect();
+        for (sent, original) in commands {
+            request.title = (request.title).map(|title| title.replace(&sent, &original));
+            request.preview = request.preview.replace(&sent, &original);
+        }
+        request
     }
 
     /// A Pi turn that ends normally with a call still open that was never checked.
@@ -747,13 +825,12 @@ fn reply_text(runtime: RuntimeKind, result: &str) -> Option<String> {
         RuntimeKind::Pi => Some(result.to_owned()),
         RuntimeKind::Hermes => {
             let envelope = &TOOL_FACTS.browser.result_envelope;
-            let parsed: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(result).ok()?;
+            let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
             let value = parsed
                 .get(&envelope.error)
                 .or_else(|| parsed.get(&envelope.result))?;
             Some(match value {
-                serde_json::Value::String(text) => text.clone(),
+                Value::String(text) => text.clone(),
                 other => other.to_string(),
             })
         }
@@ -767,8 +844,7 @@ pub(crate) fn result_text(runtime: RuntimeKind, result: &str) -> Option<String> 
         RuntimeKind::Pi => Some(result.to_owned()),
         RuntimeKind::Hermes => {
             let envelope = &TOOL_FACTS.browser.result_envelope;
-            let parsed: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(result).ok()?;
+            let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
             if parsed.contains_key(&envelope.error) || parsed.len() != 1 {
                 return None;
             }
@@ -779,7 +855,98 @@ pub(crate) fn result_text(runtime: RuntimeKind, result: &str) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn allowed(
+        tool: &str,
+        arguments: Value,
+        target: Option<&str>,
+        prefix: Option<&str>,
+    ) -> Allowed {
+        Allowed {
+            operation: String::new(),
+            recorded: false,
+            staged: Vec::new(),
+            runtime: RuntimeKind::Pi,
+            tool: tool.to_owned(),
+            arguments,
+            target: target.map(|path| facts::Target {
+                path: path.to_owned(),
+                version: None,
+                outside: false,
+                protected: false,
+            }),
+            prefix: prefix.map(str::to_owned),
+            writes: None,
+            state: CallState::Running,
+        }
+    }
+
+    fn activity(title: &str, input: Value, output: Value) -> ToolActivity {
+        ToolActivity {
+            id: String::new(),
+            title: Some(title.to_owned()),
+            status: None,
+            input: Some(input),
+            output: Some(output),
+        }
+    }
+
+    fn text(text: &str) -> Value {
+        json!({"type": "content", "content": {"type": "text", "text": text}})
+    }
+
+    /// Review finding 9: only a leading prefix is removed from the command, and a text loses it
+    /// only where it quotes the exact command sent: output that merely contains the prefix is
+    /// shown as it is.
+    #[test]
+    fn a_command_is_shown_without_the_prefix_only_where_it_was_put() {
+        let prefix = "export EVY=1; ";
+        let sent = format!("{prefix}ls notes");
+        let call = allowed("bash", json!({"command": sent}), None, Some(prefix));
+        let literal = format!("echo '{prefix}' said {prefix}");
+        let shown = call.shown(activity(
+            &format!("bash: {sent}"),
+            json!({"command": sent}),
+            json!([text(&format!("$ {sent}")), text(&literal)]),
+        ));
+        assert_eq!(shown.title.as_deref(), Some("ls notes"));
+        assert_eq!(shown.input.unwrap()["command"], "ls notes");
+        assert_eq!(
+            shown.output.unwrap(),
+            json!([text("$ ls notes"), text(&literal)])
+        );
+
+        let inside = json!({"command": literal});
+        let untouched = call.shown(activity("bash", inside.clone(), json!([text(&literal)])));
+        assert_eq!(untouched.title.as_deref(), Some("bash"));
+        assert_eq!(untouched.input, Some(inside));
+        assert_eq!(untouched.output, Some(json!([text(&literal)])));
+    }
+
+    /// Review finding 9: a file tool is shown acting on the path EVY checked, not the model's
+    /// spelling of it, and with no change for another path.
+    #[test]
+    fn a_file_tool_is_shown_with_the_path_evy_checked() {
+        let checked = "/workspace/notes/plan.txt";
+        let spelled = "notes/../notes/plan.txt";
+        let call = allowed(
+            "write",
+            json!({"path": spelled, "content": "plan"}),
+            Some(checked),
+            None,
+        );
+        let diff = |path: &str| json!({"type": "diff", "path": path, "newText": "plan"});
+        let shown = call.shown(activity(
+            spelled,
+            json!({"path": spelled, "content": "plan"}),
+            json!([diff(checked), diff("/elsewhere/plan.txt")]),
+        ));
+        assert_eq!(shown.input.unwrap()["path"], checked);
+        assert_eq!(shown.output.unwrap(), json!([diff(checked)]));
+    }
 
     /// The tab list of `config/fixtures/host/tool-facts.json`.
     #[derive(serde::Deserialize)]
@@ -795,8 +962,8 @@ mod tests {
         .unwrap();
         let list = fixture.open_pages.as_str();
         let envelope = &TOOL_FACTS.browser.result_envelope;
-        let field = |key: &str, value: serde_json::Value| {
-            serde_json::Value::Object([(key.to_owned(), value)].into_iter().collect())
+        let field = |key: &str, value: Value| {
+            Value::Object([(key.to_owned(), value)].into_iter().collect())
         };
         let wrapped = field(&envelope.result, list.into()).to_string();
         assert_eq!(

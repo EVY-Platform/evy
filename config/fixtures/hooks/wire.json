@@ -1,5 +1,5 @@
 {
-  "about": "Protocol version 2 between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error or blocked. Hermes reports blocked calls too; Pi fires no tool result for a call its hook blocked, so its suite only checks that a blocked step sends nothing, and Pi's isError is any other status but ok. A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
+  "about": "Protocol version 2 between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error, blocked or cancelled. Hermes calls its post hook for calls that never ran too (blocked, cancelled), and only ok and error are reported; Pi fires no tool result for a call that did not run, so its suite only checks that such a step sends nothing, and Pi's isError is error. An allow's result is how many bytes of the result text the report carries (0 for none); a longer text is cut at a character's start and the report says truncated. A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
   "version": 2,
   "path": "/permissions",
   "environment": { "url": "EVY_HOOK_URL", "token": "EVY_HOOK_TOKEN" },
@@ -71,7 +71,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
         }
       ]
@@ -101,7 +101,7 @@
               "decision": "allow",
               "operation": "op-1",
               "arguments": { "command": "export HOME=/owner\nls" },
-              "result": false
+              "result": 0
             }
           },
           "expect": { "outcome": "pass", "arguments": {"command": "export HOME=/owner\nls", "timeout": 30} }
@@ -133,7 +133,7 @@
               "decision": "allow",
               "operation": "op-1",
               "arguments": { "path": "/owner/workspace/notes.txt" },
-              "result": false
+              "result": 0
             }
           },
           "expect": {
@@ -210,7 +210,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt" }
           },
-          "answer": { "status": 503, "body": {"decision": "allow", "operation": "op-1", "result": false} },
+          "answer": { "status": 503, "body": {"decision": "allow", "operation": "op-1", "result": 0} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -306,7 +306,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt" }
           },
-          "answer": { "status": 200, "body": {"operation": "op-1", "result": false} },
+          "answer": { "status": 200, "body": {"operation": "op-1", "result": 0} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -330,7 +330,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt" }
           },
-          "answer": { "status": 200, "body": {"decision": "ask", "operation": "op-1", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "ask", "operation": "op-1", "result": 0} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -354,13 +354,13 @@
             "tool": "write",
             "arguments": { "path": "notes.txt" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "result": 0} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
     },
     {
-      "name": "an allow without the result flag blocks",
+      "name": "an allow without the result length blocks",
       "steps": [
         {
           "event": {
@@ -379,6 +379,30 @@
             "arguments": { "path": "notes.txt" }
           },
           "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1"} },
+          "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
+        }
+      ]
+    },
+    {
+      "name": "an allow whose result length is not a whole number of bytes blocks",
+      "steps": [
+        {
+          "event": {
+            "kind": "tool_call",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "write",
+            "arguments": { "path": "notes.txt" }
+          },
+          "request": {
+            "version": 2,
+            "verb": "check",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "write",
+            "arguments": { "path": "notes.txt" }
+          },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1", "result": true} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -404,7 +428,7 @@
           },
           "answer": {
             "status": 200,
-            "body": { "decision": "allow", "operation": "op-1", "arguments": ["pwd"], "result": false }
+            "body": { "decision": "allow", "operation": "op-1", "arguments": ["pwd"], "result": 0 }
           },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
@@ -429,7 +453,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
         },
         {
@@ -465,7 +489,7 @@
             "tool": "bash",
             "arguments": { "command": "exit 3" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-8", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-8", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"command": "exit 3"} }
         },
         {
@@ -501,7 +525,7 @@
             "tool": "list_pages",
             "arguments": {}
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-9", "result": true} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-9", "result": 64} },
           "expect": { "outcome": "pass", "arguments": {} }
         },
         {
@@ -543,7 +567,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
         },
         {
@@ -580,7 +604,7 @@
             "tool": "write",
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
         },
         {
@@ -668,7 +692,7 @@
             "tool": "read",
             "arguments": { "path": "notes.txt" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-3", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-3", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "notes.txt"} }
         },
         {
@@ -742,7 +766,7 @@
             "tool": "read",
             "arguments": { "path": "a.txt" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "a.txt"} }
         },
         {
@@ -808,7 +832,7 @@
             "tool": "read",
             "arguments": { "path": "a.txt" }
           },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": false} },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0} },
           "expect": { "outcome": "pass", "arguments": {"path": "a.txt"} }
         },
         {
@@ -819,6 +843,96 @@
             "tool": "read",
             "status": "ok",
             "text": "b"
+          },
+          "request": null
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "status": "ok",
+            "text": "a"
+          },
+          "request": { "version": 2, "verb": "report", "operation": "op-a", "outcome": "completed" },
+          "answer": { "status": 200, "body": {} }
+        }
+      ]
+    },
+    {
+      "name": "a result longer than asked for is cut at a character's start and reported truncated",
+      "steps": [
+        {
+          "event": {
+            "kind": "tool_call",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "list_pages",
+            "arguments": {}
+          },
+          "request": {
+            "version": 2,
+            "verb": "check",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "list_pages",
+            "arguments": {}
+          },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-9", "result": 3} },
+          "expect": { "outcome": "pass", "arguments": {} }
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "list_pages",
+            "status": "ok",
+            "text": "ab\u20accd"
+          },
+          "request": {
+            "version": 2,
+            "verb": "report",
+            "operation": "op-9",
+            "outcome": "completed",
+            "result": "ab",
+            "truncated": true
+          },
+          "answer": { "status": 200, "body": {} }
+        }
+      ]
+    },
+    {
+      "name": "a cancelled repeat that never ran leaves the running call's operation in place",
+      "steps": [
+        {
+          "event": {
+            "kind": "tool_call",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "arguments": { "path": "a.txt" }
+          },
+          "request": {
+            "version": 2,
+            "verb": "check",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "arguments": { "path": "a.txt" }
+          },
+          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0} },
+          "expect": { "outcome": "pass", "arguments": {"path": "a.txt"} }
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "status": "cancelled",
+            "text": "This tool call was cancelled."
           },
           "request": null
         },

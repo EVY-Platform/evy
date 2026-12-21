@@ -133,10 +133,13 @@ pub(crate) struct ReportRequest {
     /// The key the allow carried.
     pub operation: String,
     pub outcome: Outcome,
-    /// The tool's result text, when the allow asked for it. Kept in memory only, never logged
-    /// or recorded.
+    /// The tool's result text, cut to the length the allow asked for. Kept in memory only,
+    /// never logged or recorded.
     #[serde(default)]
     pub result: Option<String>,
+    /// The hook cut the result.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 impl fmt::Debug for ReportRequest {
@@ -145,6 +148,7 @@ impl fmt::Debug for ReportRequest {
             .field("operation", &self.operation)
             .field("outcome", &self.outcome)
             .field("result", &self.result.as_ref().map(String::len))
+            .field("truncated", &self.truncated)
             .finish()
     }
 }
@@ -173,8 +177,8 @@ pub(crate) enum CheckReply {
         operation: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         arguments: Option<Map<String, Value>>,
-        /// Whether the report must carry the tool's result text.
-        result: bool,
+        /// How many bytes of the tool's result text the report carries (none for 0).
+        result: usize,
     },
     /// The tool must not run. `reason` is what the model is shown ([`CheckReply::denied`]).
     Deny { reason: String },

@@ -258,6 +258,56 @@ async fn write_verification_follows_the_latest_write_of_the_file() {
     host.shutdown().await;
 }
 
+/// Review finding 5: allowing a whole-file write of the requested file sets the one write that
+/// can verify it, by its own report only. A later write whose report is lost leaves the file
+/// unverified, also when it was allowed before the earlier write's hash came back.
+#[tokio::test]
+async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverified() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let held = HistoryGate::new();
+    let opts = Opts {
+        hooks: EngineHooks {
+            write_hash_gate: Some(held.gate.clone()),
+            ..EngineHooks::default()
+        },
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let write = call("workspace_write");
+    for hashed_first in [true, false] {
+        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
+        let first = hook.check("first", write).await;
+        assert!(allowed(&first), "{first}");
+        let path = publish_fake_write(pi, write);
+        let reported = tokio::spawn({
+            let hook = hook.clone();
+            async move { hook.report(&first).await }
+        });
+        held.wait_held().await;
+        if hashed_first {
+            held.release_one();
+        }
+        // The file exists now: writing it again is the owner's choice.
+        let waiting = hook.ask("second", write);
+        let question = host.questions(1).await;
+        host.answer(&question, OwnerDecision::Approve);
+        let second = waiting.await.unwrap().unwrap();
+        assert!(allowed(&second), "{second}");
+        if !hashed_first {
+            held.release_one();
+        }
+        assert!(reported.await.unwrap().is_some());
+        pi.release_reply(&hook.session).unwrap();
+        let reply = host.finish(&chat).await;
+        assert_unverified(&host, &reply, &fx.fallback);
+        std::fs::remove_file(path).unwrap();
+    }
+    host.shutdown().await;
+}
+
 /// Review finding 10: a turn the runtime ended waits for the hash of a write it reported. A
 /// hash that cannot finish within `tools.observe_wait` answers the report and leaves the write
 /// unverified; one that finishes lets the turn commit.
@@ -3847,6 +3897,13 @@ async fn two_engines_keep_their_own_operational_settings() {
     assert_intact(&dir_b);
 }
 
+/// How much of a browser step's result the host asks a runtime to report:
+/// `config/limits.json`'s `tools.max_result_bytes`.
+fn wanted_result() -> Value {
+    let limits: Value = serde_json::from_str(include_str!("../../../config/limits.json")).unwrap();
+    limits["tools"]["max_result_bytes"].clone()
+}
+
 static REASONS: LazyLock<Value> = LazyLock::new(|| {
     let facts: Value =
         serde_json::from_str(include_str!("../../../config/contracts/tool-facts.json")).unwrap();
@@ -3967,7 +4024,7 @@ impl Hook {
     async fn list_pages(&self, call_id: &str) {
         let reply = self.check(call_id, call("list_pages")).await;
         assert!(allowed(&reply), "{reply}");
-        assert_eq!(reply["result"], true, "{reply}");
+        assert_eq!(reply["result"], wanted_result(), "{reply}");
         let listed = self
             .report_with(
                 &reply,
@@ -5514,11 +5571,11 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         // The interrupted send's key belongs to a launch that is gone.
         assert!(hook.report(&interrupted).await.is_none(), "{groups:?}");
         if groups == &fx.native_tools_on {
-            hook.list_pages("list").await;
             assert!(allowed(&hook.check("kept-again", kept).await));
             assert!(host.snap().pending_approvals.is_empty());
             // The withdrawn one does not: the same send is a new operation that asks for the
             // action again, and declining it sends nothing.
+            hook.list_pages("list").await;
             let waiting = hook.ask("sent-again", sent);
             let question = host.questions(1).await;
             assert_eq!(question.kind, ApprovalKind::Action);
@@ -6221,7 +6278,7 @@ impl FirstStep {
     async fn report(&self, hook: &Hook, kind: RuntimeKind, id: &str, outcome: usize, text: &str) {
         let allow = hook.check(id, call("list_pages")).await;
         assert!(allowed(&allow), "{kind} {id}: {allow}");
-        assert_eq!(allow["result"], true, "{kind} {id}: {allow}");
+        assert_eq!(allow["result"], wanted_result(), "{kind} {id}: {allow}");
         let failed = outcome == 1;
         let result = FirstStep::result(kind, failed, text);
         let outcome = json!(PREFLIGHT.outcomes()[outcome]);
@@ -6645,6 +6702,135 @@ async fn approval_a_late_listing_does_not_replace_a_newer_one() {
     // With the mail page known, sending its form would ask; with no page known, it does not.
     assert!(allowed(&hook.check("send", call("mail_send")).await));
     assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Review finding 1: each allowed call has one record until its report, kept per session. A call
+/// id whose record still waits is refused in any later turn of its session, while another chat
+/// may use the same id; reports are recorded whatever order and turn they come in.
+#[tokio::test]
+async fn approval_a_call_waiting_for_its_report_holds_its_id_in_its_session_only() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let reply = &FX.write_verification.split;
+    pi.hold_replies(reply);
+    let mut host = fixture.ready().await;
+    let write = call("workspace_write");
+    let prompt = &FX.approvals.prompt;
+    let (chat, hook) = held_write_turn(&mut host, None, prompt).await;
+    let first = hook.check("call", write).await;
+    assert!(allowed(&first), "{first}");
+    pi.release_reply(&hook.session).unwrap();
+    assert_eq!(host.finish(&chat).await.ok(), *reply);
+
+    let (other_chat, other) = held_write_turn(&mut host, None, prompt).await;
+    assert_ne!(other.session, hook.session);
+    let reused = other.check("call", write).await;
+    assert!(allowed(&reused), "{reused}");
+    pi.release_reply(&other.session).unwrap();
+    assert_eq!(host.finish(&other_chat).await.ok(), *reply);
+
+    let (_, again) = held_write_turn(&mut host, Some(&chat), prompt).await;
+    assert_eq!(again.session, hook.session);
+    let skipped = again.check("call", write).await;
+    assert!(denied(&skipped, reason("repeated_call")), "{skipped}");
+    let second = again.check("next", write).await;
+    assert!(allowed(&second), "{second}");
+    // Reported in the reverse order, the earlier turn's last: each report once.
+    for allow in [&second, &reused, &first] {
+        assert!(again.report(allow).await.is_some(), "{allow}");
+        assert!(again.report(allow).await.is_none(), "{allow}");
+    }
+    pi.release_reply(&again.session).unwrap();
+    assert_eq!(host.finish(&chat).await.ok(), *reply);
+    host.shutdown().await;
+    let records = permission_records(&fixture.dir);
+    assert_eq!(in_state(&records, "completed").len(), 3);
+    assert!(in_state(&records, "dispatching").is_empty());
+}
+
+/// Review finding 3: only a listing's own report says which pages are open. Allowing a listing
+/// (a navigation lists the pages too) leaves no page known until its report; another call's
+/// report teaches nothing, and a listing whose report is lost or cut leaves no page known.
+#[tokio::test]
+async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let outcome = &WIRE["report"]["outcome"];
+    let open = FX.approvals.open_pages.as_str();
+    let send = call("mail_send");
+    // Sending the mail form asks only while its page is known.
+    let unknown =
+        |reply: &Value, host: &Host| allowed(reply) && host.snap().pending_approvals.is_empty();
+
+    hook.list_pages("list").await;
+    let navigation = hook.check("navigate", call("public_page")).await;
+    assert!(allowed(&navigation), "{navigation}");
+    hook.run("read", call("workspace_read")).await;
+    assert!(unknown(&hook.check("unknown", send).await, &host));
+    let listed = hook.report_with(&navigation, outcome, Some(open)).await;
+    assert!(listed.is_some());
+    let waiting = hook.ask("known", send);
+    let question = host.questions(1).await;
+    assert_eq!(question.kind, ApprovalKind::Access);
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+
+    let lost = hook.check("lost", call("list_pages")).await;
+    assert!(allowed(&lost), "{lost}");
+    assert!(unknown(&hook.check("after-lost", send).await, &host));
+    let cut = hook.check("cut", call("list_pages")).await;
+    assert!(allowed(&cut), "{cut}");
+    let reported = hook
+        .send(json!({
+            "version": WIRE["report"]["version"],
+            "verb": WIRE["report"]["verb"],
+            "operation": cut["operation"],
+            "outcome": outcome,
+            "result": open,
+            "truncated": true,
+        }))
+        .await;
+    assert!(reported.is_some());
+    assert!(unknown(&hook.check("after-cut", send).await, &host));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Review finding 4: a page id is a non-negative integer, also written as an integral number
+/// such as `1.0`; any other id names no page, and only a step with no id acts on the selected
+/// page.
+#[tokio::test]
+async fn approval_a_page_id_names_a_page_only_as_a_whole_number() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let with_id = |id: Option<Value>| {
+        let mut send = call("mail_send").clone();
+        match id {
+            Some(id) => send["arguments"]["pageId"] = id,
+            None => drop(send["arguments"].as_object_mut().unwrap().remove("pageId")),
+        }
+        send
+    };
+    for (name, id) in [("float", Some(json!(1.0))), ("selected", None)] {
+        let waiting = hook.ask(name, &with_id(id));
+        let question = host.questions(1).await;
+        assert_eq!(question.kind, ApprovalKind::Access, "{name}");
+        host.answer(&question, OwnerDecision::Decline);
+        let reply = waiting.await.unwrap().unwrap();
+        assert!(denied(&reply, reason("declined")), "{name}: {reply}");
+    }
+    for (name, id) in [
+        ("fraction", json!(1.5)),
+        ("negative", json!(-1)),
+        ("text", json!("1")),
+    ] {
+        let reply = hook.check(name, &with_id(Some(id))).await;
+        assert!(allowed(&reply), "{name}: {reply}");
+        assert!(host.snap().pending_approvals.is_empty(), "{name}");
+    }
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

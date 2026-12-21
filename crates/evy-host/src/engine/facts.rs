@@ -9,7 +9,7 @@
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, or a Hermes argument no checked path binds, is refused. |
 //! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
-//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the last address EVY knows for it: from the call that opened it, and from the tab list the server prints in its replies ([`Pages`]). With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
+//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the address the latest tab list the server printed gives it ([`Pages`]), and a page id that is not a whole number names none. With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
 //! A command's words are resolved lexically (`.` and `..`). Only [`observe`] reads the file
@@ -329,12 +329,15 @@ pub(crate) fn derive(
             page,
             ..
         }) => {
-            let page_id = page.as_deref().and_then(|name| page_id(arguments, name));
             let target = match step {
                 BrowserStep::List | BrowserStep::Close => return listed(*effect),
                 // A page a navigation opens shows a new title EVY does not know yet.
                 BrowserStep::Navigate => address.as_deref().and_then(text).map(|a| (a, None)),
-                BrowserStep::Page => pages.page(page_id),
+                // Only a step that names no page acts on the selected one.
+                BrowserStep::Page => match page.as_deref().and_then(|name| arguments.get(name)) {
+                    None => pages.page(None),
+                    Some(id) => page_id(id).and_then(|id| pages.page(Some(id))),
+                },
             };
             page_facts(*effect, target, subjects)
         }
@@ -598,8 +601,15 @@ pub(crate) fn page_question(address: &str) -> Option<(String, String)> {
     Some((site, asked_address(&url)))
 }
 
-fn page_id(arguments: &Value, name: &str) -> Option<u64> {
-    arguments.get(name).and_then(Value::as_u64)
+/// A page id: a non-negative integer, also when written as an integral number such as `2.0`
+/// (the browser server reads it as a JavaScript number). Anything else names no page.
+fn page_id(id: &Value) -> Option<u64> {
+    id.as_u64().or_else(|| {
+        let id = id.as_f64()?;
+        // Every integer up to 2^53 is exact in a double.
+        let exact = id >= 0.0 && id.fract() == 0.0 && id <= 9_007_199_254_740_992.0;
+        exact.then_some(id as u64)
+    })
 }
 
 /// The last address EVY knows for each page of one browser server, the title the server last
@@ -632,49 +642,10 @@ impl Pages {
         Some((address, self.titles.get(&page).map(String::as_str)))
     }
 
-    /// Learns from a browser step of `runtime`'s `tool` with `arguments`. A step that lists the
-    /// pages says which are open by its `reply` alone: one that is not a whole, unambiguous
-    /// listing (or no reply) leaves no page known. Otherwise a completed navigation records the
-    /// address it opened. Any other tool leaves the pages as they were.
-    pub(crate) fn learn(
-        &mut self,
-        runtime: RuntimeKind,
-        tool: &str,
-        arguments: &Value,
-        completed: bool,
-        reply: Option<&str>,
-    ) {
-        let rule = TOOL_FACTS.rule(runtime, tool);
-        let Some(ToolRule::Browser {
-            step,
-            address,
-            page,
-            lists_pages,
-            ..
-        }) = rule
-        else {
-            return;
-        };
-        if *lists_pages {
-            let listed = reply.and_then(|r| page_list(&TOOL_FACTS.browser.page_list, r));
-            *self = listed.unwrap_or_default();
-            return;
-        }
-        if completed && *step == BrowserStep::Navigate {
-            let opened = address
-                .as_deref()
-                .and_then(|name| arguments.get(name))
-                .and_then(Value::as_str);
-            // A step that names no page opens a new one, whose id only the list below has.
-            let at = page
-                .as_deref()
-                .and_then(|name| page_id(arguments, name).or(self.selected));
-            if let (Some(opened), Some(at)) = (opened, at) {
-                self.addresses.insert(at, opened.to_owned());
-                // The old title was the old address's.
-                self.titles.remove(&at);
-            }
-        }
+    /// The pages a listing step's `reply` says are open: `None` unless it is one whole,
+    /// unambiguous listing.
+    pub(crate) fn from_listing(reply: &str) -> Option<Pages> {
+        page_list(&TOOL_FACTS.browser.page_list, reply)
     }
 }
 
@@ -902,21 +873,15 @@ mod tests {
         labelled_expect: BTreeMap<String, String>,
         labelled_title: String,
         labelled_subject: String,
-        navigation: Navigated,
         /// Replies of a listing step that are not one whole, unambiguous listing, by why.
         ambiguous: BTreeMap<String, String>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Navigated {
-        arguments: Value,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct PageStep {
         tool: String,
+        #[allow(dead_code, reason = "the call the reply answered, as recorded")]
         arguments: Value,
         completed: bool,
         reply: String,
@@ -1068,8 +1033,15 @@ mod tests {
             };
             for step in &fx.steps {
                 let tool = format!("mcp__chrome_devtools__{}", step.tool);
-                let arguments = &step.arguments;
-                pages.learn(runtime, &tool, arguments, step.completed, Some(&step.reply));
+                if let Some(ToolRule::Browser {
+                    lists_pages: true, ..
+                }) = table.rule(runtime, &tool)
+                {
+                    pages = (step.completed)
+                        .then(|| Pages::from_listing(&step.reply))
+                        .flatten()
+                        .unwrap_or_default();
+                }
                 assert_eq!(known(&pages), step.expect, "{runtime} {tool}");
             }
             assert_eq!(
@@ -1095,45 +1067,13 @@ mod tests {
         }
     }
 
-    /// Review finding 6: a step that lists the pages is believed only for one whole,
-    /// unambiguous listing. Anything else leaves no page known, never a partial update.
+    /// Review finding 6: a listing is believed only when it is one whole, unambiguous listing.
     #[test]
-    fn tool_facts_a_listing_step_is_believed_only_for_one_whole_listing() {
-        let tool = "mcp__chrome_devtools__navigate_page";
-        let arguments = &FX.pages.navigation.arguments;
-        let listed = || {
-            let mut pages = Pages::default();
-            pages.learn(
-                RuntimeKind::Pi,
-                tool,
-                arguments,
-                true,
-                Some(&FX.pages.labelled),
-            );
-            pages
-        };
-        assert!(listed().page(None).is_some());
-        let replies = (FX.pages.ambiguous.iter()).map(|(why, reply)| (why.as_str(), Some(reply)));
-        for (why, reply) in replies.chain([("no reply", None)]) {
-            let mut pages = listed();
-            pages.learn(
-                RuntimeKind::Pi,
-                tool,
-                arguments,
-                true,
-                reply.map(String::as_str),
-            );
-            assert_eq!(pages, Pages::default(), "{why}");
+    fn tool_facts_a_listing_is_believed_only_when_whole() {
+        assert!(Pages::from_listing(&FX.pages.labelled).is_some());
+        for (why, reply) in &FX.pages.ambiguous {
+            assert_eq!(Pages::from_listing(reply), None, "{why}");
         }
-        let mut pages = listed();
-        pages.learn(
-            RuntimeKind::Pi,
-            "bash",
-            arguments,
-            true,
-            Some(&FX.pages.labelled),
-        );
-        assert_eq!(pages, listed());
     }
 
     #[test]

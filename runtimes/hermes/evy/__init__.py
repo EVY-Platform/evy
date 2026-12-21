@@ -24,9 +24,9 @@ if not _URL or not _TOKEN:
 
 # No proxy from the environment: the token goes to EVY and nowhere else.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# By session and tool call id, from an allowed check to its result. EVY refuses an empty or
-# repeated id within a turn.
-_allowed: dict[tuple[str, str], tuple[str, bool]] = {}
+# By session and tool call id, from an allowed check to its result: the operation and how many
+# bytes of the result EVY wants. EVY refuses an empty id, and an id whose call it still waits for.
+_allowed: dict[tuple[str, str], tuple[str, int]] = {}
 
 
 def _send(body):
@@ -65,13 +65,15 @@ def _ruling(status, raw):
     if not isinstance(answer, dict):
         return None
     reason, operation, replaced = answer.get("reason"), answer.get("operation"), answer.get("arguments")
+    wanted = answer.get("result")
     if answer.get("decision") == "deny" and isinstance(reason, str) and reason:
         return answer
     if (
         answer.get("decision") == "allow"
         and isinstance(operation, str)
         and operation
-        and isinstance(answer.get("result"), bool)
+        and type(wanted) is int
+        and wanted >= 0
         and (replaced is None or isinstance(replaced, dict))
     ):
         return answer
@@ -108,17 +110,19 @@ def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
 
 
 def post_tool_call(session_id, tool_call_id, status, result, **_):
-    # Hermes calls this for calls refused before they ran too. Such a call may repeat the id of
-    # one still running, so it must not take that call's operation.
-    if status == "blocked":
-        return
-    allowed = _allowed.pop((session_id, tool_call_id), None)
+    # Hermes calls this for calls that never ran too (blocked, cancelled). Such a call may repeat
+    # the id of one still running, so only a call that ran takes the operation.
+    outcome = {"ok": "completed", "error": "failed"}.get(status)
+    allowed = _allowed.pop((session_id, tool_call_id), None) if outcome else None
     if allowed is None:
         return
     operation, wanted = allowed
-    body = {"verb": "report", "operation": operation, "outcome": "completed" if status == "ok" else "failed"}
+    body = {"verb": "report", "operation": operation, "outcome": outcome}
     if wanted:
-        body["result"] = result
+        data = str(result).encode()
+        body["result"] = data[:wanted].decode(errors="ignore")
+        if len(data) > wanted:
+            body["truncated"] = True
     _tell(body)
 
 

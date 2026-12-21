@@ -704,7 +704,8 @@ enum TaskMsg {
     },
     /// EVY's own hash of a reported write equals the hash of the content it checked.
     WriteHashed {
-        report: hooks::WriteReport,
+        generation: u64,
+        key: String,
         verified: bool,
     },
     /// A stop EVY made itself ([`Core::stop_runtime_itself`]) ended.
@@ -1072,7 +1073,11 @@ impl Core {
                 authority,
                 store_ok,
             } => self.on_reobserved(generation, &operation, unchanged, &authority, store_ok),
-            TaskMsg::WriteHashed { report, verified } => self.on_write_hashed(&report, verified),
+            TaskMsg::WriteHashed {
+                generation,
+                key,
+                verified,
+            } => self.on_write_hashed(generation, &key, verified),
             TaskMsg::StoppedItself {
                 op,
                 kind,

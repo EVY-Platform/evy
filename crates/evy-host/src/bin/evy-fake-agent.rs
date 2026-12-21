@@ -511,7 +511,7 @@ impl Agent {
             )),
         );
         let mut reported = json!({"operation": operation, "outcome": completed});
-        if answer["result"] == true {
+        if answer["result"].as_u64().is_some_and(|wanted| wanted > 0) {
             reported["result"] = FAKE.replies.hook_result.as_str().into();
         }
         let _ = self.hook(report, reported).await;

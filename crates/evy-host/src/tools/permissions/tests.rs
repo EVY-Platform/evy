@@ -497,7 +497,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     let allow: CheckReply = CheckReply::Allow {
         operation: replies.allow["operation"].as_str().unwrap().to_owned(),
         arguments: replies.allow["arguments"].as_object().cloned(),
-        result: true,
+        result: usize::try_from(replies.allow["result"].as_u64().unwrap()).unwrap(),
     };
     reply.send(allow).unwrap();
     assert_eq!(call.await.unwrap(), (StatusCode::OK, replies.allow.clone()));
@@ -615,6 +615,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
                         request["result"].as_str(),
                         "{name}"
                     );
+                    assert_eq!(report.truncated, request["truncated"] == true, "{name}");
                     let recorded = status == Some(StatusCode::OK.as_u16().into());
                     reply
                         .send(if recorded {
@@ -644,7 +645,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
 }
 
 /// The fixture's check answer, when it is one the host can give: an allow with a key, the
-/// result flag and object arguments, or a denial with a reason.
+/// result length and object arguments, or a denial with a reason.
 fn host_answer(body: &Value) -> Option<CheckReply> {
     match body["decision"].as_str()? {
         "allow" => Some(CheckReply::Allow {
@@ -657,7 +658,7 @@ fn host_answer(body: &Value) -> Option<CheckReply> {
                 Some(Value::Object(map)) => Some(map.clone()),
                 Some(_) => return None,
             },
-            result: body["result"].as_bool()?,
+            result: usize::try_from(body["result"].as_u64()?).ok()?,
         }),
         "deny" => Some(CheckReply::Deny {
             reason: body["reason"]
@@ -682,11 +683,12 @@ fn payloads_stay_out_of_debug_output() {
         operation: "o".into(),
         outcome: Outcome::Completed,
         result: Some(secret.into()),
+        truncated: false,
     };
     let allow = CheckReply::Allow {
         operation: "o".into(),
         arguments: json!({"command": secret}).as_object().cloned(),
-        result: false,
+        result: 0,
     };
     for shown in [
         format!("{check:?}"),

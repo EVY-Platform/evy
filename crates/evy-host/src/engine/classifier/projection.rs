@@ -531,15 +531,7 @@ mod tests {
     }
 
     fn pages() -> Pages {
-        let mut pages = Pages::default();
-        pages.learn(
-            RuntimeKind::Pi,
-            "mcp__chrome_devtools__list_pages",
-            &Value::Null,
-            true,
-            Some(&CONTEXT.open_pages),
-        );
-        pages
+        Pages::from_listing(&CONTEXT.open_pages).unwrap()
     }
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {

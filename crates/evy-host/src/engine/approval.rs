@@ -46,6 +46,7 @@ use tokio::time::Instant;
 use super::Core;
 use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
 use super::grants::{GrantId, NewGrant, PermissionStore};
+use super::hooks::{Allowed, CallState};
 use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
 use super::operations::{
@@ -56,6 +57,7 @@ use super::policy::{
     Recurrence, Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
+use super::write_verification::Expected;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
@@ -130,6 +132,10 @@ impl Ops {
         self.by_order.get_mut(self.order_of.get(id)?)
     }
 
+    fn remove(&mut self, id: &str) -> Option<CheckedOp> {
+        self.by_order.remove(&self.order_of.remove(id)?)
+    }
+
     fn iter(&self) -> impl Iterator<Item = &CheckedOp> {
         self.by_order.values()
     }
@@ -175,18 +181,6 @@ impl Approvals {
         self.questions.iter().map(|q| q.view.clone()).collect()
     }
 
-    pub(super) fn claimed_write(
-        &self,
-        write: &super::write_verification::WriteVerification,
-    ) -> bool {
-        self.ops.iter().any(|entry| {
-            matches!(
-                entry.state,
-                OpState::Dispatched | OpState::Questioned | OpState::Ended
-            ) && write.matches(&entry.op, &entry.tool)
-        })
-    }
-
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.questions.iter().map(|q| q.deadline).min()
     }
@@ -198,7 +192,7 @@ impl Approvals {
                 OpState::Held { reply }
                 | OpState::Asking { reply, .. }
                 | OpState::Committing { reply } => Some(reply),
-                _ => None,
+                OpState::Closed => None,
             })
             .collect()
     }
@@ -215,27 +209,6 @@ impl Approvals {
 
     fn op_mut(&mut self, id: &str) -> Option<&mut CheckedOp> {
         self.ops.get_mut(id)
-    }
-
-    /// The stream showed the call `tool_call_id` end: no question can use its allow any more.
-    pub(super) fn ended(&mut self, tool_call_id: &str) {
-        for entry in self.ops.iter_mut() {
-            if entry.tool_call_id == tool_call_id && entry.state.running() {
-                entry.state = OpState::Ended;
-            }
-        }
-    }
-
-    /// The allowed call `operation` was reported: no question can use it any more.
-    pub(super) fn reported(&mut self, operation: &str) {
-        if let Some(entry) = self.op_mut(operation) {
-            entry.state = OpState::Reported;
-        }
-    }
-
-    pub(super) fn was_reported(&self, operation: &str) -> bool {
-        self.op(operation)
-            .is_some_and(|entry| matches!(entry.state, OpState::Reported))
     }
 }
 
@@ -260,8 +233,6 @@ struct CheckedOp {
     replaced: Option<serde_json::Map<String, serde_json::Value>>,
     /// The text put before a command ([`crate::runtime::commands`]).
     prefix: Option<String>,
-    /// Whether the report must carry the result (a tool whose reply lists the open pages).
-    wants_result: bool,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
@@ -276,9 +247,7 @@ impl CheckedOp {
 
 enum OpState {
     /// Waiting for intent extraction, or for the page's subject, before deciding.
-    Held {
-        reply: oneshot::Sender<CheckReply>,
-    },
+    Held { reply: oneshot::Sender<CheckReply> },
     Asking {
         reply: oneshot::Sender<CheckReply>,
         /// Checks still to answer, the one asked first.
@@ -286,17 +255,9 @@ enum OpState {
         authority: Vec<(Kind, Authority)>,
     },
     /// Allowed; its target is being read again before the allow is sent.
-    Committing {
-        reply: oneshot::Sender<CheckReply>,
-    },
-    /// Allowed and recorded as dispatched; running as far as EVY knows.
-    Dispatched,
-    /// Running, and one of the runtime's own questions about it was answered by its allow.
-    Questioned,
-    /// The stream showed it end; its report has not arrived.
-    Ended,
-    Reported,
-    /// Denied or withdrawn.
+    Committing { reply: oneshot::Sender<CheckReply> },
+    /// Denied or withdrawn. An allowed operation leaves the turn for its call's record
+    /// ([`super::hooks::Call`]).
     Closed,
 }
 
@@ -307,7 +268,7 @@ impl OpState {
             OpState::Held { reply }
             | OpState::Asking { reply, .. }
             | OpState::Committing { reply } => Some(reply),
-            _ => None,
+            OpState::Closed => None,
         }
     }
 
@@ -316,13 +277,8 @@ impl OpState {
             OpState::Held { reply }
             | OpState::Asking { reply, .. }
             | OpState::Committing { reply } => Some(reply),
-            _ => None,
+            OpState::Closed => None,
         }
-    }
-
-    /// Allowed, not reported, and not seen ending.
-    fn running(&self) -> bool {
-        matches!(self, OpState::Dispatched | OpState::Questioned)
     }
 }
 
@@ -345,21 +301,17 @@ struct Question {
     asks: Asks,
 }
 
-/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `entry`:
+/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `call`:
 /// the checked tool, arguments and path, replacing the text EVY read.
 fn edit_asked_about(
-    entry: &CheckedOp,
+    call: &Allowed,
     tool: &str,
     arguments: &serde_json::Value,
     diff: &crate::acp::NativeDiff,
 ) -> bool {
-    let Some(target) = &entry.target else {
+    let Some(target) = &call.target else {
         return false;
     };
-    let mut checked = entry.op.parameters().clone();
-    if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &entry.replaced) {
-        fields.extend(replaced.clone());
-    }
     let baseline = match (&target.version, &diff.old_text) {
         (Some(facts::Version::Sha256(sha)), Some(old)) => {
             crate::runtime::install::sha256_hex(old.as_bytes()) == *sha
@@ -367,7 +319,7 @@ fn edit_asked_about(
         (Some(facts::Version::Missing), None) => true,
         _ => false,
     };
-    entry.tool == tool && checked == *arguments && diff.path == target.path && baseline
+    call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
 }
 
 /// The narrowest option that allows: allow once. A request offering only broader ones gets
@@ -659,16 +611,18 @@ impl Core {
             };
             return deny(reply, reason);
         };
-        // Each call id is checked once in a turn, whatever was answered (review 2).
+        // Each call id is checked once in a turn, whatever was answered (review 2), and not
+        // again in its session while an allowed call under it waits for its report.
+        let unreported = self.unreported(&request.session_id, &request.tool_call_id);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
-        if !fresh {
+        if !fresh || unreported {
             return deny(reply, &reasons.repeated_call);
         }
         match self.exposure(runtime, &request.tool) {
-            Exposure::Own => return self.allow_own(caller, &request, reply),
+            Exposure::Own => return self.allow_own(&request, reply),
             Exposure::Off => return deny(reply, &reasons.not_enabled),
             Exposure::On => {}
         }
@@ -698,9 +652,6 @@ impl Core {
             // A command that cannot carry the owner's environment and the mark does not run.
             return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
         };
-        // A listing teaches the open pages; any browser step's failure may say the server
-        // cannot reach the browser yet.
-        let wants_result = matches!(rule, Some(ToolRule::Browser { .. }));
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op.located_outside(outside),
@@ -731,7 +682,6 @@ impl Core {
             target,
             replaced,
             prefix,
-            wants_result,
             deadline,
             expires_at_ms: self.clock.now_ms()
                 + deadline
@@ -1213,66 +1163,69 @@ impl Core {
         self.dispatch(id, permit.as_ref());
     }
 
-    /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key.
-    /// Without a `permit` the operation is known in memory only.
+    /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
+    /// call's record until its report. Without a `permit` the operation is known in memory only.
     fn dispatch(&mut self, id: &str, permit: Option<&DispatchPermit>) {
         let key = uuid::Uuid::new_v4().simple().to_string();
+        let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let write = (turn.write_verification.as_ref()).and_then(|write| {
-            let entry = turn.approvals.op(id)?;
-            write
-                .matches(&entry.op, &entry.tool)
-                .then(|| super::hooks::written(&entry.op, &entry.tool, entry.target.as_ref()))?
-        });
-        let Some(entry) = turn.approvals.op_mut(id) else {
+        let Some(mut entry) = turn.approvals.ops.remove(id) else {
             return;
         };
-        let reply = entry.state.take_reply(OpState::Dispatched);
         turn.calls.allow(&entry.tool_call_id);
-        if let (Some(prefix), Some((field, sent)), super::Runtime::Running(running)) = (
-            entry.prefix.as_deref(),
-            (entry.replaced.as_ref()).and_then(|replaced| replaced.iter().next()),
-            &self.runtime,
-        ) && let Some(sent) = sent.as_str()
-        {
-            let command = crate::runtime::commands::shown(sent, prefix);
-            running
-                .conn
-                .issued_prefix(&entry.tool_call_id, field, prefix, command);
-        }
-        let order = self.hook.as_mut().map_or(0, |hook| {
-            hook.dispatches += 1;
-            hook.dispatches
-        });
+        // The turn's latest whole-file write of the requested file is the one it expects.
+        let writes = (turn.write_verification.as_mut())
+            .filter(|write| write.matches(&entry.op, &entry.tool))
+            .and_then(|write| {
+                write.write = Expected::Allowed {
+                    key: key.clone(),
+                    hashing: false,
+                };
+                super::hooks::written(&entry.op, &entry.tool)
+            });
+        let rule = TOOL_FACTS.rule(entry.op.runtime(), &entry.tool);
+        // A browser step's result may list the open pages or say the server cannot reach the
+        // browser yet.
+        let wanted = if matches!(rule, Some(ToolRule::Browser { .. })) {
+            max
+        } else {
+            0
+        };
         let allow = CheckReply::Allow {
             operation: key.clone(),
             arguments: entry.replaced.clone(),
-            result: entry.wants_result,
+            result: wanted,
         };
-        let dispatched = super::hooks::Dispatched {
-            operation: permit
-                .map_or(id, DispatchPermit::idempotency_key)
-                .to_owned(),
-            generation: turn.generation,
-            connection: entry.op.context().connection,
-            session: entry.op.context().session.clone(),
-            runtime: entry.op.runtime(),
-            order,
-            tool: entry.tool.clone(),
-            parameters: matches!(
-                TOOL_FACTS.rule(entry.op.runtime(), &entry.tool),
-                Some(ToolRule::Browser { .. })
-            )
-            .then(|| entry.op.parameters().clone()),
-            recorded: permit.is_some(),
-            staged: std::mem::take(&mut entry.staged),
-            write,
+        let mut arguments = entry.op.parameters().clone();
+        if let (Some(fields), Some(replaced)) = (arguments.as_object_mut(), entry.replaced) {
+            fields.extend(replaced);
+        }
+        let context = entry.op.context();
+        let call = super::hooks::Call {
+            key,
+            generation: context.generation,
+            session: context.session.clone(),
+            tool_call_id: entry.tool_call_id,
+            allowed: Some(Allowed {
+                operation: permit
+                    .map_or(id, DispatchPermit::idempotency_key)
+                    .to_owned(),
+                recorded: permit.is_some(),
+                staged: std::mem::take(&mut entry.staged),
+                runtime: entry.op.runtime(),
+                tool: entry.tool,
+                arguments,
+                target: entry.target,
+                prefix: entry.prefix,
+                writes,
+                state: CallState::Running,
+            }),
         };
         self.drop_questions_of(id);
-        self.await_report(key, dispatched);
-        if let Some(reply) = reply
+        self.remember_call(call);
+        if let Some(reply) = entry.state.take_reply(OpState::Closed)
             && reply.send(allow).is_err()
         {
             // The hook left after the dispatch was recorded: the call may still run, so it
@@ -1286,23 +1239,24 @@ impl Core {
 
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
     /// The call is remembered, so the stream does not take it for an unchecked one.
-    fn allow_own(
-        &mut self,
-        caller: Caller,
-        request: &CheckRequest,
-        reply: oneshot::Sender<CheckReply>,
-    ) {
+    fn allow_own(&mut self, request: &CheckRequest, reply: oneshot::Sender<CheckReply>) {
         let key = uuid::Uuid::new_v4().simple().to_string();
-        if let Some(turn) = self.turn.as_mut() {
-            turn.calls.allow(&request.tool_call_id);
-        }
-        if let Some(hook) = self.hook.as_mut().filter(|h| h.launch == caller.launch) {
-            hook.own.insert(key.clone());
-        }
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        turn.calls.allow(&request.tool_call_id);
+        let call = super::hooks::Call {
+            key: key.clone(),
+            generation: turn.generation,
+            session: request.session_id.clone(),
+            tool_call_id: request.tool_call_id.clone(),
+            allowed: None,
+        };
+        self.remember_call(call);
         let _ = reply.send(CheckReply::Allow {
             operation: key,
             arguments: None,
-            result: false,
+            result: 0,
         });
     }
 
@@ -1370,9 +1324,10 @@ impl Core {
     pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
         let max = self.config.settings.engine().approvals.limits.max_pending;
         let conn = self.running().map(|r| r.conn.clone());
+        let key = request.key.clone();
         let answer = |reply: PermissionReply| {
             if let Some(conn) = &conn {
-                let _ = conn.resolve_permission(&request.key, reply);
+                let _ = conn.resolve_permission(&key, reply);
             }
         };
         let Some(turn) = self.turn.as_ref() else {
@@ -1385,13 +1340,11 @@ impl Core {
             return answer(PermissionReply::Cancelled);
         }
         if let Some(option) = allow_once(&request)
-            && let Some(id) = self.allowed_call_asked_about(&request)
+            && self.question_uses_an_allow(&request)
         {
-            if let Some(entry) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) {
-                entry.state = OpState::Questioned;
-            }
             return answer(PermissionReply::Selected(option));
         }
+        let request = self.shown_question(request);
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
@@ -1415,46 +1368,49 @@ impl Core {
         }
     }
 
-    /// The call this runtime question is about, when EVY allowed exactly it in this session and
-    /// turn, it is still running and no question used it yet (audit 5, reviews 4 and 9). Every
-    /// call still running counts, questioned or not, so the question binds only when it can name
-    /// no other: a command must be the only command running and read exactly as EVY sent it; an
-    /// edit must be the only running call with the checked tool, arguments and path that replaces
-    /// the text EVY read. Anything else is the owner's question.
-    fn allowed_call_asked_about(&self, request: &PermissionRequest) -> Option<String> {
-        let connection = self.running()?.conn.id();
-        let turn = self.turn.as_ref()?;
+    /// Whether this runtime question is about a call EVY allowed exactly in this session and
+    /// turn, still running, that no question used yet (audit 5, reviews 4 and 9): its allow then
+    /// answers it, once. Every call still running counts, questioned or not, so the question
+    /// binds only when it can name no other: a command must be the only command running and
+    /// read exactly as EVY sent it; an edit must be the only running call with the checked tool,
+    /// arguments and path that replaces the text EVY read. Anything else is the owner's question.
+    fn question_uses_an_allow(&mut self, request: &PermissionRequest) -> bool {
         let words = &TOOL_FACTS.native_questions;
-        let raw = request.raw_input.as_ref()?;
-        let running = (turn.approvals.ops.iter()).filter(|entry| {
-            entry.state.running()
-                && entry.op.context().connection == connection
-                && entry.op.context().session == request.session_id
-        });
-        let candidates: Vec<&CheckedOp> =
-            if let Some(command) = raw.get(&words.command).and_then(serde_json::Value::as_str) {
-                let commands: Vec<&CheckedOp> = running
-                    .filter(|entry| entry.op.facts().route == policy::Route::Shell)
-                    .collect();
-                let [only] = commands.as_slice() else {
-                    return None;
-                };
-                let sent = only.replaced.as_ref()?.values().next()?.as_str()?;
-                commands.into_iter().filter(|_| sent == command).collect()
-            } else {
-                let tool = raw.get(&words.tool)?.as_str()?;
-                let arguments = raw.get(&words.arguments)?;
-                let [diff] = request.diffs.as_slice() else {
-                    return None;
-                };
-                running
-                    .filter(|entry| edit_asked_about(entry, tool, arguments, diff))
-                    .collect()
-            };
-        let [only] = candidates.as_slice() else {
-            return None;
+        let Some(raw) = request.raw_input.as_ref() else {
+            return false;
         };
-        matches!(only.state, OpState::Dispatched).then(|| only.op.id().to_owned())
+        let command = raw.get(&words.command).and_then(serde_json::Value::as_str);
+        let edit = (raw.get(&words.tool).and_then(serde_json::Value::as_str))
+            .zip(raw.get(&words.arguments));
+        let running = self
+            .turn_calls()
+            .map(|(_, call)| call)
+            .filter(|call| call.state != CallState::Ended);
+        let mut candidates: Vec<&mut Allowed> = match (command, edit, request.diffs.as_slice()) {
+            (Some(command), _, _) => {
+                let commands: Vec<&mut Allowed> =
+                    running.filter(|call| call.command().is_some()).collect();
+                let [only] = commands.as_slice() else {
+                    return false;
+                };
+                if only.command().is_none_or(|(_, _, sent)| sent != command) {
+                    return false;
+                }
+                commands
+            }
+            (None, Some((tool, arguments)), [diff]) => running
+                .filter(|call| edit_asked_about(call, tool, arguments, diff))
+                .collect(),
+            _ => return false,
+        };
+        let [only] = candidates.as_mut_slice() else {
+            return false;
+        };
+        if only.state != CallState::Running {
+            return false;
+        }
+        only.state = CallState::Questioned;
+        true
     }
 
     pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {

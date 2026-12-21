@@ -7,7 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // Model-facing. The Hermes hook and wire.json carry the same text.
 const FAILED = "EVY could not check this step, so it did not run.";
 
-type Allowed = { operation: string; result: boolean; arguments?: Record<string, unknown> };
+type Allowed = { operation: string; result: number; arguments?: Record<string, unknown> };
 type Ruling = Allowed | { reason: string };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -30,12 +30,23 @@ function ruling(status: number, text: string): Ruling | undefined {
 		decision === "allow" &&
 		typeof operation === "string" &&
 		operation !== "" &&
-		typeof result === "boolean" &&
+		typeof result === "number" &&
+		Number.isInteger(result) &&
+		result >= 0 &&
 		(replaced === undefined || isObject(replaced))
 	) {
 		return replaced === undefined ? { operation, result } : { operation, result, arguments: replaced };
 	}
 	return undefined;
+}
+
+/** At most `limit` bytes of `text`, cut at a character's start. */
+function cut(text: string, limit: number): { result: string; truncated?: true } {
+	const bytes = new TextEncoder().encode(text);
+	if (bytes.length <= limit) return { result: text };
+	let end = limit;
+	while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+	return { result: new TextDecoder().decode(bytes.subarray(0, end)), truncated: true };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -45,9 +56,10 @@ export default function (pi: ExtensionAPI) {
 	delete process.env.EVY_HOOK_TOKEN;
 	// Throwing here is what makes `pi` exit instead of running without the hook.
 	if (!url || !token) throw new Error("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN");
-	// By session and tool call id, from an allowed check to its result. EVY refuses an empty or
-	// repeated id within a turn. Pi fires no tool_result for a call this hook blocked.
-	const allowed = new Map<string, { operation: string; result: boolean }>();
+	// By session and tool call id, from an allowed check to its result: the operation and how many
+	// bytes of the result EVY wants. EVY refuses an empty id, and an id whose call it still waits
+	// for. Pi fires no tool_result for a call that did not run.
+	const allowed = new Map<string, { operation: string; result: number }>();
 	const key = (session: string, call: string) => JSON.stringify([session, call]);
 
 	const send = async (body: Record<string, unknown>, signal?: AbortSignal) => {
@@ -112,7 +124,7 @@ export default function (pi: ExtensionAPI) {
 			verb: "report",
 			operation: call.operation,
 			outcome: event.isError ? "failed" : "completed",
-			...(call.result ? { result: text } : {}),
+			...(call.result > 0 ? cut(text, call.result) : {}),
 		});
 	});
 }

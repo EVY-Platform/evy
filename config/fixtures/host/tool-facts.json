@@ -785,13 +785,6 @@
     },
     "labelled_title": "A (title) with (parens)",
     "labelled_subject": "browsing",
-    "navigation": {
-      "arguments": {
-        "pageId": 4,
-        "type": "url",
-        "url": "https://timetable.example.test/"
-      }
-    },
     "ambiguous": {
       "duplicate id": "## Pages\n1: https://a.example.test/ [selected]\n1: https://b.example.test/",
       "two selected": "## Pages\n1: https://a.example.test/ [selected]\n2: https://b.example.test/ [selected]",

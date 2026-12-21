@@ -82,7 +82,7 @@
         "arguments": {
           "path": "/workspace/notes.txt"
         },
-        "result": true
+        "result": 65536
       },
       "deny": {
         "decision": "deny",

@@ -42,7 +42,7 @@ use super::approval::{Approvals, runtime_stops, turn_errors};
 use super::hooks::ToolCalls;
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
-use super::write_verification::WriteVerification;
+use super::write_verification::{Expected, WriteVerification};
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
@@ -98,13 +98,19 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
+    /// Whether EVY hashes the file of the expected write's report.
+    fn hashing(&self) -> bool {
+        (self.write_verification.as_ref()).is_some_and(|write| write.write.hashing())
+    }
+
     fn write_reply_error(&self) -> Option<String> {
         let write = self.write_verification.as_ref()?;
         let errors = turn_errors();
-        if write.completed && write.overflowed {
+        let verified = write.write == Expected::Verified;
+        if verified && write.overflowed {
             Some(errors.buffered_reply_too_large.clone())
-        } else if !write.completed {
-            Some(if write.declined && !self.approvals.claimed_write(write) {
+        } else if !verified {
+            Some(if write.declined && write.write == Expected::None {
                 errors.declined_write.clone()
             } else {
                 errors.unverified_write.clone()
@@ -719,11 +725,13 @@ impl Core {
             }
             Some(TurnEvent::ToolStarted(activity)) => {
                 self.watch_tool_call(&activity, true);
-                self.show_tool_activity(activity);
+                let shown = self.shown_activity(activity);
+                self.show_tool_activity(shown);
             }
             Some(TurnEvent::ToolActivity(activity)) => {
                 self.watch_tool_call(&activity, false);
-                self.show_tool_activity(activity);
+                let shown = self.shown_activity(activity);
+                self.show_tool_activity(shown);
             }
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
@@ -736,9 +744,8 @@ impl Core {
                 if !turn.cancelling && self.unchecked_at_end() {
                     return None;
                 }
-                let generation = self.turn.as_ref()?.generation;
-                if self.evidence_pending(generation) {
-                    let turn = self.turn.as_mut()?;
+                let turn = self.turn.as_mut()?;
+                if turn.hashing() {
                     if let TurnPhase::Streaming { stream, .. } = &mut turn.phase {
                         *stream = None;
                     }
@@ -797,14 +804,14 @@ impl Core {
         let ended = self.turn.as_ref().is_some_and(|turn| {
             turn.generation == generation
                 && matches!(turn.phase, TurnPhase::Streaming { stream: None, .. })
+                && !turn.hashing()
         });
-        if ended && !self.evidence_pending(generation) {
+        if ended {
             self.end_normally();
         }
     }
 
-    /// A tool call's start or progress, as the owner sees it (a command already without the
-    /// text EVY put before it).
+    /// A tool call's start or progress, as the owner sees it.
     pub(super) fn show_tool_activity(&mut self, activity: ToolActivity) {
         let Some(turn) = self.turn.as_mut() else {
             return;

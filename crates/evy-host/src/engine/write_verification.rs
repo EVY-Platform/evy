@@ -9,10 +9,9 @@ use super::policy::{EffectKind, Operation};
 pub(super) struct WriteVerification {
     target: String,
     relative: String,
-    /// The latest whole-file write of the target that was reported (its order) wrote the
-    /// content it was allowed with.
-    pub completed: bool,
-    pub latest: u64,
+    /// The turn's latest whole-file write of the target: only its report and hash can verify
+    /// the request.
+    pub write: Expected,
     pub declined: bool,
     pub overflowed: bool,
 }
@@ -44,8 +43,7 @@ impl WriteVerification {
         Some(Self {
             target,
             relative,
-            completed: false,
-            latest: 0,
+            write: Expected::None,
             declined: false,
             overflowed: false,
         })
@@ -69,6 +67,53 @@ impl WriteVerification {
                 ..
             })
         ) && op.resource().document.as_deref() == Some(self.target.as_str())
+    }
+}
+
+/// The turn's latest whole-file write of the requested file.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Expected {
+    None,
+    /// Allowed under `key`; `hashing` while EVY hashes the file its report says it wrote.
+    Allowed {
+        key: String,
+        hashing: bool,
+    },
+    /// Reported, and the file holds the content it was allowed with.
+    Verified,
+}
+
+impl Expected {
+    /// Starts hashing the file for the report of `key`: only the expected write's counts.
+    pub fn hash(&mut self, key: &str) -> bool {
+        match self {
+            Expected::Allowed {
+                key: expected,
+                hashing,
+            } if expected == key => {
+                *hashing = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The hash for the report of `key` is known, or ran out of time.
+    pub fn hashed(&mut self, key: &str, verified: bool) {
+        if matches!(self, Expected::Allowed { key: expected, hashing: true } if expected == key) {
+            *self = if verified {
+                Expected::Verified
+            } else {
+                Expected::Allowed {
+                    key: key.to_owned(),
+                    hashing: false,
+                }
+            };
+        }
+    }
+
+    pub fn hashing(&self) -> bool {
+        matches!(self, Expected::Allowed { hashing: true, .. })
     }
 }
 
