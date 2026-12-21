@@ -36,125 +36,114 @@
     "generation": 7,
     "short_wait_ms": 200,
     "small_queue": 1,
-    "prepare": {
-      "version": 1,
-      "verb": "prepare",
+    "attach": {
+      "version": 2,
+      "verb": "attach",
+      "session_id": "session-1"
+    },
+    "check": {
+      "version": 2,
+      "verb": "check",
       "session_id": "session-1",
       "tool_call_id": "call-1",
       "tool": "mcp__chrome_devtools__navigate_page",
       "arguments": {
         "url": "https://bank.example.test/login"
-      },
-      "cwd": "/workspace"
+      }
     },
-    "minimal_prepare": {
-      "version": 1,
-      "verb": "prepare",
+    "file_check": {
+      "version": 2,
+      "verb": "check",
       "session_id": "session-1",
       "tool_call_id": "call-2",
-      "tool": "read",
+      "tool": "write",
       "arguments": {
-        "path": "notes.txt"
+        "path": "notes.txt",
+        "content": "hello\n"
       }
     },
-    "claim": {
-      "version": 1,
-      "verb": "claim",
-      "operation": "operation-1",
-      "permit": "permit-1",
-      "arguments": {
-        "url": "https://bank.example.test/login"
-      }
-    },
-    "complete": {
-      "version": 1,
-      "verb": "complete",
+    "report": {
+      "version": 2,
+      "verb": "report",
       "operation": "operation-1",
       "outcome": "completed",
-      "provider_ref": "provider-1"
+      "result": "1: https://example.test/ [selected]"
     },
-    "failed_complete": {
-      "version": 1,
-      "verb": "complete",
+    "failed_report": {
+      "version": 2,
+      "verb": "report",
       "operation": "operation-1",
-      "outcome": "failed",
-      "no_effect": true
+      "outcome": "failed"
     },
     "replies": {
-      "proceed": {
-        "decision": "proceed",
+      "allow": {
+        "decision": "allow",
         "operation": "operation-1",
-        "permit": "permit-1"
+        "arguments": {
+          "path": "/workspace/notes.txt"
+        },
+        "result": true
       },
       "deny": {
         "decision": "deny",
         "reason": "owner_prohibited"
-      },
-      "pause": {
-        "decision": "pause",
-        "reason": "unresolved_action"
-      },
-      "claimed": {
-        "ok": true,
-        "idempotency_key": "key-1"
-      },
-      "refused": {
-        "ok": false,
-        "reason": "changed_arguments"
-      },
-      "completed": {}
+      }
     },
     "malformed": {
       "not_json": "{",
       "not_an_object": "[]",
       "no_version": {
-        "verb": "complete",
+        "verb": "report",
         "operation": "operation-1",
         "outcome": "completed"
       },
-      "wrong_version": {
-        "version": 2,
-        "verb": "complete",
+      "first_version": {
+        "version": 1,
+        "verb": "report",
         "operation": "operation-1",
         "outcome": "completed"
       },
       "no_verb": {
-        "version": 1,
+        "version": 2,
         "operation": "operation-1",
         "outcome": "completed"
       },
       "unknown_verb": {
-        "version": 1,
-        "verb": "grant",
-        "operation": "operation-1"
+        "version": 2,
+        "verb": "prepare",
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "read",
+        "arguments": {}
       },
       "unknown_field": {
-        "version": 1,
-        "verb": "complete",
+        "version": 2,
+        "verb": "report",
         "operation": "operation-1",
         "outcome": "completed",
         "grant": true
       },
       "missing_field": {
-        "version": 1,
-        "verb": "claim",
-        "operation": "operation-1",
+        "version": 2,
+        "verb": "check",
+        "session_id": "session-1",
+        "tool": "read",
         "arguments": {}
       },
-      "unknown_outcome": {
-        "version": 1,
-        "verb": "complete",
-        "operation": "operation-1",
-        "outcome": "allowed"
-      },
-      "observed_report": {
-        "version": 1,
-        "verb": "prepare",
+      "a_check_with_a_folder": {
+        "version": 2,
+        "verb": "check",
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "mcp__chrome_devtools__navigate_page",
+        "tool": "read",
         "arguments": {},
-        "observed": {}
+        "cwd": "/workspace"
+      },
+      "unknown_outcome": {
+        "version": 2,
+        "verb": "report",
+        "operation": "operation-1",
+        "outcome": "unknown"
       },
       "mcp_request": {
         "jsonrpc": "2.0",

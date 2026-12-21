@@ -5,6 +5,7 @@
 //! to create, load or import native sessions (see the plan, section 3).
 
 pub mod browser;
+pub(crate) mod commands;
 #[cfg(feature = "test-support")]
 pub mod fake;
 pub mod hermes;
@@ -275,6 +276,9 @@ impl fmt::Debug for ProgressSink {
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
+    /// The environment this launch's commands run with: the prefix an allowed command gets
+    /// ([`commands`]). `None` runs no command.
+    pub(crate) commands: Option<policy::CommandEnvironment>,
 }
 
 #[async_trait]
@@ -287,7 +291,8 @@ pub trait RuntimeAdapter: Send + Sync {
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime>;
+    /// `hook` is where this launch's hook calls, with a token for this launch alone.
+    async fn start(&self, log: LogSink, hook: policy::GateEndpoint) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the

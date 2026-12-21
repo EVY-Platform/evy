@@ -626,16 +626,9 @@ impl Operation {
         &self.digest
     }
 
-    /// SHA-256 (lowercase hex) of the verified facts and these final parameters.
-    /// Claim computes this once: a serialization failure is returned, not hashed as something else.
-    pub(crate) fn digest_of(&self, parameters: &serde_json::Value) -> Result<String> {
-        bound_digest(&self.facts, parameters)
-    }
-
     #[cfg(test)]
     pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
-        self.digest_of(parameters)
-            .is_ok_and(|digest| digest == self.digest)
+        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
     }
 }
 

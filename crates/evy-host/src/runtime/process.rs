@@ -337,7 +337,7 @@ pub(crate) struct Ending {
 }
 
 /// `text` as one word of a POSIX shell command.
-fn shell_word(text: &str) -> String {
+pub(crate) fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

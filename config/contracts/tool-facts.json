@@ -340,6 +340,10 @@
         " isolatedContext=",
         " webauthn="
       ]
+    },
+    "result_envelope": {
+      "result": "result",
+      "error": "error"
     }
   },
   "reasons": {
@@ -361,5 +365,10 @@
   "own_tools": {
     "name": "mcp__{server}__{tool}",
     "separator": "_"
+  },
+  "native_questions": {
+    "command": "command",
+    "tool": "tool",
+    "arguments": "arguments"
   }
 }

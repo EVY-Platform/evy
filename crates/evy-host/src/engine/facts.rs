@@ -30,7 +30,7 @@ use super::policy::{
     Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
 use crate::runtime::RuntimeKind;
-pub(crate) use observe::{Observation, PathContext, Target, Version, observe};
+pub(crate) use observe::{Observation, PathContext, Target, Version, digest, observe, reobserve};
 
 /// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
@@ -46,18 +46,28 @@ pub(crate) struct ToolFacts {
     pub browser: BrowserRules,
     /// The reason words the engine answers a hook with, besides the decision table's.
     pub reasons: Reasons,
-    #[expect(
-        dead_code,
-        reason = "the hook protocol's engine reads it in the next commit"
-    )]
     pub own_tools: OwnTools,
+    pub native_questions: NativeQuestions,
+}
+
+/// The raw input fields of a runtime's own question that EVY compares with a call it allowed.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeQuestions {
+    pub command: String,
+    pub tool: String,
+    pub arguments: String,
+}
+
+/// How Hermes wraps a tool's result: `{"<result>": ...}` or `{"<error>": ...}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResultEnvelope {
+    pub result: String,
+    pub error: String,
 }
 
 /// How a runtime names a tool of EVY's own MCP server.
-#[expect(
-    dead_code,
-    reason = "the hook protocol's engine reads it in the next commit"
-)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OwnTools {
@@ -75,10 +85,6 @@ pub(crate) enum ToolRule {
         /// The argument holding the path.
         path: String,
         /// The argument holding the whole new content, for a tool that writes one.
-        #[expect(
-            dead_code,
-            reason = "the hook protocol's engine reads it in the next commit"
-        )]
         content: Option<String>,
     },
     Shell {
@@ -145,6 +151,7 @@ pub(crate) struct BrowserRules {
     /// word) → the decision table resource a page of that subject is.
     pub subjects: BTreeMap<String, String>,
     pub page_list: PageList,
+    pub result_envelope: ResultEnvelope,
 }
 
 /// How the server's replies list the open pages: after `heading`, one line per page,
@@ -165,10 +172,6 @@ pub(crate) struct PageList {
     pub suffixes: Vec<String>,
 }
 
-#[expect(
-    dead_code,
-    reason = "the hook protocol's engine reads it in the next commit"
-)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reasons {
@@ -196,10 +199,6 @@ pub(crate) struct Reasons {
 
 impl ToolFacts {
     /// `tool` as `runtime` names a tool of EVY's own MCP server.
-    #[expect(
-        dead_code,
-        reason = "the hook protocol's engine reads it in the next commit"
-    )]
     pub(crate) fn is_own_tool(&self, tool: &str, server: &str, tools: &[String]) -> bool {
         let clean = |text: &str| -> String {
             (text.chars())
@@ -257,10 +256,6 @@ pub(crate) struct Derived {
     /// A page on a site whose subject EVY does not know yet: what to ask the local model.
     pub query: Option<PageQuery>,
     /// The file a file tool acts on, as the host found it.
-    #[expect(
-        dead_code,
-        reason = "the hook protocol's engine reads it in the next commit"
-    )]
     pub target: Option<Target>,
     /// Why the call is refused before any rule (a word of [`Reasons`]).
     pub refusal: Option<String>,

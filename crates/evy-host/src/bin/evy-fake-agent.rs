@@ -20,6 +20,10 @@
 //! - `--no-close` (`EVY_FAKE_NO_CLOSE`): do not advertise `sessionCapabilities.close` (and answer
 //!   `session/close` with "method not found").
 //! - `--ignore-eof` (`EVY_FAKE_IGNORE_EOF`): keep running after stdin closes (to test kill paths).
+//! - `--runtime <pi|hermes>`: the runtime whose hook the agent stands in for, with the hook's
+//!   route and token in `EVY_HOOK_URL` and `EVY_HOOK_TOKEN`. The agent then attaches every
+//!   session it creates or loads before answering, as the runtimes' hooks do, unless
+//!   `--no-attach`.
 //!
 //! While `<state-dir>/sessions.hold` exists, `session/new` is left unanswered
 //! (`FakeAdapter::hold_sessions`).
@@ -60,6 +64,11 @@
 //! | `permission-disconnect` | one request, then exits with code 3 |
 //! | `permission-clarify` | a question whose options are all answers (none refuses), then waits |
 //! | `permission-card` | one request, a `tool_call` for the request's own tool call (the card), a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
+//! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
+//! | `checked-question` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing the command EVY sent, then reports it; replies with the question's outcome as `permission` does |
+//! | `checked-question-other` | the same, with the question showing `permission.command` instead |
+//! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
+//! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |
 //! | `noise` | writes a non-JSON line to stdout, then echoes |
 //! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
 //! | anything else | `echo: <prompt>` |
@@ -90,7 +99,8 @@ use agent_client_protocol_schema::v1::{
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
 use clap::Parser;
-use evy_host::contracts::{ACP, RPC, fill};
+use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
+use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::fake::{FAKE, reply_release_path, session_hold_path, turn_hold_path};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -102,6 +112,10 @@ use tokio::sync::oneshot;
 #[command(
     name = FAKE.agent.name.as_str(),
     about = "Scriptable ACP v1 agent for EVY tests"
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per command-line switch"
 )]
 struct Args {
     /// Directory holding `<session_id>.json` session files.
@@ -125,6 +139,16 @@ struct Args {
     /// A fixed reply whose normal end waits for the test.
     #[arg(long)]
     held_reply: Option<String>,
+    /// The runtime whose hook the agent stands in for.
+    #[arg(long)]
+    runtime: Option<RuntimeKind>,
+    /// Create and load sessions without attaching them.
+    #[arg(long)]
+    no_attach: bool,
+    #[arg(long, env = PREFLIGHT.environment.url.as_str())]
+    hook_url: Option<String>,
+    #[arg(long, env = PREFLIGHT.environment.token.as_str(), hide_env_values = true)]
+    hook_token: Option<String>,
 }
 
 /// The session file format shared with `evy_host::runtime::fake`.
@@ -311,9 +335,22 @@ impl Agent {
                         tokio::time::sleep(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms))
                             .await;
                     }
-                    self.new_session(&message)
+                    match self.new_session(&message) {
+                        Ok(created) => {
+                            let id = created["sessionId"].as_str().unwrap_or_default();
+                            self.attach(id).await;
+                            Ok(created)
+                        }
+                        Err(e) => Err(e),
+                    }
                 } else if method == m.session_load {
-                    self.load_session(&message).await
+                    let loaded = self.load_session(&message).await;
+                    if loaded.is_ok()
+                        && let Ok(request) = parse::<LoadSessionRequest>(&message)
+                    {
+                        self.attach(&request.session_id.0).await;
+                    }
+                    loaded
                 } else if method == m.session_list {
                     self.list_sessions(&message)
                 } else if method == m.session_close && !self.args.no_close {
@@ -327,6 +364,179 @@ impl Agent {
                 respond(&id, result);
             }
             (None, None) => eprintln!("evy-fake-agent: ignoring message {message}"),
+        }
+    }
+
+    /// One call to the hook route, as a runtime's hook makes it: the status and the answer.
+    /// `None` without a runtime or a route.
+    async fn hook(&self, verb: &str, mut body: Value) -> Option<(u16, Value)> {
+        self.args.runtime?;
+        let url = self.args.hook_url.as_ref().filter(|url| !url.is_empty())?;
+        let token = self.args.hook_token.as_ref()?;
+        body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
+        body[&PREFLIGHT.envelope.verb] = verb.into();
+        let response = reqwest::Client::new()
+            .post(url)
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("{} {token}", PREFLIGHT.authorization_scheme),
+            )
+            .json(&body)
+            .send()
+            .await;
+        match response {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                Some((status, response.json().await.unwrap_or(Value::Null)))
+            }
+            Err(e) => {
+                eprintln!("evy-fake-agent: the hook route did not answer: {e}");
+                None
+            }
+        }
+    }
+
+    async fn attach(&self, session_id: &str) {
+        if self.args.no_attach {
+            return;
+        }
+        let [attach, ..] = PREFLIGHT.verbs();
+        if let Some((status, _)) = self.hook(attach, json!({"session_id": session_id})).await {
+            eprintln!("evy-fake-agent: attached {session_id}: {status}");
+        }
+    }
+
+    /// Checks the runtime's call; an allowed one starts, completes and is reported.
+    async fn checked_call(&self, session_id: &str) -> String {
+        let [_, check, report] = PREFLIGHT.verbs();
+        let [completed, _] = PREFLIGHT.outcomes();
+        let call = &FAKE.hook.calls[&self.args.runtime.expect("checked-call needs --runtime")];
+        let asked = json!({
+            "session_id": session_id,
+            "tool_call_id": call.tool_call_id,
+            "tool": call.tool,
+            "arguments": call.arguments,
+        });
+        let answer = match self.hook(check, asked).await {
+            Some((_, answer)) => answer,
+            None => Value::Null,
+        };
+        let decision = answer["decision"].as_str().unwrap_or_default().to_owned();
+        let Some(operation) = answer["operation"].as_str() else {
+            return fill(&FAKE.replies.checked, &[("decision", &decision)]);
+        };
+        let mut arguments = call.arguments.clone();
+        if let (Some(fields), Some(replaced)) =
+            (arguments.as_object_mut(), answer["arguments"].as_object())
+        {
+            fields.extend(replaced.clone());
+        }
+        notify_update(
+            session_id,
+            SessionUpdate::ToolCall(
+                ToolCall::new(call.tool_call_id.as_str(), call.tool.as_str())
+                    .status(ToolCallStatus::InProgress)
+                    .raw_input(arguments),
+            ),
+        );
+        notify_update(
+            session_id,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                call.tool_call_id.as_str(),
+                ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+            )),
+        );
+        let mut reported = json!({"operation": operation, "outcome": completed});
+        if answer["result"] == true {
+            reported["result"] = FAKE.replies.hook_result.as_str().into();
+        }
+        let _ = self.hook(report, reported).await;
+        fill(&FAKE.replies.checked, &[("decision", &decision)])
+    }
+
+    /// Checks the runtime's command; once allowed, asks a question about it as Hermes does for a
+    /// command it finds dangerous (showing the command EVY sent, or `permission.command` when
+    /// `other`), then reports the call.
+    async fn checked_question(&self, session_id: &str, other: bool) -> String {
+        let [_, check, report] = PREFLIGHT.verbs();
+        let [completed, _] = PREFLIGHT.outcomes();
+        let p = &FAKE.permission;
+        let call =
+            &FAKE.hook.commands[&self.args.runtime.expect("checked-question needs --runtime")];
+        let asked = json!({
+            "session_id": session_id,
+            "tool_call_id": call.tool_call_id,
+            "tool": call.tool,
+            "arguments": call.arguments,
+        });
+        let answer = match self.hook(check, asked).await {
+            Some((_, answer)) => answer,
+            None => Value::Null,
+        };
+        let Some(operation) = answer["operation"].as_str() else {
+            let decision = answer["decision"].as_str().unwrap_or_default();
+            return fill(&FAKE.replies.checked, &[("decision", decision)]);
+        };
+        let sent = (answer["arguments"]["command"].as_str())
+            .or_else(|| call.arguments["command"].as_str())
+            .unwrap_or_default();
+        let shown = if other { p.command.as_str() } else { sent };
+        let request = RequestPermissionRequest::new(
+            session_id.to_owned(),
+            ToolCallUpdate::new(
+                call.tool_call_id.as_str(),
+                ToolCallUpdateFields::new()
+                    .title(p.title.as_str())
+                    .kind(ToolKind::Execute)
+                    .raw_input(json!({"command": shown})),
+            ),
+            vec![
+                PermissionOption::new(
+                    p.allow.id.as_str(),
+                    p.allow.name.as_str(),
+                    PermissionOptionKind::AllowOnce,
+                ),
+                PermissionOption::new(
+                    p.reject.id.as_str(),
+                    p.reject.name.as_str(),
+                    PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        );
+        let reply = self
+            .settle(self.ask(self.permission_id(false), &request))
+            .await;
+        let _ = (self.hook(
+            report,
+            json!({"operation": operation, "outcome": completed}),
+        ))
+        .await;
+        reply
+    }
+
+    /// A tool call no check allowed: it completes (`open: false`), or starts with an empty id
+    /// and never ends (`open: true`).
+    fn unchecked_call(session_id: &str, open: bool) {
+        let unchecked = &FAKE.hook.unchecked;
+        let id = if open {
+            ""
+        } else {
+            unchecked.tool_call_id.as_str()
+        };
+        notify_update(
+            session_id,
+            SessionUpdate::ToolCall(
+                ToolCall::new(id, unchecked.title.as_str()).status(ToolCallStatus::InProgress),
+            ),
+        );
+        if !open {
+            notify_update(
+                session_id,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    id,
+                    ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+                )),
+            );
         }
     }
 
@@ -511,6 +721,14 @@ impl Agent {
             replies.echo(trimmed)
         } else if let Some(reply) = self.permission_scenario(&keyword, &session_id).await {
             reply
+        } else if keyword == keywords.checked_call {
+            self.checked_call(&session_id).await
+        } else if keyword == keywords.checked_question || keyword == keywords.checked_question_other
+        {
+            (self.checked_question(&session_id, keyword == keywords.checked_question_other)).await
+        } else if keyword == keywords.unchecked_call || keyword == keywords.unchecked_open {
+            Self::unchecked_call(&session_id, keyword == keywords.unchecked_open);
+            replies.echo(trimmed)
         } else if keyword == keywords.recall {
             let key = rest.join(" ");
             self.recall(&session_id, &key)

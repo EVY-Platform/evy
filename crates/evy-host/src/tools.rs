@@ -21,7 +21,9 @@ use uuid::Uuid;
 use self::permissions::{PermissionEndpoint, PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
-use crate::contracts::{MCP, McpTool, RPC, ToolAction};
+use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
+use crate::engine::Clock;
+use crate::engine::facts::PathContext;
 use crate::runtime::RuntimeKind;
 use crate::schedule::ScheduleStatus;
 
@@ -102,8 +104,8 @@ pub(crate) struct ToolServer {
     /// What a runtime's MCP client presents. The model can use it, so it opens the MCP route
     /// only.
     tokens: Tokens,
-    /// What a runtime's gate presents on the permission route. Never the same as `tokens`.
-    adapter_tokens: Tokens,
+    /// The launch whose hook may call the permission route. Never one of `tokens`.
+    hooks: HookSlot,
     active_turn: ActiveGeneration,
     _shutdown: oneshot::Sender<()>,
 }
@@ -111,11 +113,63 @@ pub(crate) struct ToolServer {
 /// Generation of the turn whose prompt is streaming, if any.
 type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 
+/// The one launch whose hook may call the permission route, if any.
+type HookSlot = Arc<Mutex<Hooks>>;
+
+#[derive(Default)]
+struct Hooks {
+    issued: u64,
+    current: Option<HookLaunch>,
+}
+
+/// One launch's hook: its token and what its checks resolve paths against.
+#[derive(Clone)]
+pub(crate) struct HookLaunch {
+    pub launch: u64,
+    pub runtime: RuntimeKind,
+    token: String,
+    pub paths: PathContext,
+    /// The engine's clock: a check's deadline is set on it.
+    pub clock: Clock,
+}
+
+/// The launch whose token the `Authorization` header carries, compared without stopping at the
+/// first difference. Only native clients may call: a browser origin is refused first.
+fn hook_caller(hooks: &HookSlot, headers: &HeaderMap) -> Result<HookLaunch, StatusCode> {
+    if headers.contains_key(header::ORIGIN) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
+    let hooks = hooks.lock().expect("hook lock");
+    match (candidate, &hooks.current) {
+        (Some(candidate), Some(hook)) if same_secret(candidate, &hook.token) => Ok(hook.clone()),
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix(scheme)?
+        .strip_prefix(' ')
+}
+
+fn same_secret(candidate: &str, expected: &str) -> bool {
+    candidate.len() == expected.len()
+        && candidate
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
 impl ToolServer {
     /// Bind `bind` (loopback only) before the runtime profiles start. The runtimes run on this
-    /// machine and reach the listener itself. Each route requires separate credentials for Pi
-    /// and Hermes, issued when this server starts. An adapter restart rewrites the gate file
-    /// with that existing token.
+    /// machine and reach the listener itself. The tool route takes the per-runtime credentials
+    /// issued when this server starts; the permission route takes only the token of the
+    /// current launch's hook ([`Self::issue_hook`]).
     pub(crate) fn start(
         settings: &Settings,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
@@ -136,7 +190,7 @@ impl ToolServer {
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let tokens = Tokens::fresh();
-        let adapter_tokens = Tokens::fresh();
+        let hooks = HookSlot::default();
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let (permission_requests, permission_receiver) =
             mpsc::channel(tools.limits.pending_permissions);
@@ -151,7 +205,7 @@ impl ToolServer {
             })
             .merge(permissions::router(PermissionState {
                 tools,
-                tokens: adapter_tokens.clone(),
+                hooks: hooks.clone(),
                 requests: permission_requests,
                 active_turn: active_turn.clone(),
             }));
@@ -167,7 +221,7 @@ impl ToolServer {
             Self {
                 local,
                 tokens,
-                adapter_tokens,
+                hooks,
                 active_turn,
                 _shutdown: shutdown,
             },
@@ -183,11 +237,49 @@ impl ToolServer {
         }
     }
 
-    pub(crate) fn permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
-        PermissionEndpoint::new(
-            permission_url(self.local).into(),
-            self.adapter_tokens.get(runtime).to_owned(),
+    /// A fresh token for one launch of `paths.runtime`'s hook. The token of any earlier launch
+    /// stops opening the route at once.
+    pub(crate) fn issue_hook(&self, paths: PathContext, clock: Clock) -> (u64, PermissionEndpoint) {
+        let mut hooks = self.hooks.lock().expect("hook lock");
+        hooks.issued += 1;
+        let launch = hooks.issued;
+        let token = Uuid::new_v4().simple().to_string();
+        hooks.current = Some(HookLaunch {
+            launch,
+            runtime: paths.runtime,
+            token: token.clone(),
+            paths,
+            clock,
+        });
+        (
+            launch,
+            PermissionEndpoint::new(permission_url(self.local).into(), token),
         )
+    }
+
+    /// The route's URL and the current launch's `Authorization` header, when one holds a token.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hook_watch(&self) -> Box<dyn Fn() -> Option<(String, String)> + Send + Sync> {
+        let hooks = self.hooks.clone();
+        let url = permission_url(self.local).to_string();
+        Box::new(move || {
+            let hooks = hooks.lock().expect("hook lock");
+            let hook = hooks.current.as_ref()?;
+            let scheme = &PREFLIGHT.authorization_scheme;
+            Some((url.clone(), format!("{scheme} {}", hook.token)))
+        })
+    }
+
+    /// `launch`'s token stops opening the route. A later launch's stays.
+    pub(crate) fn revoke_hook(&self, launch: u64) {
+        let mut hooks = self.hooks.lock().expect("hook lock");
+        if hooks
+            .current
+            .as_ref()
+            .is_some_and(|hook| hook.launch == launch)
+        {
+            hooks.current = None;
+        }
     }
 
     /// Each request captures the generation that is active when it arrives. The actor compares
@@ -227,15 +319,9 @@ impl Tokens {
             .ok()?
             .strip_prefix(scheme)?
             .strip_prefix(' ')?;
-        RuntimeKind::ALL.into_iter().find(|kind| {
-            let expected = self.get(*kind);
-            candidate.len() == expected.len()
-                && candidate
-                    .bytes()
-                    .zip(expected.bytes())
-                    .fold(0, |difference, (a, b)| difference | (a ^ b))
-                    == 0
-        })
+        RuntimeKind::ALL
+            .into_iter()
+            .find(|kind| same_secret(candidate, self.get(*kind)))
     }
 
     /// Only native clients can call either route. Reject browser origins before checking

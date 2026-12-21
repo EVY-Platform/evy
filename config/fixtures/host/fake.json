@@ -56,6 +56,11 @@
     "permission_disconnect": "permission-disconnect",
     "permission_clarify": "permission-clarify",
     "permission_card": "permission-card",
+    "checked_call": "checked-call",
+    "unchecked_call": "unchecked-call",
+    "unchecked_open": "unchecked-open",
+    "checked_question": "checked-question",
+    "checked_question_other": "checked-question-other",
     "recall": "recall",
     "unknown_update": "unknown-update",
     "unknown_stop": "unknown-stop",
@@ -74,12 +79,44 @@
     "permission_separator": " | ",
     "permission_withdrawn": "finished without waiting for an answer",
     "permission_report": "evy-fake-agent: permission {id} answered {outcome}; responses: {responses}",
+    "checked": "checked: {decision}",
+    "hook_result": "1: https://example.test/ [selected]",
     "late": "late",
     "recall_found": "Your {key} is {value}.",
     "recall_missing": "I don't know your {key}.",
     "recall_empty": "What should I recall?",
     "recall_needle": "{key} is ",
     "recall_trim": ".,!?;:"
+  },
+  "hook": {
+    "calls": {
+      "pi": {
+        "tool_call_id": "call-checked",
+        "tool": "read",
+        "arguments": {"path": "notes/plan.txt"}
+      },
+      "hermes": {
+        "tool_call_id": "call-checked",
+        "tool": "read_file",
+        "arguments": {"path": "notes/plan.txt"}
+      }
+    },
+    "commands": {
+      "pi": {
+        "tool_call_id": "call-command",
+        "tool": "bash",
+        "arguments": {"command": "ls -la notes"}
+      },
+      "hermes": {
+        "tool_call_id": "call-command",
+        "tool": "terminal",
+        "arguments": {"command": "ls -la notes"}
+      }
+    },
+    "unchecked": {
+      "tool_call_id": "call-unchecked",
+      "title": "Run something EVY never saw"
+    }
   },
   "unknown": {
     "update": "_evy_mystery",

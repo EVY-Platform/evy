@@ -23,7 +23,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings, no_hook,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -121,7 +121,7 @@ impl Harness {
         let started = Instant::now();
         let rt = self
             .adapter
-            .start(LogSink::stderr())
+            .start(LogSink::stderr(), no_hook())
             .await
             .unwrap_or_else(|e| panic!("start: {e:#}"));
         eprintln!("start → ACP ready: {:?}", started.elapsed());
@@ -334,7 +334,7 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn ready_when_start_returns() {
     let h = Harness::new().await;
-    let StartedRuntime { conn, info } = h.start().await;
+    let StartedRuntime { conn, info, .. } = h.start().await;
     eprintln!("agent info: {info:?}");
     assert_eq!(info.name, ADAPTERS.agents.hermes);
     assert_eq!(info.version, FX.agent_version);

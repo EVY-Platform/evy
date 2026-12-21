@@ -102,6 +102,16 @@
     "declined_write": "You declined permission for this write.",
     "buffered_reply_too_large": "EVY couldn't save this reply because it was too large. Check the file before retrying.",
     "expired": "A permission question was not answered in time, so EVY stopped this reply.",
-    "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."
+    "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply.",
+    "unchecked_call": "{runtime} ran a step EVY did not check, so EVY stopped it and this reply.",
+    "not_attached": "{runtime} did not connect its permission checks to this chat, so EVY stopped it before sending your message."
+  },
+  "runtime_stops": {
+    "unchecked": "{runtime} ran a step EVY did not check, so EVY stopped it ({stop}).",
+    "not_attached": "{runtime} did not connect its permission checks, so EVY stopped it ({stop}).",
+    "stopping": "stopping",
+    "exited": "it exited",
+    "killed": "it had to be killed",
+    "cleanup_failed": "{stop}; cleaning up after it failed: {error}"
   }
 }

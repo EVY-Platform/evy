@@ -73,14 +73,8 @@ pub(crate) enum Version {
     Sha256(String),
 }
 
+#[cfg(test)]
 impl Observation {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the hook protocol's engine reads it in the next commit"
-        )
-    )]
     pub(crate) fn target(&self) -> Option<&Target> {
         match self {
             Observation::File(target) => Some(target),
@@ -144,22 +138,11 @@ pub(crate) fn observe(tool: &str, arguments: &Value, paths: &PathContext) -> Obs
 }
 
 /// A target's version, read again just before a change is committed.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the hook protocol's engine reads it in the next commit"
-    )
-)]
 pub(crate) fn reobserve(path: &str, max_bytes: u64) -> Option<Version> {
     version(Path::new(path), max_bytes)
 }
 
 /// The SHA-256 of `path` when it is a regular file of at most `max_bytes`.
-#[expect(
-    dead_code,
-    reason = "the hook protocol's engine reads it in the next commit"
-)]
 pub(crate) fn digest(path: &str, max_bytes: u64) -> Option<String> {
     match version(Path::new(path), max_bytes)? {
         Version::Sha256(sha) => Some(sha),

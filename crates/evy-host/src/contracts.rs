@@ -686,6 +686,9 @@ pub struct PreflightContract {
     pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
     pub reasons: PreflightReasons,
+    /// What a hook shows the model for each reason a check is denied, by reason word;
+    /// `default` for any other.
+    pub denials: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -716,13 +719,22 @@ pub struct PreflightReasons {
 }
 
 impl PreflightContract {
-    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
-    /// after it.
+    /// What a hook may ask, in order: when a session opens, before a tool runs and after it.
     pub fn verbs(&self) -> [&'static str; 3] {
         crate::tools::permissions::Verb::ALL.map(crate::tools::permissions::Verb::as_str)
     }
 
+    /// How a report says an allowed call ended: completed, failed.
+    pub fn outcomes(&self) -> [&'static str; 2] {
+        crate::tools::permissions::Outcome::ALL.map(crate::tools::permissions::Outcome::as_str)
+    }
+
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.denials.contains_key("default")
+                && self.denials.values().all(|text| !text.trim().is_empty()),
+            "every denial has a text, with a default"
+        );
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"

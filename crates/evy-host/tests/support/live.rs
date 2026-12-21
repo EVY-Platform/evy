@@ -15,11 +15,16 @@ use evy_host::contracts::{ACP, RUNTIMES};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::policy::{GateEndpoint, ToolGroup};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::timing::TIMING;
+
+/// A hook endpoint for a start with no native tools: nothing calls it.
+pub fn no_hook() -> GateEndpoint {
+    GateEndpoint::new(String::new(), String::new())
+}
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
 pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {

@@ -13,6 +13,10 @@
 //!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
 //!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
 //!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
+//!
+//!    A session is prompted only once its hook attached on this launch ([`super::hooks`]): a
+//!    session about to be loaded forgets its earlier attach, and one whose hook does not attach
+//!    within `approvals.attach_wait_ms` stops the runtime.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
@@ -26,11 +30,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::{Approvals, turn_errors};
+use super::approval::{Approvals, runtime_stops, turn_errors};
+use super::hooks::ToolCalls;
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
 use super::write_verification::WriteVerification;
@@ -40,9 +46,11 @@ use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::config::Component;
 use crate::contracts::RUNTIMES;
 use crate::record::{ConversationBody, TurnBody, new_id, title_from_prompt};
+use crate::runtime::commands;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
+use crate::tools::permissions::CheckReply;
 
 pub(super) struct Turn {
     pub conversation_id: String,
@@ -65,11 +73,18 @@ pub(super) struct Turn {
     /// The latest schedule change made in this turn (tool and arguments) with its result.
     pub last_change: Option<((Change, String), serde_json::Value)>,
     pub approvals: Approvals,
+    /// The tool calls the stream showed, to find one no check allowed.
+    pub calls: ToolCalls,
 }
 
 pub(super) enum TurnPhase {
     Session {
         op: u64,
+    },
+    /// The session is ready; its hook has not attached on this launch yet.
+    Attaching {
+        session_id: String,
+        deadline: Instant,
     },
     Streaming {
         session_id: String,
@@ -118,11 +133,11 @@ impl Turn {
         &mut self,
     ) -> (
         Option<&mut mpsc::UnboundedReceiver<TurnEvent>>,
-        Vec<&mut tokio::sync::oneshot::Sender<crate::tools::permissions::PrepareReply>>,
+        Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {
             TurnPhase::Streaming { stream, .. } => Some(stream),
-            TurnPhase::Session { .. } => None,
+            TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => None,
         };
         (stream, self.approvals.waiting_replies())
     }
@@ -341,6 +356,9 @@ impl Core {
         let running = self.running().expect("admission checked Running");
         let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
         let conn = running.conn.clone();
+        if let SessionPlan::Load(session_id) = &plan {
+            self.forget_attach(session_id);
+        }
         let conn_id = conn.id();
         self.log.info(
             Component::Engine,
@@ -353,7 +371,10 @@ impl Core {
         let cwd = adapter.describe().session_cwd;
         let limits = self.config.settings.engine().limits;
         let write_verification = if scheduled.is_none() {
-            WriteVerification::from_prompt(&text, &cwd, limits.write_request_bytes)
+            // EVY checks a write on its path after links, so the requested one is compared so.
+            let workspace = std::fs::canonicalize(&cwd)
+                .map_or_else(|_| cwd.clone(), |path| path.display().to_string());
+            WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
         } else {
             None
         };
@@ -402,6 +423,7 @@ impl Core {
             tool_activity: Vec::new(),
             last_change: None,
             approvals: Approvals::default(),
+            calls: ToolCalls::default(),
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
@@ -453,14 +475,69 @@ impl Core {
             });
             return;
         }
-        let Some(conn) = self.running().map(|r| r.conn.clone()) else {
+        if self.running().is_none() {
             // The runtime is gone (its exit already failed the turn, or this is unreachable).
             self.finish_turn(TurnEnd::Failed {
                 error: "EVY stopped before answering.".to_owned(),
                 cancelled: false,
             });
             return;
+        }
+        if self.attached(&ready.session_id) {
+            self.prompt_session(ready.session_id);
+        } else {
+            let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
+            let turn = self.turn.as_mut().expect("checked above");
+            turn.phase = TurnPhase::Attaching {
+                session_id: ready.session_id,
+                deadline,
+            };
+        }
+    }
+
+    /// The hook of `session_id` attached: a turn waiting for it is prompted.
+    pub(super) fn on_session_attached(&mut self, session_id: &str) {
+        let waiting = self.turn.as_ref().is_some_and(|turn| {
+            matches!(&turn.phase, TurnPhase::Attaching { session_id: s, .. } if s == session_id)
+        });
+        if waiting {
+            self.prompt_session(session_id.to_owned());
+        }
+    }
+
+    pub(super) fn attach_deadline(&self) -> Option<Instant> {
+        match self.turn.as_ref()?.phase {
+            TurnPhase::Attaching { deadline, .. } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    /// No hook attached the session in time: the runtime runs without EVY deciding its steps.
+    pub(super) fn expire_attach(&mut self) {
+        if self
+            .attach_deadline()
+            .is_none_or(|deadline| deadline > self.clock.now())
+        {
+            return;
+        }
+        let kind = self.kind;
+        self.log.warn(
+            Component::Engine,
+            format!("{kind}'s hook did not attach the session in time; stopping {kind}"),
+        );
+        let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
+        self.stop_runtime_itself(&error, &runtime_stops().not_attached);
+    }
+
+    fn prompt_session(&mut self, session_id: String) {
+        let Some(conn) = self.running().map(|r| r.conn.clone()) else {
+            self.finish_turn(TurnEnd::Failed {
+                error: "EVY stopped before answering.".to_owned(),
+                cancelled: false,
+            });
+            return;
         };
+        let turn = self.turn.as_ref().expect("a turn waits for its session");
         let (conversation_id, text) = (turn.conversation_id.clone(), turn.user_text.clone());
         let generation = turn.generation;
         // Claim before the session is marked dirty, so a withdrawn claim leaves it clean.
@@ -507,17 +584,14 @@ impl Core {
             });
             return;
         }
-        self.snap.runtime.session_id = Some(ready.session_id.clone());
+        self.snap.runtime.session_id = Some(session_id.clone());
         self.tool_server.set_turn(Some(generation));
-        let stream = conn.prompt(&ready.session_id, &prompt);
+        let stream = conn.prompt(&session_id, &prompt);
         let turn = self
             .turn
             .as_mut()
             .expect("session prepared for the active turn");
-        turn.phase = TurnPhase::Streaming {
-            session_id: ready.session_id,
-            stream,
-        };
+        turn.phase = TurnPhase::Streaming { session_id, stream };
         if turn.scheduled.is_some() {
             let event = turn.started_event();
             self.emit(event);
@@ -557,29 +631,18 @@ impl Core {
                 self.snap.runtime.context_used = Some(used);
                 self.snap.runtime.context_size = Some(size);
             }
+            Some(TurnEvent::ToolStarted(activity) | TurnEvent::ToolActivity(activity))
+                if turn.cancelling =>
+            {
+                self.show_tool_activity(activity);
+            }
+            Some(TurnEvent::ToolStarted(activity)) => {
+                self.watch_tool_call(&activity, true);
+                self.show_tool_activity(activity);
+            }
             Some(TurnEvent::ToolActivity(activity)) => {
-                let stored = turn
-                    .tool_activity
-                    .iter_mut()
-                    .find(|previous| previous.id == activity.id);
-                let activity = if let Some(stored) = stored {
-                    stored.title = activity.title.or_else(|| stored.title.take());
-                    stored.status = activity.status.or_else(|| stored.status.take());
-                    stored.input = activity.input.or_else(|| stored.input.take());
-                    stored.output = activity.output.or_else(|| stored.output.take());
-                    stored.clone()
-                } else if turn.tool_activity.len()
-                    < self.config.settings.engine().limits.max_tool_activities
-                {
-                    turn.tool_activity.push(activity.clone());
-                    activity
-                } else {
-                    return None;
-                };
-                self.emit(Event::ToolActivity {
-                    conversation_id,
-                    activity,
-                });
+                self.watch_tool_call(&activity, false);
+                self.show_tool_activity(activity);
             }
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
@@ -588,6 +651,10 @@ impl Core {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
+                if !turn.cancelling && self.unchecked_at_end() {
+                    return None;
+                }
+                let turn = self.turn.as_mut()?;
                 // An accepted Stop, or a reply that went on after its questions were
                 // cancelled, is not committed. A late normal end still loses.
                 if turn.cancelling || turn.approvals.interrupted {
@@ -625,6 +692,42 @@ impl Core {
             }),
         }
         None
+    }
+
+    /// A tool call's start or progress, as the owner sees it: a command without the text EVY
+    /// put before it.
+    fn show_tool_activity(&mut self, mut activity: ToolActivity) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let conversation_id = turn.conversation_id.clone();
+        if let Some(prefix) = turn.approvals.issued_prefix(&activity.id) {
+            if let Some(title) = &mut activity.title {
+                *title = commands::shown(title, prefix).to_owned();
+            }
+            if let Some(input) = &mut activity.input {
+                strip_prefix(input, prefix);
+            }
+        }
+        let stored = (turn.tool_activity.iter_mut()).find(|previous| previous.id == activity.id);
+        let activity = if let Some(stored) = stored {
+            stored.title = activity.title.or_else(|| stored.title.take());
+            stored.status = activity.status.or_else(|| stored.status.take());
+            stored.input = activity.input.or_else(|| stored.input.take());
+            stored.output = activity.output.or_else(|| stored.output.take());
+            stored.clone()
+        } else if turn.tool_activity.len()
+            < self.config.settings.engine().limits.max_tool_activities
+        {
+            turn.tool_activity.push(activity.clone());
+            activity
+        } else {
+            return;
+        };
+        self.emit(Event::ToolActivity {
+            conversation_id,
+            activity,
+        });
     }
 
     /// Atomic commit of the finished turn; `TurnFinished` only after it.
@@ -698,14 +801,20 @@ impl Core {
             Component::Engine,
             format!("cancelling the turn in {}", turn.conversation_id),
         );
-        // No grant outlives the stop: waiting gates are denied, unclaimed permits cancelled and
-        // native requests answered `cancelled` before the runtime is told to stop.
+        // No grant outlives the stop: waiting checks are denied and native requests answered
+        // `cancelled` before the runtime is told to stop.
         self.cancel_approvals();
-        let Some(turn) = self.turn.as_ref() else {
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if let (TurnPhase::Streaming { session_id, .. }, Some(conn)) = (&turn.phase, conn) {
-            conn.cancel(session_id);
+        match (&turn.phase, conn) {
+            (TurnPhase::Streaming { session_id, .. }, Some(conn)) => conn.cancel(session_id),
+            // Nothing was prompted, so nothing else ends this turn.
+            (TurnPhase::Attaching { .. }, _) => {
+                let end = stopped(turn.approvals.end_error.take());
+                self.finish_turn(end);
+            }
+            _ => {}
         }
     }
 
@@ -758,6 +867,20 @@ impl Core {
                 });
             }
         }
+    }
+}
+
+/// Every string in `value` without the exact `prefix` it starts with.
+fn strip_prefix(value: &mut serde_json::Value, prefix: &str) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                *text = rest.to_owned();
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| strip_prefix(v, prefix)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| strip_prefix(v, prefix)),
+        _ => {}
     }
 }
 

@@ -221,6 +221,22 @@ impl HermesAdapter {
     }
 
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<HermesLaunchSpecs> {
+        let (specs, _) = self.launch_gated(installed, log, self.gate.as_ref())?;
+        Ok(specs)
+    }
+
+    fn launch_gated(
+        &self,
+        installed: &Installed,
+        log: &LogSink,
+        gate: Option<&GateEndpoint>,
+    ) -> Result<(HermesLaunchSpecs, CommandEnvironment)> {
+        let commands = CommandEnvironment::owner(
+            RuntimeKind::Hermes,
+            self.installer.host(),
+            LAUNCH.env.keys(),
+        )
+        .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
         let (groups, browser) = browser::launch_groups(
             RuntimeKind::Hermes,
             &self.groups,
@@ -232,23 +248,18 @@ impl HermesAdapter {
             &self.layout,
             RuntimeKind::Hermes,
             &groups,
-            self.gate.as_ref(),
+            gate,
             self.timing,
             &GateLaunch {
                 workspace: self.workspace(),
                 program: Some(path_text(&hermes_program(installed)?)?.to_owned()),
-                commands: CommandEnvironment::owner(
-                    RuntimeKind::Hermes,
-                    self.installer.host(),
-                    LAUNCH.env.keys(),
-                )
-                .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?),
+                commands: commands.clone(),
                 browser,
             },
             log,
         );
         self.write_files(activation.as_ref())?;
-        self.specs(installed, activation.as_ref())
+        Ok((self.specs(installed, activation.as_ref())?, commands))
     }
 
     /// How the gateway and an ACP process run the profile as it is on disk, with no gate: no
@@ -368,7 +379,11 @@ impl HermesAdapter {
         command.process_group(i32::try_from(group).context("a process group out of range")?);
         let (conn, info) = AcpConnection::spawn(command, log.clone(), &self.acp).await?;
         match conn.list_sessions().await {
-            Ok(_) => Ok(StartedRuntime { conn, info }),
+            Ok(_) => Ok(StartedRuntime {
+                conn,
+                info,
+                commands: None,
+            }),
             Err(e) => {
                 conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
                 Err(e)
@@ -631,14 +646,14 @@ impl RuntimeAdapter for HermesAdapter {
         )
         .await;
         progress.report("writing Hermes config…");
-        if !self.groups.is_empty() && self.gate.is_some() {
+        if !self.groups.is_empty() {
             // A failure here shows at `start`, which then runs without native tools and logs why.
             let _ = policy::stage(&self.layout, RuntimeKind::Hermes);
         }
         self.write_files(None)
     }
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -650,7 +665,7 @@ impl RuntimeAdapter for HermesAdapter {
         let installed = self.installed()?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and checks the gate again.
-        let specs = self.launch_from(&installed, &log)?;
+        let (specs, commands) = self.launch_gated(&installed, &log, Some(&hook))?;
         let started = Instant::now();
         let gateway = self.run_gateway(&specs.gateway, &installed)?;
         let group = gateway.group;
@@ -687,7 +702,10 @@ impl RuntimeAdapter for HermesAdapter {
             // Leave nothing half-started behind.
             let _ = self.stop_gateway().await;
         }
-        ready
+        ready.map(|started| StartedRuntime {
+            commands: Some(commands),
+            ..started
+        })
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
@@ -869,6 +887,10 @@ mod tests {
 
     use super::*;
     use evy_test_support::timing::TIMING;
+
+    fn gate() -> GateEndpoint {
+        GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
+    }
 
     /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
     #[derive(Deserialize)]
@@ -1452,7 +1474,7 @@ mod tests {
         );
 
         let (log, mut lines) = LogSink::channel();
-        let result = a.start(log).await;
+        let result = a.start(log, gate()).await;
         // The gateway's process group, as the start announced it.
         let group: u32 = std::iter::from_fn(|| lines.try_recv().ok())
             .find_map(|line| {
@@ -1620,7 +1642,7 @@ mod tests {
         let settings = crate::config::Settings::defaults()
             .with_native_tools(RuntimeKind::Hermes, &[ToolGroup::Files])
             .unwrap();
-        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let gate = gate();
         let a = hosted(tmp.path(), settings, &[]).with_gate(gate);
         let installed = seeded(&a, "", "");
         let log = LogSink::discard();
@@ -1673,7 +1695,7 @@ mod tests {
     #[test]
     fn a_launch_with_native_tools_off_drops_the_gate_from_an_existing_profile() {
         let tmp = tempfile::tempdir().unwrap();
-        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let gate = gate();
         let tools = ToolEndpoint::fixture();
         let adapter = |groups: &[ToolGroup]| {
             let settings = crate::config::Settings::defaults()

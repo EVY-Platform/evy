@@ -453,7 +453,7 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
 }
 
 /// The live tests' view of the projection, re-exported as `evy_host::engine::permission_capture`.
-/// A test that stands in for the host's permission route replays each gate call through it and
+/// A test that stands in for the host's permission route replays each hook call through it and
 /// gets the inputs the host would project for the same call. Nothing in the host uses it.
 #[cfg(feature = "test-support")]
 pub mod capture {
@@ -467,9 +467,9 @@ pub mod capture {
     use crate::contracts::PREFLIGHT;
     use crate::engine::facts::{self, Pages, Subjects};
     use crate::runtime::RuntimeKind;
-    use crate::tools::permissions::{CompleteRequest, Outcome, PreflightRequest};
+    use crate::tools::permissions::{CheckRequest, Outcome, ReportRequest};
 
-    /// One runtime's gate calls, in the order the route received them.
+    /// One runtime's hook calls, in the order the route received them.
     pub struct Replay {
         runtime: RuntimeKind,
         workspace: String,
@@ -500,11 +500,11 @@ pub mod capture {
             }
         }
 
-        /// The classifier inputs the host projects for a `prepare` call (its whole body), which
-        /// the route let through as `permitted`, if it did. No site has a subject here, and none
-        /// is needed: a page's subject is never an input.
-        pub fn prepare(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
-            let request: PreflightRequest = fields(call)?;
+        /// The classifier inputs the host projects for a `check` call (its whole body), which
+        /// the route allowed under the key `permitted`, if it did. No site has a subject here,
+        /// and none is needed: a page's subject is never an input.
+        pub fn check(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
+            let request: CheckRequest = fields(call)?;
             let workspace = std::path::PathBuf::from(&self.workspace);
             let paths = facts::PathContext {
                 runtime: self.runtime,
@@ -531,16 +531,18 @@ pub mod capture {
             Ok(features)
         }
 
-        /// A `complete` call: a browser step's reply tells which pages are open.
-        pub fn complete(&mut self, call: &Value) -> Result<()> {
-            let request: CompleteRequest = fields(call)?;
+        /// A `report` call: a browser step's result tells which pages are open.
+        pub fn report(&mut self, call: &Value) -> Result<()> {
+            let request: ReportRequest = fields(call)?;
             if let Some((tool, arguments)) = self.prepared.get(&request.operation) {
+                let result = (request.result.as_deref())
+                    .and_then(|result| crate::engine::hooks::result_text(self.runtime, result));
                 self.pages.learn(
                     self.runtime,
                     tool,
                     arguments,
                     request.outcome == Outcome::Completed,
-                    request.reply.as_deref(),
+                    result.as_deref(),
                 );
             }
             Ok(())
@@ -556,7 +558,7 @@ pub mod capture {
         let mut fields = call.as_object().cloned().context("a call is an object")?;
         fields.remove(&PREFLIGHT.envelope.version);
         fields.remove(&PREFLIGHT.envelope.verb);
-        serde_json::from_value(Value::Object(fields)).context("not a gate call")
+        serde_json::from_value(Value::Object(fields)).context("not a hook call")
     }
 }
 
@@ -882,10 +884,10 @@ mod tests {
         );
     }
 
-    /// The live tests' replay projects a gate's calls as the host does, learning each page's
-    /// address from a completed navigation.
+    /// The live tests' replay projects a hook's calls as the host does, learning each page's
+    /// address from a reported listing.
     #[test]
-    fn projection_capture_replays_gate_calls() {
+    fn projection_capture_replays_hook_calls() {
         use crate::contracts::PREFLIGHT;
         use crate::tools::permissions::Verb;
         let envelope = |verb: Verb, mut body: Value| {
@@ -895,7 +897,7 @@ mod tests {
         };
         let call = |name: &str| {
             envelope(
-                Verb::Prepare,
+                Verb::Check,
                 case(name).gate.as_ref().unwrap().request.clone(),
             )
         };
@@ -903,28 +905,28 @@ mod tests {
         // The replay reads the disk, where the fixtures' workspace does not exist: only calls
         // that need no file of it.
         for name in ["a workspace read", "a workspace command"] {
-            let projected = replay.prepare(&call(name), None).unwrap();
+            let projected = replay.check(&call(name), None).unwrap();
             assert_eq!(projected, case(name).vector, "{name}");
             capture::check(&projected).unwrap();
         }
         // Before the page is known, a step on it establishes no page.
         let form = call("a form submission");
-        let unknown = replay.prepare(&form, None).unwrap();
+        let unknown = replay.check(&form, None).unwrap();
         assert_ne!(unknown, case("a form submission").vector);
         let open = envelope(
-            Verb::Prepare,
+            Verb::Check,
             serde_json::json!({
                 "session_id": "session-1", "tool_call_id": "call-2",
-                "tool": "mcp__chrome_devtools__list_pages", "arguments": {}, "cwd": GATE.workspace,
+                "tool": "mcp__chrome_devtools__list_pages", "arguments": {},
             }),
         );
-        replay.prepare(&open, Some("op-1")).unwrap();
+        replay.check(&open, Some("op-1")).unwrap();
         let done = serde_json::json!({
-            "operation": "op-1", "outcome": "completed", "reply": GATE.open_pages,
+            "operation": "op-1", "outcome": "completed", "result": GATE.open_pages,
         });
-        replay.complete(&envelope(Verb::Complete, done)).unwrap();
+        replay.report(&envelope(Verb::Report, done)).unwrap();
         assert_eq!(
-            replay.prepare(&form, None).unwrap(),
+            replay.check(&form, None).unwrap(),
             case("a form submission").vector
         );
         assert_eq!(

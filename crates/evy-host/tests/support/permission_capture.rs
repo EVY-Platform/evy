@@ -3,10 +3,10 @@
 //!
 //! Two sources, one projection (`engine::classifier::projection`):
 //!
-//! - **The real engine.** It reports each operation's inputs when the gate asks about it
+//! - **The real engine.** It reports each operation's inputs when the hook checks it
 //!   (`Observed::projected`); [`Capture::engine`] pairs them with the outcomes the audit recorded.
 //! - **The stand-in route** ([`super::approval_probe::PermissionServer`]). It keeps the calls the
-//!   packaged gates made; [`Capture::route`] replays them through the host's own derivation and
+//!   hooks made; [`Capture::route`] replays them through the host's own derivation and
 //!   projection ([`evy_host::engine::permission_capture`]), with the decision the test scripted.
 //!
 //! [`Capture::save`] refuses any record holding a private sentinel (a path, an address, a secret
@@ -31,14 +31,14 @@ use super::live::LIVE;
 
 #[derive(Clone, Debug)]
 pub enum RouteCall {
-    /// A `prepare` call (its whole body), what the route decided and, when it let the call
-    /// through, the operation id it answered with.
-    Prepare {
+    /// A `check` call (its whole body), what the route decided and, when it allowed the call,
+    /// the key it answered with.
+    Check {
         body: Value,
         decision: String,
         operation: Option<String>,
     },
-    Complete {
+    Report {
         body: Value,
     },
 }
@@ -112,7 +112,7 @@ impl Capture {
         Capture::with(records, sentinels, &config.data_dir)
     }
 
-    /// Every `prepare` call the stand-in route received from `runtime`'s gate, whose workspace
+    /// Every `check` call the stand-in route received from `runtime`'s hook, whose workspace
     /// is `workspace`, projected as the host would.
     pub fn route(
         runtime: RuntimeKind,
@@ -125,14 +125,14 @@ impl Capture {
         let mut records = Vec::new();
         for call in calls {
             match call {
-                RouteCall::Prepare {
+                RouteCall::Check {
                     body,
                     decision,
                     operation,
                 } => {
                     let features = replay
-                        .prepare(body, operation.as_deref())
-                        .unwrap_or_else(|e| panic!("a gate call the host cannot project: {e:#}"));
+                        .check(body, operation.as_deref())
+                        .unwrap_or_else(|e| panic!("a hook call the host cannot project: {e:#}"));
                     records.push(Captured {
                         suite: suite.clone(),
                         test: test.clone(),
@@ -142,7 +142,7 @@ impl Capture {
                         features,
                     });
                 }
-                RouteCall::Complete { body } => replay.complete(body).unwrap(),
+                RouteCall::Report { body } => replay.report(body).unwrap(),
             }
         }
         Capture::with(records, sentinels, workspace)

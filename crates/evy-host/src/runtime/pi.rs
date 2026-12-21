@@ -161,7 +161,20 @@ impl PiAdapter {
     }
 
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<LaunchSpec> {
+        let (spec, _) = self.launch_gated(installed, log, self.gate.as_ref())?;
+        Ok(spec)
+    }
+
+    fn launch_gated(
+        &self,
+        installed: &Installed,
+        log: &LogSink,
+        gate: Option<&GateEndpoint>,
+    ) -> Result<(LaunchSpec, CommandEnvironment)> {
         let workspace = self.workspace();
+        let commands =
+            CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
+                .marked(self.command_marks().create()?);
         let (groups, browser) = browser::launch_groups(
             RuntimeKind::Pi,
             &self.groups,
@@ -173,23 +186,18 @@ impl PiAdapter {
             &self.layout,
             RuntimeKind::Pi,
             &groups,
-            self.gate.as_ref(),
+            gate,
             self.timing,
             &GateLaunch {
                 workspace,
                 program: None,
-                commands: CommandEnvironment::owner(
-                    RuntimeKind::Pi,
-                    self.installer.host(),
-                    LAUNCH.env.keys(),
-                )
-                .marked(self.command_marks().create()?),
+                commands: commands.clone(),
                 browser,
             },
             log,
         );
         self.write_config(activation.as_ref())?;
-        self.spec(installed, activation.as_ref())
+        Ok((self.spec(installed, activation.as_ref())?, commands))
     }
 
     /// How pi-acp runs the profile as it is on disk, with no gate named: no profile write and no
@@ -424,14 +432,14 @@ impl RuntimeAdapter for PiAdapter {
         )
         .await;
         progress.report("writing Pi settings…");
-        if !self.groups.is_empty() && self.gate.is_some() {
+        if !self.groups.is_empty() {
             // A failure here shows at `start`, which then runs without native tools and logs why.
             let _ = policy::stage(&self.layout, RuntimeKind::Pi);
         }
         self.write_config(None)
     }
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
         *self
             .log
             .lock()
@@ -441,7 +449,7 @@ impl RuntimeAdapter for PiAdapter {
         // Verified before anything runs from it.
         let installed = self.installed()?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let spec = self.launch_from(&installed, &log)?;
+        let (spec, commands) = self.launch_gated(&installed, &log, Some(&hook))?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", spec.describe()),
@@ -464,7 +472,11 @@ impl RuntimeAdapter for PiAdapter {
                 );
             }
         }
-        Ok(StartedRuntime { conn, info })
+        Ok(StartedRuntime {
+            conn,
+            info,
+            commands: Some(commands),
+        })
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
@@ -557,6 +569,10 @@ mod tests {
 
     use super::*;
     use crate::contracts::fill;
+
+    fn gate() -> GateEndpoint {
+        GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
+    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -764,7 +780,7 @@ mod tests {
     async fn a_start_without_an_install_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let (a, _) = launching(tmp.path());
-        let error = a.start(LogSink::discard()).await.err().unwrap();
+        let error = a.start(LogSink::discard(), gate()).await.err().unwrap();
         assert!(
             format!("{error:#}").contains(&FX.launch.not_installed),
             "{error:#}"
@@ -921,7 +937,7 @@ mod tests {
             .with_native_tools(RuntimeKind::Pi, &[ToolGroup::Files])
             .unwrap();
         let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
-        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let gate = gate();
         let a = PiAdapter::new(&config)
             .with_installer(plain.installer.clone())
             .with_gate(gate);
@@ -964,7 +980,7 @@ mod tests {
     fn a_launch_with_native_tools_off_drops_the_gate_from_an_existing_profile() {
         let tmp = tempfile::tempdir().unwrap();
         let (plain, installed) = launching(tmp.path());
-        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let gate = gate();
         let tools = ToolEndpoint::fixture();
         let adapter = |groups: &[ToolGroup]| {
             let settings = crate::config::Settings::defaults()

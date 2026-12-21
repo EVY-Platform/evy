@@ -17,18 +17,16 @@
 //!   `session/request_permission` for the shared settle time and then selects the option the
 //!   test gives.
 //! - [`PermissionServer`]: a test stand-in for the host's permission route, speaking the same
-//!   `/permissions` protocol on the adapter credential. The packaged gates
-//!   (`runtimes/pi/evy-approval.ts`, `runtimes/hermes/evy_policy.py`), staged and launched by the
-//!   production adapters, ask it before every native tool call. The test scripts its decisions,
-//!   can change a file while a call waits, and can make it fail or disappear. It checks every
-//!   claim against what was prepared, as the host does.
+//!   `/permissions` protocol on the launch's hook token. The runtimes' hooks, launched by the
+//!   production adapters, check every native tool call with it. The test scripts its decisions,
+//!   can change a file while a call waits, and can make it fail or disappear.
 //!
 //! Names and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -84,7 +82,6 @@ pub struct Permissions {
     pub proceed: String,
     pub deny: String,
     denied_reason: String,
-    claim_refused: String,
 }
 
 #[derive(Deserialize)]
@@ -143,18 +140,11 @@ pub struct Meddle {
     pub contents: String,
 }
 
-struct Prepared {
-    permit: String,
-    arguments: Value,
-    claimed: bool,
-}
-
 #[derive(Default)]
 struct PermissionLog {
     /// Every authorized request, oldest first.
     seen: Vec<Value>,
-    prepared: BTreeMap<String, Prepared>,
-    /// Every `prepare` and `complete` answered, oldest first, for the capture.
+    /// Every `check` and `report` answered, oldest first, for the capture.
     calls: Vec<RouteCall>,
 }
 
@@ -175,7 +165,7 @@ pub struct PermissionServer {
 }
 
 impl PermissionServer {
-    /// Starts the route; every `prepare` is denied until [`PermissionServer::script`].
+    /// Starts the route; every `check` is denied until [`PermissionServer::script`].
     pub async fn start() -> PermissionServer {
         let listener = tokio::net::TcpListener::bind(PROBE.decision.listener)
             .await
@@ -215,10 +205,7 @@ impl PermissionServer {
     }
 
     pub fn endpoint(&self) -> GateEndpoint {
-        GateEndpoint::new(
-            permission_url(self.addr).to_string(),
-            self.state.authorization.clone(),
-        )
+        GateEndpoint::new(permission_url(self.addr).to_string(), self.token.clone())
     }
 
     pub fn script(&self, rules: &[Rule], fallback: &str) {
@@ -239,7 +226,7 @@ impl PermissionServer {
         self.state.log.lock().unwrap().calls.clone()
     }
 
-    /// The verbs of [`PermissionServer::take_seen`] with the tool each `prepare` named.
+    /// The verbs of [`PermissionServer::take_seen`] with the tool each `check` named.
     pub fn take_verbs(&self) -> Vec<String> {
         self.take_seen()
             .iter()
@@ -282,8 +269,8 @@ impl Drop for PermissionServer {
     }
 }
 
-/// `POST /permissions`, as the host serves it: bearer credential, no browser origin, versioned
-/// envelope; a claim must carry the permit and exactly the prepared arguments, once.
+/// `POST /permissions`, as the host serves it: bearer token, no browser origin, versioned
+/// envelope. Attach and report are acknowledged; a check gets the scripted decision.
 async fn permission(
     State(state): State<Arc<PermissionState>>,
     headers: HeaderMap,
@@ -317,8 +304,10 @@ async fn permission(
         std::fs::write(&m.path, &m.contents).unwrap();
     }
     match PREFLIGHT.verbs().iter().position(|known| *known == verb) {
-        // prepare
-        Some(0) => {
+        // attach
+        Some(0) => Json(json!({})).into_response(),
+        // check
+        Some(1) => {
             let text = request.to_string();
             let decision = {
                 let rules = state.rules.lock().unwrap();
@@ -328,7 +317,7 @@ async fn permission(
                 )
             };
             if decision != words.proceed {
-                state.log.lock().unwrap().calls.push(RouteCall::Prepare {
+                state.log.lock().unwrap().calls.push(RouteCall::Check {
                     body: request.clone(),
                     decision: decision.clone(),
                     operation: None,
@@ -336,47 +325,18 @@ async fn permission(
                 return Json(json!({"decision": decision, "reason": words.denied_reason}))
                     .into_response();
             }
-            let operation = uuid::Uuid::new_v4().to_string();
-            let permit = uuid::Uuid::new_v4().simple().to_string();
-            let mut log = state.log.lock().unwrap();
-            log.calls.push(RouteCall::Prepare {
+            let operation = uuid::Uuid::new_v4().simple().to_string();
+            state.log.lock().unwrap().calls.push(RouteCall::Check {
                 body: request.clone(),
                 decision: decision.clone(),
                 operation: Some(operation.clone()),
             });
-            log.prepared.insert(
-                operation.clone(),
-                Prepared {
-                    permit: permit.clone(),
-                    arguments: request["arguments"].clone(),
-                    claimed: false,
-                },
-            );
-            drop(log);
-            Json(json!({"decision": decision, "operation": operation, "permit": permit}))
+            Json(json!({"decision": decision, "operation": operation, "result": true}))
                 .into_response()
         }
-        // claim
-        Some(1) => {
-            let mut log = state.log.lock().unwrap();
-            let operation = request["operation"].as_str().unwrap_or_default();
-            let claimed = log.prepared.get_mut(operation).is_some_and(|prepared| {
-                let fits = !prepared.claimed
-                    && request["permit"] == prepared.permit.as_str()
-                    && request["arguments"] == prepared.arguments;
-                prepared.claimed |= fits;
-                fits
-            });
-            if claimed {
-                let key = uuid::Uuid::new_v4().to_string();
-                Json(json!({"ok": true, "idempotency_key": key})).into_response()
-            } else {
-                Json(json!({"ok": false, "reason": words.claim_refused})).into_response()
-            }
-        }
-        // complete
+        // report
         Some(_) => {
-            let call = RouteCall::Complete { body: request };
+            let call = RouteCall::Report { body: request };
             state.log.lock().unwrap().calls.push(call);
             Json(json!({})).into_response()
         }

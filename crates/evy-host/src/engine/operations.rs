@@ -815,6 +815,7 @@ impl PermissionStore {
     }
 
     /// Its question or authority ran out before dispatch. Returns whether it was pending.
+    #[cfg(test)]
     pub(crate) fn expire(&self, id: &str, now_ms: i64) -> Result<bool, StoreUnavailable> {
         self.retire(id, State::Expired, Code::AuthorityExpired, now_ms)
     }

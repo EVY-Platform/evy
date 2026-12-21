@@ -1044,7 +1044,7 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     // The other tool's start arrives while the request still waits.
     let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
     match &started {
-        TurnEvent::ToolActivity(activity) => {
+        TurnEvent::ToolStarted(activity) => {
             assert_eq!(activity.id, card.tool_call);
             assert_eq!(activity.title.as_deref(), Some(card.title.as_str()));
             assert_eq!(activity.status.as_deref(), Some(card.started.as_str()));

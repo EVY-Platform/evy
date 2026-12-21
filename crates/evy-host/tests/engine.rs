@@ -103,7 +103,7 @@ struct WriteVerificationFixture {
     wrong_target: String,
 }
 
-/// A normal end without a claimed write must send neither message chunks nor a canonical reply.
+/// A normal end without a verified write must send neither message chunks nor a canonical reply.
 #[tokio::test]
 async fn write_verification_no_call_leaves_no_reply() {
     let fixture = HostFixture::new();
@@ -183,8 +183,8 @@ async fn write_verification_requires_a_completed_whole_file_write_at_the_request
         "read",
         "wrong target",
         "failed",
-        "unknown",
-        "unknown then completed",
+        "unreported",
+        "completed with nothing written",
     ] {
         let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
         match scenario {
@@ -195,18 +195,17 @@ async fn write_verification_requires_a_completed_whole_file_write_at_the_request
                 gate.run(scenario, &wrong).await;
             }
             _ => {
-                let permit = gate.prepare(scenario, write).await;
-                assert!(proceeds(&permit), "{permit}");
-                assert!(claimed(&gate.claim(&permit, write).await));
-                let outcome = if scenario == "failed" {
-                    "failed"
-                } else {
-                    "unknown"
-                };
-                assert!(gate.complete_with(&permit, json!(outcome)).await.is_some());
-                if scenario == "unknown then completed" {
-                    // Reconciliation can update the audit without certifying the reply.
-                    assert!(gate.complete(&permit).await.is_some());
+                let allow = gate.check(scenario, write).await;
+                assert!(allowed(&allow), "{allow}");
+                match scenario {
+                    "failed" => {
+                        let failed = json!(PREFLIGHT.outcomes()[1]);
+                        assert!(gate.report_with(&allow, &failed, None).await.is_some());
+                    }
+                    // The hook's report is lost: the write stays unverified.
+                    "unreported" => {}
+                    // A completed report is evidence only when the file holds the content.
+                    _ => assert!(gate.report(&allow).await.is_some()),
                 }
             }
         }
@@ -225,22 +224,24 @@ async fn write_verification_keeps_approval_live_without_treating_it_as_completio
     let pi = &fixture.fakes.pi;
     pi.hold_replies(&fx.split);
     let mut host = fixture.ready().await;
-    let mut overwrite = call("workspace_write").clone();
-    overwrite["arguments"]["evy_target"] = json!({"exists": true, "sha256": "a".repeat(64)});
+    let overwrite = call("workspace_write");
+    // An existing file with other content: writing it replaces something.
+    let existing = publish_fake_write(pi, overwrite);
+    std::fs::write(&existing, fx.wrong_target.as_bytes()).unwrap();
     for (decision, expected) in [
         (OwnerDecision::Approve, &fx.fallback),
         (OwnerDecision::Decline, &fx.denied),
     ] {
         let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
-        let waiting = gate.ask("overwrite", &overwrite);
+        let waiting = gate.ask("overwrite", overwrite);
         let question = host.questions(1).await;
         assert_eq!(question.conversation_id, chat);
         assert_eq!(question.kind, ApprovalKind::Action);
         host.answer(&question, decision);
         let answer = waiting.await.unwrap().unwrap();
         if decision == OwnerDecision::Approve {
-            assert!(proceeds(&answer), "{answer}");
-            assert!(gate.complete(&answer).await.is_none());
+            // Allowed, but the runtime never reports it ran.
+            assert!(allowed(&answer), "{answer}");
         } else {
             assert!(denied(&answer, reason("declined")), "{answer}");
         }
@@ -262,11 +263,10 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
     let sent = std::time::Instant::now();
     let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = gate.prepare("write", write).await;
-    assert!(proceeds(&permit), "{permit}");
-    assert!(claimed(&gate.claim(&permit, write).await));
+    let permit = gate.check("write", write).await;
+    assert!(allowed(&permit), "{permit}");
     let path = publish_fake_write(pi, write);
-    assert!(gate.complete(&permit).await.is_some());
+    assert!(gate.report(&permit).await.is_some());
     host.wait_snap("the held agent has sent all chunks", |s| {
         s.runtime.context_used.is_some()
     })
@@ -302,7 +302,7 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
     // A prior completed operation (including a duplicate report on a reused session) is stale.
     let (_, cached) = held_write_turn(&mut host, Some(&chat), &fx.prompt).await;
     assert_eq!(cached.session, gate.session);
-    assert!(cached.complete(&permit).await.is_none());
+    assert!(cached.report(&permit).await.is_none());
     pi.release_reply(&cached.session).unwrap();
     let reply = host.finish(&chat).await;
     assert_unverified(&host, &reply, &fx.fallback);
@@ -331,9 +331,8 @@ async fn write_verification_stop_and_switch_do_not_share_late_effects() {
     let mut host = fixture.ready().await;
     let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = gate.prepare("delayed", write).await;
-    assert!(proceeds(&permit), "{permit}");
-    assert!(claimed(&gate.claim(&permit, write).await));
+    let permit = gate.check("delayed", write).await;
+    assert!(allowed(&permit), "{permit}");
     host.wait_snap("the held agent has sent all chunks", |s| {
         s.runtime.context_used.is_some()
     })
@@ -351,8 +350,9 @@ async fn write_verification_stop_and_switch_do_not_share_late_effects() {
     assert!(host.turn_ids(&chat).is_empty());
     host.wait_ready(RuntimeKind::Hermes).await;
 
+    // The report comes under a launch that is gone: nothing hears it.
     let path = publish_fake_write(pi, write);
-    assert!(gate.complete(&permit).await.is_some());
+    assert!(gate.report(&permit).await.is_none());
     let future = host.prompt(Some(&chat), &fx.prompt).await;
     assert_eq!(future.runtime, RuntimeKind::Hermes);
     assert_unverified(&host, &future, &fx.fallback);
@@ -377,11 +377,10 @@ async fn write_verification_isolates_hosts_and_accepts_a_memory_only_claim() {
         held_write_turn(&mut skipped, None, &fx.prompt),
     );
     let write = call("workspace_write");
-    let permit = gate.prepare("write", write).await;
-    assert!(proceeds(&permit), "{permit}");
-    assert!(claimed(&gate.claim(&permit, write).await));
+    let permit = gate.check("write", write).await;
+    assert!(allowed(&permit), "{permit}");
     publish_fake_write(&first.fakes.pi, write);
-    assert!(gate.complete(&permit).await.is_some());
+    assert!(gate.report(&permit).await.is_some());
     first.fakes.pi.release_reply(&gate.session).unwrap();
     second.fakes.pi.release_reply(&other.session).unwrap();
     let (good, bad) = tokio::join!(verified.finish(&a), skipped.finish(&b));
@@ -426,11 +425,10 @@ async fn write_verification_bounds_the_message_buffer() {
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = gate.prepare("write", write).await;
-    assert!(proceeds(&permit), "{permit}");
-    assert!(claimed(&gate.claim(&permit, write).await));
+    let permit = gate.check("write", write).await;
+    assert!(allowed(&permit), "{permit}");
     publish_fake_write(pi, write);
-    assert!(gate.complete(&permit).await.is_some());
+    assert!(gate.report(&permit).await.is_some());
     pi.release_reply(&gate.session).unwrap();
     let reply = host.finish(&chat).await;
     assert_unverified(
@@ -511,10 +509,9 @@ struct Rollback {
     native_tools_off: Vec<ToolGroup>,
     /// A page whose access grant stays in force.
     kept: String,
-    /// A send remembered for access and action, claimed, never reported, then its action grant
-    /// withdrawn.
+    /// A send remembered for access and action and reported, sent again under its grants and
+    /// never reported, then its action grant withdrawn.
     sent: String,
-    unclaimed: String,
     states: RollbackStates,
     /// Recovery events in the audit once the interrupted send is marked unknown.
     recovered_events: usize,
@@ -524,12 +521,10 @@ struct Rollback {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RollbackStates {
-    /// The claimed send when the host shuts down.
+    /// The send allowed again when the host shuts down.
     interrupted: String,
     /// The same send after every later start.
     recovered: String,
-    /// The permit nobody claimed, from shutdown on.
-    unclaimed: String,
 }
 
 #[derive(Deserialize)]
@@ -1269,10 +1264,15 @@ impl Host {
         }
     }
 
-    /// Sends `body` on the private permission route with `runtime`'s gate credential, as its
-    /// EVY-owned gate does. Returns the status and the JSON answer (`Null` when there is none).
-    async fn ask_gate(&self, runtime: RuntimeKind, body: &Value) -> (u16, Value) {
-        let (url, authorization) = &self.observed.permission_endpoints[&runtime];
+    /// Sends `body` on the private permission route with the running launch's hook token, as
+    /// its runtime's hook does. Returns the status and the JSON answer (`Null` when there is
+    /// none).
+    async fn ask_hook(&self, body: &Value) -> (u16, Value) {
+        let (url, authorization) = self
+            .observed
+            .hook
+            .current()
+            .expect("a launch holds a token");
         let response = reqwest::Client::new()
             .post(url)
             .header(reqwest::header::AUTHORIZATION, authorization)
@@ -3616,40 +3616,24 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let pi = RuntimeKind::Pi;
-    let deny = |reason: &str| json!({"decision": "deny", "reason": reason});
-    let refuse = |reason: &str| json!({"ok": false, "reason": reason});
 
-    // Outside a turn the route refuses before the engine hears anything.
-    let outside = &PREFLIGHT.reasons.no_active_turn;
-    assert_eq!(
-        host.ask_gate(pi, &GATE["prepare"]).await,
-        (200, deny(outside))
-    );
-    assert_eq!(
-        host.ask_gate(pi, &GATE["claim"]).await,
-        (200, refuse(outside))
-    );
+    // Outside a turn a check is denied before the engine hears anything.
+    let (status, reply) = host.ask_hook(&GATE["check"]).await;
+    assert_eq!(status, 200);
+    assert!(denied(&reply, &PREFLIGHT.reasons.no_active_turn), "{reply}");
+    // An outcome the engine did not record is an error, never an empty success.
+    let (status, _) = host.ask_hook(&GATE["report"]).await;
+    assert_ne!(status, 200);
 
-    // In a turn, a call for another session, or for an operation the engine never issued, is
-    // refused.
+    // In a turn, a check for a session EVY did not start is denied, and a report for an
+    // operation the engine never issued is still not recorded.
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
-    assert_eq!(
-        host.ask_gate(pi, &GATE["prepare"]).await,
-        (200, deny(outside))
-    );
-    assert_eq!(
-        host.ask_gate(pi, &GATE["claim"]).await,
-        (200, refuse(reason("unknown_operation")))
-    );
-    // An outcome the engine did not record is an error, never an empty success.
-    let (status, _) = host.ask_gate(pi, &GATE["complete"]).await;
+    let (status, reply) = host.ask_hook(&GATE["check"]).await;
+    assert_eq!(status, 200);
+    assert!(denied(&reply, reason("unknown_session")), "{reply}");
+    let (status, _) = host.ask_hook(&GATE["report"]).await;
     assert_ne!(status, 200);
-    // The other runtime is not the one answering.
-    assert_eq!(
-        host.ask_gate(RuntimeKind::Hermes, &GATE["claim"]).await,
-        (200, refuse(outside))
-    );
     let time = host.call_tool(pi, &FX.tools.time, json!({})).await;
     assert!(time.is_ok());
 
@@ -3800,24 +3784,14 @@ fn call(name: &str) -> &'static Value {
     &FX.approvals.calls[name]
 }
 
-fn proceeds(reply: &Value) -> bool {
-    reply["decision"] == GATE["replies"]["proceed"]["decision"]
+fn allowed(reply: &Value) -> bool {
+    reply["decision"] == GATE["replies"]["allow"]["decision"]
 }
 
-fn pauses(reply: &Value) -> bool {
-    reply["decision"] == GATE["replies"]["pause"]["decision"]
-}
-
+/// Denied for the reason word `why`, with the text the hook shows the model for it.
 fn denied(reply: &Value, why: &str) -> bool {
-    reply["decision"] == GATE["replies"]["deny"]["decision"] && reply["reason"] == why
-}
-
-fn claimed(reply: &Value) -> bool {
-    reply["ok"] == GATE["replies"]["claimed"]["ok"]
-}
-
-fn claim_refused(reply: &Value, why: &str) -> bool {
-    reply["ok"] == GATE["replies"]["refused"]["ok"] && reply["reason"] == why
+    reply["decision"] == GATE["replies"]["deny"]["decision"]
+        && reply["reason"] == evy_host::hook_denial(why)
 }
 
 #[derive(Clone)]
@@ -3843,10 +3817,10 @@ impl Gate {
         response.json().await.ok()
     }
 
-    fn prepare_body(&self, call_id: &str, call: &Value) -> Value {
+    fn check_body(&self, call_id: &str, call: &Value) -> Value {
         json!({
-            "version": GATE["prepare"]["version"],
-            "verb": GATE["prepare"]["verb"],
+            "version": GATE["check"]["version"],
+            "verb": GATE["check"]["verb"],
             "session_id": self.session,
             "tool_call_id": call_id,
             "tool": call["tool"],
@@ -3854,78 +3828,76 @@ impl Gate {
         })
     }
 
-    async fn prepare(&self, call_id: &str, call: &Value) -> Value {
-        self.send(self.prepare_body(call_id, call))
+    async fn check(&self, call_id: &str, call: &Value) -> Value {
+        self.send(self.check_body(call_id, call))
             .await
-            .expect("prepare answered")
+            .expect("check answered")
     }
 
-    /// Prepares in the background, for a call that waits on the owner.
+    /// Checks in the background, for a call that waits on the owner.
     fn ask(&self, call_id: &str, call: &Value) -> tokio::task::JoinHandle<Option<Value>> {
-        let (gate, body) = (self.clone(), self.prepare_body(call_id, call));
+        let (gate, body) = (self.clone(), self.check_body(call_id, call));
         tokio::spawn(async move { gate.send(body).await })
     }
 
-    async fn claim(&self, proceed: &Value, call: &Value) -> Value {
-        self.send(json!({
-            "version": GATE["claim"]["version"],
-            "verb": GATE["claim"]["verb"],
-            "operation": proceed["operation"],
-            "permit": proceed["permit"],
-            "arguments": call["arguments"],
-        }))
-        .await
-        .expect("claim answered")
-    }
-
-    async fn complete(&self, proceed: &Value) -> Option<Value> {
-        self.complete_with(proceed, GATE["complete"]["outcome"].clone())
+    /// Reports the allowed call `allow` completed; `Some` when the engine recorded it.
+    async fn report(&self, allow: &Value) -> Option<Value> {
+        self.report_with(allow, &GATE["report"]["outcome"], None)
             .await
     }
 
-    async fn complete_with(&self, proceed: &Value, outcome: Value) -> Option<Value> {
-        self.send(json!({
-            "version": GATE["complete"]["version"],
-            "verb": GATE["complete"]["verb"],
-            "operation": proceed["operation"],
+    async fn report_with(
+        &self,
+        allow: &Value,
+        outcome: &Value,
+        result: Option<&str>,
+    ) -> Option<Value> {
+        let mut body = json!({
+            "version": GATE["report"]["version"],
+            "verb": GATE["report"]["verb"],
+            "operation": allow["operation"],
             "outcome": outcome,
-        }))
-        .await
+        });
+        if let Some(result) = result {
+            body["result"] = result.into();
+        }
+        self.send(body).await
     }
 
-    /// List the browser's pages, as a runtime does, so EVY knows the open pages' addresses.
-    async fn list_pages(&self) {
-        let call = call("list_pages");
-        let reply = self.prepare("list", call).await;
-        assert!(proceeds(&reply), "{reply}");
-        assert!(claimed(&self.claim(&reply, call).await));
+    /// List the browser's pages under the call id `call_id`, as a runtime does, so EVY knows the
+    /// open pages' addresses.
+    async fn list_pages(&self, call_id: &str) {
+        let reply = self.check(call_id, call("list_pages")).await;
+        assert!(allowed(&reply), "{reply}");
+        assert_eq!(reply["result"], true, "{reply}");
         let listed = self
-            .send(json!({
-                "version": GATE["complete"]["version"],
-                "verb": GATE["complete"]["verb"],
-                "operation": reply["operation"],
-                "outcome": GATE["complete"]["outcome"],
-                "reply": FX.approvals.open_pages,
-            }))
+            .report_with(
+                &reply,
+                &GATE["report"]["outcome"],
+                Some(&FX.approvals.open_pages),
+            )
             .await;
         assert!(listed.is_some());
     }
 
     async fn run(&self, call_id: &str, call: &Value) -> Value {
-        let reply = self.prepare(call_id, call).await;
-        assert!(proceeds(&reply), "{call_id}: {reply}");
-        assert!(claimed(&self.claim(&reply, call).await));
-        assert!(self.complete(&reply).await.is_some());
+        let reply = self.check(call_id, call).await;
+        assert!(allowed(&reply), "{call_id}: {reply}");
+        assert!(self.report(&reply).await.is_some());
         reply
     }
 }
 
 impl Host {
     fn gate(&self, session: String) -> Gate {
-        let (url, authorization) = &self.observed.permission_endpoints[&RuntimeKind::Pi];
+        let (url, authorization) = self
+            .observed
+            .hook
+            .current()
+            .expect("a launch holds a token");
         Gate {
-            url: url.clone(),
-            authorization: authorization.clone(),
+            url,
+            authorization,
             session,
         }
     }
@@ -4061,21 +4033,31 @@ fn scripted_intent() -> IntentScript {
 
 #[tokio::test]
 async fn approval_ordinary_research_asks_nothing() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let workspace = std::fs::canonicalize(fixture.fakes.pi.describe().session_cwd).unwrap();
     for name in [
         "workspace_write",
         "workspace_read",
         "workspace_list",
         "public_page",
+        "outside_read",
     ] {
-        gate.run(name, call(name)).await;
+        let reply = gate.run(name, call(name)).await;
+        // A file tool runs on the absolute path EVY checked, whatever the model wrote.
+        if let Some(path) = call(name)["arguments"]["path"].as_str() {
+            let absolute = workspace.join(path);
+            let checked = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+            assert_eq!(
+                reply["arguments"]["path"],
+                checked.to_str().unwrap(),
+                "{name}"
+            );
+        }
     }
-    // What cannot be established pauses instead of guessing.
-    for name in ["outside_read", "unknown_tool"] {
-        let reply = gate.prepare(name, call(name)).await;
-        assert!(pauses(&reply), "{name}: {reply}");
-    }
+    // A tool this launch did not turn on is not run.
+    let reply = gate.check("unknown_tool", call("unknown_tool")).await;
+    assert!(denied(&reply, reason("not_enabled")), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
@@ -4084,13 +4066,11 @@ async fn approval_ordinary_research_asks_nothing() {
 
 #[tokio::test]
 async fn approval_pi_replacements_require_one_decision_each() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     let mut write = call("workspace_write").clone();
-    let args = write["arguments"].as_object_mut().unwrap();
-    args.remove("evy_target");
-    assert!(pauses(&gate.prepare("unknown-version", &write).await));
-    write["arguments"]["evy_target"] = json!({"exists": true, "sha256": "a".repeat(64)});
+    // The file exists: EVY reads it, so a write replaces something.
+    let existing = publish_fake_write(&fixture.fakes.pi, &write);
     for tool in ["write", "edit"] {
         write["tool"] = json!(tool);
         let waiting = gate.ask(tool, &write);
@@ -4101,10 +4081,18 @@ async fn approval_pi_replacements_require_one_decision_each() {
         assert!(!decisions(&question).contains(&OwnerDecision::Remember));
         host.answer(&question, OwnerDecision::Approve);
         let reply = waiting.await.unwrap().unwrap();
-        assert!(proceeds(&reply));
-        assert!(claimed(&gate.claim(&reply, &write).await));
-        assert!(!claimed(&gate.claim(&reply, &write).await));
+        assert!(allowed(&reply));
+        assert!(gate.report(&reply).await.is_some());
+        assert!(gate.report(&reply).await.is_none());
     }
+    // A file that changes while the owner decides is not written.
+    write["tool"] = json!("write");
+    let waiting = gate.ask("changed", &write);
+    let question = host.questions(1).await;
+    std::fs::write(&existing, FX.write_verification.fabricated.as_bytes()).unwrap();
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -4133,8 +4121,8 @@ async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     assert!(!question.question.is_empty() && !question.effect.is_empty());
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, page).await));
+    assert!(allowed(&reply), "{reply}");
+    assert!(gate.report(&reply).await.is_some());
     host.wait_snap("no question", |s| s.pending_approvals.is_empty())
         .await;
 
@@ -4183,7 +4171,7 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
 async fn approval_remember_then_decline_saves_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let form = call("mail_send");
 
     let waiting = gate.ask("first", form);
@@ -4207,12 +4195,12 @@ async fn approval_remember_then_decline_saves_nothing() {
     assert!(host.snap().grants.is_empty());
     host.answer(&action, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
+    assert!(allowed(&reply), "{reply}");
     assert!(host.snap().grants.is_empty());
-    assert!(claimed(&gate.claim(&reply, form).await));
+    assert!(gate.report(&reply).await.is_some());
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
-    assert!(proceeds(&gate.prepare("covered", form).await));
+    assert!(allowed(&gate.check("covered", form).await));
 
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -4222,7 +4210,7 @@ async fn approval_remember_then_decline_saves_nothing() {
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let form = call("mail_send");
 
     let waiting = gate.ask("first", form);
@@ -4240,13 +4228,13 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(decisions(&action).contains(&OwnerDecision::Remember));
     host.answer(&action, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, form).await));
+    assert!(allowed(&reply), "{reply}");
+    assert!(gate.report(&reply).await.is_some());
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
 
-    let covered = gate.prepare("second", form).await;
-    assert!(proceeds(&covered), "{covered}");
+    let covered = gate.check("second", form).await;
+    assert!(allowed(&covered), "{covered}");
     assert!(host.snap().pending_approvals.is_empty());
 
     let grants = host.snap().grants;
@@ -4288,9 +4276,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert_eq!(host.revoke(second).await, RevokeOutcome::Revoked);
     host.wait_snap("no saved grants", |s| s.grants.is_empty())
         .await;
-    let refused = gate.claim(&covered, form).await;
-    assert_eq!(refused["ok"], GATE["replies"]["refused"]["ok"], "{refused}");
-
+    // With the grants gone, the same step asks again.
     let waiting = gate.ask("third", form);
     host.questions(1).await;
     assert!(host.stop(&chat).await.cancelled);
@@ -4320,13 +4306,13 @@ async fn approval_a_page_grant_holds_for_its_site_only() {
     );
     host.answer(&question, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply));
-    assert!(claimed(&gate.claim(&reply, page).await));
+    assert!(allowed(&reply));
+    assert!(gate.report(&reply).await.is_some());
     host.wait_snap("one saved grant", |s| s.grants.len() == 1)
         .await;
-    assert!(proceeds(&gate.prepare("same", page).await));
-    assert!(proceeds(
-        &gate.prepare("same-site", call("taxly_other_path")).await
+    assert!(allowed(&gate.check("same", page).await));
+    assert!(allowed(
+        &gate.check("same-site", call("taxly_other_path")).await
     ));
     assert!(host.snap().pending_approvals.is_empty());
 
@@ -4379,13 +4365,13 @@ async fn approval_page_subjects_decide_browser_steps() {
         host.answer(&question, OwnerDecision::Remember);
         host.answer(&question, OwnerDecision::Approve);
         let reply = waiting.await.unwrap().expect("an answer");
-        assert!(proceeds(&reply), "{reply}");
+        assert!(allowed(&reply), "{reply}");
         host.wait_snap("no question", |s| s.pending_approvals.is_empty())
             .await;
     }
     assert!(host.snap().grants.is_empty());
 
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let waiting = gate.ask("click", call("bank_click"));
     let access = host.questions(1).await;
     assert_eq!(
@@ -4524,7 +4510,8 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
 }
 
 /// A bank page asks even when I asked for it: a high-risk step is always confirmed, each time,
-/// and nothing is remembered. The permit then covers exactly that step, once.
+/// and nothing is remembered. The allow covers exactly that call, once: the same call id is not
+/// checked again, and its report is recorded once, also after the turn.
 #[tokio::test]
 async fn approval_a_bank_page_asks_even_when_requested() {
     let opts = Opts {
@@ -4545,26 +4532,14 @@ async fn approval_a_bank_page_asks_even_when_requested() {
     assert!(!decisions(&question).contains(&OwnerDecision::Remember));
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
+    assert!(allowed(&reply), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
-    // Other arguments at claim are refused without spending the permit.
-    let changed = gate
-        .claim(
-            &reply,
-            &json!({"arguments": FX.approvals.changed_arguments}),
-        )
-        .await;
-    assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"], "{changed}");
-    let mut forged = reply.clone();
-    forged["permit"] = GATE["claim"]["permit"].clone();
-    assert!(claim_refused(
-        &gate.claim(&forged, page).await,
-        reason("wrong_permit")
-    ));
-    assert!(claimed(&gate.claim(&reply, page).await));
-    let twice = gate.claim(&reply, page).await;
-    assert_eq!(twice["ok"], GATE["replies"]["refused"]["ok"], "{twice}");
+    let changed = json!({"tool": page["tool"], "arguments": FX.approvals.changed_arguments});
+    for again in [page, &changed] {
+        let repeated = gate.check("open", again).await;
+        assert!(denied(&repeated, reason("repeated_call")), "{repeated}");
+    }
 
     let waiting = gate.ask("open-again", page);
     let question = host.questions(1).await;
@@ -4574,8 +4549,12 @@ async fn approval_a_bank_page_asks_even_when_requested() {
         &waiting.await.unwrap().unwrap(),
         reason("cancelled")
     ));
-    // The outcome of the dispatched read is still recorded after the turn.
-    assert!(gate.complete(&reply).await.is_some());
+    // The outcome of the dispatched read is still recorded after the turn, once; a key EVY did
+    // not issue is not.
+    assert!(gate.report(&reply).await.is_some());
+    assert!(gate.report(&reply).await.is_none());
+    let forged = json!({"operation": GATE["report"]["operation"]});
+    assert!(gate.report(&forged).await.is_none());
     host.shutdown().await;
 }
 
@@ -4635,12 +4614,10 @@ async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step
             .streaming_request(&FX.approvals.intents["prohibited_taxes"])
             .await;
         assert_eq!(calls.load(Ordering::SeqCst), turn - 1, "not before a step");
-        let reply = gate.prepare("open", page).await;
+        let reply = gate.check("open", page).await;
         assert!(denied(&reply, deny), "{reply}");
         assert!(host.snap().pending_approvals.is_empty());
-        assert!(proceeds(
-            &gate.prepare("write", call("workspace_write")).await
-        ));
+        assert!(allowed(&gate.check("write", call("workspace_write")).await));
         assert!(host.stop(&chat).await.cancelled);
         assert_eq!(calls.load(Ordering::SeqCst), turn);
     }
@@ -4721,7 +4698,7 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
             "{why}"
         );
         assert!(
-            proceeds(&gate.prepare("write", call("workspace_write")).await),
+            allowed(&gate.check("write", call("workspace_write")).await),
             "{why}"
         );
         assert!(host.stop(&chat).await.cancelled);
@@ -4814,8 +4791,8 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
     assert_eq!(question.kind, ApprovalKind::Action);
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, write).await));
+    assert!(allowed(&reply), "{reply}");
+    assert!(gate.report(&reply).await.is_some());
     host.wait_logged("adds a check").await;
     let history = permission_history(&host).await;
     assert!(history.iter().any(|row| row.added_by_evy), "{history:#?}");
@@ -4854,7 +4831,7 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
         .unwrap()
         .unwrap();
     let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply), "{reply}");
+    assert!(allowed(&reply), "{reply}");
     host.wait_logged("no answer from the local permission model")
         .await;
     // The scoring was given up: its answer has nowhere to go.
@@ -4930,7 +4907,7 @@ async fn classifier_answers_are_matched_by_operation() {
         .send(FX.approvals.predictions["clears"].to_string())
         .unwrap();
     let reply = second.await.unwrap().unwrap();
-    assert!(proceeds(&reply), "{reply}");
+    assert!(allowed(&reply), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -5003,7 +4980,7 @@ async fn classifier_packaged_loads_and_scores_ordinary_work() {
 async fn approval_duplicate_answers_settle_one_question() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let waiting = gate.ask("form", call("mail_send"));
     let access = host.questions(1).await;
     host.answer(&access, OwnerDecision::Approve);
@@ -5012,7 +4989,7 @@ async fn approval_duplicate_answers_settle_one_question() {
     let action = host.next_question(&access).await;
     assert_eq!(action.kind, ApprovalKind::Action);
     host.answer(&action, OwnerDecision::Approve);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -5025,21 +5002,22 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     let write = call("workspace_write");
 
     let mut other = gate.clone();
-    other.session = GATE["prepare"]["session_id"].as_str().unwrap().to_owned();
+    other.session = GATE["check"]["session_id"].as_str().unwrap().to_owned();
     assert!(denied(
-        &other.prepare("write", write).await,
-        reason("no_active_turn")
+        &other.check("write", write).await,
+        reason("unknown_session")
     ));
 
-    let permitted = gate.prepare("write", write).await;
-    assert!(proceeds(&permitted));
-    let retried = gate.prepare("write", write).await;
-    assert_eq!(retried["operation"], permitted["operation"]);
+    // Each call is checked once: the same id again, allowed or not, is not run again.
+    let permitted = gate.check("write", write).await;
+    assert!(allowed(&permitted));
+    let retried = gate.check("write", write).await;
+    assert!(denied(&retried, reason("repeated_call")), "{retried}");
+    let empty = gate.check("", write).await;
+    assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
-    assert!(claim_refused(
-        &gate.claim(&permitted, write).await,
-        reason("no_active_turn")
-    ));
+    let late = gate.check("late", write).await;
+    assert!(denied(&late, &PREFLIGHT.reasons.no_active_turn), "{late}");
     host.shutdown().await;
 }
 
@@ -5051,7 +5029,7 @@ async fn approval_two_questions_share_the_original_prepare_deadline() {
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let waiting = gate.ask("form", call("mail_send"));
     let access = host.questions(1).await;
     let budget = FX.approvals.short.approval_timeout_ms;
@@ -5072,67 +5050,68 @@ async fn approval_two_questions_share_the_original_prepare_deadline() {
     host.shutdown().await;
 }
 
-async fn claim_original_once(gate: &Gate, permit: &Value, call: &Value) {
-    let changed = gate
-        .claim(
-            permit,
-            &json!({"arguments": FX.approvals.changed_arguments}),
-        )
-        .await;
-    assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"]);
-    assert!(claimed(&gate.claim(permit, call).await));
-    let repeated = gate.claim(permit, call).await;
-    assert_eq!(repeated["ok"], GATE["replies"]["refused"]["ok"]);
+fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
+    records.operations_in(state).unwrap()
 }
 
+/// A crash between the two store writes that commit an allow, and a host that dies while an
+/// allowed call runs: neither runs again. While recovery fails, protected work waits and
+/// routine work runs in memory only.
 #[tokio::test]
 async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (_, gate) = host.streaming(&FX.approvals.prompt).await;
     let write = call("workspace_write");
-    let pending = gate.prepare("pending", write).await;
-    let in_flight = gate.prepare("in-flight", write).await;
-    assert!(proceeds(&pending) && proceeds(&in_flight));
-    claim_original_once(&gate, &in_flight, write).await;
+    let db = DataLayout::new(&fixture.dir).permissions_db();
+    // Allowed and never reported: the host dies while it runs.
+    let in_flight = gate.check("in-flight", write).await;
+    assert!(allowed(&in_flight), "{in_flight}");
+    // The second write fails: the step was recorded as checked, is never dispatched and does
+    // not run.
+    let fault = WriteFault::on(&db, "operations", &[Write::UpdateOf("state")]);
+    let pending = gate.check("pending", write).await;
+    assert!(denied(&pending, reason("store_unavailable")), "{pending}");
     host.kill().await;
     drop(host);
 
     // Opening succeeds. Only the recovery transaction fails.
-    let fault = WriteFault::on(
-        &DataLayout::new(&fixture.dir).permissions_db(),
-        "operations",
-        &[Write::UpdateOf("state")],
-    );
     let mut host = fixture.ready().await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    assert!(pauses(&gate.prepare("page", call("mail_page")).await));
-    let routine = gate.prepare("routine", write).await;
-    assert!(proceeds(&routine));
-    claim_original_once(&gate, &routine, write).await;
+    let protected = gate.check("page", call("mail_page")).await;
+    assert!(
+        denied(&protected, reason("store_unavailable")),
+        "{protected}"
+    );
+    let routine = gate.check("routine", write).await;
+    assert!(allowed(&routine), "{routine}");
+    assert!(gate.report(&routine).await.is_some());
+    assert!(gate.report(&routine).await.is_none());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 
     drop(fault);
     let records = permission_records(&fixture.dir);
-    let state = |op: &Value| {
-        records
-            .operation_state(op["operation"].as_str().unwrap())
-            .unwrap()
-            .expect("the operation was recorded")
+    let (pending, in_flight) = match (
+        in_state(&records, "pending").as_slice(),
+        in_state(&records, "dispatching").as_slice(),
+    ) {
+        ([pending], [in_flight]) => (pending.clone(), in_flight.clone()),
+        other => panic!("one pending and one dispatching operation, not {other:?}"),
     };
-    assert_eq!(state(&pending), "pending");
-    assert_eq!(state(&in_flight), "dispatching");
+    let state = |id: &str| records.operation_state(id).unwrap();
     for _ in 0..2 {
         let mut host = fixture.ready().await;
-        assert_eq!(state(&pending), "expired");
-        assert_eq!(state(&in_flight), "unknown");
+        assert_eq!(state(&pending).as_deref(), Some("expired"));
+        assert_eq!(state(&in_flight).as_deref(), Some("unknown"));
         assert_eq!(recovered_rows(&records), 2);
         host.shutdown().await;
     }
 }
 
+/// An allow is committed when it is given: nothing waits on it to expire, and its report is
+/// recorded whenever it comes in the turn's launch.
 #[tokio::test]
-async fn approval_an_unclaimed_permit_expires() {
+async fn approval_an_allow_does_not_expire_and_a_later_check_gets_its_full_time() {
     let opts = Opts {
         settings: Some(short_approvals()),
         ..Opts::default()
@@ -5140,18 +5119,15 @@ async fn approval_an_unclaimed_permit_expires() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     let write = call("workspace_write");
-    let permitted = gate.prepare("write", write).await;
-    assert!(proceeds(&permitted));
+    let permitted = gate.check("write", write).await;
+    assert!(allowed(&permitted));
     host.clock.advance(FX.approvals.short.approval_timeout_ms);
-    assert!(claim_refused(
-        &gate.claim(&permitted, write).await,
-        reason("expired")
-    ));
+    assert!(gate.report(&permitted).await.is_some());
     // A request made after the clock moved still gets its full time.
     let waiting = gate.ask("page", call("mail_page"));
     let question = host.questions(1).await;
     host.answer(&question, OwnerDecision::Approve);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
@@ -5187,7 +5163,7 @@ async fn approval_a_switch_drain_keeps_the_question_answerable() {
         .await;
     assert_eq!(host.snap().pending_approvals.len(), 1);
     host.answer(&question, OwnerDecision::Approve);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
     host.stop(&chat).await;
     host.wait_ready(RuntimeKind::Hermes).await;
     assert!(host.snap().pending_approvals.is_empty());
@@ -5240,7 +5216,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
 async fn approval_too_many_questions_stop_the_turn_and_grant_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let first = gate.ask("page", call("mail_page"));
     host.questions(1).await;
     let second = gate.ask("form", call("mail_send"));
@@ -5270,7 +5246,7 @@ async fn approval_a_restart_forgets_the_pending_question() {
     host.kill().await;
     drop(host);
     let reply = waiting.await.unwrap();
-    assert!(reply.as_ref().is_none_or(|r| !proceeds(r)), "{reply:?}");
+    assert!(reply.as_ref().is_none_or(|r| !allowed(r)), "{reply:?}");
 
     fixture.fakes.pi.release_turns().unwrap();
     let mut host = fixture.ready().await;
@@ -5279,27 +5255,6 @@ async fn approval_a_restart_forgets_the_pending_question() {
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
     fixture.assert_intact();
-}
-
-/// A provider behind the gate that counts the effects it receives: it acts once for every claim
-/// the engine grants, whatever the key.
-#[derive(Default)]
-struct Provider {
-    effects: AtomicUsize,
-}
-
-impl Provider {
-    async fn send(&self, gate: &Gate, proceed: &Value, call: &Value) -> Value {
-        let reply = gate.claim(proceed, call).await;
-        if claimed(&reply) {
-            self.effects.fetch_add(1, Ordering::SeqCst);
-        }
-        reply
-    }
-
-    fn count(&self) -> usize {
-        self.effects.load(Ordering::SeqCst)
-    }
 }
 
 /// Turning native tools off (README "To turn commands off", architecture
@@ -5311,7 +5266,7 @@ impl Provider {
 async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_duplicate_prevention()
  {
     let fx = &FX.rollback;
-    let (kept, sent, unclaimed) = (call(&fx.kept), call(&fx.sent), call(&fx.unclaimed));
+    let (kept, sent) = (call(&fx.kept), call(&fx.sent));
     let opts = |groups: &[ToolGroup]| Opts {
         settings: Some(
             RuntimeKind::ALL
@@ -5322,13 +5277,13 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         ),
         ..Opts::default()
     };
-    let provider = Provider::default();
     let fixture = HostFixture::new();
     fixture.fakes.pi.hold_turns().unwrap();
 
-    // Native tools on. One turn saves a page grant that stays in force. The next sends a form
-    // whose reply is lost, after which the owner withdraws the send's action grant; it leaves a
-    // permit nobody claims and a question nobody answers.
+    // Native tools on. One turn saves a page grant that stays in force. The next sends a form,
+    // saving its grants when the send is reported; the same send again is covered and its
+    // report is lost; then the owner withdraws the send's action grant and leaves a question
+    // nobody answers.
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts(&fx.native_tools_on)).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     let waiting = gate.ask("kept", kept);
@@ -5336,14 +5291,15 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     assert_eq!(access.kind, ApprovalKind::Access);
     host.answer(&access, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().unwrap();
-    assert!(claimed(&provider.send(&gate, &reply, kept).await));
-    assert!(gate.complete(&reply).await.is_some());
+    assert!(allowed(&reply), "{reply}");
+    assert!(host.snap().grants.is_empty());
+    assert!(gate.report(&reply).await.is_some());
     host.wait_snap("one saved grant", |s| s.grants.len() == 1)
         .await;
     assert!(host.stop(&chat).await.cancelled);
 
     let (_, gate) = host.streaming(&FX.approvals.prompt).await;
-    gate.list_pages().await;
+    gate.list_pages("list").await;
     let waiting = gate.ask("sent", sent);
     let access = host.questions(1).await;
     assert_eq!(access.kind, ApprovalKind::Access);
@@ -5351,12 +5307,15 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     let action = host.next_question(&access).await;
     assert_eq!(action.kind, ApprovalKind::Action);
     host.answer(&action, OwnerDecision::Remember);
-    let interrupted = waiting.await.unwrap().unwrap();
-    assert!(claimed(&provider.send(&gate, &interrupted, sent).await));
+    let first = waiting.await.unwrap().unwrap();
+    assert!(allowed(&first), "{first}");
+    assert!(gate.report(&first).await.is_some());
     let saved = host
         .wait_snap("three saved grants", |s| s.grants.len() == 3)
         .await
         .grants;
+    let interrupted = gate.check("sent-again", sent).await;
+    assert!(allowed(&interrupted), "{interrupted}");
     let withdrawn = (saved.iter())
         .find(|g| g.kind == ApprovalKind::Action)
         .expect("the send's action grant")
@@ -5369,8 +5328,6 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         .grants;
     assert!(in_force.iter().all(|g| g.id != withdrawn));
 
-    let permit = gate.prepare("unclaimed", unclaimed).await;
-    assert!(proceeds(&permit), "{permit}");
     // The send's access grant still covers it, so only the action is asked.
     let waiting = gate.ask("unanswered", sent);
     let question = host.questions(1).await;
@@ -5383,20 +5340,14 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
             .is_none_or(|r| denied(r, reason("cancelled"))),
         "{reply:?}"
     );
-    assert_eq!(provider.count(), 2);
 
     let records = permission_records(&fixture.dir);
-    let state = |op: &Value| {
-        records
-            .operation_state(op["operation"].as_str().unwrap())
-            .unwrap()
-            .expect("the operation was recorded")
-    };
+    let [dispatched] = in_state(&records, &fx.states.interrupted)
+        .try_into()
+        .expect("one interrupted send");
+    let state = || records.operation_state(&dispatched).unwrap();
     let revoked_at = || records.grant_revoked_at(&withdrawn).unwrap();
     let recovered = || recovered_rows(&records);
-    // Normal shutdown cancelled the unclaimed permit and left the claimed send as it was.
-    assert_eq!(state(&interrupted), fx.states.interrupted);
-    assert_eq!(state(&permit), fx.states.unclaimed);
     let withdrawn_at = revoked_at().expect("the action grant is withdrawn");
     assert_eq!(recovered(), 0);
 
@@ -5406,8 +5357,7 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         assert!(snap.pending_approvals.is_empty(), "{groups:?}");
         assert_eq!(snap.grants, in_force, "{groups:?}");
         assert_eq!(revoked_at(), Some(withdrawn_at), "{groups:?}");
-        assert_eq!(state(&interrupted), fx.states.recovered, "{groups:?}");
-        assert_eq!(state(&permit), fx.states.unclaimed, "{groups:?}");
+        assert_eq!(state().as_ref(), Some(&fx.states.recovered), "{groups:?}");
         // Recovered once, at the first start after the interruption, and never again.
         assert_eq!(recovered(), fx.recovered_events, "{groups:?}");
         let history = permission_history(&host).await;
@@ -5419,16 +5369,11 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         assert!(host.call_tool(pi, &FX.tools.time, json!({})).await.is_ok());
         let listed = host.call_tool(pi, &FX.tools.list, json!({})).await;
         assert_eq!(listed.unwrap(), json!([]), "{groups:?}");
-        for (proceed, call) in [(&interrupted, sent), (&permit, unclaimed)] {
-            let again = provider.send(&gate, proceed, call).await;
-            assert!(
-                claim_refused(&again, reason("unknown_operation")),
-                "{groups:?}: {again}"
-            );
-        }
+        // The interrupted send's key belongs to a launch that is gone.
+        assert!(gate.report(&interrupted).await.is_none(), "{groups:?}");
         if groups == &fx.native_tools_on {
-            gate.list_pages().await;
-            assert!(proceeds(&gate.prepare("kept-again", kept).await));
+            gate.list_pages("list").await;
+            assert!(allowed(&gate.check("kept-again", kept).await));
             assert!(host.snap().pending_approvals.is_empty());
             // The withdrawn one does not: the same send is a new operation that asks for the
             // action again, and declining it sends nothing.
@@ -5439,7 +5384,6 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
             assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
         }
         assert!(host.stop(&chat).await.cancelled);
-        assert_eq!(provider.count(), 2, "{groups:?}");
         host.shutdown().await;
     }
     fixture.assert_intact();
@@ -5505,13 +5449,10 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
         .await;
     let session = snap.runtime.session_id.expect("a native session");
     let gate = host.gate(session);
-    let prepared = gate.prepare("during-overflow", call("mail_page")).await;
+    let prepared = gate.check("during-overflow", call("mail_page")).await;
     assert!(denied(&prepared, reason("no_active_turn")), "{prepared}");
-    let bogus = json!({"operation": chat, "permit": chat});
-    assert!(claim_refused(
-        &gate.claim(&bogus, call("mail_page")).await,
-        reason("no_active_turn")
-    ));
+    let bogus = json!({"operation": chat});
+    assert!(gate.report(&bogus).await.is_none());
     let failed = host.finish(&chat).await;
     let too_many = TEXT["turn_errors"]["too_many_questions"].as_str().unwrap();
     assert_eq!(failed.error.as_deref(), Some(too_many));
@@ -5555,6 +5496,242 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// The text the runtime is stopped with, once its stop ended in `stop`.
+fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
+    let stops = &TEXT["runtime_stops"];
+    let stop = stops[stop].as_str().unwrap();
+    stops[why]
+        .as_str()
+        .unwrap()
+        .replace("{runtime}", kind.display_name())
+        .replace("{stop}", stop)
+}
+
+fn turn_error(name: &str, kind: RuntimeKind) -> String {
+    TEXT["turn_errors"][name]
+        .as_str()
+        .unwrap()
+        .replace("{runtime}", kind.display_name())
+}
+
+/// The runtime EVY stopped for `why` stays failed until the owner restarts it, and the launch's
+/// hook token opens nothing any more.
+async fn stopped_for(host: &mut Host, why: &str, kind: RuntimeKind) {
+    let expected = runtime_stop(why, kind, "exited");
+    host.wait_snap(
+        "the runtime stopped by EVY",
+        |s| matches!(&s.runtime.state, RuntimeState::Failed { error } if *error == expected),
+    )
+    .await;
+    assert!(host.observed.hook.current().is_none());
+}
+
+/// Moves the engine's clock past `wait` until `chat`'s turn ends. The attach deadline starts
+/// when the session is ready, a moment the test does not see, so the clock moves until it has.
+async fn finish_after(host: &mut Host, chat: &str, wait: Duration) -> TurnReply {
+    loop {
+        host.clock.advance(wait);
+        if let Ok(reply) = timeout(TIMING.poll(), host.finish(chat)).await {
+            return reply;
+        }
+    }
+}
+
+/// Restarts `kind` on request and waits for the new launch to be ready.
+async fn restart(host: &mut Host, kind: RuntimeKind) {
+    let before = host.snap().runtime.started_at_ms;
+    host.send(Command::RestartRuntime);
+    host.wait_snap("restarted", |s| {
+        s.runtime.kind == kind
+            && s.runtime.state == RuntimeState::Ready
+            && s.runtime.started_at_ms.is_some()
+            && s.runtime.started_at_ms != before
+    })
+    .await;
+}
+
+/// A session is prompted only once its hook attached on this launch. A hook that never attaches
+/// stops the runtime before the message is sent; attaches do not outlive their launch.
+#[tokio::test]
+async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
+    let pi = RuntimeKind::Pi;
+    let wait = evy_host::config::Settings::defaults()
+        .engine()
+        .approvals
+        .attach_wait;
+
+    // The hook attaches after the session is ready: the turn waits for it, then runs.
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.skip_attach();
+    let mut host = fixture.ready().await;
+    let chat = host.begin(None, &FX.prompts.greeting).await;
+    let workspace = PathBuf::from(fixture.fakes.pi.describe().session_cwd);
+    let made = || {
+        let prefix = FAKE.agent.session_id.split('{').next().unwrap();
+        let suffix = format!(".{}", FAKE.session_files.extension);
+        (std::fs::read_dir(&workspace).unwrap())
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .find_map(|name| {
+                let id = name.strip_suffix(&suffix)?;
+                id.starts_with(prefix).then(|| id.to_owned())
+            })
+    };
+    wait_until("the agent made the session", || made().is_some()).await;
+    let session = made().unwrap();
+    assert!(!host.seen.iter().any(|e| is_message_chunk(e, &chat)));
+    let attach = json!({
+        "version": GATE["attach"]["version"],
+        "verb": GATE["attach"]["verb"],
+        "session_id": session,
+    });
+    assert_eq!(host.ask_hook(&attach).await, (200, json!({})));
+    assert!(host.finish(&chat).await.turn_id.is_some());
+
+    // A hook that never attaches: nothing is sent, and the runtime is stopped.
+    let next = host.begin(None, &FX.prompts.greeting).await;
+    let failed = finish_after(&mut host, &next, wait).await;
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(turn_error("not_attached", pi).as_str())
+    );
+    assert!(failed.text.is_empty() && !failed.cancelled, "{failed:?}");
+    stopped_for(&mut host, "not_attached", pi).await;
+    host.shutdown().await;
+
+    // Attached on one launch, the chat's session is loaded on the next and must attach again.
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let first = host.prompt(None, &FX.prompts.greeting).await;
+    assert!(first.turn_id.is_some(), "{first:?}");
+    fixture.fakes.pi.skip_attach();
+    restart(&mut host, pi).await;
+    let again = host
+        .begin(Some(&first.conversation_id), &FX.prompts.greeting)
+        .await;
+    let failed = finish_after(&mut host, &again, wait).await;
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(turn_error("not_attached", pi).as_str())
+    );
+    stopped_for(&mut host, "not_attached", pi).await;
+    host.shutdown().await;
+}
+
+/// A tool call the stream shows that no check allowed stops the runtime: Pi's completed call,
+/// Pi's call still open with an empty id when the turn ends, and any call Hermes starts.
+#[tokio::test]
+async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
+    let keywords = &FAKE.keywords;
+    for (kind, keyword) in [
+        (RuntimeKind::Pi, &keywords.unchecked_call),
+        (RuntimeKind::Pi, &keywords.unchecked_open),
+        (RuntimeKind::Hermes, &keywords.unchecked_call),
+    ] {
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            runtime: Some(kind),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let reply = host.prompt(None, keyword).await;
+        assert_eq!(
+            reply.error.as_deref(),
+            Some(turn_error("unchecked_call", kind).as_str()),
+            "{kind} {keyword}: {reply:?}"
+        );
+        assert!(reply.turn_id.is_none() && !reply.cancelled, "{reply:?}");
+        assert!(host.turn_ids(&reply.conversation_id).is_empty());
+        stopped_for(&mut host, "unchecked", kind).await;
+        // The owner restarts it, and it answers again.
+        restart(&mut host, kind).await;
+        assert!(
+            host.prompt(None, &FX.prompts.greeting)
+                .await
+                .turn_id
+                .is_some()
+        );
+        host.shutdown().await;
+    }
+}
+
+/// A call the hook checked runs, shows on the stream and is reported: the turn commits.
+#[tokio::test]
+async fn hooks_a_checked_call_runs_and_the_turn_commits() {
+    for kind in RuntimeKind::ALL {
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            runtime: Some(kind),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let reply = host.prompt(None, &FAKE.keywords.checked_call).await;
+        let allow = GATE["replies"]["allow"]["decision"].as_str().unwrap();
+        assert_eq!(
+            reply.ok(),
+            fill(&FAKE.replies.checked, &[("decision", allow)]),
+            "{kind}"
+        );
+        let turns = host.store.turns(&reply.conversation_id).unwrap();
+        let called = &FAKE.hook.calls[&kind].tool_call_id;
+        assert!(
+            turns[0].tool_activity.iter().any(|a| a.id == *called),
+            "{kind}: {:?}",
+            turns[0].tool_activity
+        );
+        assert!(matches!(host.snap().runtime.state, RuntimeState::Ready));
+        host.shutdown().await;
+    }
+}
+
+/// A runtime's own question about a command EVY allowed is answered by that allow, once, when it
+/// shows exactly the command EVY sent (audit 5). A question about any other command is the
+/// owner's.
+#[tokio::test]
+async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_allow() {
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (p, replies) = (&FAKE.permission, &FAKE.replies);
+    let reply = host.prompt(None, &FAKE.keywords.checked_question).await;
+    let allowed_once = replies.permission(&replies.permission_selected(&p.allow.id), 1);
+    assert_eq!(reply.ok(), allowed_once);
+    assert!(host.snap().pending_approvals.is_empty());
+
+    let chat = host
+        .begin(None, &FAKE.keywords.checked_question_other)
+        .await;
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Decline);
+    let refused = replies.permission(&replies.permission_selected(&p.reject.id), 1);
+    assert_eq!(host.finish(&chat).await.ok(), refused);
+    host.shutdown().await;
+}
+
+/// A file tool may not change EVY's own folder, wherever the path points from; reading it is
+/// not refused for that.
+#[tokio::test]
+async fn hooks_file_tools_cannot_change_evys_own_folder() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let mut write = call("workspace_write").clone();
+    let name = Path::new(write["arguments"]["path"].as_str().unwrap()).file_name();
+    let inside = fixture.dir.join(name.unwrap());
+    write["arguments"]["path"] = json!(inside.display().to_string());
+    let reply = gate.check("protected", &write).await;
+    assert!(denied(&reply, reason("protected")), "{reply}");
+    let mut read = call("workspace_read").clone();
+    read["arguments"]["path"] = json!(inside.display().to_string());
+    assert!(!denied(
+        &gate.check("read", &read).await,
+        reason("protected")
+    ));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
 }
 
 /// The chat list is served from the moment the engine starts: while startup is held inside the

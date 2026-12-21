@@ -1,0 +1,538 @@
+//! The hooks of one launch: which sessions attached, which allowed calls await their report,
+//! and the tool calls the ACP stream shows that no check allowed.
+//!
+//! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]).
+//!   A call is acted on only when it carries this launch ([`Core::hook_is`]); the token of an
+//!   earlier launch stopped opening the route when this one was issued (audit 1, review 7).
+//! - **Attach.** A session is prompted only after its hook attached on this launch. Attaches
+//!   arrive before the runtime answers `session/new` or `session/load`; a session about to be
+//!   loaded attaches again, so its earlier attach is forgotten first.
+//! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
+//!   is recorded before anything is learned from it: the grants the owner asked to remember,
+//!   the open pages, and the evidence of a write, which EVY hashes itself off the loop. The
+//!   report of a write is answered once the hash is known, so the runtime cannot end the turn
+//!   before EVY saw what was written.
+//! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
+//!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
+//!   call completed. Pi hides the end of a call with an empty id, so one still open when the
+//!   turn ends that was never checked counts too. EVY revokes the token, cancels the turn,
+//!   stops the connection and the adapter, and tells the owner how the stop went (audit 2,
+//!   reviews 5 and 8).
+
+use std::collections::{HashMap, HashSet};
+
+use agent_client_protocol_schema::v1::ToolCallStatus;
+use tokio::sync::oneshot;
+
+use super::approval::turn_errors;
+use super::facts::{self, TOOL_FACTS, ToolRule};
+use super::grants::NewGrant;
+use super::operations::Outcome as Observed;
+use super::policy::Operation;
+use super::turn::{TurnEnd, TurnPhase};
+use super::{Core, Runtime, TaskMsg};
+use crate::acp::Stopped;
+use crate::api::ToolActivity;
+use crate::config::Component;
+use crate::runtime::RuntimeKind;
+use crate::runtime::policy::CommandEnvironment;
+use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, ReportRequest};
+
+/// The hook of the launch that is running or starting.
+pub(super) struct HookState {
+    pub launch: u64,
+    pub runtime: RuntimeKind,
+    /// Sessions whose hook attached on this launch.
+    pub attached: HashSet<String>,
+    /// Allowed calls whose report has not arrived, by key.
+    pub dispatched: HashMap<String, Dispatched>,
+    /// Keys of EVY's own tools' calls, which have no record.
+    pub own: HashSet<String>,
+    /// What a command of this launch runs with, once the runtime started.
+    pub commands: Option<CommandEnvironment>,
+    /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known.
+    pub hashing: HashMap<String, oneshot::Sender<ReportReply>>,
+}
+
+/// An allowed call, as its report needs it.
+pub(super) struct Dispatched {
+    pub operation: String,
+    pub generation: u64,
+    pub connection: u64,
+    pub session: String,
+    pub runtime: RuntimeKind,
+    pub tool: String,
+    pub parameters: serde_json::Value,
+    /// Recorded in the store (not memory only).
+    pub recorded: bool,
+    pub wants_result: bool,
+    /// Saved when the report proves the hook received the allow.
+    pub staged: Vec<NewGrant>,
+    /// For the write the turn must verify: the checked path and the hash of the content.
+    pub write: Option<(String, String)>,
+}
+
+/// The tool calls a turn's stream showed.
+#[derive(Default)]
+pub(super) struct ToolCalls {
+    /// Started and not ended.
+    pub open: HashSet<String>,
+    /// How many calls with each id ended completed.
+    pub completed: HashMap<String, usize>,
+}
+
+/// The checked path and the hash of the whole content of `op`, a write of `tool`.
+pub(super) fn written(
+    op: &Operation,
+    tool: &str,
+    target: Option<&facts::Target>,
+) -> Option<(String, String)> {
+    let Some(ToolRule::File {
+        content: Some(content),
+        ..
+    }) = TOOL_FACTS.rule(op.runtime(), tool)
+    else {
+        return None;
+    };
+    let text = op.parameters().get(content)?.as_str()?;
+    Some((
+        target?.path.clone(),
+        crate::runtime::install::sha256_hex(text.as_bytes()),
+    ))
+}
+
+/// The terminal statuses of a tool call on the ACP stream.
+fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
+    serde_json::from_value(serde_json::Value::String(activity.status.clone()?)).ok()
+}
+
+impl Core {
+    /// A fresh token for `kind`'s hook on the launch that starts now. Whatever an earlier
+    /// launch's hook still had in flight reaches nothing.
+    pub(super) fn issue_hook(
+        &mut self,
+        kind: RuntimeKind,
+    ) -> crate::tools::permissions::PermissionEndpoint {
+        let paths = self.path_context(kind);
+        let (launch, endpoint) = self.tool_server.issue_hook(paths, self.clock.clone());
+        self.hook = Some(HookState {
+            launch,
+            runtime: kind,
+            attached: HashSet::new(),
+            dispatched: HashMap::new(),
+            own: HashSet::new(),
+            commands: None,
+            hashing: HashMap::new(),
+        });
+        endpoint
+    }
+
+    pub(super) fn hook_is(&self, caller: Caller) -> bool {
+        (self.hook.as_ref())
+            .is_some_and(|hook| hook.launch == caller.launch && hook.runtime == caller.runtime)
+    }
+
+    pub(super) fn on_attach(
+        &mut self,
+        caller: Caller,
+        session_id: &str,
+        reply: oneshot::Sender<AttachReply>,
+    ) {
+        let max = self.config.settings.tools().limits.max_attached_sessions;
+        let current = self.hook_is(caller);
+        let Some(hook) = self.hook.as_mut().filter(|_| current) else {
+            let _ = reply.send(AttachReply::Refused);
+            return;
+        };
+        if !hook.attached.contains(session_id) && hook.attached.len() >= max {
+            let _ = reply.send(AttachReply::Refused);
+            return;
+        }
+        hook.attached.insert(session_id.to_owned());
+        let _ = reply.send(AttachReply::Attached);
+        self.on_session_attached(session_id);
+    }
+
+    /// The launch's connection is gone: its hook reaches nothing any more.
+    pub(super) fn forget_hook(&mut self) {
+        if let Some(hook) = self.hook.take() {
+            self.tool_server.revoke_hook(hook.launch);
+        }
+    }
+
+    /// A session about to be loaded attaches again.
+    pub(super) fn forget_attach(&mut self, session_id: &str) {
+        if let Some(hook) = self.hook.as_mut() {
+            hook.attached.remove(session_id);
+        }
+    }
+
+    pub(super) fn attached(&self, session_id: &str) -> bool {
+        (self.hook.as_ref()).is_some_and(|hook| hook.attached.contains(session_id))
+    }
+
+    pub(super) fn on_report(
+        &mut self,
+        caller: Caller,
+        request: &ReportRequest,
+        reply: oneshot::Sender<ReportReply>,
+    ) {
+        let current = self.hook_is(caller);
+        let Some(hook) = self.hook.as_mut().filter(|_| current) else {
+            let _ = reply.send(ReportReply::NotRecorded);
+            return;
+        };
+        if hook.own.remove(&request.operation) {
+            let _ = reply.send(ReportReply::Recorded);
+            return;
+        }
+        let Some(call) = hook.dispatched.remove(&request.operation) else {
+            let _ = reply.send(ReportReply::NotRecorded);
+            return;
+        };
+        let completed = request.outcome == Outcome::Completed;
+        if call.recorded {
+            let outcome = if completed {
+                Observed::Completed { provider_ref: None }
+            } else {
+                // A failure the hook reports may still have had an effect.
+                Observed::Failed { no_effect: false }
+            };
+            let recorded = match self.permissions.as_ref() {
+                Some(store) => store
+                    .record_outcome(&call.operation, &outcome, self.clock.now_ms())
+                    .map_err(|e| e.to_string()),
+                None => Err("the permission store is unavailable".to_owned()),
+            };
+            if let Err(e) = recorded {
+                self.log.warn(
+                    Component::Engine,
+                    format!("outcome of operation {} not recorded: {e}", call.operation),
+                );
+                let _ = reply.send(ReportReply::NotRecorded);
+                return;
+            }
+        }
+        if let Some(turn) = self.turn.as_mut()
+            && turn.generation == call.generation
+        {
+            turn.approvals.reported(&call.operation);
+        }
+        self.save_staged(&call.staged);
+        self.learn_pages(&call, completed, request.result.as_deref());
+        match call.write.clone() {
+            Some(write) if completed => {
+                if let Some(hook) = self.hook.as_mut() {
+                    hook.hashing.insert(request.operation.clone(), reply);
+                }
+                self.hash_write(&call, &request.operation, write);
+            }
+            _ => {
+                let _ = reply.send(ReportReply::Recorded);
+            }
+        }
+    }
+
+    /// What a completed browser step teaches about the open pages of its session. A listing
+    /// that is too long, not decodable or not a list leaves no pages known (audit 9, review 11).
+    fn learn_pages(&mut self, call: &Dispatched, completed: bool, result: Option<&str>) {
+        let max = self.config.settings.tools().limits.max_result_bytes;
+        let Runtime::Running(running) = &mut self.runtime else {
+            return;
+        };
+        if running.conn.id() != call.connection {
+            return;
+        }
+        let text = (completed && call.wants_result)
+            .then(|| result.filter(|r| r.len() <= max))
+            .flatten()
+            .and_then(|result| result_text(call.runtime, result));
+        let pages = running.pages.entry(call.session.clone()).or_default();
+        if completed && call.wants_result && text.is_none() {
+            *pages = facts::Pages::default();
+        }
+        pages.learn(
+            call.runtime,
+            &call.tool,
+            &call.parameters,
+            completed,
+            text.as_deref(),
+        );
+    }
+
+    pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
+        self.running()?.pages.get(session)
+    }
+
+    /// EVY hashes the written file itself, off the loop.
+    fn hash_write(&mut self, call: &Dispatched, key: &str, (path, sha): (String, String)) {
+        let max = self.config.settings.tools().limits.max_observed_bytes;
+        let (generation, connection, session, operation, key) = (
+            call.generation,
+            call.connection,
+            call.session.clone(),
+            call.operation.clone(),
+            key.to_owned(),
+        );
+        let failed = (session.clone(), operation.clone(), key.clone());
+        self.spawn_task(
+            async move {
+                let max = u64::try_from(max).unwrap_or(u64::MAX);
+                let found = tokio::task::spawn_blocking(move || facts::digest(&path, max))
+                    .await
+                    .ok()
+                    .flatten();
+                TaskMsg::WriteHashed {
+                    generation,
+                    connection,
+                    session,
+                    operation,
+                    key,
+                    verified: found.as_deref() == Some(sha.as_str()),
+                }
+            },
+            move |_| TaskMsg::WriteHashed {
+                generation,
+                connection,
+                session: failed.0,
+                operation: failed.1,
+                key: failed.2,
+                verified: false,
+            },
+        );
+    }
+
+    /// Only the live turn that allowed the write, on the same connection and session, uses it.
+    /// The report is answered either way: its outcome is recorded.
+    pub(super) fn on_write_hashed(
+        &mut self,
+        generation: u64,
+        connection: u64,
+        (session, operation, key): (&str, &str, &str),
+        verified: bool,
+    ) {
+        if let Some(reply) = self.hook.as_mut().and_then(|hook| hook.hashing.remove(key)) {
+            let _ = reply.send(ReportReply::Recorded);
+        }
+        let live_connection = self.running().map(|r| r.conn.id());
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let streaming =
+            matches!(&turn.phase, TurnPhase::Streaming { session_id, .. } if session_id == session);
+        if turn.generation != generation
+            || turn.cancelling
+            || !streaming
+            || live_connection != Some(connection)
+            || !turn.approvals.was_reported(operation)
+        {
+            return;
+        }
+        if let Some(write) = &mut turn.write_verification {
+            write.completed |= verified;
+        }
+    }
+
+    /// A tool call on the stream of the live turn: started (`started`) or updated.
+    pub(super) fn watch_tool_call(&mut self, activity: &ToolActivity, started: bool) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.cancelling {
+            return;
+        }
+        let id = activity.id.clone();
+        let terminal = matches!(
+            status(activity),
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        );
+        let calls = &mut turn.calls;
+        if started {
+            calls.open.insert(id.clone());
+        }
+        if terminal {
+            calls.open.remove(&id);
+        }
+        let unchecked = match turn.runtime {
+            // Hermes starts only what its hook let through.
+            RuntimeKind::Hermes => started && turn.approvals.allowed(&id) == 0,
+            RuntimeKind::Pi => {
+                if status(activity) == Some(ToolCallStatus::Completed) {
+                    let done = calls.completed.entry(id.clone()).or_default();
+                    *done += 1;
+                    *done > turn.approvals.allowed(&id)
+                } else {
+                    false
+                }
+            }
+        };
+        if unchecked {
+            self.stop_unchecked(&id);
+        }
+    }
+
+    /// A Pi turn that ends normally with a call still open that was never checked: pi-acp
+    /// hides the end of a call with an empty id.
+    pub(super) fn unchecked_at_end(&mut self) -> bool {
+        let Some(turn) = self.turn.as_ref() else {
+            return false;
+        };
+        if turn.runtime != RuntimeKind::Pi {
+            return false;
+        }
+        let open = (turn.calls.open.iter()).find(|id| !turn.approvals.was_checked(id));
+        let Some(id) = open.cloned() else {
+            return false;
+        };
+        self.stop_unchecked(&id);
+        true
+    }
+
+    fn stop_unchecked(&mut self, id: &str) {
+        let kind = self.kind;
+        self.log.warn(
+            Component::Engine,
+            format!("{kind} ran tool call {id:?}, which EVY did not check; stopping {kind}"),
+        );
+        let error = turn_errors()
+            .unchecked_call
+            .replace("{runtime}", kind.display_name());
+        let stops = &super::approval::runtime_stops();
+        self.stop_runtime_itself(&error, &stops.unchecked);
+    }
+
+    /// Stop the runtime for a reason of EVY's own: revoke the hook's token, cancel and end the
+    /// turn with `error`, then stop the connection and the adapter. The runtime stays failed
+    /// with `why` until the owner restarts it.
+    pub(super) fn stop_runtime_itself(&mut self, error: &str, why: &str) {
+        let kind = self.kind;
+        self.forget_hook();
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.interrupted = true;
+            turn.approvals.end_error = Some(error.to_owned());
+        }
+        self.cancel_turn();
+        self.finish_turn(TurnEnd::Failed {
+            error: error.to_owned(),
+            cancelled: false,
+        });
+        let stops = super::approval::runtime_stops();
+        let text = |stop: &str| {
+            why.replace("{runtime}", kind.display_name())
+                .replace("{stop}", stop)
+        };
+        let conn = self.take_conn();
+        self.snap.runtime.agent = None;
+        self.snap.runtime.started_at_ms = None;
+        self.runtime = Runtime::Failed {
+            error: text(&stops.stopping),
+        };
+        let adapter = self.adapter(kind);
+        let grace = self.config.settings.engine().stop_grace;
+        let why = why.to_owned();
+        let failed_why = why.clone();
+        self.spawn_task(
+            async move {
+                let stopped = match conn {
+                    Some(conn) => Some(conn.shutdown(grace).await),
+                    None => None,
+                };
+                let cleanup = adapter.stop().await.err().map(|e| format!("{e:#}"));
+                TaskMsg::StoppedItself {
+                    kind,
+                    why,
+                    stopped,
+                    cleanup,
+                }
+            },
+            move |panic| TaskMsg::StoppedItself {
+                kind,
+                why: failed_why,
+                stopped: None,
+                cleanup: Some(panic),
+            },
+        );
+    }
+
+    /// How a stop EVY made itself went: exited or killed, and whether cleaning up failed.
+    pub(super) fn on_stopped_itself(
+        &mut self,
+        kind: RuntimeKind,
+        why: &str,
+        stopped: Option<Stopped>,
+        cleanup: Option<String>,
+    ) {
+        let stops = super::approval::runtime_stops();
+        let mut stop = match stopped {
+            Some(Stopped::Killed) => stops.killed.clone(),
+            Some(Stopped::Exited) | None => stops.exited.clone(),
+        };
+        if let Some(error) = cleanup {
+            stop = (stops.cleanup_failed.replace("{stop}", &stop)).replace("{error}", &error);
+        }
+        let text = why
+            .replace("{runtime}", kind.display_name())
+            .replace("{stop}", &stop);
+        self.log.warn(Component::Engine, text.clone());
+        if kind == self.kind && matches!(self.runtime, Runtime::Failed { .. }) {
+            self.runtime = Runtime::Failed { error: text };
+        }
+    }
+}
+
+/// The text of a listing tool's result: Pi's as it is, Hermes' from inside its envelope. An
+/// error, or anything else, has no listing to read.
+pub(crate) fn result_text(runtime: RuntimeKind, result: &str) -> Option<String> {
+    match runtime {
+        RuntimeKind::Pi => Some(result.to_owned()),
+        RuntimeKind::Hermes => {
+            let envelope = &TOOL_FACTS.browser.result_envelope;
+            let parsed: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(result).ok()?;
+            if parsed.contains_key(&envelope.error) || parsed.len() != 1 {
+                return None;
+            }
+            Some(parsed.get(&envelope.result)?.as_str()?.to_owned())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tab list of `config/fixtures/host/tool-facts.json`.
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        open_pages: String,
+    }
+
+    #[test]
+    fn a_listing_is_read_from_inside_hermes_envelope_only() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/tool-facts.json"
+        ))
+        .unwrap();
+        let list = fixture.open_pages.as_str();
+        let envelope = &TOOL_FACTS.browser.result_envelope;
+        let field = |key: &str, value: serde_json::Value| {
+            serde_json::Value::Object([(key.to_owned(), value)].into_iter().collect())
+        };
+        let wrapped = field(&envelope.result, list.into()).to_string();
+        assert_eq!(
+            result_text(RuntimeKind::Hermes, &wrapped).as_deref(),
+            Some(list)
+        );
+        assert_eq!(result_text(RuntimeKind::Pi, list).as_deref(), Some(list));
+        let mut both = field(&envelope.result, list.into());
+        both[&envelope.error] = list.into();
+        for unreadable in [
+            field(&envelope.error, list.into()).to_string(),
+            both.to_string(),
+            field(&envelope.result, serde_json::json!([list])).to_string(),
+            list.to_owned(),
+        ] {
+            assert_eq!(result_text(RuntimeKind::Hermes, &unreadable), None);
+        }
+    }
+}

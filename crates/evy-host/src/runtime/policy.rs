@@ -58,7 +58,7 @@ use crate::runtime::browser::BrowserServer;
 use crate::runtime::install::{self, HostEnvironment};
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
-use crate::tools::permissions::{Outcome, PermissionEndpoint, ReplyNames, Verb, reply_names};
+use crate::tools::permissions::PermissionEndpoint;
 
 const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
 const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
@@ -154,9 +154,14 @@ pub(crate) fn owner_home(host: &HostEnvironment) -> Option<String> {
 }
 
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
+    command_marks_in(&layout.runtime_dir(kind))
+}
+
+/// The mark of commands a runtime whose folder is `dir` runs.
+pub(crate) fn command_marks_in(dir: &Path) -> process::MarkPlace {
     let rules = &CATALOG.commands.mark;
     process::MarkPlace {
-        path: layout.runtime_dir(kind).join(&rules.file),
+        path: dir.join(&rules.file),
         variable: rules.variable.clone(),
     }
 }
@@ -184,11 +189,9 @@ struct GateRules {
     messages: BTreeMap<String, String>,
 }
 
-/// What a gate reads replies and arguments by, and the texts it answers with.
+/// What a gate reads arguments by, and the texts it answers with.
 #[derive(Debug, Serialize)]
 struct GateNames {
-    #[serde(flatten)]
-    replies: ReplyNames,
     argument_keys: BTreeMap<String, String>,
     messages: &'static BTreeMap<String, String>,
 }
@@ -331,16 +334,28 @@ fn digest(kind: RuntimeKind) -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct GateEndpoint {
     url: String,
-    authorization: String,
+    token: String,
 }
 
 impl GateEndpoint {
-    /// `authorization` is the whole header value (`Bearer <token>`).
-    pub fn new(url: impl Into<String>, authorization: impl Into<String>) -> Self {
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
         GateEndpoint {
             url: url.into(),
-            authorization: authorization.into(),
+            token: token.into(),
         }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The whole header value (`Bearer <token>`).
+    pub(crate) fn authorization(&self) -> String {
+        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
     }
 }
 
@@ -354,7 +369,7 @@ impl fmt::Debug for GateEndpoint {
 
 impl From<PermissionEndpoint> for GateEndpoint {
     fn from(endpoint: PermissionEndpoint) -> Self {
-        GateEndpoint::new(endpoint.url(), endpoint.authorization())
+        GateEndpoint::new(endpoint.url(), endpoint.token())
     }
 }
 
@@ -510,39 +525,11 @@ impl StagedPolicy {
     }
 }
 
-/// The protocol names a gate speaks, from the route's own contract and types.
-#[derive(Debug, Serialize)]
-struct Protocol {
-    version: u32,
-    version_field: String,
-    verb_field: String,
-    /// Each verb's and outcome's wire name, keyed by itself.
-    verbs: BTreeMap<String, String>,
-    outcomes: BTreeMap<String, String>,
-    /// Reasons that mean EVY could not decide (as opposed to a refusal).
-    unavailable_reasons: Vec<String>,
-}
-
-/// `{name: name}` for each value's serde name.
-fn wire_names<T: Serialize>(values: impl IntoIterator<Item = T>) -> BTreeMap<String, String> {
-    values
-        .into_iter()
-        .map(|value| {
-            let name = serde_json::to_value(value)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .expect("a unit variant serializes to its name");
-            (name.clone(), name)
-        })
-        .collect()
-}
-
 /// The JSON file a gate reads at launch (`gate.json`): its endpoint, credential and rules.
 #[derive(Debug, Serialize)]
 struct GateConfig {
     url: String,
     authorization: String,
-    protocol: Protocol,
     timeouts_ms: BTreeMap<&'static str, u64>,
     /// The workspace: the only directory the file tools reach.
     workspace: String,
@@ -597,7 +584,6 @@ impl GateConfig {
         launch: &GateLaunch,
         policy_dir: &Path,
     ) -> GateConfig {
-        let reasons = &PREFLIGHT.reasons;
         let millis = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
         let hermes = kind == RuntimeKind::Hermes;
         let rules = &CATALOG.hermes;
@@ -615,19 +601,7 @@ impl GateConfig {
         let argument_keys = CATALOG.gate.argument_keys.clone();
         GateConfig {
             url: endpoint.url.clone(),
-            authorization: endpoint.authorization.clone(),
-            protocol: Protocol {
-                version: PREFLIGHT.version,
-                version_field: PREFLIGHT.envelope.version.clone(),
-                verb_field: PREFLIGHT.envelope.verb.clone(),
-                verbs: wire_names(Verb::ALL),
-                outcomes: wire_names(Outcome::ALL),
-                unavailable_reasons: vec![
-                    reasons.no_active_turn.clone(),
-                    reasons.unavailable.clone(),
-                    reasons.no_answer.clone(),
-                ],
-            },
+            authorization: endpoint.authorization(),
             timeouts_ms: BTreeMap::from([
                 ("prepare", millis(timing.check_wait)),
                 ("call", millis(timing.tool_wait)),
@@ -638,7 +612,6 @@ impl GateConfig {
             commands: launch.commands.clone(),
             blocked: (!hermes).then(|| blocked(kind, groups)),
             gate: GateNames {
-                replies: reply_names(),
                 argument_keys,
                 messages: &CATALOG.gate.messages,
             },
@@ -774,7 +747,6 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
-    use crate::tools::permissions::{ClaimReply, PrepareReply};
 
     fn layout() -> (tempfile::TempDir, DataLayout) {
         let dir = tempfile::tempdir().unwrap();
@@ -1069,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_file_speaks_the_routes_protocol() {
+    fn the_gate_file_carries_the_launch_and_its_rules() {
         for kind in RuntimeKind::ALL {
             let (_dir, layout) = layout();
             let launch = gate_launch(&layout, kind);
@@ -1083,15 +1055,7 @@ mod tests {
                 policy.dir(),
             ))
             .unwrap();
-            let p = &config["protocol"];
-            assert_eq!(p["version"], PREFLIGHT.version);
-            for verb in Verb::ALL.map(Verb::as_str) {
-                assert_eq!(p["verbs"][verb], Value::from(verb));
-            }
-            for outcome in Outcome::ALL.map(Outcome::as_str) {
-                assert_eq!(p["outcomes"][outcome], Value::from(outcome));
-            }
-            assert_eq!(config["authorization"], endpoint().authorization);
+            assert_eq!(config["authorization"], endpoint().authorization());
             assert_eq!(
                 config["tools"],
                 serde_json::json!(tools(kind, &[ToolGroup::Files]))
@@ -1105,56 +1069,9 @@ mod tests {
             let hermes = kind == RuntimeKind::Hermes;
             assert_eq!(config.get("mcp_server").is_some(), hermes);
             assert_eq!(config.get("blocked").is_some(), !hermes);
-            // The names a gate reads replies by are the route's own.
-            let g = &config["gate"];
-            let proceed = serde_json::to_value(PrepareReply::Proceed {
-                operation: String::new(),
-                permit: String::new(),
-            })
-            .unwrap();
-            assert_eq!(proceed[g["decision_field"].as_str().unwrap()], g["proceed"]);
-            assert!(
-                proceed
-                    .get(g["operation_field"].as_str().unwrap())
-                    .is_some()
-            );
-            assert!(proceed.get(g["permit_field"].as_str().unwrap()).is_some());
-            let claimed = serde_json::to_value(ClaimReply::Claimed {
-                idempotency_key: String::new(),
-            })
-            .unwrap();
-            assert_eq!(claimed[g["claimed_field"].as_str().unwrap()], true);
             assert_eq!(config.get("program").is_some(), hermes);
             assert_eq!(config.get("changes").is_some(), hermes);
         }
-    }
-
-    /// The part of a gate file that is the same for every launch, with the files and the shell
-    /// on. The gates' own test suites load it (`config/fixtures/gates/<runtime>.json`), so they
-    /// speak the names the host renders.
-    fn gate_fixture(kind: RuntimeKind) -> Value {
-        let (_dir, layout) = layout();
-        let mut config = serde_json::to_value(GateConfig::new(
-            kind,
-            &endpoint(),
-            &[ToolGroup::Files, ToolGroup::Shell],
-            Settings::defaults().tools(),
-            &gate_launch(&layout, kind),
-            staged(&layout, kind).dir(),
-        ))
-        .unwrap();
-        let fields = config.as_object_mut().unwrap();
-        for launch in [
-            "url",
-            "authorization",
-            "workspace",
-            "policy_dir",
-            "commands",
-            "program",
-        ] {
-            fields.remove(launch);
-        }
-        config
     }
 
     fn repo_file(path: &str) -> PathBuf {
@@ -1163,36 +1080,53 @@ mod tests {
             .join(path)
     }
 
-    fn gate_fixture_path(kind: RuntimeKind) -> PathBuf {
-        repo_file(match kind {
-            RuntimeKind::Pi => "config/fixtures/gates/pi.json",
-            RuntimeKind::Hermes => "config/fixtures/gates/hermes.json",
-        })
-    }
-
-    /// Regenerate with `cargo test -p evy-host --lib -- --ignored write_gate_fixtures`.
+    /// The gates' own suites load the part of a gate file that is the same for every launch
+    /// (`config/fixtures/gates/<runtime>.json`). The host no longer renders the route protocol
+    /// those gates speak (its verbs and reply fields), so the recorded files keep it only until
+    /// the gates are deleted; everything else still matches what the host renders with the files and the shell on.
     #[test]
-    fn the_gate_suites_load_what_the_host_renders() {
+    fn the_gate_suites_load_what_the_host_renders_except_the_old_protocol() {
         for kind in RuntimeKind::ALL {
-            let path = gate_fixture_path(kind);
-            let recorded: Value =
+            let (_dir, layout) = layout();
+            let mut rendered = serde_json::to_value(GateConfig::new(
+                kind,
+                &endpoint(),
+                &[ToolGroup::Files, ToolGroup::Shell],
+                Settings::defaults().tools(),
+                &gate_launch(&layout, kind),
+                staged(&layout, kind).dir(),
+            ))
+            .unwrap();
+            let fields = rendered.as_object_mut().unwrap();
+            for launch in [
+                "url",
+                "authorization",
+                "workspace",
+                "policy_dir",
+                "commands",
+                "program",
+            ] {
+                fields.remove(launch);
+            }
+            let path = repo_file(match kind {
+                RuntimeKind::Pi => "config/fixtures/gates/pi.json",
+                RuntimeKind::Hermes => "config/fixtures/gates/hermes.json",
+            });
+            let mut recorded: Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(
-                recorded,
-                gate_fixture(kind),
-                "{} is stale; regenerate it (see this test's doc comment)",
-                path.display()
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "writes config/fixtures/gates"]
-    fn write_gate_fixtures() {
-        for kind in RuntimeKind::ALL {
-            let text = serde_json::to_string_pretty(&gate_fixture(kind)).unwrap();
-            let path = gate_fixture_path(kind);
-            std::fs::write(path, text + "\n").unwrap();
+            recorded.as_object_mut().unwrap().remove("protocol");
+            let gate = recorded["gate"].as_object_mut().unwrap();
+            for field in [
+                "decision_field",
+                "proceed",
+                "operation_field",
+                "permit_field",
+                "claimed_field",
+                "reason_field",
+            ] {
+                gate.remove(field);
+            }
+            assert_eq!(recorded, rendered, "{}", path.display());
         }
     }
 
@@ -1316,6 +1250,6 @@ mod tests {
     #[test]
     fn the_endpoint_debug_hides_the_credential() {
         let endpoint = endpoint();
-        assert!(!format!("{endpoint:?}").contains(&endpoint.authorization));
+        assert!(!format!("{endpoint:?}").contains(&endpoint.authorization()));
     }
 }

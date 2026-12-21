@@ -41,6 +41,7 @@ use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
+use crate::runtime::policy::GateEndpoint;
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
@@ -62,6 +63,34 @@ pub struct FakeResource {
     pub replies: FakeReplies,
     pub unknown: FakeUnknown,
     pub permission: FakePermission,
+    pub hook: FakeHook,
+}
+
+/// What the agent's stand-in hook checks and runs.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeHook {
+    /// The call `checked_call` checks, by runtime.
+    pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    /// The command `checked_question` checks, by runtime.
+    pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    pub unchecked: FakeUnchecked,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeHookCall {
+    pub tool_call_id: String,
+    pub tool: String,
+    pub arguments: serde_json::Value,
+}
+
+/// A tool call the agent shows without checking it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeUnchecked {
+    pub tool_call_id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +184,18 @@ pub struct FakeKeywords {
     pub permission_clarify: String,
     /// A permission request, a `tool_call` update that only mirrors it, then a real tool call.
     pub permission_card: String,
+    /// The hook checks the runtime's call of `hook.calls`; an allowed call runs and is reported.
+    pub checked_call: String,
+    /// A tool call that starts and completes with no check.
+    pub unchecked_call: String,
+    /// A tool call that starts with an empty id and never ends, with no check (how pi-acp shows
+    /// a call whose end it hides).
+    pub unchecked_open: String,
+    /// The hook checks the runtime's command of `hook.commands`; once it is allowed, the runtime
+    /// asks its own question about the command EVY sent, then reports it.
+    pub checked_question: String,
+    /// The same, but the question shows another command.
+    pub checked_question_other: String,
     pub recall: String,
     pub unknown_update: String,
     pub unknown_stop: String,
@@ -181,6 +222,10 @@ pub struct FakeReplies {
     pub permission_withdrawn: String,
     /// The stderr line for every answered request, which also reaches a cancelled prompt's test.
     pub permission_report: String,
+    /// The `checked_call` reply; `{decision}` is the check's answer.
+    pub checked: String,
+    /// The result a reported call carries when the allow asked for it.
+    pub hook_result: String,
     pub late: String,
     pub recall_found: String,
     pub recall_missing: String,
@@ -322,6 +367,8 @@ struct Knobs {
     stop_gate: Option<Arc<Notify>>,
     /// Agents started from now on finish a cancelled prompt with `end_turn`.
     end_turn_after_cancel: bool,
+    /// Agents started from now on open sessions without their hook attaching.
+    skip_attach: bool,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -420,6 +467,12 @@ impl FakeAdapter {
     /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
     pub fn end_turn_after_cancel(&self) {
         self.knobs().end_turn_after_cancel = true;
+    }
+
+    /// Agents started from now on open sessions without their hook attaching, as a runtime
+    /// whose hook did not load would.
+    pub fn skip_attach(&self) {
+        self.knobs().skip_attach = true;
     }
 
     /// From now on every prompt streams its reply, then stays open until
@@ -556,7 +609,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: GateEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         if take(&mut self.knobs().fail_start) {
             bail!("scripted start failure");
@@ -567,18 +620,31 @@ impl RuntimeAdapter for FakeAdapter {
             .arg("--name")
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
-            .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
+            .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
+            .arg("--runtime")
+            .arg(self.kind.as_str());
+        let environment = &crate::contracts::PREFLIGHT.environment;
+        cmd.env(&environment.url, hook.url())
+            .env(&environment.token, hook.token());
         {
             let knobs = self.knobs();
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");
+            }
+            if knobs.skip_attach {
+                cmd.arg("--no-attach");
             }
             if let Some(reply) = &knobs.held_reply {
                 cmd.arg("--held-reply").arg(reply);
             }
         }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
-        Ok(StartedRuntime { conn, info })
+        let mark = super::policy::command_marks_in(&self.state_dir).create()?;
+        Ok(StartedRuntime {
+            conn,
+            info,
+            commands: Some(super::policy::CommandEnvironment::default().marked(mark)),
+        })
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {

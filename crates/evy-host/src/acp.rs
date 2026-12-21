@@ -80,8 +80,8 @@ use crate::config::{AcpSettings, Component};
 use crate::contracts::{ACP, RPC};
 
 pub use permission::{
-    PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
-    ResolveError, ToolKind, WireId,
+    NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
+    RequestKey, ResolveError, ToolKind, WireId,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +103,9 @@ pub enum TurnEvent {
     MessageChunk(String),
     /// `agent_thought_chunk` text.
     ThoughtChunk(String),
+    /// `tool_call`: the runtime announces a call, which may already run.
+    ToolStarted(ToolActivity),
+    /// `tool_call_update`: progress or the end of a call.
     ToolActivity(ToolActivity),
     /// `usage_update` (`used` / `size` tokens of the context window).
     Usage {
@@ -1278,7 +1281,7 @@ impl Dispatcher {
                         .or_else(|| update.get("content")),
                     self.shared.settings.limits.tool_payload_bytes,
                 );
-                Some(TurnEvent::ToolActivity(ToolActivity {
+                let activity = ToolActivity {
                     id: id.to_owned(),
                     title: update
                         .get("title")
@@ -1290,7 +1293,12 @@ impl Dispatcher {
                         .map(|t| clip(t, clip_bytes)),
                     input,
                     output,
-                }))
+                };
+                Some(if kind == "tool_call" {
+                    TurnEvent::ToolStarted(activity)
+                } else {
+                    TurnEvent::ToolActivity(activity)
+                })
             }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let content = &update["content"];
@@ -1779,11 +1787,19 @@ mod tests {
             let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
             permission::Inbound::default().next_key(ACP.first_connection_id, id)
         };
+        // Keeping what the request asks about for the matching of allowed calls changes
+        // nothing for one over the size limit: it is refused as before.
         let over = limits.permission_request_bytes + 1;
         assert!(matches!(
             permission::validate(key(), &p.request, over, &limits),
             Err(permission::Rejection::Invalid(_))
         ));
+        let kept = permission::validate(key(), &p.request, 0, &limits).unwrap();
+        assert_eq!(
+            kept.raw_input.as_ref(),
+            Some(&p.request["toolCall"]["rawInput"])
+        );
+        assert!(kept.diffs.is_empty());
         let tight = crate::config::limits::AcpLimits {
             permission_preview_bytes: p.tiny_preview_bytes,
             ..limits

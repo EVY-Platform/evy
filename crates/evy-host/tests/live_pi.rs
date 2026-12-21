@@ -20,7 +20,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings, no_hook,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -119,7 +119,7 @@ impl Harness {
         );
         eprintln!("prepare: {:.2?}", t.elapsed());
         let t = Instant::now();
-        let started = self.adapter.start(test_log()).await.unwrap();
+        let started = self.adapter.start(test_log(), no_hook()).await.unwrap();
         eprintln!("start (launch + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
     }
@@ -368,7 +368,7 @@ async fn f_stop_and_cleanup_leave_no_process() {
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
-    let started = h.adapter.start(test_log()).await.unwrap();
+    let started = h.adapter.start(test_log(), no_hook()).await.unwrap();
     let sid = started.conn.new_session(&h.cwd()).await.unwrap();
     assert!(!sid.is_empty());
     h.finish(started.conn).await;

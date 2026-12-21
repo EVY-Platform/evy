@@ -45,6 +45,7 @@ mod clock;
 pub(crate) mod facts;
 pub(crate) mod grants;
 mod history;
+mod hooks;
 pub(crate) mod intent;
 pub(crate) mod operations;
 mod peers;
@@ -281,9 +282,9 @@ pub struct Observed {
     /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
     /// the way a runtime does.
     pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
-    /// The private permission route's loopback URL and each runtime's adapter `Authorization`
-    /// header, to ask the way a runtime's gate does.
-    pub permission_endpoints: HashMap<RuntimeKind, (String, String)>,
+    /// The private permission route of the launch that runs now, to call it the way that
+    /// launch's hook does.
+    pub hook: HookWatch,
     projected: mpsc::UnboundedReceiver<Projected>,
 }
 
@@ -318,11 +319,28 @@ impl Observed {
                 let endpoint = tools.endpoint(kind);
                 (endpoint.url().to_owned(), endpoint.authorization())
             }),
-            permission_endpoints: all(&|kind| {
-                let endpoint = tools.permission_endpoint(kind);
-                (endpoint.url().to_owned(), endpoint.authorization())
-            }),
+            hook: HookWatch(tools.hook_watch()),
         }
+    }
+}
+
+/// The permission route's loopback URL and the `Authorization` header of the launch whose hook
+/// may call it now ([`Observed::hook`]).
+#[cfg(feature = "test-support")]
+pub struct HookWatch(Box<dyn Fn() -> Option<(String, String)> + Send + Sync>);
+
+#[cfg(feature = "test-support")]
+impl HookWatch {
+    /// `None` while no launch holds a token.
+    pub fn current(&self) -> Option<(String, String)> {
+        (self.0)()
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl std::fmt::Debug for HookWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookWatch").finish_non_exhaustive()
     }
 }
 
@@ -351,16 +369,10 @@ impl Engine {
     }
 
     fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-            PiAdapter::new(config)
-                .with_tools(tools.endpoint(RuntimeKind::Pi))
-                .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
-        );
-        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-            HermesAdapter::new(config)
-                .with_tools(tools.endpoint(RuntimeKind::Hermes))
-                .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
-        );
+        let pi: Arc<dyn RuntimeAdapter> =
+            Arc::new(PiAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Pi)));
+        let hermes: Arc<dyn RuntimeAdapter> =
+            Arc::new(HermesAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Hermes)));
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         EngineParts::new(
             adapters,
@@ -553,7 +565,7 @@ fn start_inner<T>(
         classifier: None,
         page_subjects: facts::Subjects::new(),
         naming: HashSet::new(),
-        memory_only: HashSet::new(),
+        hook: None,
         history,
     };
     rt.spawn(core.run(done_tx));
@@ -572,9 +584,9 @@ struct Running {
     conn: Arc<AcpConnection>,
     /// Native sessions created or loaded in this connection (a fresh connection has none).
     loaded: HashSet<String>,
-    /// The last address known for each browser page (the browser's MCP server lives as long as
-    /// the runtime's process). Memory only.
-    pages: facts::Pages,
+    /// The last address known for each browser page, by session (the browser's MCP server
+    /// lives as long as the runtime's process). Memory only.
+    pages: HashMap<String, facts::Pages>,
 }
 
 enum Runtime {
@@ -660,6 +672,32 @@ enum TaskMsg {
         generation: u64,
         operation: String,
         result: Result<policy::Prediction, String>,
+    },
+    /// The target of operation `operation` of turn `generation` was read again before its
+    /// commit: `unchanged` when it is as the decision saw it.
+    Reobserved {
+        generation: u64,
+        operation: String,
+        unchanged: bool,
+        authority: Vec<(policy::Kind, operations::Authority)>,
+        store_ok: bool,
+    },
+    /// EVY's own hash of a reported write equals the hash of the content it checked.
+    WriteHashed {
+        generation: u64,
+        connection: u64,
+        session: String,
+        operation: String,
+        /// The key the report came under.
+        key: String,
+        verified: bool,
+    },
+    /// A stop EVY made itself ([`Core::stop_runtime_itself`]) ended.
+    StoppedItself {
+        kind: RuntimeKind,
+        why: String,
+        stopped: Option<crate::acp::Stopped>,
+        cleanup: Option<String>,
     },
 }
 
@@ -753,7 +791,8 @@ pub(crate) struct Core {
     permissions: Option<PermissionStore>,
     intent: Arc<dyn IntentExtractor>,
     /// Operations dispatched without a store record (ordinary work while the store is down).
-    memory_only: HashSet<String>,
+    /// The hook of the launch that is running or starting.
+    hook: Option<hooks::HookState>,
     page_namer: Arc<dyn PageNamer>,
     /// Taken by startup.
     classifier_source: Option<ClassifierSource>,
@@ -1013,11 +1052,38 @@ impl Core {
                 operation,
                 result,
             } => self.on_classified(generation, &operation, result),
+            TaskMsg::Reobserved {
+                generation,
+                operation,
+                unchanged,
+                authority,
+                store_ok,
+            } => self.on_reobserved(generation, &operation, unchanged, &authority, store_ok),
+            TaskMsg::WriteHashed {
+                generation,
+                connection,
+                session,
+                operation,
+                key,
+                verified,
+            } => self.on_write_hashed(
+                generation,
+                connection,
+                (&session, &operation, &key),
+                verified,
+            ),
+            TaskMsg::StoppedItself {
+                kind,
+                why,
+                stopped,
+                cleanup,
+            } => self.on_stopped_itself(kind, &why, stopped, cleanup),
         }
     }
 
     fn on_timer(&mut self) -> Option<Exit> {
         self.expire_approvals();
+        self.expire_attach();
         let now = self.clock.now();
         if !self.snap.grants.is_empty() {
             let now_ms = self.clock.now_ms();
@@ -1070,6 +1136,7 @@ impl Core {
         let closing = self.closing.filter(|_| self.turn.is_some());
         let question = self.turn.as_ref().and_then(|t| t.approvals.deadline());
         [
+            self.attach_deadline(),
             self.refresh_at,
             backoff,
             closing,
@@ -1113,6 +1180,7 @@ impl Core {
     /// Take the current connection out of `Running` (a planned stop: its exit is never
     /// supervised). The runtime becomes `Stopped` until the caller sets something else.
     fn take_conn(&mut self) -> Option<Arc<AcpConnection>> {
+        self.forget_hook();
         match std::mem::replace(&mut self.runtime, Runtime::Stopped) {
             Runtime::Running(r) => Some(r.conn),
             _ => None,
@@ -1138,6 +1206,7 @@ impl Core {
         };
 
         let target = self.adapter(kind);
+        let hook = self.issue_hook(kind);
         let stop = launch.stop.map(|(conn, k)| (conn, self.adapter(k)));
         // A switch must not start the target while the old runtime may still be running: the
         // selection would move to the target and quitting would stop only the target.
@@ -1172,7 +1241,7 @@ impl Core {
                 let _ = tx.send(TaskMsg::Prepared { op });
             }
             let result = target
-                .start(log)
+                .start(log, crate::runtime::policy::GateEndpoint::from(hook))
                 .await
                 .with_context(|| format!("starting {kind}"));
             TaskMsg::Started { op, result }
@@ -1240,7 +1309,14 @@ impl Core {
     }
 
     fn set_running(&mut self, started: StartedRuntime) {
-        let StartedRuntime { conn, info } = started;
+        let StartedRuntime {
+            conn,
+            info,
+            commands,
+        } = started;
+        if let Some(hook) = self.hook.as_mut() {
+            hook.commands = commands;
+        }
         self.log.info(
             Component::Engine,
             format!(
@@ -1256,7 +1332,7 @@ impl Core {
         self.runtime = Runtime::Running(Running {
             conn: Arc::new(conn),
             loaded: HashSet::new(),
-            pages: facts::Pages::default(),
+            pages: HashMap::new(),
         });
     }
 
@@ -1271,6 +1347,7 @@ impl Core {
             Component::Engine,
             format!("{kind} stopped unexpectedly: {reason}"),
         );
+        self.forget_hook();
         self.snap.runtime.agent = None;
         self.snap.runtime.started_at_ms = None;
         if self.closing.is_some() {
@@ -1561,7 +1638,7 @@ async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> O
     }
 }
 
-async fn gate_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::PrepareReply>>) {
+async fn gate_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::CheckReply>>) {
     if waiting.is_empty() {
         return std::future::pending().await;
     }

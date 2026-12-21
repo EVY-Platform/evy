@@ -16,10 +16,9 @@
       "listener": "127.0.0.1:0"
     },
     "permissions": {
-      "proceed": "proceed",
+      "proceed": "allow",
       "deny": "deny",
-      "denied_reason": "the test route denied it",
-      "claim_refused": "not the operation the test route prepared"
+      "denied_reason": "the test route denied it"
     }
   },
   "pins": {

@@ -1,69 +1,68 @@
 //! The approval state: every native tool call of the active turn is decided before it runs, and
 //! the owner answers the questions that needs from the desktop.
 //!
-//! - **Gate calls.** A runtime's gate sends `prepare` before a tool runs. The engine turns the
-//!   call into policy facts ([`super::facts`]), builds one immutable [`Operation`] with a
-//!   host-issued id (a retry of the same tool call with the same arguments keeps it), assesses
-//!   it, has the local classifier score it off the loop (the call waits for the answer, the
-//!   classifier's timeout or the end of the turn) and joins the two answers
+//! - **Checks.** A runtime's hook sends `check` with the call as the model wrote it before the
+//!   tool runs. The engine derives the policy facts from what it reads on disk itself
+//!   ([`super::facts`]), builds one immutable [`Operation`] with a fresh, unpredictable id,
+//!   assesses it, has the local classifier score it off the loop (the check waits for the
+//!   answer, the classifier's timeout or the end of the turn) and joins the two answers
 //!   ([`policy::join`]), matches it against what the owner asked for in this turn (each match
-//!   is consumed once), looks up saved grants and decides. Proceed records the operation as pending with the
-//!   authority each check relies on and answers with a one-time permit; deny and pause are
-//!   recorded and answered at once; a question holds the gate's call until the owner answers,
-//!   the question expires, the gate hangs up, or the turn is stopped, switched or shut down.
-//!   `claim` spends the permit against the final arguments (any change is refused) and
-//!   `complete` records what happened, even after the turn ended.
+//!   is consumed once), looks up saved grants and decides. Each (session, call id) is checked
+//!   once per turn. An allow begins and claims the operation in the store back to back, so it
+//!   is dispatched the moment it is answered; routine work with no authority to record stays
+//!   in memory. A mutation's target is observed again just before that, and a changed file is
+//!   denied. A deny is recorded and answered at once; a question holds the check until the
+//!   owner answers, the question expires, the hook hangs up, or the turn is stopped, switched
+//!   or shut down. The hook's `report` records the outcome once, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
 //!   operation; Remember (offered only when the decision table allows remembering) stages a
-//!   grant and saves the batch only after every check is approved, the operation is recorded
-//!   and the gate claims its permit. This call uses one-time prompt authority. Decline denies.
+//!   grant and saves it only after every check is approved and the hook reported the call.
+//!   This call uses one-time prompt authority. Decline denies.
 //!   A command is decided like any other call, by what it touches: it never asks for being a
 //!   command. One whose text establishes nothing proceeds (Phase 1 does not isolate the shell),
 //!   and the audit records that with the `unestablished_resource` reason; a scheduled turn runs
-//!   none. Questions are display data ([`ApprovalView`]); the
-//!   reply handles stay here. At most the configured number wait at once: one more stops the
-//!   turn and denies everything still waiting, granting nothing.
-//! - **Native challenges.** ACP and the gate have no shared, verified effect identity.
-//!   Each native request needs its own decision. Approval selects only the allow-once option.
+//!   none. An allowed command runs behind the launch's prefix. Questions are display data
+//!   ([`ApprovalView`]); the reply handles stay here. At most the configured number wait at
+//!   once: one more stops the turn and denies everything still waiting, granting nothing.
+//! - **Native challenges.** A runtime may still ask through ACP about a call its hook was
+//!   allowed. When the request names exactly that call (the same command as sent, or the same
+//!   tool, arguments and single diff), the allow answers it. Any other native request needs its
+//!   own decision, and approval selects only the allow-once option.
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
-//!   (questions stay answerable until the turn ends) and shutdown retire it: waiting gates are
-//!   denied, permits not yet claimed are cancelled in the store, native requests are answered
-//!   `cancelled`, in-flight intent extraction and scoring are cancelled, and a reply that still
-//!   ends normally afterwards is not committed. An accepted Stop wins over that late normal end
-//!   even when nothing was waiting. Expiry and overflow end the turn with a message in its
-//!   chat, scheduled turns included.
+//!   (questions stay answerable until the turn ends) and shutdown retire it: waiting checks are
+//!   denied, native requests are answered `cancelled`, in-flight intent extraction and scoring
+//!   are cancelled, and a reply that still ends normally afterwards is not committed. An
+//!   accepted Stop wins over that late normal end even when nothing was waiting. Expiry and
+//!   overflow end the turn with a message in its chat, scheduled turns included.
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::facts::{self, Derived, PageQuery, Shown, TOOL_FACTS};
+use super::Core;
+use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
 use super::operations::{
-    AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
+    AuditReason, Authority, Code, DispatchPermit, Event as Audit, Refusal, Source, Verdict,
 };
 use super::policy::{
     self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason,
     Recurrence, Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
-use super::{Core, Runtime};
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
 use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::{
-    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Outcome, PreflightRequest,
-    PrepareReply,
-};
+use crate::tools::permissions::{Caller, CheckReply, CheckRequest, ExecutorRequest};
 
 mod view;
 
@@ -75,6 +74,10 @@ use view::TEXT;
 
 pub(super) fn turn_errors() -> &'static view::TurnErrors {
     &TEXT.turn_errors
+}
+
+pub(super) fn runtime_stops() -> &'static view::RuntimeStops {
+    &TEXT.runtime_stops
 }
 
 #[derive(Default)]
@@ -114,6 +117,10 @@ pub(super) struct Approvals {
     extraction: Option<AbortOnDrop>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
+    /// Ids of calls of EVY's own tools allowed in this turn.
+    pub own: Vec<String>,
+    /// Every tool call id checked in this turn, allowed or not: each is checked once.
+    checked: HashSet<String>,
     /// A question or native request was cancelled, expired or overflowed: a reply that still
     /// ends normally is not committed.
     pub interrupted: bool,
@@ -141,7 +148,7 @@ impl Approvals {
         write: &super::write_verification::WriteVerification,
     ) -> bool {
         self.ops.iter().any(|gate| {
-            matches!(gate.state, OpState::Claimed { .. }) && write.matches(&gate.op, &gate.tool)
+            matches!(gate.state, OpState::Dispatched { .. }) && write.matches(&gate.op, &gate.tool)
         })
     }
 
@@ -150,7 +157,7 @@ impl Approvals {
     }
 
     /// Reply handles of gate calls still waiting, to notice a gate that hangs up.
-    pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<PrepareReply>> {
+    pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
         (self.ops.iter_mut())
             .filter_map(|op| match &mut op.state {
                 OpState::Held { reply } | OpState::Asking { reply, .. } => Some(reply),
@@ -172,6 +179,42 @@ impl Approvals {
     fn op_mut(&mut self, id: &str) -> Option<&mut GateOp> {
         self.ops.iter_mut().find(|op| op.op.id() == id)
     }
+
+    /// How many calls with the id `id` were allowed in this turn.
+    pub(super) fn allowed(&self, id: &str) -> usize {
+        (self.ops.iter())
+            .filter(|op| {
+                op.tool_call_id == id
+                    && (op.reported || matches!(op.state, OpState::Dispatched { .. }))
+            })
+            .count()
+            + self.own.iter().filter(|own| *own == id).count()
+    }
+
+    /// The allowed call `operation` was reported: no question can use it any more.
+    pub(super) fn reported(&mut self, operation: &str) {
+        if let Some(gate) = self.op_mut(operation) {
+            gate.reported = true;
+            gate.state = OpState::Closed;
+        }
+    }
+
+    pub(super) fn was_reported(&self, operation: &str) -> bool {
+        self.op(operation).is_some_and(|gate| gate.reported)
+    }
+
+    /// Whether `id` was checked in this turn at all, allowed or not.
+    pub(super) fn was_checked(&self, id: &str) -> bool {
+        self.checked.contains(id)
+    }
+
+    /// The prefix EVY issued for the command of the call `id`.
+    pub(super) fn issued_prefix(&self, id: &str) -> Option<&str> {
+        (self.ops.iter())
+            .rev()
+            .find(|op| op.tool_call_id == id)
+            .and_then(|op| op.prefix.as_deref())
+    }
 }
 
 struct GateOp {
@@ -189,6 +232,18 @@ struct GateOp {
     /// What the local classifier said, once it answered in time.
     prediction: Option<policy::Prediction>,
     shown: Shown,
+    /// The file a file tool acts on, as the host read it before deciding.
+    target: Option<facts::Target>,
+    /// The arguments the allow overwrites: the checked absolute path, the prefixed command.
+    replaced: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The text put before a command ([`crate::runtime::commands`]).
+    prefix: Option<String>,
+    /// Whether the report must carry the result (a tool whose reply lists the open pages).
+    wants_result: bool,
+    /// The target is being read again before the commit.
+    committing: bool,
+    /// The report arrived.
+    reported: bool,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
@@ -203,27 +258,20 @@ impl GateOp {
 
 enum OpState {
     /// Waiting for intent extraction, or for the page's subject, before deciding.
-    Held {
-        reply: oneshot::Sender<PrepareReply>,
-    },
+    Held { reply: oneshot::Sender<CheckReply> },
     Asking {
-        reply: oneshot::Sender<PrepareReply>,
+        reply: oneshot::Sender<CheckReply>,
         /// Checks still to answer, the one asked first.
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    Permitted {
-        permit: String,
-        expires: Instant,
-        /// Not recorded in the store (it was unavailable and nothing protected was involved).
-        memory_only: bool,
+    /// Allowed and recorded as dispatched; the report has not arrived.
+    Dispatched {
+        /// One of Hermes' own questions about it was answered already.
+        questioned: bool,
     },
-    Claimed {
-        /// Whether the turn already observed a recorded result for this operation.
-        reported: bool,
-    },
-    /// Denied, paused or cancelled: the answer a retry of the same call gets.
-    Closed { reply: PrepareReply },
+    /// Reported, denied or withdrawn.
+    Closed,
 }
 
 enum Asks {
@@ -285,9 +333,18 @@ pub(super) fn selection(selected: PromptSelection) -> Option<Selection> {
     })
 }
 
-enum Refuse {
-    Deny(String),
-    Pause(String),
+/// The arguments an allow overwrites, and the prefix a command got.
+type Replacement = (
+    Option<serde_json::Map<String, serde_json::Value>>,
+    Option<String>,
+);
+
+enum Exposure {
+    /// A tool of EVY's own MCP server.
+    Own,
+    /// A tool of a group this launch turned on.
+    On,
+    Off,
 }
 
 impl Audit {
@@ -310,15 +367,6 @@ impl Audit {
             verdict,
             reason: Some(AuditReason::Policy(check.reason)),
             check: Some(check.source),
-        }
-    }
-}
-
-impl Refuse {
-    fn reply(self) -> PrepareReply {
-        match self {
-            Refuse::Deny(reason) => PrepareReply::Deny { reason },
-            Refuse::Pause(reason) => PrepareReply::Pause { reason },
         }
     }
 }
@@ -446,47 +494,24 @@ impl Core {
 
     pub(super) fn on_permission(&mut self, request: ExecutorRequest) {
         match request {
-            ExecutorRequest::Prepare {
-                runtime,
-                generation,
-                request,
+            ExecutorRequest::Attach {
+                caller,
+                session_id,
                 reply,
+            } => self.on_attach(caller, &session_id, reply),
+            ExecutorRequest::Check {
+                caller,
+                generation,
                 deadline,
-            } => self.on_prepare(runtime, generation, request, reply, deadline),
-            ExecutorRequest::Claim {
-                runtime,
-                generation,
+                request,
+                observed,
+                reply,
+            } => self.on_check(caller, generation, deadline, request, &observed, reply),
+            ExecutorRequest::Report {
+                caller,
                 request,
                 reply,
-            } => {
-                if reply.is_closed() {
-                    return;
-                }
-                let id = request.operation.clone();
-                let answer = self.on_claim(runtime, generation, &request);
-                let claimed = matches!(answer, ClaimReply::Claimed { .. });
-                if reply.send(answer).is_ok()
-                    && claimed
-                    && let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id))
-                {
-                    let staged = std::mem::take(&mut gate.staged);
-                    self.save_staged(&staged);
-                }
-            }
-            ExecutorRequest::Complete {
-                runtime,
-                generation,
-                request,
-                reply,
-            } => {
-                let operation = request.operation.clone();
-                let outcome = request.outcome;
-                let recorded = self.on_complete(request);
-                if recorded {
-                    self.on_write_completion(runtime, generation, &operation, outcome);
-                }
-                let _ = reply.send(recorded);
-            }
+            } => self.on_report(caller, &request, reply),
         }
     }
 
@@ -521,56 +546,89 @@ impl Core {
         })
     }
 
-    fn on_prepare(
+    fn on_check(
         &mut self,
-        runtime: RuntimeKind,
+        caller: Caller,
         generation: u64,
-        request: PreflightRequest,
-        reply: oneshot::Sender<PrepareReply>,
         deadline: Instant,
+        request: CheckRequest,
+        observed: &Observation,
+        reply: oneshot::Sender<CheckReply>,
     ) {
-        // The route set its deadline on the system's clock. The engine keeps it on its own,
-        // with the time the request spent queued already counted.
-        let deadline =
-            self.clock.of_system(deadline) - self.config.settings.engine().approvals.reply_margin;
+        let deadline = deadline - self.config.settings.engine().approvals.reply_margin;
         let reasons = &TOOL_FACTS.reasons;
+        let deny = |reply: oneshot::Sender<CheckReply>, reason: &str| {
+            let _ = reply.send(CheckReply::denied(reason));
+        };
         if reply.is_closed() {
             return;
         }
-        if deadline <= self.clock.now() {
-            let _ = reply.send(PrepareReply::Deny {
-                reason: reasons.expired.clone(),
-            });
-            return;
+        if !self.hook_is(caller) {
+            return deny(reply, &reasons.no_active_turn);
         }
+        if deadline <= self.clock.now() {
+            return deny(reply, &reasons.expired);
+        }
+        let runtime = caller.runtime;
         let Some(context) = self.live_context(runtime, generation, &request.session_id) else {
-            let _ = reply.send(PrepareReply::Deny {
-                reason: reasons.no_active_turn.clone(),
+            let other_session = (self.turn.as_ref()).is_some_and(|turn| {
+                matches!(&turn.phase, TurnPhase::Streaming { session_id, .. }
+                    if *session_id != request.session_id)
             });
+            let reason = if other_session {
+                &reasons.unknown_session
+            } else {
+                &reasons.no_active_turn
+            };
+            return deny(reply, reason);
+        };
+        // Each call id is checked once in a turn, whatever was answered (review 2).
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
+        let fresh = !request.tool_call_id.is_empty()
+            && turn.approvals.checked.insert(request.tool_call_id.clone());
+        if !fresh {
+            return deny(reply, &reasons.repeated_call);
+        }
+        match self.exposure(runtime, &request.tool) {
+            Exposure::Own => return self.allow_own(caller, &request, reply),
+            Exposure::Off => return deny(reply, &reasons.not_enabled),
+            Exposure::On => {}
+        }
         let paths = self.path_context(runtime);
-        let observed = facts::observe(&request.tool, &request.arguments, &paths);
         let no_pages = facts::Pages::default();
-        let pages = self.running().map_or(&no_pages, |running| &running.pages);
+        let pages = self.session_pages(&request.session_id).unwrap_or(&no_pages);
         let Derived {
             facts,
             shown,
             query: naming,
+            target,
             refusal,
-            ..
         } = facts::derive(
             &paths,
             &request.tool,
             &request.arguments,
-            &observed,
+            observed,
             pages,
             &self.page_subjects,
         );
         if let Some(reason) = refusal {
-            let _ = reply.send(PrepareReply::Deny { reason });
-            return;
+            return deny(reply, &reason);
         }
+        let rule = TOOL_FACTS.rule(runtime, &request.tool);
+        let Some((replaced, prefix)) = self.replacement(rule, &request.arguments, target.as_ref())
+        else {
+            // A command that cannot carry the owner's environment and the mark does not run.
+            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
+        };
+        let wants_result = matches!(
+            rule,
+            Some(ToolRule::Browser {
+                lists_pages: true,
+                ..
+            })
+        );
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -578,44 +636,9 @@ impl Core {
                     Component::Engine,
                     format!("{} from {runtime} refused: {e:#}", request.tool),
                 );
-                let _ = reply.send(PrepareReply::Deny {
-                    reason: reasons.unknown_operation.clone(),
-                });
-                return;
+                return deny(reply, &reasons.unknown_operation);
             }
         };
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-
-        // A retry of the same call with the same arguments is the same operation: the digest
-        // leaves out the id and the turn.
-        let retry = (turn.approvals.ops.iter_mut().rev()).find(|existing| {
-            existing.tool_call_id == request.tool_call_id && existing.op.digest() == op.digest()
-        });
-        if let Some(existing) = retry {
-            match &mut existing.state {
-                OpState::Held { reply: waiting } | OpState::Asking { reply: waiting, .. } => {
-                    *waiting = reply;
-                }
-                OpState::Permitted { permit, .. } => {
-                    let _ = reply.send(PrepareReply::Proceed {
-                        operation: existing.op.id().to_owned(),
-                        permit: permit.clone(),
-                    });
-                }
-                OpState::Claimed { .. } => {
-                    let _ = reply.send(PrepareReply::Deny {
-                        reason: wire_name(&Code::AlreadyDispatched),
-                    });
-                }
-                OpState::Closed { reply: answer } => {
-                    let _ = reply.send(answer.clone());
-                }
-            }
-            return;
-        }
-
         let assessment = policy::assess(&op);
         let id = op.id().to_owned();
         let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
@@ -632,6 +655,12 @@ impl Core {
             tool: request.tool,
             tool_call_id: request.tool_call_id,
             shown,
+            target,
+            replaced,
+            prefix,
+            wants_result,
+            committing: false,
+            reported: false,
             deadline,
             expires_at_ms: self.clock.now_ms()
                 + deadline
@@ -644,6 +673,52 @@ impl Core {
         }
         self.start_naming();
         self.decide_if_ready(&id);
+    }
+
+    /// Whether `tool` is one of EVY's own, one the launch turned on, or neither.
+    fn exposure(&self, runtime: RuntimeKind, tool: &str) -> Exposure {
+        let own: Vec<String> = (crate::contracts::MCP.tools.iter())
+            .map(|tool| tool.name.clone())
+            .collect();
+        if TOOL_FACTS.is_own_tool(tool, &crate::contracts::MCP.server_name, &own) {
+            return Exposure::Own;
+        }
+        let groups = self.config.settings.native_tools(runtime);
+        if crate::runtime::policy::tools(runtime, groups).contains(&tool.to_owned()) {
+            Exposure::On
+        } else {
+            Exposure::Off
+        }
+    }
+
+    /// The arguments an allow overwrites and the prefix a command gets: `None` when a command
+    /// cannot carry them.
+    fn replacement(
+        &self,
+        rule: Option<&ToolRule>,
+        arguments: &serde_json::Value,
+        target: Option<&facts::Target>,
+    ) -> Option<Replacement> {
+        match (rule, target) {
+            (Some(ToolRule::File { path, .. }), Some(target)) => {
+                let replaced = serde_json::Map::from_iter([(
+                    path.clone(),
+                    serde_json::Value::String(target.path.clone()),
+                )]);
+                Some((Some(replaced), None))
+            }
+            (Some(ToolRule::Shell { command, .. }), _) => {
+                let text = arguments.get(command).and_then(serde_json::Value::as_str)?;
+                let commands = self.hook.as_ref()?.commands.as_ref()?;
+                let prefix = crate::runtime::commands::prefix(commands)?;
+                let replaced = serde_json::Map::from_iter([(
+                    command.clone(),
+                    serde_json::Value::String(crate::runtime::commands::prefixed(&prefix, text)),
+                )]);
+                Some((Some(replaced), Some(prefix)))
+            }
+            _ => Some((None, None)),
+        }
     }
 
     fn decide_if_ready(&mut self, id: &str) {
@@ -762,7 +837,7 @@ impl Core {
             return false;
         }
         if gate.deadline <= self.clock.now() {
-            self.close_operation(id, Refuse::Deny(TOOL_FACTS.reasons.expired.clone()), None);
+            self.close_operation(id, &TOOL_FACTS.reasons.expired, None);
             return false;
         }
         true
@@ -835,7 +910,7 @@ impl Core {
                 };
                 self.close_operation(
                     id,
-                    Refuse::Deny(wire_name(&reason)),
+                    &wire_name(&reason),
                     Some(Audit::decided(
                         category,
                         source,
@@ -846,7 +921,7 @@ impl Core {
             }
             Decision::Pause(reason) => self.close_operation(
                 id,
-                Refuse::Pause(wire_name(&reason)),
+                &wire_name(&reason),
                 Some(Audit::decided(
                     category,
                     Source::Policy,
@@ -870,11 +945,9 @@ impl Core {
                 }
                 self.begin_operation(id, &authority, store_ok);
             }
-            Decision::Ask(_) if !store_ok => self.close_operation(
-                id,
-                Refuse::Pause(TOOL_FACTS.reasons.store_unavailable.clone()),
-                None,
-            ),
+            Decision::Ask(_) if !store_ok => {
+                self.close_operation(id, &TOOL_FACTS.reasons.store_unavailable, None);
+            }
             Decision::Ask(checks) => self.ask_operation(id, checks, authority),
         }
     }
@@ -887,14 +960,7 @@ impl Core {
         let Some(gate) = approvals.ops.iter_mut().find(|g| g.op.id() == id) else {
             return;
         };
-        let OpState::Held { reply } = std::mem::replace(
-            &mut gate.state,
-            OpState::Closed {
-                reply: PrepareReply::Deny {
-                    reason: TOOL_FACTS.reasons.cancelled.clone(),
-                },
-            },
-        ) else {
+        let OpState::Held { reply } = std::mem::replace(&mut gate.state, OpState::Closed) else {
             return;
         };
         gate.state = OpState::Asking {
@@ -905,8 +971,7 @@ impl Core {
         self.ask_next(id);
     }
 
-    fn close_operation(&mut self, id: &str, refuse: Refuse, audit: Option<Audit>) {
-        let answer = refuse.reply();
+    fn close_operation(&mut self, id: &str, reason: &str, audit: Option<Audit>) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -914,32 +979,17 @@ impl Core {
             return;
         };
         if let Some(write) = &mut turn.write_verification
-            && matches!(&answer, PrepareReply::Deny { reason } if *reason == TOOL_FACTS.reasons.declined)
+            && reason == TOOL_FACTS.reasons.declined
             && write.matches(&gate.op, &gate.tool)
         {
             write.declined = true;
         }
         gate.scoring = None;
-        let previous = std::mem::replace(
-            &mut gate.state,
-            OpState::Closed {
-                reply: answer.clone(),
-            },
-        );
-        match previous {
-            OpState::Held { reply } | OpState::Asking { reply, .. } => {
-                let _ = reply.send(answer);
-            }
-            OpState::Permitted {
-                memory_only: false, ..
-            } => {
-                if let Some(store) = self.store()
-                    && let Err(e) = store.cancel(id, self.clock.now_ms())
-                {
-                    self.log.warn(Component::Engine, format!("{e}"));
-                }
-            }
-            _ => {}
+        gate.committing = false;
+        if let OpState::Held { reply } | OpState::Asking { reply, .. } =
+            std::mem::replace(&mut gate.state, OpState::Closed)
+        {
+            let _ = reply.send(CheckReply::denied(reason));
         }
         if let Some(audit) = audit
             && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
@@ -949,11 +999,89 @@ impl Core {
         self.drop_questions_of(id);
     }
 
-    /// Record `id` as pending on `authority` and let the gate proceed once.
-    ///
-    /// Grants staged by Remember are saved only when that record commits and the gate claims
-    /// the permit. A refusal, a store failure, a dropped receiver or no reply saves nothing.
+    /// Let `id` run on `authority`. A change to a file reads the target again first, off the
+    /// loop: if it changed since the decision, nothing is dispatched (review 4).
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
+        if !self.gate_waiting(id) {
+            return;
+        }
+        let max = self.config.settings.tools().limits.max_observed_bytes;
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let generation = turn.generation;
+        let Some(gate) = turn.approvals.op_mut(id) else {
+            return;
+        };
+        let Some(target) = gate.target.clone().filter(|t| t.version.is_some()) else {
+            return self.commit_operation(id, authority, store_ok);
+        };
+        gate.committing = true;
+        self.drop_questions_of(id);
+        let operation = id.to_owned();
+        let authority = authority.to_vec();
+        let (failed, failed_authority) = (operation.clone(), authority.clone());
+        self.spawn_task(
+            async move {
+                let max = u64::try_from(max).unwrap_or(u64::MAX);
+                let path = target.path.clone();
+                let version = tokio::task::spawn_blocking(move || facts::reobserve(&path, max))
+                    .await
+                    .ok()
+                    .flatten();
+                super::TaskMsg::Reobserved {
+                    generation,
+                    operation,
+                    unchanged: version == target.version,
+                    authority,
+                    store_ok,
+                }
+            },
+            move |_| super::TaskMsg::Reobserved {
+                generation,
+                operation: failed,
+                unchanged: false,
+                authority: failed_authority,
+                store_ok,
+            },
+        );
+    }
+
+    /// The target of `operation` was read again: commit it if nothing changed and the call is
+    /// still the turn's, on the same connection, and still waiting.
+    pub(super) fn on_reobserved(
+        &mut self,
+        generation: u64,
+        operation: &str,
+        unchanged: bool,
+        authority: &[(Kind, Authority)],
+        store_ok: bool,
+    ) {
+        let connection = self.running().map(|r| r.conn.id());
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let current = turn.generation == generation && !turn.cancelling;
+        let Some(gate) = turn.approvals.op_mut(operation).filter(|g| g.committing) else {
+            return;
+        };
+        gate.committing = false;
+        if !current || Some(gate.op.context().connection) != connection {
+            return self.close_operation(operation, &TOOL_FACTS.reasons.cancelled, None);
+        }
+        if !unchanged {
+            return self.close_operation(operation, &TOOL_FACTS.reasons.changed, None);
+        }
+        self.commit_operation(operation, authority, store_ok);
+    }
+
+    /// Record `id` as checked and dispatched on `authority` in back-to-back store transactions,
+    /// then allow it once under a fresh key.
+    ///
+    /// Grants staged by Remember are saved only when the hook reports the call, which proves it
+    /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
+    /// allow leaves the operation dispatched, so it ends unknown.
+    fn commit_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         if !self.gate_waiting(id) {
             return;
         }
@@ -965,62 +1093,131 @@ impl Core {
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
+        let now_ms = self.clock.now_ms();
         let begun = match self.store() {
-            Some(store) if store_ok => Some(store.begin_checked(
-                &gate.op,
-                &gate.assessment.category,
-                authority,
-                &checks,
-                store.policy_version(),
-                self.clock.now_ms(),
-            )),
+            Some(store) if store_ok => Some(
+                store
+                    .begin_checked(
+                        &gate.op,
+                        &gate.assessment.category,
+                        authority,
+                        &checks,
+                        store.policy_version(),
+                        now_ms,
+                    )
+                    .and_then(|_| store.claim_dispatch(id, gate.op.digest(), now_ms)),
+            ),
             _ => None,
         };
-        let memory_only = match begun {
-            Some(Ok(_)) => false,
-            Some(Err(Refusal::Refused(code))) => {
-                self.close_operation(id, Refuse::Deny(wire_name(&code)), None);
-                return;
+        let permit = match begun {
+            Some(Ok(permit)) => Some(permit),
+            Some(Err(refusal)) => {
+                // The operation may have been recorded as pending: it never runs.
+                if let Some(store) = self.store()
+                    && let Err(e) = store.cancel(id, now_ms)
+                {
+                    self.log.warn(Component::Engine, format!("{e}"));
+                }
+                let reason = match refusal {
+                    Refusal::Refused(code) => wire_name(&code),
+                    Refusal::Unavailable(e) => {
+                        self.log.warn(Component::Engine, format!("{e}"));
+                        if authority.is_empty() {
+                            return self.close_operation(id, &reasons.store_unavailable, None);
+                        }
+                        reasons.store_unavailable.clone()
+                    }
+                };
+                return self.close_operation(id, &reason, None);
             }
-            Some(Err(Refusal::Unavailable(e))) => {
-                self.log.warn(Component::Engine, format!("{e}"));
-                true
-            }
-            None => true,
+            None => None,
         };
-        if memory_only && !authority.is_empty() {
+        if permit.is_none() && !authority.is_empty() {
             // Protected work needs a durable record of its authority.
-            self.close_operation(id, Refuse::Pause(reasons.store_unavailable.clone()), None);
+            self.close_operation(id, &reasons.store_unavailable, None);
             return;
         }
-        let permit = new_id();
-        let expires = self.clock.now() + self.approval_timeout();
-        let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) else {
+        self.dispatch(id, permit.as_ref());
+    }
+
+    /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key.
+    /// Without a `permit` the operation is known in memory only.
+    fn dispatch(&mut self, id: &str, permit: Option<&DispatchPermit>) {
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let previous = std::mem::replace(
-            &mut gate.state,
-            OpState::Permitted {
-                permit: permit.clone(),
-                expires,
-                memory_only,
-            },
-        );
+        let write = (turn.write_verification.as_ref()).and_then(|write| {
+            let gate = turn.approvals.op(id)?;
+            write
+                .matches(&gate.op, &gate.tool)
+                .then(|| super::hooks::written(&gate.op, &gate.tool, gate.target.as_ref()))?
+        });
+        let Some(gate) = turn.approvals.op_mut(id) else {
+            return;
+        };
+        let previous =
+            std::mem::replace(&mut gate.state, OpState::Dispatched { questioned: false });
+        let allow = CheckReply::Allow {
+            operation: key.clone(),
+            arguments: gate.replaced.clone(),
+            result: gate.wants_result,
+        };
+        let dispatched = super::hooks::Dispatched {
+            operation: permit
+                .map_or(id, DispatchPermit::idempotency_key)
+                .to_owned(),
+            generation: turn.generation,
+            connection: gate.op.context().connection,
+            session: gate.op.context().session.clone(),
+            runtime: gate.op.runtime(),
+            tool: gate.tool.clone(),
+            parameters: gate.op.parameters().clone(),
+            recorded: permit.is_some(),
+            wants_result: gate.wants_result,
+            staged: std::mem::take(&mut gate.staged),
+            write,
+        };
         self.drop_questions_of(id);
+        if let Some(hook) = self.hook.as_mut() {
+            hook.dispatched.insert(key, dispatched);
+        }
         if let OpState::Held { reply } | OpState::Asking { reply, .. } = previous
-            && reply
-                .send(PrepareReply::Proceed {
-                    operation: id.to_owned(),
-                    permit,
-                })
-                .is_err()
+            && reply.send(allow).is_err()
         {
-            self.close_operation(id, Refuse::Deny(TOOL_FACTS.reasons.withdrawn.clone()), None);
+            // The hook left after the dispatch was recorded: the call may still run, so it
+            // stays dispatched and ends unknown if no report comes.
+            self.log.info(
+                Component::Engine,
+                format!("operation {id} was allowed after its hook stopped waiting"),
+            );
         }
     }
 
-    /// A successful claim proves the runtime received the permit for this exact operation.
-    fn save_staged(&mut self, staged: &[NewGrant]) {
+    /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
+    /// The call is remembered, so the stream does not take it for an unchecked one.
+    fn allow_own(
+        &mut self,
+        caller: Caller,
+        request: &CheckRequest,
+        reply: oneshot::Sender<CheckReply>,
+    ) {
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.own.push(request.tool_call_id.clone());
+        }
+        if let Some(hook) = self.hook.as_mut().filter(|h| h.launch == caller.launch) {
+            hook.own.insert(key.clone());
+        }
+        let _ = reply.send(CheckReply::Allow {
+            operation: key,
+            arguments: None,
+            result: false,
+        });
+    }
+
+    /// A report proves the runtime received the allow for this exact operation.
+    pub(super) fn save_staged(&mut self, staged: &[NewGrant]) {
         if staged.is_empty() {
             return;
         }
@@ -1080,207 +1277,6 @@ impl Core {
         });
     }
 
-    pub(super) fn on_claim(
-        &mut self,
-        runtime: RuntimeKind,
-        generation: u64,
-        request: &ClaimRequest,
-    ) -> ClaimReply {
-        let reasons = &TOOL_FACTS.reasons;
-        let refused = |reason: &str| ClaimReply::Refused {
-            reason: reason.to_owned(),
-        };
-        let live = self.turn.as_ref().is_some_and(|turn| {
-            turn.generation == generation
-                && turn.runtime == runtime
-                && !turn.cancelling
-                && self.closing.is_none()
-        });
-        if !live {
-            return refused(&reasons.no_active_turn);
-        }
-        let Some(gate) = self
-            .turn
-            .as_ref()
-            .and_then(|t| t.approvals.op(&request.operation))
-        else {
-            return refused(&reasons.unknown_operation);
-        };
-        let id = gate.op.id().to_owned();
-        let (memory_only, expires) = match &gate.state {
-            OpState::Permitted {
-                permit,
-                expires,
-                memory_only,
-            } => {
-                if *permit != request.permit {
-                    return refused(&reasons.unknown_operation);
-                }
-                (*memory_only, *expires)
-            }
-            OpState::Claimed { .. } => return refused(&wire_name(&Code::AlreadyDispatched)),
-            _ => return refused(&reasons.unknown_operation),
-        };
-        let digest = match gate.op.digest_of(&request.arguments) {
-            Ok(digest) => digest,
-            Err(error) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("operation {id} claim refused: {error}"),
-                );
-                return refused(&reasons.store_unavailable);
-            }
-        };
-        if expires <= self.clock.now() {
-            let _ = self.store().map(|s| s.expire(&id, self.clock.now_ms()));
-            self.set_state(
-                &id,
-                OpState::Closed {
-                    reply: PrepareReply::Deny {
-                        reason: reasons.expired.clone(),
-                    },
-                },
-            );
-            return refused(&reasons.expired);
-        }
-        if memory_only {
-            if digest != gate.op.digest() {
-                return refused(&wire_name(&Code::DigestChanged));
-            }
-            self.memory_only.insert(id.clone());
-            self.set_state(&id, OpState::Claimed { reported: false });
-            return ClaimReply::Claimed {
-                idempotency_key: id,
-            };
-        }
-        let Some(store) = self.store() else {
-            return refused(&reasons.store_unavailable);
-        };
-        match store.claim_dispatch(&id, &digest, self.clock.now_ms()) {
-            Ok(permit) => {
-                let key = permit.idempotency_key().to_owned();
-                self.set_state(&id, OpState::Claimed { reported: false });
-                ClaimReply::Claimed {
-                    idempotency_key: key,
-                }
-            }
-            Err(Refusal::Refused(code)) => {
-                if code != Code::DigestChanged {
-                    self.set_state(
-                        &id,
-                        OpState::Closed {
-                            reply: PrepareReply::Deny {
-                                reason: wire_name(&code),
-                            },
-                        },
-                    );
-                }
-                self.log.info(
-                    Component::Engine,
-                    format!("operation {id} claim refused: {}", wire_name(&code)),
-                );
-                refused(&wire_name(&code))
-            }
-            Err(Refusal::Unavailable(e)) => {
-                self.log.warn(Component::Engine, format!("{e}"));
-                refused(&reasons.store_unavailable)
-            }
-        }
-    }
-
-    fn set_state(&mut self, id: &str, state: OpState) {
-        if let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) {
-            gate.state = state;
-        }
-    }
-
-    fn on_complete(&mut self, request: CompleteRequest) -> bool {
-        self.learn_pages(&request);
-        if self.memory_only.remove(&request.operation) {
-            return true;
-        }
-        let outcome = match request.outcome {
-            Outcome::Completed => Observed::Completed {
-                provider_ref: request.provider_ref,
-            },
-            Outcome::Failed => Observed::Failed {
-                no_effect: request.no_effect.unwrap_or(false),
-            },
-            Outcome::Unknown => Observed::Unknown,
-        };
-        let Some(store) = self.store() else {
-            return false;
-        };
-        match store.record_outcome(&request.operation, &outcome, self.clock.now_ms()) {
-            Ok(()) => true,
-            Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!(
-                        "outcome of operation {} not recorded: {e}",
-                        request.operation
-                    ),
-                );
-                false
-            }
-        }
-    }
-
-    /// Only a live turn can use the first recorded outcome of one of its claimed writes.
-    /// Late outcomes are still recorded for reconciliation by `on_complete`.
-    fn on_write_completion(
-        &mut self,
-        runtime: RuntimeKind,
-        generation: Option<u64>,
-        operation: &str,
-        outcome: Outcome,
-    ) {
-        let connection = self.running().map(|running| running.conn.id());
-        let Some(turn) = &mut self.turn else {
-            return;
-        };
-        let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
-            return;
-        };
-        if turn.cancelling || turn.runtime != runtime || Some(turn.generation) != generation {
-            return;
-        }
-        let Some(write) = &mut turn.write_verification else {
-            return;
-        };
-        let Some(gate) = turn.approvals.op_mut(operation) else {
-            return;
-        };
-        if gate.op.context().session == *session_id
-            && Some(gate.op.context().connection) == connection
-            && write.matches(&gate.op, &gate.tool)
-            && let OpState::Claimed { reported } = &mut gate.state
-            && !*reported
-        {
-            *reported = true;
-            write.completed |= outcome == Outcome::Completed;
-        }
-    }
-
-    fn learn_pages(&mut self, request: &CompleteRequest) {
-        let Some(gate) = (self.turn.as_ref()).and_then(|t| t.approvals.op(&request.operation))
-        else {
-            return;
-        };
-        // Page ids belong to one server, which lives as long as the runtime's connection.
-        let Runtime::Running(running) = &mut self.runtime else {
-            return;
-        };
-        let op = &gate.op;
-        running.pages.learn(
-            op.runtime(),
-            &gate.tool,
-            op.parameters(),
-            request.outcome == Outcome::Completed,
-            request.reply.as_deref(),
-        );
-    }
-
     pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
         let max = self.config.settings.engine().approvals.limits.max_pending;
         let conn = self.running().map(|r| r.conn.clone());
@@ -1298,6 +1294,19 @@ impl Core {
         if !live {
             return answer(PermissionReply::Cancelled);
         }
+        if let Some(option) = allow_once(&request)
+            && let Some(id) = self.allowed_call_asked_about(&request)
+        {
+            if let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id))
+                && let OpState::Dispatched { questioned, .. } = &mut gate.state
+            {
+                *questioned = true;
+            }
+            return answer(PermissionReply::Selected(option));
+        }
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
         if turn.approvals.questions.len() >= max {
             answer(PermissionReply::Cancelled);
             self.overflow();
@@ -1316,6 +1325,63 @@ impl Core {
                 },
             });
         }
+    }
+
+    /// The call this runtime question is about, when EVY allowed exactly it in this session and
+    /// turn, it is still running and no question used it yet (audit 5, reviews 4 and 9). A
+    /// command must be the only one running and read exactly as EVY sent it; an edit must name
+    /// the checked tool, arguments and path, and replace the text EVY read.
+    fn allowed_call_asked_about(&self, request: &PermissionRequest) -> Option<String> {
+        let connection = self.running()?.conn.id();
+        let turn = self.turn.as_ref()?;
+        let words = &TOOL_FACTS.native_questions;
+        let raw = request.raw_input.as_ref()?;
+        let live: Vec<&GateOp> = (turn.approvals.ops.iter())
+            .filter(|gate| {
+                matches!(
+                    gate.state,
+                    OpState::Dispatched {
+                        questioned: false,
+                        ..
+                    }
+                ) && gate.op.context().connection == connection
+                    && gate.op.context().session == request.session_id
+            })
+            .collect();
+        if let Some(command) = raw.get(&words.command).and_then(serde_json::Value::as_str) {
+            let commands: Vec<&&GateOp> = (live.iter())
+                .filter(|gate| gate.op.facts().route == policy::Route::Shell)
+                .collect();
+            let [only] = commands.as_slice() else {
+                return None;
+            };
+            let sent = only.replaced.as_ref()?.values().next()?.as_str()?;
+            return (sent == command).then(|| only.op.id().to_owned());
+        }
+        let tool = raw.get(&words.tool)?.as_str()?;
+        let arguments = raw.get(&words.arguments)?;
+        let [diff] = request.diffs.as_slice() else {
+            return None;
+        };
+        live.iter()
+            .find(|gate| {
+                let Some(target) = &gate.target else {
+                    return false;
+                };
+                let mut checked = gate.op.parameters().clone();
+                if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &gate.replaced) {
+                    fields.extend(replaced.clone());
+                }
+                let baseline = match (&target.version, &diff.old_text) {
+                    (Some(facts::Version::Sha256(sha)), Some(old)) => {
+                        crate::runtime::install::sha256_hex(old.as_bytes()) == *sha
+                    }
+                    (Some(facts::Version::Missing), None) => true,
+                    _ => false,
+                };
+                gate.tool == tool && checked == *arguments && diff.path == target.path && baseline
+            })
+            .map(|gate| gate.op.id().to_owned())
     }
 
     pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {
@@ -1388,13 +1454,13 @@ impl Core {
         if decision == OwnerDecision::Decline {
             self.close_operation(
                 id,
-                Refuse::Deny(reasons.declined.clone()),
+                &reasons.declined,
                 Some(Audit::prompted(check, Verdict::Denied)),
             );
             return;
         }
         // Prompt authority is one-time for this call. A remembered grant stays staged until the
-        // whole operation is approved, recorded and claimed.
+        // whole operation is approved and the hook reported it.
         let remembered = if decision == OwnerDecision::Remember && check.remember {
             let owner = self.owner();
             let host = self.host_id.clone();
@@ -1825,7 +1891,7 @@ impl Core {
                 .map(|g| g.assessment.category.clone());
             self.close_operation(
                 &id,
-                Refuse::Deny(TOOL_FACTS.reasons.withdrawn.clone()),
+                &TOOL_FACTS.reasons.withdrawn,
                 category.map(|category| {
                     Audit::decided(
                         category,
@@ -1838,8 +1904,8 @@ impl Core {
         }
     }
 
-    /// Stop issuing grants: every waiting gate is denied, every unclaimed permit cancelled and
-    /// every native request answered `cancelled`. Called when the turn is cancelled or ends.
+    /// Stop issuing grants: every waiting check is denied and every native request answered
+    /// `cancelled`. Called when the turn is cancelled or ends.
     pub(super) fn cancel_approvals(&mut self) {
         self.retire_approvals(&TOOL_FACTS.reasons.cancelled, Code::Cancelled);
     }
@@ -1867,12 +1933,7 @@ impl Core {
             }
         }
         let closing: Vec<String> = (approvals.ops.iter())
-            .filter(|g| {
-                matches!(
-                    g.state,
-                    OpState::Held { .. } | OpState::Asking { .. } | OpState::Permitted { .. }
-                )
-            })
+            .filter(|g| matches!(g.state, OpState::Held { .. } | OpState::Asking { .. }))
             .map(|g| g.op.id().to_owned())
             .collect();
         for id in closing {
@@ -1890,7 +1951,7 @@ impl Core {
                         )
                     })
                 });
-            self.close_operation(&id, Refuse::Deny(reason.to_owned()), audit);
+            self.close_operation(&id, reason, audit);
         }
     }
 }

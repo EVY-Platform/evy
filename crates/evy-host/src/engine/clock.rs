@@ -41,13 +41,8 @@ impl Clock {
         *self.ahead.borrow()
     }
 
-    pub(super) fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         Instant::now() + self.ahead()
-    }
-
-    /// A moment taken from the system's clock, as this clock reads it.
-    pub(super) fn of_system(&self, at: Instant) -> Instant {
-        at + self.ahead()
     }
 
     /// Unix time in milliseconds.

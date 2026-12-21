@@ -1,39 +1,37 @@
-//! The private permission route: how the EVY-owned gate inside a runtime (a Pi extension, a
-//! Hermes policy module) asks the host before a native tool runs, whether or not the runtime
-//! itself would have asked anyone.
+//! The private permission route: how the EVY hook inside a runtime (a Pi extension, a Hermes
+//! plugin) asks the host before each tool call, and tells it what happened after.
 //!
 //! - **Private.** The route shares the MCP listener and is no part of MCP: it is not in the tool
-//!   list, it answers none of MCP's methods and the MCP credential does not open it. Each
-//!   runtime's gate has its own credential, issued when the tool server starts. An adapter
-//!   restart rewrites that credential with the existing token. A request with an `Origin`
-//!   header, a wrong credential, an oversized or slow body, another protocol version, an unknown
-//!   verb or an unknown field is refused with an HTTP error and reaches nothing.
+//!   list, it answers none of MCP's methods and the MCP credential does not open it. The hook's
+//!   token is issued for one launch of one runtime ([`super::ToolServer::issue_hook`]); the next
+//!   launch, or a revocation, ends it at once. A request with an `Origin` header, a wrong token,
+//!   an oversized or slow body, another protocol version, an unknown verb or an unknown field is
+//!   refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol
 //!   version and its verb beside its own fields:
-//!   1. `prepare` before the tool runs, with the runtime's own tool name and resolved arguments.
-//!      The answer is proceed (with the
-//!      operation's id and a one-time permit), deny or pause. The owner may be answering a
-//!      question meanwhile, so the call stays open for up to
-//!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
-//!   2. `claim` immediately before the effect, with the permit and the final arguments. Only the
-//!      caller that is told `ok` may act, once, and passes the idempotency key on where the
-//!      provider takes one.
-//!   3. `complete` after the attempt, with what was observed. It is delivered even when the turn
-//!      has ended meanwhile, because an effect that happened must still be recorded.
-//! - **Bound to the turn.** A call captures the generation of the streaming turn when it arrives
-//!   and carries the runtime its credential proved. `prepare` and `claim` outside a turn are
-//!   refused here. The engine compares the generation and the session id with the turn it holds.
+//!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
+//!      attached on this launch.
+//!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
+//!      model wrote them. The host reads what a file tool names on disk first, off the engine
+//!      loop ([`crate::engine::facts::observe`]). The answer is allow (with the operation's key,
+//!      the arguments to overwrite and whether to report the result text) or deny with a
+//!      sentence for the model. The owner may be answering a question meanwhile, so the call
+//!      stays open for up to [`ToolSettings::check_wait`](crate::config::ToolSettings).
+//!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
+//!      not recorded, never with silence.
+//! - **Bound to the launch.** Every call carries the launch its token proved ([`Caller`]); the
+//!   engine compares it with the launch it holds when it acts on the call, so a request
+//!   authenticated under an older launch reaches nothing. A `check` also captures the
+//!   generation of the streaming turn when it arrives and is refused here outside a turn.
 //! - **Fail closed.** The engine receives each call as an [`ExecutorRequest`] on a bounded queue
-//!   and answers through its one-shot reply. A full queue, a stopped engine, a dropped reply or
-//!   no answer in time is a denial (`prepare`), a refusal (`claim`) or an HTTP error
-//!   (`complete`). Nothing here ever allows by default: a gate proceeds only on a `proceed`
-//!   decision followed by an `ok` claim.
-//! - **Withdrawal.** When the gate hangs up or the wait runs out, the reply's receiving end is
-//!   dropped: the engine sees `reply.is_closed()` (or awaits `reply.closed()`) and retires the
-//!   question. A `send` that fails means the same.
+//!   and answers through its one-shot reply with a typed answer. A full queue, a stopped engine
+//!   or no answer in time is a denial (`check`), a refusal (`attach`) or "not recorded"
+//!   (`report`). Nothing here ever allows by default.
+//! - **Withdrawal.** When the hook hangs up or the wait runs out, the reply's receiving end is
+//!   dropped: the engine sees `reply.is_closed()` and withdraws the check.
 //!
-//! The requests and replies keep their payloads out of `Debug`: arguments, page replies and
-//! permits never reach a log through them.
+//! The requests and replies keep their payloads out of `Debug`: arguments and results never
+//! reach a log through them.
 
 use std::fmt;
 use std::time::Duration;
@@ -45,70 +43,81 @@ use axum::{Json, Router, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
-use super::{ActiveGeneration, Tokens, read_body};
+use super::{ActiveGeneration, HookSlot, read_body};
 use crate::config::ToolSettings;
 use crate::contracts::PREFLIGHT;
+use crate::engine::facts::{Observation, observe};
 use crate::runtime::RuntimeKind;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
 pub(crate) type PermissionReceiver = mpsc::Receiver<ExecutorRequest>;
 
-/// One call from a runtime's gate. The engine owns the decision and every effect of it.
+/// Whose hook made a call: the runtime and the launch its token was issued for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Caller {
+    pub runtime: RuntimeKind,
+    pub launch: u64,
+}
+
+/// One call from a runtime's hook. The engine owns the decision and every effect of it.
 pub(crate) enum ExecutorRequest {
-    /// Before a native tool runs. `reply.is_closed()` turns true when the gate stops waiting.
-    Prepare {
-        /// The runtime whose adapter credential the call carried.
-        runtime: RuntimeKind,
+    Attach {
+        caller: Caller,
+        session_id: String,
+        reply: oneshot::Sender<AttachReply>,
+    },
+    /// Before a tool runs. `reply.is_closed()` turns true when the hook stops waiting.
+    Check {
+        caller: Caller,
         /// Generation of the turn that was active when the call arrived.
         generation: u64,
-        deadline: tokio::time::Instant,
-        request: PreflightRequest,
-        reply: oneshot::Sender<PrepareReply>,
+        /// On the engine's clock, when the call was queued.
+        deadline: Instant,
+        request: CheckRequest,
+        /// What the host found on disk for a file tool, read before the call was queued.
+        observed: Observation,
+        reply: oneshot::Sender<CheckReply>,
     },
-    /// Immediately before the effect, with the final arguments.
-    Claim {
-        runtime: RuntimeKind,
-        generation: u64,
-        request: ClaimRequest,
-        reply: oneshot::Sender<ClaimReply>,
-    },
-    /// After the attempt. The answer is whether the outcome was recorded; a dropped reply means
-    /// only that the engine stopped.
-    Complete {
-        runtime: RuntimeKind,
-        /// `None` when no turn was active any more: the outcome is recorded all the same.
-        generation: Option<u64>,
-        request: CompleteRequest,
-        reply: oneshot::Sender<bool>,
+    /// After an allowed call.
+    Report {
+        caller: Caller,
+        request: ReportRequest,
+        reply: oneshot::Sender<ReportReply>,
     },
 }
 
 crate::contracts::wire_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Verb {
-        Prepare => "prepare",
-        Claim => "claim",
-        Complete => "complete",
+        Attach => "attach",
+        Check => "check",
+        Report => "report",
     }
 }
 
-/// `prepare`: one native tool call the runtime is about to execute.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachRequest {
+    session_id: String,
+}
+
+/// `check`: one tool call the runtime is about to execute.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PreflightRequest {
-    /// The runtime's session the call belongs to, checked against the streaming turn's.
+pub(crate) struct CheckRequest {
+    /// The runtime's session the call belongs to.
     pub session_id: String,
+    /// The id the runtime's ACP stream shows the same call under.
     pub tool_call_id: String,
     pub tool: String,
     pub arguments: Value,
-    /// The directory relative paths resolve against, as the runtime sees it.
-    pub cwd: Option<String>,
 }
 
-impl fmt::Debug for PreflightRequest {
+impl fmt::Debug for CheckRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PreflightRequest")
+        f.debug_struct("CheckRequest")
             .field("session_id", &self.session_id)
             .field("tool_call_id", &self.tool_call_id)
             .field("tool", &self.tool)
@@ -118,48 +127,23 @@ impl fmt::Debug for PreflightRequest {
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ClaimRequest {
-    /// The id `prepare` answered with.
-    pub operation: String,
-    /// The one-time permit `prepare` answered with.
-    pub permit: String,
-    /// The arguments the effect will really use. Any difference from what was prepared is a
-    /// different operation.
-    pub arguments: Value,
-}
-
-impl fmt::Debug for ClaimRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ClaimRequest")
-            .field("operation", &self.operation)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CompleteRequest {
+pub(crate) struct ReportRequest {
+    /// The key the allow carried.
     pub operation: String,
     pub outcome: Outcome,
-    /// For a failure: whether the gate verified that nothing happened.
-    pub no_effect: Option<bool>,
-    /// The provider's own id of the result, for later reconciliation.
-    pub provider_ref: Option<String>,
-    /// A browser step's reply text, for the tools whose reply lists the open pages: EVY learns
-    /// each page's address from it. Kept in memory only, never logged or recorded.
+    /// The tool's result text, when the allow asked for it. Kept in memory only, never logged
+    /// or recorded.
     #[serde(default)]
-    pub reply: Option<String>,
+    pub result: Option<String>,
 }
 
-/// The reply stays out of logs.
-impl fmt::Debug for CompleteRequest {
+impl fmt::Debug for ReportRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CompleteRequest")
+        f.debug_struct("ReportRequest")
             .field("operation", &self.operation)
             .field("outcome", &self.outcome)
-            .field("no_effect", &self.no_effect)
-            .field("reply", &self.reply.as_ref().map(String::len))
-            .finish_non_exhaustive()
+            .field("result", &self.result.as_ref().map(String::len))
+            .finish()
     }
 }
 
@@ -168,131 +152,69 @@ crate::contracts::wire_enum! {
     pub(crate) enum Outcome {
         Completed => "completed",
         Failed => "failed",
-        /// It may have happened: the result never arrived. Never a reason to try again.
-        Unknown => "unknown",
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachReply {
+    Attached,
+    Refused,
+}
+
+/// The answer to `check`.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
-pub(crate) enum PrepareReply {
-    /// The tool may run once, after a successful `claim` with this permit.
-    Proceed {
-        /// The host's id of the operation, for `claim` and `complete`.
+pub(crate) enum CheckReply {
+    /// The tool may run once, with `arguments` overwriting the keys they name.
+    Allow {
+        /// The operation's key, for `report`. Fresh and unpredictable for every allow.
         operation: String,
-        /// Opaque and usable once, for this operation only.
-        permit: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arguments: Option<Map<String, Value>>,
+        /// Whether the report must carry the tool's result text.
+        result: bool,
     },
-    Deny {
-        reason: String,
-    },
-    /// The tool must not run now: a fact is missing. Never a reason to guess.
-    Pause {
-        reason: String,
-    },
+    /// The tool must not run. `reason` is what the model is shown ([`CheckReply::denied`]).
+    Deny { reason: String },
 }
 
-impl fmt::Debug for PrepareReply {
+impl CheckReply {
+    /// A denial for the reason word `reason`.
+    pub(crate) fn denied(reason: &str) -> CheckReply {
+        CheckReply::Deny {
+            reason: denial(reason),
+        }
+    }
+}
+
+/// What a hook shows the model for the reason word `reason`.
+pub fn denial(reason: &str) -> String {
+    let denials = &PREFLIGHT.denials;
+    match denials.get(reason) {
+        Some(text) => text.clone(),
+        None => format!("{} ({reason})", denials["default"]),
+    }
+}
+
+impl fmt::Debug for CheckReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PrepareReply::Proceed { operation, .. } => f
-                .debug_struct("Proceed")
+            CheckReply::Allow {
+                operation, result, ..
+            } => f
+                .debug_struct("Allow")
                 .field("operation", operation)
+                .field("result", result)
                 .finish_non_exhaustive(),
-            PrepareReply::Deny { reason } => {
-                f.debug_struct("Deny").field("reason", reason).finish()
-            }
-            PrepareReply::Pause { reason } => {
-                f.debug_struct("Pause").field("reason", reason).finish()
-            }
+            CheckReply::Deny { reason } => f.debug_struct("Deny").field("reason", reason).finish(),
         }
     }
 }
 
-/// The answer to `claim`: `{"ok": true, "idempotency_key": …}` or `{"ok": false, "reason": …}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClaimReply {
-    /// This caller, and no other, may perform the effect now.
-    Claimed { idempotency_key: String },
-    /// The arguments changed, the permit expired or was revoked, or it was already claimed.
-    Refused { reason: String },
-}
-
-/// The names a gate reads the replies by, taken from the replies themselves.
-#[derive(Debug, Serialize)]
-pub(crate) struct ReplyNames {
-    decision_field: String,
-    proceed: String,
-    operation_field: String,
-    permit_field: String,
-    claimed_field: String,
-    reason_field: String,
-}
-
-pub(crate) fn reply_names() -> ReplyNames {
-    fn fields(reply: &impl Serialize) -> Map<String, Value> {
-        match serde_json::to_value(reply) {
-            Ok(Value::Object(fields)) => fields,
-            _ => unreachable!("a reply is a JSON object"),
-        }
-    }
-    fn holding(fields: &Map<String, Value>, value: impl Into<Value>) -> String {
-        let value = value.into();
-        (fields.iter())
-            .find(|(_, held)| **held == value)
-            .map(|(name, _)| name.clone())
-            .expect("the reply holds the value it was built with")
-    }
-    let (operation, permit, reason) = ("operation", "permit", "reason");
-    let proceed = fields(&PrepareReply::Proceed {
-        operation: operation.to_owned(),
-        permit: permit.to_owned(),
-    });
-    let operation_field = holding(&proceed, operation);
-    let permit_field = holding(&proceed, permit);
-    let (decision_field, word) = (proceed.iter())
-        .find(|(name, _)| **name != operation_field && **name != permit_field)
-        .expect("a prepare reply names its decision");
-    let claimed = fields(&ClaimReply::Claimed {
-        idempotency_key: String::new(),
-    });
-    let refused = fields(&ClaimReply::Refused {
-        reason: reason.to_owned(),
-    });
-    ReplyNames {
-        decision_field: decision_field.clone(),
-        proceed: word.as_str().unwrap_or_default().to_owned(),
-        claimed_field: holding(&claimed, true),
-        reason_field: holding(&refused, reason),
-        operation_field,
-        permit_field,
-    }
-}
-
-impl Serialize for ClaimReply {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            ok: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            idempotency_key: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            reason: Option<&'a str>,
-        }
-        match self {
-            ClaimReply::Claimed { idempotency_key } => Wire {
-                ok: true,
-                idempotency_key: Some(idempotency_key),
-                reason: None,
-            },
-            ClaimReply::Refused { reason } => Wire {
-                ok: false,
-                idempotency_key: None,
-                reason: Some(reason),
-            },
-        }
-        .serialize(serializer)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportReply {
+    Recorded,
+    NotRecorded,
 }
 
 #[derive(Clone)]
@@ -310,6 +232,11 @@ impl PermissionEndpoint {
         &self.url
     }
 
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    #[cfg(test)]
     pub(crate) fn authorization(&self) -> String {
         format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
     }
@@ -344,22 +271,22 @@ impl PermissionEndpoint {
 #[derive(Clone)]
 pub(super) struct PermissionState {
     pub tools: ToolSettings,
-    /// The adapter credentials. Never the MCP ones.
-    pub tokens: Tokens,
+    /// The launch whose hook may call. Never the MCP credentials.
+    pub hooks: HookSlot,
     pub requests: mpsc::Sender<ExecutorRequest>,
     pub active_turn: ActiveGeneration,
 }
 
 pub(super) fn router(state: PermissionState) -> Router {
     Router::new()
-        .route(&PREFLIGHT.route, post(preflight))
+        .route(&PREFLIGHT.route, post(permissions))
         .with_state(state)
 }
 
 enum Call {
-    Prepare(PreflightRequest),
-    Claim(ClaimRequest),
-    Complete(CompleteRequest),
+    Attach(AttachRequest),
+    Check(CheckRequest),
+    Report(ReportRequest),
 }
 
 impl Call {
@@ -373,20 +300,21 @@ impl Call {
         let verb: Verb = serde_json::from_value(fields.remove(&envelope.verb)?).ok()?;
         let request = Value::Object(fields);
         Some(match verb {
-            Verb::Prepare => Call::Prepare(serde_json::from_value(request).ok()?),
-            Verb::Claim => Call::Claim(serde_json::from_value(request).ok()?),
-            Verb::Complete => Call::Complete(serde_json::from_value(request).ok()?),
+            Verb::Attach => Call::Attach(serde_json::from_value(request).ok()?),
+            Verb::Check => Call::Check(serde_json::from_value(request).ok()?),
+            Verb::Report => Call::Report(serde_json::from_value(request).ok()?),
         })
     }
 }
 
-async fn preflight(State(state): State<PermissionState>, request: Request) -> Response {
-    let runtime = match state
-        .tokens
-        .native_caller(request.headers(), &PREFLIGHT.authorization_scheme)
-    {
-        Ok(runtime) => runtime,
+async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
+    let hook = match super::hook_caller(&state.hooks, request.headers()) {
+        Ok(hook) => hook,
         Err(status) => return status.into_response(),
+    };
+    let caller = Caller {
+        runtime: hook.runtime,
+        launch: hook.launch,
     };
     let generation = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_permission_bytes;
@@ -397,80 +325,80 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
     let Some(call) = Call::parse(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let out_of_turn = || PREFLIGHT.reasons.no_active_turn.clone();
     match call {
-        Call::Prepare(request) => {
-            let answer = match generation {
-                Some(generation) => state
-                    .ask(state.tools.check_wait, |reply, deadline| {
-                        ExecutorRequest::Prepare {
-                            deadline,
-                            runtime,
-                            generation,
-                            request,
-                            reply,
-                        }
-                    })
-                    .await
-                    .unwrap_or_else(|reason| PrepareReply::Deny { reason }),
-                None => PrepareReply::Deny {
-                    reason: out_of_turn(),
-                },
+        Call::Attach(AttachRequest { session_id }) => {
+            let attached = state
+                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Attach {
+                    caller,
+                    session_id,
+                    reply,
+                })
+                .await;
+            match attached {
+                Ok(AttachReply::Attached) => Json(json!({})).into_response(),
+                Ok(AttachReply::Refused) | Err(_) => {
+                    (StatusCode::FORBIDDEN, Json(json!({}))).into_response()
+                }
+            }
+        }
+        Call::Check(request) => {
+            let Some(generation) = generation else {
+                return Json(CheckReply::denied(&PREFLIGHT.reasons.no_active_turn)).into_response();
             };
+            let paths = hook.paths.clone();
+            let (tool, arguments) = (request.tool.clone(), request.arguments.clone());
+            let observed =
+                tokio::task::spawn_blocking(move || observe(&tool, &arguments, &paths)).await;
+            let Ok(observed) = observed else {
+                return Json(CheckReply::denied(&PREFLIGHT.reasons.unavailable)).into_response();
+            };
+            let deadline = hook.clock.now() + state.tools.check_wait;
+            let answer = state
+                .ask(state.tools.check_wait, |reply| ExecutorRequest::Check {
+                    caller,
+                    generation,
+                    deadline,
+                    request,
+                    observed,
+                    reply,
+                })
+                .await
+                .unwrap_or_else(|reason| CheckReply::denied(&reason));
             Json(answer).into_response()
         }
-        Call::Claim(request) => {
-            let answer = match generation {
-                Some(generation) => state
-                    .ask(state.tools.tool_wait, |reply, _| ExecutorRequest::Claim {
-                        runtime,
-                        generation,
-                        request,
-                        reply,
-                    })
-                    .await
-                    .unwrap_or_else(|reason| ClaimReply::Refused { reason }),
-                None => ClaimReply::Refused {
-                    reason: out_of_turn(),
-                },
-            };
-            Json(answer).into_response()
-        }
-        Call::Complete(request) => {
+        Call::Report(request) => {
             let recorded = state
-                .ask(state.tools.tool_wait, |reply, _| {
-                    ExecutorRequest::Complete {
-                        runtime,
-                        generation,
-                        request,
-                        reply,
-                    }
+                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Report {
+                    caller,
+                    request,
+                    reply,
                 })
                 .await;
             match recorded {
-                Ok(true) => Json(json!({})).into_response(),
-                Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Ok(ReportReply::Recorded) => Json(json!({})).into_response(),
+                Ok(ReportReply::NotRecorded) | Err(_) => {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))).into_response()
+                }
             }
         }
     }
 }
 
 impl PermissionState {
-    /// Hand one call to the engine and wait for its answer. `Err` is the reason there is none:
-    /// the caller turns it into a refusal, never into an answer the engine did not give.
+    /// Hand one call to the engine and wait for its answer. `Err` is the reason word there is
+    /// none: the caller turns it into a refusal, never into an answer the engine did not give.
     async fn ask<T>(
         &self,
         wait: Duration,
-        call: impl FnOnce(oneshot::Sender<T>, tokio::time::Instant) -> ExecutorRequest,
+        call: impl FnOnce(oneshot::Sender<T>) -> ExecutorRequest,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        let deadline = tokio::time::Instant::now() + wait;
-        if self.requests.try_send(call(reply, deadline)).is_err() {
+        if self.requests.try_send(call(reply)).is_err() {
             return Err(PREFLIGHT.reasons.unavailable.clone());
         }
-        // Dropping `answer` here, or with this whole future when the gate hangs up, is what
+        // Dropping `answer` here, or with this whole future when the hook hangs up, is what
         // closes the engine's reply handle.
-        match tokio::time::timeout_at(deadline, answer).await {
+        match tokio::time::timeout(wait, answer).await {
             Ok(Ok(answer)) => Ok(answer),
             _ => Err(PREFLIGHT.reasons.no_answer.clone()),
         }
@@ -478,650 +406,4 @@ impl PermissionState {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::LazyLock;
-
-    use axum::http::header;
-    use serde::de::IgnoredAny;
-
-    use super::*;
-    use crate::config::Settings;
-    use crate::config::operational::millis;
-    use crate::contracts::{MCP, RPC};
-    use crate::tools::{ToolRequest, ToolServer};
-
-    /// `config/fixtures/host/tools.json`.
-    #[derive(Deserialize)]
-    struct ToolsFixture {
-        foreign_origin: String,
-        request_id: u64,
-        permissions: Fixture,
-    }
-
-    /// Its `permissions` section (`url` and `tokens` feed [`PermissionEndpoint::fixture`]).
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fixture {
-        url: String,
-        tokens: FixtureTokens,
-        /// The turn the scripted engine is in.
-        generation: u64,
-        #[serde(rename = "short_wait_ms", deserialize_with = "millis")]
-        short_wait: Duration,
-        /// A queue that one unanswered call fills.
-        small_queue: usize,
-        /// A browser step with everything a gate can observe.
-        prepare: Value,
-        minimal_prepare: Value,
-        claim: Value,
-        complete: Value,
-        failed_complete: Value,
-        replies: Replies,
-        /// Bodies the route refuses, by what is wrong with them. A string is sent as it is.
-        malformed: std::collections::BTreeMap<String, Value>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct FixtureTokens {
-        current: String,
-        rotated: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Replies {
-        proceed: Value,
-        deny: Value,
-        pause: Value,
-        claimed: Value,
-        refused: Value,
-        completed: Value,
-    }
-
-    static TOOLS: LazyLock<ToolsFixture> = LazyLock::new(|| {
-        #[derive(Deserialize)]
-        struct Checked {
-            #[serde(flatten)]
-            fixture: ToolsFixture,
-            #[serde(flatten)]
-            #[expect(
-                clippy::zero_sized_map_values,
-                reason = "serde flatten sink that accepts the fixture's other keys"
-            )]
-            _rest: std::collections::BTreeMap<String, IgnoredAny>,
-        }
-        let checked: Checked =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
-                .unwrap();
-        checked.fixture
-    });
-
-    fn fx() -> &'static Fixture {
-        &TOOLS.permissions
-    }
-
-    struct Harness {
-        server: ToolServer,
-        tools: mpsc::Receiver<ToolRequest>,
-        engine: PermissionReceiver,
-        client: reqwest::Client,
-        url: String,
-    }
-
-    impl Harness {
-        fn start() -> Harness {
-            Harness::with(|_| {})
-        }
-
-        fn with(adjust: impl FnOnce(&mut ToolSettings)) -> Harness {
-            let settings = Settings::defaults();
-            let mut tools = settings.tools();
-            adjust(&mut tools);
-            let (server, tool_requests, engine) =
-                ToolServer::bind(settings.host().tool_bind(), tools).unwrap();
-            let url = server.permission_endpoint(RuntimeKind::Pi).url().to_owned();
-            Harness {
-                server,
-                tools: tool_requests,
-                engine,
-                client: reqwest::Client::new(),
-                url,
-            }
-        }
-
-        fn in_turn(self) -> Harness {
-            self.server.set_turn(Some(fx().generation));
-            self
-        }
-
-        fn authorization(&self, runtime: RuntimeKind) -> String {
-            self.server.permission_endpoint(runtime).authorization()
-        }
-
-        fn gate(&self, runtime: RuntimeKind, body: &Value) -> reqwest::RequestBuilder {
-            let text = match body {
-                Value::String(raw) => raw.clone(),
-                other => other.to_string(),
-            };
-            self.client
-                .post(&self.url)
-                .header(header::AUTHORIZATION, self.authorization(runtime))
-                .body(text)
-        }
-
-        async fn send(&self, body: &Value) -> (StatusCode, Value) {
-            answer(self.gate(RuntimeKind::Pi, body)).await
-        }
-    }
-
-    async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
-        let response = request.send().await.unwrap();
-        let status = response.status();
-        let text = response.text().await.unwrap();
-        let body = if text.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text).unwrap()
-        };
-        (status, body)
-    }
-
-    fn denied(reason: &str) -> Value {
-        json!({"decision": "deny", "reason": reason})
-    }
-
-    fn refused(reason: &str) -> Value {
-        json!({"ok": false, "reason": reason})
-    }
-
-    fn parsed<T: serde::de::DeserializeOwned>(body: &Value) -> T {
-        let mut fields = body.as_object().unwrap().clone();
-        fields.remove(&PREFLIGHT.envelope.version);
-        fields.remove(&PREFLIGHT.envelope.verb);
-        serde_json::from_value(Value::Object(fields)).unwrap()
-    }
-
-    #[test]
-    fn the_fixture_endpoint_is_on_the_private_route_with_its_own_credential() {
-        let current = PermissionEndpoint::fixture();
-        let rotated = PermissionEndpoint::rotated_fixture();
-        assert_eq!(current.url(), fx().url);
-        assert!(current.url().ends_with(PREFLIGHT.route.as_str()));
-        assert_ne!(current.url(), crate::tools::ToolEndpoint::fixture().url());
-        let scheme = &PREFLIGHT.authorization_scheme;
-        assert_eq!(
-            current.authorization(),
-            format!("{scheme} {}", fx().tokens.current)
-        );
-        assert_eq!(
-            rotated.authorization(),
-            format!("{scheme} {}", fx().tokens.rotated)
-        );
-        assert_ne!(
-            current.authorization(),
-            crate::tools::ToolEndpoint::fixture().authorization()
-        );
-    }
-
-    #[tokio::test]
-    async fn each_route_has_its_own_address_and_credentials() {
-        let h = Harness::start();
-        let loopback = Settings::defaults().host().tool_bind().ip();
-        let mut credentials = Vec::new();
-        for kind in RuntimeKind::ALL {
-            let gate = h.server.permission_endpoint(kind);
-            let mcp = h.server.endpoint(kind);
-            assert!(gate.url().ends_with(PREFLIGHT.route.as_str()));
-            assert_ne!(gate.url(), mcp.url());
-            for url in [gate.url(), mcp.url()] {
-                let url = url::Url::parse(url).unwrap();
-                assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
-            }
-            credentials.push(gate.authorization());
-            credentials.push(h.server.endpoint(kind).authorization());
-        }
-        let distinct: std::collections::BTreeSet<_> = credentials.iter().collect();
-        assert_eq!(distinct.len(), credentials.len());
-    }
-
-    #[tokio::test]
-    async fn only_a_gate_with_its_own_credential_is_heard() {
-        let mut h = Harness::start().in_turn();
-        let body = fx().minimal_prepare.to_string();
-        let post = || h.client.post(&h.url).body(body.clone());
-
-        let (status, _) = answer(post()).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-        for kind in RuntimeKind::ALL {
-            let mcp = h.server.endpoint(kind).authorization();
-            let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-        }
-
-        let (status, _) = answer(
-            h.gate(RuntimeKind::Pi, &fx().minimal_prepare)
-                .header(header::ORIGIN, TOOLS.foreign_origin.as_str()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-
-        assert!(h.engine.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn the_adapter_credential_does_not_open_mcp_and_mcp_does_not_know_the_route() {
-        let mut h = Harness::start().in_turn();
-        let mcp_url = h.server.endpoint(RuntimeKind::Pi).url().to_owned();
-        let list = json!({
-            "jsonrpc": RPC.jsonrpc,
-            "method": MCP.methods.tools_list,
-            "id": TOOLS.request_id,
-        });
-        for kind in RuntimeKind::ALL {
-            let (status, _) = answer(
-                h.client
-                    .post(&mcp_url)
-                    .header(header::AUTHORIZATION, h.authorization(kind))
-                    .json(&list),
-            )
-            .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
-        }
-
-        let mcp = |body: &Value| {
-            h.client
-                .post(&mcp_url)
-                .header(
-                    header::AUTHORIZATION,
-                    h.server.endpoint(RuntimeKind::Pi).authorization(),
-                )
-                .json(body)
-        };
-        let (_, listed) = answer(mcp(&list)).await;
-        let names: Vec<&str> = listed["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|tool| tool["name"].as_str().unwrap())
-            .collect();
-        let declared: Vec<&str> = MCP.tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names, declared);
-        assert_eq!(listed["result"]["tools"], json!(crate::tools::tool_list()));
-        for verb in Verb::ALL.map(Verb::as_str) {
-            assert!(!names.contains(&verb));
-            let call = json!({
-                "jsonrpc": RPC.jsonrpc,
-                "method": MCP.methods.tools_call,
-                "id": TOOLS.request_id,
-                "params": {"name": verb, "arguments": {}},
-            });
-            let (_, called) = answer(mcp(&call)).await;
-            assert_eq!(called["error"]["code"], RPC.codes.invalid_params);
-        }
-        let (_, misdirected) = answer(mcp(&fx().minimal_prepare)).await;
-        assert_eq!(misdirected["error"]["code"], RPC.codes.invalid_request);
-        assert!(misdirected.get("decision").is_none());
-
-        assert!(h.engine.try_recv().is_err());
-        assert!(h.tools.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn an_oversized_body_is_refused() {
-        let mut h = Harness::start().in_turn();
-        let limit = h.server_limit();
-        let mut body = fx().minimal_prepare.clone();
-        body["arguments"] = json!({"content": "x".repeat(limit)});
-        let (status, _) = h.send(&body).await;
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-        assert!(h.engine.try_recv().is_err());
-    }
-
-    impl Harness {
-        fn server_limit(&self) -> usize {
-            Settings::defaults().tools().limits.max_permission_bytes
-        }
-    }
-
-    #[tokio::test]
-    async fn a_malformed_request_is_refused() {
-        let mut h = Harness::start().in_turn();
-        assert!(!fx().malformed.is_empty());
-        for (what, body) in &fx().malformed {
-            let (status, answer) = h.send(body).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{what}");
-            assert_eq!(answer, Value::Null, "{what}");
-        }
-        assert!(h.engine.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn outside_a_turn_nothing_is_permitted_and_an_outcome_is_still_recorded() {
-        let mut h = Harness::start();
-        let reason = &PREFLIGHT.reasons.no_active_turn;
-        assert_eq!(
-            h.send(&fx().prepare).await,
-            (StatusCode::OK, denied(reason))
-        );
-        assert_eq!(h.send(&fx().claim).await, (StatusCode::OK, refused(reason)));
-        assert!(h.engine.try_recv().is_err());
-
-        let engine = tokio::spawn(async move {
-            let Some(ExecutorRequest::Complete {
-                generation,
-                request,
-                reply,
-                ..
-            }) = h.engine.recv().await
-            else {
-                panic!("expected the outcome");
-            };
-            reply.send(true).unwrap();
-            (generation, request)
-        });
-        let complete = answer(
-            h.client
-                .post(&h.url)
-                .header(
-                    header::AUTHORIZATION,
-                    h.server
-                        .permission_endpoint(RuntimeKind::Hermes)
-                        .authorization(),
-                )
-                .body(fx().failed_complete.to_string()),
-        )
-        .await;
-        assert_eq!(complete, (StatusCode::OK, fx().replies.completed.clone()));
-        let (generation, request) = engine.await.unwrap();
-        assert_eq!(generation, None);
-        assert_eq!(request, parsed(&fx().failed_complete));
-        assert_eq!(request.outcome, Outcome::Failed);
-        assert_eq!(request.no_effect, Some(true));
-    }
-
-    #[tokio::test]
-    async fn a_full_queue_or_a_stopped_engine_is_a_refusal() {
-        let h =
-            Harness::with(|tools| tools.limits.pending_permissions = fx().small_queue).in_turn();
-        let reason = &PREFLIGHT.reasons.unavailable;
-        // Nothing takes the calls: the first ones fill the queue and stay open.
-        let waiting: Vec<_> = (0..fx().small_queue)
-            .map(|_| tokio::spawn(h.gate(RuntimeKind::Pi, &fx().prepare).send()))
-            .collect();
-        while h.engine.len() < fx().small_queue {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            h.send(&fx().prepare).await,
-            (StatusCode::OK, denied(reason))
-        );
-        assert_eq!(h.send(&fx().claim).await, (StatusCode::OK, refused(reason)));
-        let (status, _) = h.send(&fx().complete).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        for call in waiting {
-            call.abort();
-        }
-
-        let Harness {
-            server,
-            engine,
-            client,
-            url,
-            ..
-        } = h;
-        drop(engine);
-        let authorization = server.permission_endpoint(RuntimeKind::Pi).authorization();
-        let send = |body: &Value| {
-            answer(
-                client
-                    .post(&url)
-                    .header(header::AUTHORIZATION, authorization.clone())
-                    .body(body.to_string()),
-            )
-        };
-        assert_eq!(send(&fx().prepare).await, (StatusCode::OK, denied(reason)));
-        assert_eq!(send(&fx().claim).await, (StatusCode::OK, refused(reason)));
-        let (status, _) = send(&fx().complete).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
-    async fn no_answer_in_time_is_a_refusal_and_the_engine_sees_the_gate_leave() {
-        let mut h = Harness::with(|tools| {
-            tools.check_wait = fx().short_wait;
-            tools.tool_wait = fx().short_wait;
-        })
-        .in_turn();
-        let reason = &PREFLIGHT.reasons.no_answer;
-        let patience = Settings::defaults().tools().tool_wait;
-
-        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().prepare)));
-        let Some(ExecutorRequest::Prepare { mut reply, .. }) = h.engine.recv().await else {
-            panic!("expected the prepare");
-        };
-        assert!(!reply.is_closed());
-        assert_eq!(call.await.unwrap(), (StatusCode::OK, denied(reason)));
-        tokio::time::timeout(patience, reply.closed())
-            .await
-            .unwrap();
-        assert!(reply.send(parsed_reply_proceed()).is_err());
-
-        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().claim)));
-        let Some(ExecutorRequest::Claim { reply, .. }) = h.engine.recv().await else {
-            panic!("expected the claim");
-        };
-        assert_eq!(call.await.unwrap(), (StatusCode::OK, refused(reason)));
-        assert!(reply.is_closed());
-
-        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().prepare)));
-        drop(h.engine.recv().await);
-        assert_eq!(call.await.unwrap(), (StatusCode::OK, denied(reason)));
-
-        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().complete)));
-        drop(h.engine.recv().await);
-        let (status, _) = call.await.unwrap();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-
-        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().complete)));
-        let Some(ExecutorRequest::Complete { reply, .. }) = h.engine.recv().await else {
-            panic!("expected the outcome");
-        };
-        reply.send(false).unwrap();
-        let (status, _) = call.await.unwrap();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    fn parsed_reply_proceed() -> PrepareReply {
-        let want = &fx().replies.proceed;
-        PrepareReply::Proceed {
-            operation: want["operation"].as_str().unwrap().to_owned(),
-            permit: want["permit"].as_str().unwrap().to_owned(),
-        }
-    }
-
-    #[tokio::test]
-    async fn the_engine_sees_a_gate_that_hangs_up_while_the_owner_decides() {
-        let mut h = Harness::start().in_turn();
-        let patience = h.server_patience();
-        let call = tokio::spawn(h.gate(RuntimeKind::Pi, &fx().prepare).send());
-        let Some(ExecutorRequest::Prepare { mut reply, .. }) = h.engine.recv().await else {
-            panic!("expected the prepare");
-        };
-        assert!(!reply.is_closed());
-        call.abort();
-        let _ = call.await;
-        tokio::time::timeout(patience, reply.closed())
-            .await
-            .unwrap();
-        assert!(reply.is_closed());
-    }
-
-    impl Harness {
-        fn server_patience(&self) -> Duration {
-            Settings::defaults().tools().tool_wait
-        }
-    }
-
-    #[tokio::test]
-    async fn a_scripted_engine_permits_claims_and_records_one_operation() {
-        let mut h = Harness::start().in_turn();
-        let replies = &fx().replies;
-        let proceed = parsed_reply_proceed();
-        let key = replies.claimed["idempotency_key"].as_str().unwrap();
-        let claimed = ClaimReply::Claimed {
-            idempotency_key: key.to_owned(),
-        };
-
-        let script = tokio::spawn(async move {
-            let Some(ExecutorRequest::Prepare {
-                runtime,
-                generation,
-                request,
-                reply,
-                ..
-            }) = h.engine.recv().await
-            else {
-                panic!("expected the prepare");
-            };
-            assert_eq!(
-                (runtime, generation),
-                (RuntimeKind::Hermes, fx().generation)
-            );
-            reply.send(proceed).unwrap();
-            let prepared = request;
-
-            let Some(ExecutorRequest::Claim {
-                runtime,
-                generation,
-                request,
-                reply,
-                ..
-            }) = h.engine.recv().await
-            else {
-                panic!("expected the claim");
-            };
-            assert_eq!(
-                (runtime, generation),
-                (RuntimeKind::Hermes, fx().generation)
-            );
-            reply.send(claimed).unwrap();
-            let claim = request;
-
-            let Some(ExecutorRequest::Complete {
-                runtime,
-                generation,
-                request,
-                reply,
-                ..
-            }) = h.engine.recv().await
-            else {
-                panic!("expected the outcome");
-            };
-            assert_eq!(
-                (runtime, generation),
-                (RuntimeKind::Hermes, Some(fx().generation))
-            );
-            reply.send(true).unwrap();
-            (prepared, claim, request, h.engine)
-        });
-
-        let client = reqwest::Client::new();
-        let authorization = h
-            .server
-            .permission_endpoint(RuntimeKind::Hermes)
-            .authorization();
-        let send = |body: &Value| {
-            answer(
-                client
-                    .post(&h.url)
-                    .header(header::AUTHORIZATION, authorization.clone())
-                    .body(body.to_string()),
-            )
-        };
-        let ok = |body: &Value| (StatusCode::OK, body.clone());
-        assert_eq!(send(&fx().prepare).await, ok(&replies.proceed));
-        assert_eq!(send(&fx().claim).await, ok(&replies.claimed));
-        assert_eq!(send(&fx().complete).await, ok(&replies.completed));
-
-        let (prepared, claim, complete, mut engine) = script.await.unwrap();
-        assert_eq!(prepared, parsed(&fx().prepare));
-        let sent = &fx().prepare;
-        assert_eq!(prepared.session_id, sent["session_id"]);
-        assert_eq!(prepared.tool_call_id, sent["tool_call_id"]);
-        assert_eq!(prepared.tool, sent["tool"]);
-        assert_eq!(prepared.arguments, sent["arguments"]);
-        assert_eq!(prepared.cwd.as_deref(), sent["cwd"].as_str());
-
-        assert_eq!(claim, parsed(&fx().claim));
-        assert_eq!(claim.permit, replies.proceed["permit"]);
-        assert_eq!(claim.arguments, fx().claim["arguments"]);
-        assert_eq!(complete, parsed(&fx().complete));
-        assert_eq!(complete.outcome, Outcome::Completed);
-        assert_eq!(
-            complete.provider_ref.as_deref(),
-            fx().complete["provider_ref"].as_str()
-        );
-
-        let minimal = tokio::spawn(async move {
-            let Some(ExecutorRequest::Prepare { request, reply, .. }) = engine.recv().await else {
-                panic!("expected the prepare");
-            };
-            let pause = PrepareReply::Pause {
-                reason: fx().replies.pause["reason"].as_str().unwrap().to_owned(),
-            };
-            reply.send(pause).unwrap();
-            request
-        });
-        assert_eq!(send(&fx().minimal_prepare).await, ok(&replies.pause));
-        let request = minimal.await.unwrap();
-        assert!(request.cwd.is_none());
-    }
-
-    #[test]
-    fn answers_are_spelled_as_the_fixture_records_them() {
-        let replies = &fx().replies;
-        let text = |value: &Value, key: &str| value[key].as_str().unwrap().to_owned();
-        assert_eq!(json!(parsed_reply_proceed()), replies.proceed);
-        assert_eq!(
-            json!(PrepareReply::Deny {
-                reason: text(&replies.deny, "reason")
-            }),
-            replies.deny
-        );
-        assert_eq!(
-            json!(PrepareReply::Pause {
-                reason: text(&replies.pause, "reason")
-            }),
-            replies.pause
-        );
-        assert_eq!(
-            json!(ClaimReply::Claimed {
-                idempotency_key: text(&replies.claimed, "idempotency_key")
-            }),
-            replies.claimed
-        );
-        assert_eq!(
-            json!(ClaimReply::Refused {
-                reason: text(&replies.refused, "reason")
-            }),
-            replies.refused
-        );
-    }
-
-    #[test]
-    fn payloads_stay_out_of_debug_output() {
-        let prepare: PreflightRequest = parsed(&fx().prepare);
-        let claim: ClaimRequest = parsed(&fx().claim);
-        let shown = format!("{prepare:?} {claim:?} {:?}", parsed_reply_proceed());
-        let secret = |value: &Value| value.as_str().unwrap().to_owned();
-        for hidden in [
-            secret(&fx().prepare["arguments"]["url"]),
-            secret(&fx().claim["permit"]),
-        ] {
-            assert!(!shown.contains(&hidden), "{hidden} is shown");
-        }
-        assert!(shown.contains(prepare.tool.as_str()));
-    }
-}
+mod tests;

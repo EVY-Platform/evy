@@ -27,7 +27,8 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    Dir, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down, wait_until_ready,
+    Dir, collect_reply, host_config, no_hook, refuse_approval_log, send_prompt, shut_down,
+    wait_until_ready,
 };
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -221,7 +222,11 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
     );
     let adapter = PiAdapter::new(&config);
     adapter.prepare(&ProgressSink::discard()).await.unwrap();
-    let conn = adapter.start(LogSink::discard()).await.unwrap().conn;
+    let conn = adapter
+        .start(LogSink::discard(), no_hook())
+        .await
+        .unwrap()
+        .conn;
     let session = conn
         .new_session(&adapter.describe().session_cwd)
         .await
