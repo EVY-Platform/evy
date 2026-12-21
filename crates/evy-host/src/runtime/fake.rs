@@ -135,6 +135,8 @@ pub struct FakeSessionFiles {
     pub reply_release_extension: String,
     pub turn_hold_file: String,
     pub session_hold_file: String,
+    /// Each session the fake process received a prompt in, one line per prompt.
+    pub prompted_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -388,6 +390,11 @@ pub fn turn_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.turn_hold_file)
 }
 
+/// Where the fake process writes the session of each prompt it receives, as it receives it.
+pub fn prompted_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.prompted_file)
+}
+
 /// While this file exists, the fake process leaves `session/new` unanswered.
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
@@ -552,6 +559,14 @@ impl FakeAdapter {
     pub fn release_reply(&self, session_id: &str) -> Result<()> {
         std::fs::write(reply_release_path(&self.state_dir, session_id), [])?;
         Ok(())
+    }
+
+    /// The sessions of the prompts the fake processes received, in order.
+    pub fn prompted(&self) -> Vec<String> {
+        std::fs::read_to_string(prompted_path(&self.state_dir)).map_or_else(
+            |_| Vec::new(),
+            |text| text.lines().map(str::to_owned).collect(),
+        )
     }
 
     /// The next `stop` waits until the returned gate is notified (`notify_one`).

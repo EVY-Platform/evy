@@ -497,6 +497,7 @@ impl Core {
             self.prompt_session(ready.session_id);
         } else {
             let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
+            self.snap.runtime.session_id = Some(ready.session_id.clone());
             let turn = self.turn.as_mut().expect("checked above");
             turn.phase = TurnPhase::Attaching {
                 session_id: ready.session_id,

@@ -102,7 +102,9 @@ use agent_client_protocol_schema::v1::{
 use clap::Parser;
 use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::fake::{FAKE, reply_release_path, session_hold_path, turn_hold_path};
+use evy_host::runtime::fake::{
+    FAKE, prompted_path, reply_release_path, session_hold_path, turn_hold_path,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -320,6 +322,18 @@ impl Agent {
                 // in a task so cancels can be read meanwhile.
                 match self.begin_prompt(&message) {
                     Ok((session_id, text, cancel)) => {
+                        let prompted = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(prompted_path(&self.args.state_dir));
+                        if let Err(e) = prompted.and_then(|mut file| {
+                            std::io::Write::write_all(
+                                &mut file,
+                                format!("{session_id}\n").as_bytes(),
+                            )
+                        }) {
+                            eprintln!("evy-fake-agent: recording the prompt: {e}");
+                        }
                         tokio::spawn(self.clone().run_prompt(id, session_id, text, cancel));
                     }
                     Err(e) => respond(&id, Err(e)),

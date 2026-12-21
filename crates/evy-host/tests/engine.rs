@@ -5168,9 +5168,10 @@ fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
     records.operations_in(state).unwrap()
 }
 
-/// A crash between the two store writes that commit an allow, and a host that dies while an
-/// allowed call runs: neither runs again. While recovery fails, protected work waits and
-/// routine work runs in memory only.
+/// A second store write that fails after the first recorded the check, and a host that dies
+/// while an allowed call runs: neither runs again. While recovery fails, protected work waits
+/// and routine work runs in memory only. (A process that dies between the two writes is
+/// `operations::tests::operations_crash_at_each_boundary`.)
 #[tokio::test]
 async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
@@ -5642,15 +5643,16 @@ async fn stopped_for(host: &mut Host, why: &str, kind: RuntimeKind) {
     assert!(host.observed.hook.current().is_none());
 }
 
-/// Moves the engine's clock past `wait` until `chat`'s turn ends. The attach deadline starts
-/// when the session is ready, a moment the test does not see, so the clock moves until it has.
-async fn finish_after(host: &mut Host, chat: &str, wait: Duration) -> TurnReply {
-    loop {
-        host.clock.advance(wait);
-        if let Ok(reply) = timeout(TIMING.poll(), host.finish(chat)).await {
-            return reply;
-        }
-    }
+/// The session the engine opened for the live turn, once it waits for that session's hook (any
+/// session but `before`, the one the snapshot showed until then).
+async fn opened_session(host: &mut Host, before: Option<&str>) -> String {
+    let before = before.map(str::to_owned);
+    let snap = host
+        .wait_snap("the turn's session opened", |s| {
+            s.runtime.session_id.is_some() && s.runtime.session_id != before
+        })
+        .await;
+    snap.runtime.session_id.unwrap()
 }
 
 /// Restarts `kind` on request and waits for the new launch to be ready.
@@ -5681,20 +5683,8 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     fixture.fakes.pi.skip_attach();
     let mut host = fixture.ready().await;
     let chat = host.begin(None, &FX.prompts.greeting).await;
-    let workspace = PathBuf::from(fixture.fakes.pi.describe().session_cwd);
-    let made = || {
-        let prefix = FAKE.agent.session_id.split('{').next().unwrap();
-        let suffix = format!(".{}", FAKE.session_files.extension);
-        (std::fs::read_dir(&workspace).unwrap())
-            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
-            .find_map(|name| {
-                let id = name.strip_suffix(&suffix)?;
-                id.starts_with(prefix).then(|| id.to_owned())
-            })
-    };
-    wait_until("the agent made the session", || made().is_some()).await;
-    let session = made().unwrap();
-    assert!(!host.seen.iter().any(|e| is_message_chunk(e, &chat)));
+    let session = opened_session(&mut host, None).await;
+    assert!(!fixture.fakes.pi.prompted().contains(&session));
     let attach = json!({
         "version": GATE["attach"]["version"],
         "verb": GATE["attach"]["verb"],
@@ -5702,16 +5692,21 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     });
     assert_eq!(host.ask_hook(&attach).await, (200, json!({})));
     assert!(host.finish(&chat).await.turn_id.is_some());
+    assert_eq!(fixture.fakes.pi.prompted(), std::slice::from_ref(&session));
 
-    // A hook that never attaches: nothing is sent, and the runtime is stopped.
+    // A hook that never attaches: nothing is sent, and the runtime is stopped once the wait
+    // that started when the session opened has passed.
     let next = host.begin(None, &FX.prompts.greeting).await;
-    let failed = finish_after(&mut host, &next, wait).await;
+    let unattached = opened_session(&mut host, Some(&session)).await;
+    host.clock.advance(wait);
+    let failed = host.finish(&next).await;
     assert_eq!(
         failed.error.as_deref(),
         Some(turn_error("not_attached", pi).as_str())
     );
     assert!(failed.text.is_empty() && !failed.cancelled, "{failed:?}");
     stopped_for(&mut host, "not_attached", pi).await;
+    assert!(!fixture.fakes.pi.prompted().contains(&unattached));
     host.shutdown().await;
 
     // Attached on one launch, the chat's session is loaded on the next and must attach again.
@@ -5724,12 +5719,15 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     let again = host
         .begin(Some(&first.conversation_id), &FX.prompts.greeting)
         .await;
-    let failed = finish_after(&mut host, &again, wait).await;
+    let loaded = opened_session(&mut host, None).await;
+    host.clock.advance(wait);
+    let failed = host.finish(&again).await;
     assert_eq!(
         failed.error.as_deref(),
         Some(turn_error("not_attached", pi).as_str())
     );
     stopped_for(&mut host, "not_attached", pi).await;
+    assert_eq!(fixture.fakes.pi.prompted(), [loaded]);
     host.shutdown().await;
 }
 
