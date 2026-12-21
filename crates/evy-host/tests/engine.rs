@@ -5776,6 +5776,74 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
     host.shutdown().await;
 }
 
+/// Review finding 9: a stop EVY makes itself is not reported failed until it ended, a restart
+/// asked for meanwhile waits for it, a stop whose end was not seen says so, and a launch that
+/// failed to start leaves no token behind.
+#[tokio::test]
+async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
+    let pi = RuntimeKind::Pi;
+    let unchecked = hook_steps(&[&FAKE.hook.steps.start]);
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let gate = fixture.fakes.pi.hold_next_stop();
+    let reply = host.prompt(None, &unchecked).await;
+    assert_eq!(
+        reply.error.as_deref(),
+        Some(turn_error("unchecked_call", pi).as_str())
+    );
+    host.send(Command::RestartRuntime);
+    let stopping = runtime_stop("unchecked", pi, "stopping");
+    let refused = host.refused(None, &FX.prompts.probe).await;
+    assert!(refused.ends_with(&stopping), "{refused}");
+    assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
+    let starts = fixture.fakes.pi.starts();
+    gate.notify_one();
+    host.wait_snap("restarted after the stop", |s| {
+        s.runtime.state == RuntimeState::Ready
+    })
+    .await;
+    assert_eq!(fixture.fakes.pi.starts(), starts + 1);
+    assert_eq!(
+        fixture.fakes.pi.stops(),
+        2,
+        "the self-stop, then the restart's"
+    );
+    host.shutdown().await;
+
+    // A stop task that never saw the connection end reports that, not an exit.
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let panic = "the stop broke";
+    fixture.fakes.pi.on_stop(move || {
+        assert!(once.swap(true, Ordering::SeqCst), "{panic}");
+    });
+    host.prompt(None, &unchecked).await;
+    let unknown = TEXT["runtime_stops"]["unknown"].as_str().unwrap();
+    let state = host
+        .wait_snap("the stop ended", |s| {
+            matches!(s.runtime.state, RuntimeState::Failed { .. })
+        })
+        .await;
+    let RuntimeState::Failed { error } = state.runtime.state else {
+        unreachable!()
+    };
+    assert!(error.contains(unknown) && error.contains(panic), "{error}");
+    host.shutdown().await;
+
+    // A launch that failed to start: its token opens nothing.
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    fixture.fakes.pi.fail_next_starts(1);
+    host.send(Command::RestartRuntime);
+    host.wait_snap("the restart failed", |s| {
+        matches!(s.runtime.state, RuntimeState::Failed { .. })
+    })
+    .await;
+    assert!(host.observed.hook.current().is_none());
+    host.shutdown().await;
+}
+
 /// A call the hook checked runs, shows on the stream and is reported: the turn commits.
 #[tokio::test]
 async fn hooks_a_checked_call_runs_and_the_turn_commits() {

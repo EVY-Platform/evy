@@ -112,6 +112,7 @@
     "stopping": "stopping",
     "exited": "it exited",
     "killed": "it had to be killed",
+    "unknown": "whether it exited is unknown",
     "cleanup_failed": "{stop}; cleaning up after it failed: {error}"
   }
 }

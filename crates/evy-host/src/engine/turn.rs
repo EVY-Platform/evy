@@ -309,6 +309,10 @@ impl Core {
         match &self.runtime {
             Runtime::Running(_) => None,
             Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
+            Runtime::Halting { why, .. } => Some(format!(
+                "EVY can't answer right now: {}",
+                self.stopped_text(why, &runtime_stops().stopping)
+            )),
             _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
         }
     }

@@ -413,8 +413,8 @@ impl MarkPlace {
         })
     }
 
-    /// [`MarkPlace::end`], with what it did on `log`: the processes left running are named by
-    /// their pid alone, in one warning.
+    /// [`MarkPlace::end`], with what it ended on `log`. Processes left running fail the stop,
+    /// named by their pid alone.
     pub(crate) async fn end_logged(
         &self,
         grace: Duration,
@@ -430,14 +430,11 @@ impl MarkPlace {
             );
         }
         if !ending.left.is_empty() {
-            log.warn(
-                component,
-                format!(
-                    "left {} process(es) started by a command running: they no longer carry \
-                     EVY's mark, or could not be inspected (process ids {:?})",
-                    ending.left.len(),
-                    ending.left
-                ),
+            anyhow::bail!(
+                "left {} process(es) started by a command running: they no longer carry EVY's \
+                 mark, or could not be inspected (process ids {:?})",
+                ending.left.len(),
+                ending.left
             );
         }
         Ok(())
@@ -959,6 +956,23 @@ mod tests {
         // Ended, though this test may not have collected it yet.
         wait_until(|| !alive(shell)).await;
         assert!(alive(dropped));
+    }
+
+    /// Review finding 9: a stop that leaves a command's process running fails and names it.
+    #[tokio::test]
+    async fn a_stop_that_leaves_a_process_running_fails_with_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = place(dir.path());
+        let mark = place.create().unwrap();
+        let (shell, dropped) = run_command(dir.path(), &F.drops_mark, Some(&mark)).await;
+        let _leftovers = Leftovers(vec![shell, dropped]);
+        let error = (place.end_logged(grace(), poll(), &LogSink::discard(), "test"))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains(&dropped.to_string()),
+            "{error:#}"
+        );
     }
 
     /// Not a check of its own: the marked child [`the_variable_alone_marks_a_process`] starts.

@@ -163,7 +163,10 @@ impl Core {
         if !s.draining()
             || self.closing.is_some()
             || self.turn.is_some()
-            || matches!(self.runtime, Runtime::Starting { .. })
+            || matches!(
+                self.runtime,
+                Runtime::Starting { .. } | Runtime::Halting { .. }
+            )
         {
             return;
         }

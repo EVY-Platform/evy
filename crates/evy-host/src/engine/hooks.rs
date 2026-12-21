@@ -568,8 +568,8 @@ impl Core {
     }
 
     /// Stop the runtime for a reason of EVY's own: revoke the hook's token, cancel and end the
-    /// turn with `error`, then stop the connection and the adapter. The runtime stays failed
-    /// with `why` until the owner restarts it.
+    /// turn with `error`, then stop the connection and the adapter. Once that ended the runtime
+    /// stays failed with `why` until the owner restarts it.
     pub(super) fn stop_runtime_itself(&mut self, error: &str, why: &str) {
         let kind = self.kind;
         self.forget_hook();
@@ -582,21 +582,17 @@ impl Core {
             error: error.to_owned(),
             cancelled: false,
         });
-        let stops = super::approval::runtime_stops();
-        let text = |stop: &str| {
-            why.replace("{runtime}", kind.display_name())
-                .replace("{stop}", stop)
-        };
         let conn = self.take_conn();
         self.snap.runtime.agent = None;
         self.snap.runtime.started_at_ms = None;
-        self.runtime = Runtime::Failed {
-            error: text(&stops.stopping),
+        let op = self.next_op();
+        self.runtime = Runtime::Halting {
+            op,
+            why: why.to_owned(),
+            restart: false,
         };
         let adapter = self.adapter(kind);
         let grace = self.config.settings.engine().stop_grace;
-        let why = why.to_owned();
-        let failed_why = why.clone();
         self.spawn_task(
             async move {
                 let stopped = match conn {
@@ -605,43 +601,62 @@ impl Core {
                 };
                 let cleanup = adapter.stop().await.err().map(|e| format!("{e:#}"));
                 TaskMsg::StoppedItself {
+                    op,
                     kind,
-                    why,
                     stopped,
                     cleanup,
                 }
             },
             move |panic| TaskMsg::StoppedItself {
+                op,
                 kind,
-                why: failed_why,
                 stopped: None,
                 cleanup: Some(panic),
             },
         );
     }
 
-    /// How a stop EVY made itself went: exited or killed, and whether cleaning up failed.
+    /// The text of a stop EVY made itself for `why`, with how it went (`stop`).
+    pub(super) fn stopped_text(&self, why: &str, stop: &str) -> String {
+        why.replace("{runtime}", self.kind.display_name())
+            .replace("{stop}", stop)
+    }
+
+    /// How the stop `op` went: exited, killed or unknown, and whether cleaning up failed. Then
+    /// the runtime stays failed, or starts again when the owner asked for that meanwhile.
     pub(super) fn on_stopped_itself(
         &mut self,
+        op: u64,
         kind: RuntimeKind,
-        why: &str,
         stopped: Option<Stopped>,
         cleanup: Option<String>,
     ) {
+        let Runtime::Halting {
+            op: current,
+            why,
+            restart,
+        } = &self.runtime
+        else {
+            return;
+        };
+        if *current != op || kind != self.kind {
+            return;
+        }
+        let (why, restart) = (why.clone(), *restart);
         let stops = super::approval::runtime_stops();
         let mut stop = match stopped {
             Some(Stopped::Killed) => stops.killed.clone(),
-            Some(Stopped::Exited) | None => stops.exited.clone(),
+            Some(Stopped::Exited) => stops.exited.clone(),
+            None => stops.unknown.clone(),
         };
         if let Some(error) = cleanup {
             stop = (stops.cleanup_failed.replace("{stop}", &stop)).replace("{error}", &error);
         }
-        let text = why
-            .replace("{runtime}", kind.display_name())
-            .replace("{stop}", &stop);
+        let text = self.stopped_text(&why, &stop);
         self.log.warn(Component::Engine, text.clone());
-        if kind == self.kind && matches!(self.runtime, Runtime::Failed { .. }) {
-            self.runtime = Runtime::Failed { error: text };
+        self.runtime = Runtime::Failed { error: text };
+        if restart {
+            self.restart_runtime();
         }
     }
 }

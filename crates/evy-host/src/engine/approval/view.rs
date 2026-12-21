@@ -123,6 +123,8 @@ pub(in crate::engine) struct RuntimeStops {
     pub stopping: String,
     pub exited: String,
     pub killed: String,
+    /// The connection's end was not seen.
+    pub unknown: String,
     /// With `{stop}` and `{error}`.
     pub cleanup_failed: String,
 }

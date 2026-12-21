@@ -591,6 +591,14 @@ struct Running {
 
 enum Runtime {
     Stopped,
+    /// EVY stops the runtime for a reason of its own ([`Core::stop_runtime_itself`]): `op`'s
+    /// task ends the connection and the adapter. Nothing starts until it ended (`restart`
+    /// records a restart asked for meanwhile).
+    Halting {
+        op: u64,
+        why: String,
+        restart: bool,
+    },
     /// A launch task is running (optionally stopping a previous connection, then preparing
     /// and/or starting). `step` is `Some` while preparing.
     Starting {
@@ -694,8 +702,9 @@ enum TaskMsg {
     },
     /// A stop EVY made itself ([`Core::stop_runtime_itself`]) ended.
     StoppedItself {
+        op: u64,
         kind: RuntimeKind,
-        why: String,
+        /// `None` when how the connection ended is unknown.
         stopped: Option<crate::acp::Stopped>,
         cleanup: Option<String>,
     },
@@ -1073,11 +1082,11 @@ impl Core {
                 verified,
             ),
             TaskMsg::StoppedItself {
+                op,
                 kind,
-                why,
                 stopped,
                 cleanup,
-            } => self.on_stopped_itself(kind, &why, stopped, cleanup),
+            } => self.on_stopped_itself(op, kind, stopped, cleanup),
         }
     }
 
@@ -1206,6 +1215,7 @@ impl Core {
         };
 
         let target = self.adapter(kind);
+        self.forget_hook();
         let hook = self.issue_hook(kind);
         let stop = launch.stop.map(|(conn, k)| (conn, self.adapter(k)));
         // A switch must not start the target while the old runtime may still be running: the
@@ -1285,6 +1295,9 @@ impl Core {
                 return;
             }
         };
+        if result.is_err() {
+            self.forget_hook();
+        }
         match why {
             StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
                 Ok(started) => {
@@ -1418,6 +1431,14 @@ impl Core {
             );
             return;
         }
+        if let Runtime::Halting { restart, .. } = &mut self.runtime {
+            *restart = true;
+            self.log.info(
+                Component::Engine,
+                format!("restarting {} once its stop ended", self.kind),
+            );
+            return;
+        }
         let kind = self.kind;
         self.log
             .info(Component::Engine, format!("restarting {kind} on request"));
@@ -1443,7 +1464,7 @@ impl Core {
 
     fn runtime_state(&self) -> RuntimeState {
         match &self.runtime {
-            Runtime::Stopped => RuntimeState::Stopped,
+            Runtime::Stopped | Runtime::Halting { .. } => RuntimeState::Stopped,
             Runtime::Starting { step: Some(s), .. } => RuntimeState::Preparing { step: s.clone() },
             Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
                 RuntimeState::Starting
