@@ -1329,9 +1329,11 @@ impl Core {
             conn,
             info,
             commands,
+            first_step,
         } = started;
         if let Some(hook) = self.hook.as_mut() {
             hook.commands = commands;
+            hook.first_step = first_step;
         }
         self.log.info(
             Component::Engine,

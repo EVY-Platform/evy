@@ -698,13 +698,9 @@ impl Core {
             // A command that cannot carry the owner's environment and the mark does not run.
             return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
         };
-        let wants_result = matches!(
-            rule,
-            Some(ToolRule::Browser {
-                lists_pages: true,
-                ..
-            })
-        );
+        // A listing teaches the open pages; any browser step's failure may say the server
+        // cannot reach the browser yet.
+        let wants_result = matches!(rule, Some(ToolRule::Browser { .. }));
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op.located_outside(outside),

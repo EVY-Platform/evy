@@ -9,7 +9,9 @@
 //!   loaded attaches again, so its earlier attach is forgotten first.
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
-//!   the open pages, and the evidence of a write, which EVY hashes itself off the loop. The
+//!   the open pages, whether the browser server could not reach the browser (the owner is then
+//!   shown the one step that fixes it, once in a turn), and the evidence of a write, which EVY
+//!   hashes itself off the loop. The
 //!   report of a write is answered once the hash is known, so the runtime cannot end the turn
 //!   before EVY saw what was written.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
@@ -34,6 +36,8 @@ use super::{Core, Runtime, TaskMsg};
 use crate::acp::Stopped;
 use crate::api::ToolActivity;
 use crate::config::Component;
+use crate::contracts::wire_name;
+use crate::runtime::browser::FirstStep;
 use crate::runtime::policy::CommandEnvironment;
 use crate::runtime::{LeftRunning, RuntimeKind};
 use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, ReportRequest};
@@ -58,6 +62,8 @@ pub(super) struct HookState {
     pub own: HashSet<String>,
     /// What a command of this launch runs with, once the runtime started.
     pub commands: Option<CommandEnvironment>,
+    /// What the owner does once so this launch's browser server can attach.
+    pub first_step: Option<FirstStep>,
     /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known or
     /// `tools.observe_wait` ran out.
     pub hashing: HashMap<String, Hashing>,
@@ -236,6 +242,7 @@ impl Core {
             dispatched: HashMap::new(),
             own: HashSet::new(),
             commands: None,
+            first_step: None,
             hashing: HashMap::new(),
             dispatches: 0,
         });
@@ -459,6 +466,9 @@ impl Core {
         }
         self.save_staged(&call.staged);
         self.learn_pages(&call, completed, request.result.as_deref());
+        if !completed {
+            self.show_first_step(&call, request.result.as_deref());
+        }
         match call.write.clone() {
             Some(write) if completed => {
                 if let Some(hook) = self.hook.as_mut() {
@@ -477,6 +487,36 @@ impl Core {
                 let _ = reply.send(ReportReply::Recorded);
             }
         }
+    }
+
+    /// Shows the owner the browser's first-time step, once in the turn that allowed `call`, when
+    /// the failed browser step's result says the server could not reach the browser. The step
+    /// is an entry of the turn's tool activity of its own, so it is saved with the turn.
+    fn show_first_step(&mut self, call: &Dispatched, result: Option<&str>) {
+        let max = self.config.settings.tools().limits.max_result_bytes;
+        let Some(step) = self.hook.as_ref().and_then(|hook| hook.first_step.clone()) else {
+            return;
+        };
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.generation != call.generation || turn.first_step_shown {
+            return;
+        }
+        let reply = result
+            .filter(|r| r.len() <= max)
+            .and_then(|result| reply_text(call.runtime, result));
+        if !reply.is_some_and(|reply| step.needed_for(&reply)) {
+            return;
+        }
+        turn.first_step_shown = true;
+        self.show_tool_activity(ToolActivity {
+            id: FIRST_STEP_ACTIVITY.to_owned(),
+            title: Some(step.text),
+            status: Some(wire_name(&ToolCallStatus::Failed)),
+            input: None,
+            output: None,
+        });
     }
 
     /// Whether a report of `generation`'s turn waits for the hash of its write.
@@ -735,6 +775,30 @@ impl Core {
         self.runtime = Runtime::Failed { error: text };
         if restart {
             self.restart_runtime();
+        }
+    }
+}
+
+/// The id of the tool activity entry that shows the owner the browser's first-time step. No
+/// runtime's tool call id has this form.
+pub(crate) const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
+
+/// The text of a failed tool's result: Pi's as it is, Hermes' from inside its envelope (the
+/// error, or the result when there is none). Anything else has no text to read.
+fn reply_text(runtime: RuntimeKind, result: &str) -> Option<String> {
+    match runtime {
+        RuntimeKind::Pi => Some(result.to_owned()),
+        RuntimeKind::Hermes => {
+            let envelope = &TOOL_FACTS.browser.result_envelope;
+            let parsed: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(result).ok()?;
+            let value = parsed
+                .get(&envelope.error)
+                .or_else(|| parsed.get(&envelope.result))?;
+            Some(match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
         }
     }
 }

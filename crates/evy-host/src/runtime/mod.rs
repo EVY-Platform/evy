@@ -279,6 +279,9 @@ pub struct StartedRuntime {
     /// The environment this launch's commands run with: the prefix an allowed command gets
     /// ([`commands`]). `None` runs no command.
     pub(crate) commands: Option<policy::CommandEnvironment>,
+    /// What the owner does once so this launch's browser server can attach; `None` without the
+    /// browser tools.
+    pub(crate) first_step: Option<browser::FirstStep>,
 }
 
 /// What a stop left running: processes a command started that no longer carry EVY's mark, or

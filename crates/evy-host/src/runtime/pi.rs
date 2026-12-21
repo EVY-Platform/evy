@@ -47,7 +47,7 @@ use crate::api::LogSink;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
-use crate::runtime::browser::{self, BrowserChoice};
+use crate::runtime::browser::{self, BrowserChoice, FirstStep};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
@@ -138,7 +138,7 @@ impl PiAdapter {
     /// Writes the hook and the profile and returns how the next start runs pi-acp from the
     /// verified install, with `hook`'s address and token.
     pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<LaunchSpec> {
-        let (spec, _) = self.launch_from(&self.installed()?, hook, log)?;
+        let (spec, ..) = self.launch_from(&self.installed()?, hook, log)?;
         Ok(spec)
     }
 
@@ -157,12 +157,12 @@ impl PiAdapter {
         installed: &Installed,
         hook: &HookEndpoint,
         log: &LogSink,
-    ) -> Result<(LaunchSpec, CommandEnvironment)> {
+    ) -> Result<(LaunchSpec, CommandEnvironment, Option<FirstStep>)> {
         let commands =
             CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
                 .marked(self.command_marks().create()?);
-        self.write_config(log)?;
-        Ok((self.spec(installed, Some(hook))?, commands))
+        let first_step = self.write_config(log)?;
+        Ok((self.spec(installed, Some(hook))?, commands, first_step))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -271,8 +271,9 @@ impl PiAdapter {
     }
 
     /// Writes EVY's hook and the profile that loads it, with the tool groups this launch can
-    /// have (the browser's only when its server resolves; `log` says why not).
-    fn write_config(&self, log: &LogSink) -> Result<()> {
+    /// have (the browser's only when its server resolves; `log` says why not). Returns the
+    /// browser's first-time step when its tools are on.
+    fn write_config(&self, log: &LogSink) -> Result<Option<FirstStep>> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -312,7 +313,8 @@ impl PiAdapter {
         write_atomic(
             &agent.join(&PI_SESSION.layout.system_prompt),
             profile.system_md.as_bytes(),
-        )
+        )?;
+        Ok(browser.map(|server| server.first_step))
     }
 
     async fn end_group(&self) {
@@ -411,7 +413,7 @@ impl RuntimeAdapter for PiAdapter {
         )
         .await;
         progress.report("writing Pi settings…");
-        self.write_config(&self.log())
+        self.write_config(&self.log()).map(drop)
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -424,7 +426,7 @@ impl RuntimeAdapter for PiAdapter {
         // Verified before anything runs from it.
         let installed = self.installed()?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let (spec, commands) = self.launch_from(&installed, &hook, &log)?;
+        let (spec, commands, first_step) = self.launch_from(&installed, &hook, &log)?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", spec.describe()),
@@ -451,6 +453,7 @@ impl RuntimeAdapter for PiAdapter {
             conn,
             info,
             commands: Some(commands),
+            first_step,
         })
     }
 
@@ -718,7 +721,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
-        let (spec, _) = a
+        let (spec, ..) = a
             .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         let install = installed.dir().to_str().unwrap();
@@ -955,7 +958,7 @@ mod tests {
             let a = with_groups(tmp.path(), &plain, groups);
             let path = policy::write_pi_hook(&a.layout).unwrap();
             std::fs::write(&path, "export default function () {}\n").unwrap();
-            let (spec, _) = a.launch_from(&installed, &hook, &log).unwrap();
+            let (spec, ..) = a.launch_from(&installed, &hook, &log).unwrap();
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
             }
@@ -995,7 +998,7 @@ mod tests {
     fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
         let tmp = tempfile::tempdir().unwrap();
         let (a, installed) = launching(tmp.path());
-        let (spec, commands) = a
+        let (spec, commands, _) = a
             .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         assert_eq!(

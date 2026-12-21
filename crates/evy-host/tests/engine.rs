@@ -6125,6 +6125,109 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     }
 }
 
+/// The browser's first-time step, its server's texts for "cannot reach the browser" and how a
+/// runtime's hook carries a browser step's failure (Hermes inside its envelope).
+struct FirstStep {
+    text: String,
+    marker: String,
+}
+
+impl FirstStep {
+    /// The step of the browser tried first, as the fake launch has it.
+    fn preferred() -> FirstStep {
+        let browser: Value =
+            serde_json::from_str(include_str!("../../../config/runtimes/browser.json")).unwrap();
+        let entry = &browser["browsers"][browser["preference"][0].as_str().unwrap()];
+        let server = &browser["servers"][entry["server"].as_str().unwrap()];
+        FirstStep {
+            text: entry["first_step"].as_str().unwrap().to_owned(),
+            marker: server["unreachable"][0].as_str().unwrap().to_owned(),
+        }
+    }
+
+    fn result(kind: RuntimeKind, failed: bool, text: &str) -> String {
+        match kind {
+            RuntimeKind::Pi => text.to_owned(),
+            RuntimeKind::Hermes => {
+                let facts: Value =
+                    serde_json::from_str(include_str!("../../../config/contracts/tool-facts.json"))
+                        .unwrap();
+                let envelope = &facts["browser"]["result_envelope"];
+                let key = envelope[if failed { "error" } else { "result" }]
+                    .as_str()
+                    .unwrap();
+                json!({ key: text }).to_string()
+            }
+        }
+    }
+
+    /// Lists the pages under `id` and reports the listing ended as `outcome` with `text`.
+    async fn report(&self, hook: &Hook, kind: RuntimeKind, id: &str, outcome: usize, text: &str) {
+        let allow = hook.check(id, call("list_pages")).await;
+        assert!(allowed(&allow), "{kind} {id}: {allow}");
+        assert_eq!(allow["result"], true, "{kind} {id}: {allow}");
+        let failed = outcome == 1;
+        let result = FirstStep::result(kind, failed, text);
+        let outcome = json!(PREFLIGHT.outcomes()[outcome]);
+        let recorded = hook.report_with(&allow, &outcome, Some(&result)).await;
+        assert!(recorded.is_some(), "{kind} {id}");
+    }
+
+    /// How often the owner was shown the step so far.
+    fn shown(&self, host: &Host) -> usize {
+        (host.seen.iter())
+            .filter(|e| {
+                matches!(e, Event::ToolActivity { activity, .. }
+                    if activity.title.as_deref() == Some(self.text.as_str()))
+            })
+            .count()
+    }
+}
+
+/// When the browser server cannot reach the browser, the owner is told the one step that fixes
+/// it, in the turn's tool activity: once in a turn, for a browser step that failed saying so.
+/// A step that completed, or failed for another reason, shows nothing.
+#[tokio::test]
+async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_once() {
+    let step = FirstStep::preferred();
+    let (completed, failed) = (0, 1);
+    let unreachable = format!("Error: {}. Is it running?", step.marker);
+    let other = &FX.prompts.greeting;
+    for kind in RuntimeKind::ALL {
+        let fixture = HostFixture::new();
+        fixture.fakes.pi.hold_turns().unwrap();
+        fixture.fakes.hermes.hold_turns().unwrap();
+        let opts = Opts {
+            runtime: Some(kind),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        // Events reach `seen` as the turn's end is awaited, so each count follows a stop.
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        step.report(&hook, kind, "completed", completed, &unreachable)
+            .await;
+        step.report(&hook, kind, "other failure", failed, other)
+            .await;
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(step.shown(&host), 0, "{kind}");
+
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        step.report(&hook, kind, "unreachable", failed, &unreachable)
+            .await;
+        step.report(&hook, kind, "unreachable again", failed, &unreachable)
+            .await;
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(step.shown(&host), 1, "{kind}");
+
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        step.report(&hook, kind, "next turn", failed, &unreachable)
+            .await;
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(step.shown(&host), 2, "{kind}: once more in the next turn");
+        host.shutdown().await;
+    }
+}
+
 /// Review finding 12: what the owner is shown of a command EVY allowed is the command without
 /// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
 /// them) and in the call's activity (its command argument and text only, and a title that is

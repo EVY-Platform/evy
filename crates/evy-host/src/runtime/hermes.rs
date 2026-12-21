@@ -58,7 +58,7 @@ use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
-use crate::runtime::browser::{self, BrowserChoice};
+use crate::runtime::browser::{self, BrowserChoice, FirstStep};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
@@ -200,7 +200,7 @@ impl HermesAdapter {
     /// Writes the plugin and the profile and returns how the next start runs the gateway and an
     /// ACP process from the verified install, with `hook`'s address and token.
     pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<HermesLaunchSpecs> {
-        let (specs, _) = self.launch_from(&self.installed()?, hook, log)?;
+        let (specs, ..) = self.launch_from(&self.installed()?, hook, log)?;
         Ok(specs)
     }
 
@@ -221,15 +221,15 @@ impl HermesAdapter {
         installed: &Installed,
         hook: &HookEndpoint,
         log: &LogSink,
-    ) -> Result<(HermesLaunchSpecs, CommandEnvironment)> {
+    ) -> Result<(HermesLaunchSpecs, CommandEnvironment, Option<FirstStep>)> {
         let commands = CommandEnvironment::owner(
             RuntimeKind::Hermes,
             self.installer.host(),
             LAUNCH.env.keys(),
         )
         .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
-        self.write_files(log)?;
-        Ok((self.specs(installed, Some(hook))?, commands))
+        let first_step = self.write_files(log)?;
+        Ok((self.specs(installed, Some(hook))?, commands, first_step))
     }
 
     /// `hermes gateway run` and `hermes -p evy acp`, both with `hook`'s address and token (`None`
@@ -305,8 +305,9 @@ impl HermesAdapter {
 
     /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
     /// Overwrites both every time, so EVY's copy and settings always win. The browser group is
-    /// on only when its server resolves (`log` says why not).
-    fn write_files(&self, log: &LogSink) -> Result<()> {
+    /// on only when its server resolves (`log` says why not); its first-time step is returned
+    /// then.
+    fn write_files(&self, log: &LogSink) -> Result<Option<FirstStep>> {
         for dir in [self.workspace(), self.locks_dir()] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -326,10 +327,11 @@ impl HermesAdapter {
             profiles::render_hermes(&self.model, self.tools.as_ref(), native, &self.timing)?;
         if self.tools.is_some() {
             // Holds this launch's tool credential: owner-only.
-            write_atomic_private(&self.config_path(), config.as_bytes())
+            write_atomic_private(&self.config_path(), config.as_bytes())?;
         } else {
-            write_atomic(&self.config_path(), config.as_bytes())
+            write_atomic(&self.config_path(), config.as_bytes())?;
         }
+        Ok(browser.map(|server| server.first_step))
     }
 
     /// One readiness attempt: start `hermes -p evy acp` in the gateway's group and require
@@ -348,6 +350,7 @@ impl HermesAdapter {
                 conn,
                 info,
                 commands: None,
+                first_step: None,
             }),
             Err(e) => {
                 conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
@@ -628,7 +631,7 @@ impl RuntimeAdapter for HermesAdapter {
         )
         .await;
         progress.report("writing Hermes config…");
-        self.write_files(&self.log())
+        self.write_files(&self.log()).map(drop)
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -643,7 +646,7 @@ impl RuntimeAdapter for HermesAdapter {
         let installed = self.installed()?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
-        let (specs, commands) = self.launch_from(&installed, &hook, &log)?;
+        let (specs, commands, first_step) = self.launch_from(&installed, &hook, &log)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&specs.gateway, &installed)?;
         let group = gateway.group;
@@ -682,6 +685,7 @@ impl RuntimeAdapter for HermesAdapter {
         }
         ready.map(|started| StartedRuntime {
             commands: Some(commands),
+            first_step,
             ..started
         })
     }
@@ -1535,7 +1539,7 @@ mod tests {
             &[("TMPDIR", temporary.path())],
         );
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
-        let (specs, _) = crashed
+        let (specs, ..) = crashed
             .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
@@ -1673,7 +1677,7 @@ mod tests {
                 policy::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
             let module = plugin.join(&FX.plugin_module);
             std::fs::write(&module, "").unwrap();
-            let (specs, _) = a.launch_from(&installed, &hook, &log).unwrap();
+            let (specs, ..) = a.launch_from(&installed, &hook, &log).unwrap();
             let bin = at(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
@@ -1728,7 +1732,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
-        let (specs, commands) = a
+        let (specs, commands, _) = a
             .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
             .unwrap();
         assert_eq!(

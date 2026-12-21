@@ -721,6 +721,8 @@ impl RuntimeAdapter for FakeAdapter {
             conn,
             info,
             commands: Some(super::policy::CommandEnvironment::default().marked(mark)),
+            // As a launch with the browser tools on.
+            first_step: Some(super::browser::FirstStep::preferred()),
         })
     }
 

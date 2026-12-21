@@ -75,6 +75,8 @@ pub(super) struct Turn {
     pub approvals: Approvals,
     /// The tool calls the stream showed, to find one no check allowed.
     pub calls: ToolCalls,
+    /// The owner was shown the browser's first-time step in this turn.
+    pub first_step_shown: bool,
 }
 
 pub(super) enum TurnPhase {
@@ -431,6 +433,7 @@ impl Core {
             last_change: None,
             approvals: Approvals::default(),
             calls: ToolCalls::default(),
+            first_step_shown: false,
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
@@ -770,7 +773,7 @@ impl Core {
 
     /// A tool call's start or progress, as the owner sees it (a command already without the
     /// text EVY put before it).
-    fn show_tool_activity(&mut self, activity: ToolActivity) {
+    pub(super) fn show_tool_activity(&mut self, activity: ToolActivity) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
