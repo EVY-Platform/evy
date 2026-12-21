@@ -192,6 +192,7 @@
     },
     "failing_starts": 10
   },
+  "left_running": [4242, 4343],
   "write_verification": {
     "prompt": "Create notes/plan.txt with the following content: Fictional ferry plan",
     "fallback": "I couldn't verify the write. Check the file before retrying.",

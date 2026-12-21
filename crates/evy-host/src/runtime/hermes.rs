@@ -384,7 +384,7 @@ impl HermesAdapter {
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then
     /// SIGKILL), then one a crashed host recorded, and removes what they left behind. A gateway
     /// stopped this way exits with status 1; that is normal.
-    async fn stop_gateway(&self) -> Result<()> {
+    async fn stop_gateway(&self) -> Result<super::LeftRunning> {
         let gateway = self.gateway.lock().await.take();
         let poll = self.lifecycle.ready_retry;
         if let Some(mut gateway) = gateway {
@@ -678,7 +678,7 @@ impl RuntimeAdapter for HermesAdapter {
         // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
     }
 
-    async fn stop(&self) -> Result<()> {
+    async fn stop(&self) -> Result<super::LeftRunning> {
         self.stop_gateway().await
     }
 
@@ -687,7 +687,7 @@ impl RuntimeAdapter for HermesAdapter {
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.stop_gateway().await
+        self.stop_gateway().await.map(drop)
     }
 }
 

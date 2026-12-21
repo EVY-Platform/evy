@@ -88,6 +88,8 @@ struct Fixture {
     history: HistoryData,
     per_host_settings: PerHostSettings,
     approvals: ApprovalData,
+    /// Process ids a fake stop says it left running.
+    left_running: Vec<u32>,
     write_verification: WriteVerificationFixture,
     rollback: Rollback,
 }
@@ -5894,8 +5896,9 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
 }
 
 /// Review finding 9: a stop EVY makes itself is not reported failed until it ended, a restart
-/// asked for meanwhile waits for it, a stop whose end was not seen says so, and a launch that
-/// failed to start leaves no token behind.
+/// asked for meanwhile waits for it, a stop whose end was not seen says so, the owner is told
+/// what the runtime's commands left running (while any other stop only logs it and carries on),
+/// and a launch that failed to start leaves no token behind.
 #[tokio::test]
 async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     let pi = RuntimeKind::Pi;
@@ -5946,6 +5949,34 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         unreachable!()
     };
     assert!(error.contains(unknown) && error.contains(panic), "{error}");
+    host.shutdown().await;
+
+    // What the runtime's commands left running is part of what the owner is told.
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let left = FX.left_running.clone();
+    fixture.fakes.pi.leave_running_on_next_stop(left.clone());
+    host.prompt(None, &unchecked).await;
+    let ids: Vec<String> = left.iter().map(u32::to_string).collect();
+    let stops = &TEXT["runtime_stops"];
+    let stop = (stops["left_running"].as_str().unwrap())
+        .replace("{stop}", stops["exited"].as_str().unwrap())
+        .replace("{ids}", &ids.join(", "));
+    let expected = (stops["unchecked"].as_str().unwrap())
+        .replace("{runtime}", pi.display_name())
+        .replace("{stop}", &stop);
+    host.wait_snap(
+        "the stop named what was left",
+        |s| matches!(&s.runtime.state, RuntimeState::Failed { error } if *error == expected),
+    )
+    .await;
+    host.shutdown().await;
+
+    // Anywhere else, what a stop left running is only logged: a switch carries on.
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    fixture.fakes.pi.leave_running_on_next_stop(left);
+    host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
 
     // A launch that failed to start: its token opens nothing.

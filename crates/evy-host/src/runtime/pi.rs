@@ -216,7 +216,7 @@ impl PiAdapter {
 
     /// Ends the recorded pi-acp (one a crashed host left running), then what the commands of
     /// the last launch left running (a server started with `&`), each within the stop wait.
-    async fn end_recorded(&self) -> Result<()> {
+    async fn end_recorded(&self) -> Result<super::LeftRunning> {
         process::end_recorded(
             &self.record_path(),
             self.lifecycle.stop_wait,
@@ -517,7 +517,7 @@ impl RuntimeAdapter for PiAdapter {
         }
     }
 
-    async fn stop(&self) -> Result<()> {
+    async fn stop(&self) -> Result<super::LeftRunning> {
         // The client has exited (or was killed); pi-acp normally exits with it.
         self.end_group().await;
         self.end_recorded().await
@@ -528,7 +528,7 @@ impl RuntimeAdapter for PiAdapter {
             .log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
-        self.end_recorded().await
+        self.end_recorded().await.map(drop)
     }
 }
 

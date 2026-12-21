@@ -34,8 +34,8 @@ use super::{Core, Runtime, TaskMsg};
 use crate::acp::Stopped;
 use crate::api::ToolActivity;
 use crate::config::Component;
-use crate::runtime::RuntimeKind;
 use crate::runtime::policy::CommandEnvironment;
+use crate::runtime::{LeftRunning, RuntimeKind};
 use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, ReportRequest};
 
 /// The hook of the launch that is running or starting.
@@ -661,11 +661,15 @@ impl Core {
                     Some(conn) => Some(conn.shutdown(grace).await),
                     None => None,
                 };
-                let cleanup = adapter.stop().await.err().map(|e| format!("{e:#}"));
+                let (left, cleanup) = match adapter.stop().await {
+                    Ok(left) => (left, None),
+                    Err(e) => (LeftRunning::default(), Some(format!("{e:#}"))),
+                };
                 TaskMsg::StoppedItself {
                     op,
                     kind,
                     stopped,
+                    left,
                     cleanup,
                 }
             },
@@ -673,6 +677,7 @@ impl Core {
                 op,
                 kind,
                 stopped: None,
+                left: LeftRunning::default(),
                 cleanup: Some(panic),
             },
         );
@@ -684,13 +689,15 @@ impl Core {
             .replace("{stop}", stop)
     }
 
-    /// How the stop `op` went: exited, killed or unknown, and whether cleaning up failed. Then
-    /// the runtime stays failed, or starts again when the owner asked for that meanwhile.
+    /// How the stop `op` went: exited, killed or unknown, what its commands left running, and
+    /// whether cleaning up failed. Then the runtime stays failed, or starts again when the owner
+    /// asked for that meanwhile.
     pub(super) fn on_stopped_itself(
         &mut self,
         op: u64,
         kind: RuntimeKind,
         stopped: Option<Stopped>,
+        left: &LeftRunning,
         cleanup: Option<String>,
     ) {
         let Runtime::Halting {
@@ -711,6 +718,10 @@ impl Core {
             Some(Stopped::Exited) => stops.exited.clone(),
             None => stops.unknown.clone(),
         };
+        if !left.0.is_empty() {
+            let ids: Vec<String> = left.0.iter().map(u32::to_string).collect();
+            stop = (stops.left_running.replace("{stop}", &stop)).replace("{ids}", &ids.join(", "));
+        }
         if let Some(error) = cleanup {
             stop = (stops.cleanup_failed.replace("{stop}", &stop)).replace("{error}", &error);
         }

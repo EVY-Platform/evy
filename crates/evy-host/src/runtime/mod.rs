@@ -281,6 +281,12 @@ pub struct StartedRuntime {
     pub(crate) commands: Option<policy::CommandEnvironment>,
 }
 
+/// What a stop left running: processes a command started that no longer carry EVY's mark, or
+/// could not be inspected, by process id. EVY cannot tell them from the owner's own, so it does
+/// not end them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftRunning(pub Vec<u32>);
+
 #[async_trait]
 pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
@@ -304,7 +310,8 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str);
 
     /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
-    async fn stop(&self) -> Result<()>;
+    /// What the runtime's commands left running that EVY could not end is returned (and logged).
+    async fn stop(&self) -> Result<LeftRunning>;
 
     /// End what a previous crash left running (recorded runtime processes, and what their
     /// commands left running). Called at startup; what it did goes to `log`.

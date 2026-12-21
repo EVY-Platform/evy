@@ -113,6 +113,7 @@
     "exited": "it exited",
     "killed": "it had to be killed",
     "unknown": "whether it exited is unknown",
+    "left_running": "{stop}; a command it ran left processes EVY could not end running (process ids {ids})",
     "cleanup_failed": "{stop}; cleaning up after it failed: {error}"
   }
 }

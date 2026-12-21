@@ -703,6 +703,7 @@ enum TaskMsg {
         kind: RuntimeKind,
         /// `None` when how the connection ended is unknown.
         stopped: Option<crate::acp::Stopped>,
+        left: crate::runtime::LeftRunning,
         cleanup: Option<String>,
     },
 }
@@ -1070,8 +1071,9 @@ impl Core {
                 op,
                 kind,
                 stopped,
+                left,
                 cleanup,
-            } => self.on_stopped_itself(op, kind, stopped, cleanup),
+            } => self.on_stopped_itself(op, kind, stopped, &left, cleanup),
         }
     }
 

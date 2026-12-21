@@ -411,6 +411,8 @@ struct Knobs {
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
+    /// What the next stop says it left running.
+    left_running: Vec<u32>,
     /// Agents started from now on finish a cancelled prompt with `end_turn`.
     end_turn_after_cancel: bool,
     /// Agents started from now on open sessions without their hook attaching.
@@ -567,6 +569,11 @@ impl FakeAdapter {
             |_| Vec::new(),
             |text| text.lines().map(str::to_owned).collect(),
         )
+    }
+
+    /// The next `stop` says it left the processes `pids` running.
+    pub fn leave_running_on_next_stop(&self, pids: Vec<u32>) {
+        self.knobs().left_running = pids;
     }
 
     /// The next `stop` waits until the returned gate is notified (`notify_one`).
@@ -744,14 +751,15 @@ impl RuntimeAdapter for FakeAdapter {
         let _ = std::fs::remove_file(self.session_file(session_id));
     }
 
-    async fn stop(&self) -> Result<()> {
+    async fn stop(&self) -> Result<super::LeftRunning> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        let (hook, fail, gate) = {
+        let (hook, fail, gate, left) = {
             let mut k = self.knobs();
             (
                 k.on_stop.clone(),
                 take(&mut k.fail_stop),
                 k.stop_gate.take(),
+                std::mem::take(&mut k.left_running),
             )
         };
         if let Some(gate) = gate {
@@ -763,7 +771,7 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted stop failure");
         }
-        Ok(())
+        Ok(super::LeftRunning(left))
     }
 
     async fn cleanup(&self, _log: LogSink) -> Result<()> {
