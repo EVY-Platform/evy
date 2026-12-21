@@ -686,7 +686,7 @@ struct ApprovalData {
     page_subjects: BTreeMap<String, Option<String>>,
     /// A site the scripted namer never answers for.
     slow_site: String,
-    /// Arguments a runtime might send at claim instead of the prepared ones.
+    /// Other arguments a runtime might send for a call id it already checked.
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
     predictions: BTreeMap<String, Value>,
@@ -5195,7 +5195,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
 }
 
 #[tokio::test]
-async fn approval_two_questions_share_the_original_prepare_deadline() {
+async fn approval_two_questions_share_the_checks_deadline() {
     let opts = Opts {
         settings: Some(short_approvals()),
         ..Opts::default()
