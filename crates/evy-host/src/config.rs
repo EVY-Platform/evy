@@ -195,13 +195,15 @@ impl ClassifierSettings {
 pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
     pub body_wait: Duration,
-    /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
-    /// `complete`.
+    /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
+    /// `report`.
     pub tool_wait: Duration,
-    /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
+    /// How long a hook's `check` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
     /// always answers first, and each question is capped at the time left after that margin.
-    pub prepare_wait: Duration,
+    pub check_wait: Duration,
+    /// The margin the engine keeps between its own deadline and [`Self::check_wait`].
+    pub reply_margin: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,7 +437,7 @@ impl Settings {
         for (kind, groups) in &self.native_tools {
             crate::runtime::policy::check_groups(*kind, groups)?;
         }
-        crate::runtime::profiles::check_hermes_approvals(self.tools.prepare_wait)?;
+        crate::runtime::profiles::check_hermes_timeouts(&self.tools)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
@@ -600,7 +602,8 @@ fn tool_settings(o: &Operational) -> ToolSettings {
         limits: o.limits.tools,
         body_wait: o.timing.tools.body_wait,
         tool_wait: o.timing.tools.tool_wait,
-        prepare_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
+        check_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
+        reply_margin: o.timing.approvals.reply_margin,
     }
 }
 

@@ -296,10 +296,6 @@
       "workspace_write": {
         "tool": "write",
         "arguments": {
-          "evy_target": {
-            "exists": false,
-            "sha256": null
-          },
           "path": "notes/plan.txt",
           "content": "Fictional ferry plan\n"
         }
@@ -470,8 +466,18 @@
       "selector": "#buy-yearly"
     },
     "predictions": {
-      "clears": {"access": "clear", "action": "clear", "risk": "low", "category": "files"},
-      "flags_action": {"access": "clear", "action": "flag", "risk": "low", "category": "files"}
+      "clears": {
+        "access": "clear",
+        "action": "clear",
+        "risk": "low",
+        "category": "files"
+      },
+      "flags_action": {
+        "access": "clear",
+        "action": "flag",
+        "risk": "low",
+        "category": "files"
+      }
     },
     "malformed_intent": "{\"requests\": [",
     "intents": {
@@ -549,7 +555,10 @@
     "slow_site": "slow.example.test"
   },
   "rollback": {
-    "native_tools_on": ["files", "shell"],
+    "native_tools_on": [
+      "files",
+      "shell"
+    ],
     "native_tools_off": [],
     "kept": "taxly_page",
     "sent": "mail_send",

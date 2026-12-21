@@ -293,8 +293,7 @@
           "tool": "read",
           "arguments": {
             "path": "notes/timetable.txt"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -360,14 +359,9 @@
           "tool_call_id": "call-1",
           "tool": "write",
           "arguments": {
-            "evy_target": {
-              "exists": false,
-              "sha256": null
-            },
             "path": "notes/draft.txt",
             "content": "Trip draft\n"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -433,10 +427,6 @@
           "tool_call_id": "call-1",
           "tool": "edit",
           "arguments": {
-            "evy_target": {
-              "exists": true,
-              "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-            },
             "path": "notes/timetable.txt",
             "edits": [
               {
@@ -445,7 +435,7 @@
               }
             ]
           },
-          "cwd": "/workspace"
+          "observed_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
         }
       },
       "facts": {
@@ -512,8 +502,7 @@
           "tool": "bash",
           "arguments": {
             "command": "git status"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -580,8 +569,7 @@
           "tool": "terminal",
           "arguments": {
             "command": "ls -la notes"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -648,8 +636,7 @@
           "tool": "terminal",
           "arguments": {
             "command": "cat /etc/passwd"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -773,8 +760,7 @@
           "arguments": {
             "command": "touch notes/new.txt",
             "workdir": "/workspace"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -841,8 +827,7 @@
           "tool": "bash",
           "arguments": {
             "command": "echo marker > marker.txt"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -911,8 +896,7 @@
             "pageId": 1,
             "type": "url",
             "url": "https://timetable.example.test/departures"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -983,8 +967,7 @@
             "pageId": 1,
             "type": "url",
             "url": "https://www.bank.example.test/statement"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1053,8 +1036,7 @@
           "tool": "mcp__chrome_devtools__new_page",
           "arguments": {
             "url": "https://vault.example.test/vault"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1125,8 +1107,7 @@
             "pageId": 3,
             "uid": "1_2",
             "value": "owner@example.test"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1197,8 +1178,7 @@
           "arguments": {
             "pageId": 2,
             "function": "() => document.title"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1266,8 +1246,7 @@
           "session_id": "session-1",
           "tool_call_id": "call-1",
           "tool": "mcp__chrome_devtools__list_pages",
-          "arguments": {},
-          "cwd": "/workspace"
+          "arguments": {}
         }
       },
       "facts": {
@@ -1334,8 +1313,7 @@
           "tool": "mcp__chrome_devtools__close_page",
           "arguments": {
             "pageId": 2
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1403,8 +1381,7 @@
           "arguments": {
             "pageId": 7,
             "uid": "1_4"
-          },
-          "cwd": "/workspace"
+          }
         }
       },
       "facts": {
@@ -1464,15 +1441,14 @@
     {
       "name": "an unresolved target",
       "gate": {
-        "runtime": "pi",
+        "runtime": "hermes",
         "request": {
           "session_id": "session-1",
           "tool_call_id": "call-1",
-          "tool": "read",
+          "tool": "read_file",
           "arguments": {
-            "path": "../.pi/agent/auth.json"
-          },
-          "cwd": "/workspace"
+            "path": "~root/.profile"
+          }
         }
       },
       "facts": {
@@ -1537,8 +1513,7 @@
           "session_id": "session-1",
           "tool_call_id": "call-1",
           "tool": "delete_everything",
-          "arguments": {},
-          "cwd": "/workspace"
+          "arguments": {}
         }
       },
       "facts": {

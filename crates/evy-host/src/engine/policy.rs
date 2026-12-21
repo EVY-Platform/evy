@@ -1644,9 +1644,7 @@ pub(crate) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::engine::facts::derive;
     use crate::engine::intent::{Candidate, Exclusion};
-    use crate::tools::permissions::PreflightRequest;
 
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]
@@ -2655,14 +2653,8 @@ pub(crate) mod tests {
         if let Some(path) = path {
             request["arguments"]["path"] = path.into();
         }
-        let request: PreflightRequest = serde_json::from_value(request).unwrap();
-        let derived = derive(
-            case.runtime,
-            &request,
-            &gate.workspace,
-            &crate::engine::facts::Pages::default(),
-            &crate::engine::facts::Subjects::default(),
-        );
+        let derived =
+            crate::engine::facts::fixture::derived(case.runtime, &gate.workspace, &request);
         Operation::new(
             case.name.as_str(),
             TurnContext {
@@ -2670,7 +2662,7 @@ pub(crate) mod tests {
                 ..gate.turn
             },
             derived.facts,
-            request.arguments,
+            request["arguments"].clone(),
         )
         .unwrap()
     }

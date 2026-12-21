@@ -10,7 +10,8 @@
       "write": {
         "route": "file",
         "effect": "create",
-        "path": "path"
+        "path": "path",
+        "content": "content"
       },
       "edit": {
         "route": "file",
@@ -31,13 +32,13 @@
       "search_files": {
         "route": "file",
         "effect": "read",
-        "path": "path",
-        "default_path": "."
+        "path": "path"
       },
       "write_file": {
         "route": "file",
         "effect": "create",
-        "path": "path"
+        "path": "path",
+        "content": "content"
       },
       "patch": {
         "route": "file",
@@ -52,10 +53,7 @@
     }
   },
   "files": {
-    "nature": "workspace",
-    "target": "evy_target",
-    "exists": "exists",
-    "version": "sha256"
+    "nature": "workspace"
   },
   "shell": {
     "nature": "workspace",
@@ -351,8 +349,17 @@
     "withdrawn": "withdrawn",
     "too_many_questions": "too_many_questions",
     "unknown_operation": "unknown_operation",
-    "wrong_permit": "wrong_permit",
     "store_unavailable": "store_unavailable",
-    "no_active_turn": "no_active_turn"
+    "no_active_turn": "no_active_turn",
+    "not_enabled": "not_enabled",
+    "unknown_session": "unknown_session",
+    "repeated_call": "repeated_call",
+    "changed": "changed",
+    "protected": "protected",
+    "unbound": "unbound"
+  },
+  "own_tools": {
+    "name": "mcp__{server}__{tool}",
+    "separator": "_"
   }
 }

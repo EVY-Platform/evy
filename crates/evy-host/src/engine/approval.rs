@@ -549,14 +549,28 @@ impl Core {
             });
             return;
         };
-        let workspace = self.adapter(runtime).describe().session_cwd;
+        let paths = self.path_context(runtime);
+        let observed = facts::observe(&request.tool, &request.arguments, &paths);
         let no_pages = facts::Pages::default();
         let pages = self.running().map_or(&no_pages, |running| &running.pages);
         let Derived {
             facts,
             shown,
             query: naming,
-        } = facts::derive(runtime, &request, &workspace, pages, &self.page_subjects);
+            refusal,
+            ..
+        } = facts::derive(
+            &paths,
+            &request.tool,
+            &request.arguments,
+            &observed,
+            pages,
+            &self.page_subjects,
+        );
+        if let Some(reason) = refusal {
+            let _ = reply.send(PrepareReply::Deny { reason });
+            return;
+        }
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -1100,12 +1114,12 @@ impl Core {
                 memory_only,
             } => {
                 if *permit != request.permit {
-                    return refused(&reasons.wrong_permit);
+                    return refused(&reasons.unknown_operation);
                 }
                 (*memory_only, *expires)
             }
             OpState::Claimed { .. } => return refused(&wire_name(&Code::AlreadyDispatched)),
-            _ => return refused(&reasons.wrong_permit),
+            _ => return refused(&reasons.unknown_operation),
         };
         let digest = match gate.op.digest_of(&request.arguments) {
             Ok(digest) => digest,

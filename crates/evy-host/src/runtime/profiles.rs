@@ -236,18 +236,35 @@ pub struct PiProfile {
     pub system_md: &'static str,
 }
 
-/// Hermes' own approval timeout must outlast EVY's wait for a decision, or Hermes would give up
-/// on a question EVY is still asking the owner.
-pub(crate) fn check_hermes_approvals(prepare_wait: std::time::Duration) -> Result<()> {
-    let seconds = TEMPLATES.hermes["approvals"]["timeout"]
+/// Hermes' `plugins.hook_callback_timeout`, in whole seconds: the check wait plus the reply
+/// margin, rounded up. Hermes blocks a call whose hook outlives it.
+pub(crate) fn hermes_hook_timeout(tools: &crate::config::ToolSettings) -> u64 {
+    tools
+        .check_wait
+        .saturating_add(tools.reply_margin)
+        .as_millis()
+        .div_ceil(1000)
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+/// Hermes gives up on what it waits for at its own timeouts: the hook's answer and its own
+/// approval question must both outlast EVY's wait for a decision.
+pub(crate) fn check_hermes_timeouts(tools: &crate::config::ToolSettings) -> Result<()> {
+    let approvals = TEMPLATES.hermes["approvals"]["timeout"]
         .as_u64()
         .expect("checked at load");
-    if std::time::Duration::from_secs(seconds) <= prepare_wait {
-        bail!(
-            "hermes/config.yaml: approvals.timeout ({seconds} s) must be longer than EVY's \
-             approval timeout plus grace ({} ms)",
-            prepare_wait.as_millis()
-        );
+    for (what, seconds) in [
+        ("plugins.hook_callback_timeout", hermes_hook_timeout(tools)),
+        ("approvals.timeout", approvals),
+    ] {
+        if std::time::Duration::from_secs(seconds) <= tools.check_wait {
+            bail!(
+                "hermes/config.yaml: {what} ({seconds} s) must be longer than EVY's wait for a \
+                 decision ({} ms)",
+                tools.check_wait.as_millis()
+            );
+        }
     }
     Ok(())
 }
@@ -568,12 +585,17 @@ mod tests {
     }
 
     #[test]
-    fn hermes_approvals_outlast_the_approval_deadline() {
-        let wait = Settings::defaults().tools().prepare_wait;
-        check_hermes_approvals(wait).unwrap();
+    fn hermes_timeouts_outlast_the_check_wait() {
+        let tools = Settings::defaults().tools();
+        check_hermes_timeouts(&tools).unwrap();
+        assert!(
+            std::time::Duration::from_secs(hermes_hook_timeout(&tools))
+                >= tools.check_wait + tools.reply_margin
+        );
         let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
-        let longer = std::time::Duration::from_secs(seconds);
-        assert!(check_hermes_approvals(longer).is_err());
+        let mut longer = tools;
+        longer.check_wait = std::time::Duration::from_secs(seconds);
+        assert!(check_hermes_timeouts(&longer).is_err());
     }
 
     /// Stored identity digests never drift, or every cached session would be discarded.

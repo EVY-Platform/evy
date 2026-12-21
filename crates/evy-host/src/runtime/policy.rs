@@ -120,6 +120,8 @@ struct BrowserRules {
 struct CommandRules {
     /// Variables a command takes from the owner's environment, not the runtime's.
     owner_variables: Vec<String>,
+    /// The one of them that is the owner's home: where Hermes' file tools expand `~`.
+    home: String,
     /// Prefixes of each runtime's own variables, which a command does not see. The owner's
     /// variables of that name never reach the runtime (the toolchain's allow-list).
     runtime_prefixes: BTreeMap<RuntimeKind, Vec<String>>,
@@ -134,6 +136,21 @@ struct MarkRules {
     variable: String,
     /// The mark file's name in the runtime's folder, next to its process record.
     file: String,
+}
+
+/// The path a Hermes file tool uses when the call names none.
+pub(crate) fn hermes_path_default(tool: &str) -> Option<&'static str> {
+    CATALOG.hermes.path_defaults.get(tool).map(String::as_str)
+}
+
+/// The arguments of a Hermes tool that reach past the one path EVY checks.
+pub(crate) fn hermes_refused_arguments(tool: &str) -> &'static [String] {
+    (CATALOG.hermes.refused_arguments.get(tool)).map_or(&[], Vec::as_slice)
+}
+
+/// The owner's home on `host`: where Hermes' file tools expand `~`.
+pub(crate) fn owner_home(host: &HostEnvironment) -> Option<String> {
+    host.get(&CATALOG.commands.home)
 }
 
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
@@ -187,6 +204,10 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 
 impl Catalog {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.commands.owner_variables.contains(&self.commands.home),
+            "the owner's home is one of the owner's variables"
+        );
         ensure!(
             !self.groups.contains_key(&ToolGroup::Browser),
             "the browser group's tools belong in browser.tools"
@@ -591,12 +612,7 @@ impl GateConfig {
                 reply_tools: crate::engine::facts::reply_tools(),
                 reply_chars: CATALOG.browser.reply_chars,
             });
-        // A change carries the file's version in the argument the facts read it from.
-        let mut argument_keys = CATALOG.gate.argument_keys.clone();
-        argument_keys.insert(
-            "target".to_owned(),
-            crate::engine::facts::TOOL_FACTS.files.target.clone(),
-        );
+        let argument_keys = CATALOG.gate.argument_keys.clone();
         GateConfig {
             url: endpoint.url.clone(),
             authorization: endpoint.authorization.clone(),
@@ -613,7 +629,7 @@ impl GateConfig {
                 ],
             },
             timeouts_ms: BTreeMap::from([
-                ("prepare", millis(timing.prepare_wait)),
+                ("prepare", millis(timing.check_wait)),
                 ("call", millis(timing.tool_wait)),
             ]),
             workspace: launch.workspace.to_string_lossy().into_owned(),
@@ -1108,10 +1124,6 @@ mod tests {
             })
             .unwrap();
             assert_eq!(claimed[g["claimed_field"].as_str().unwrap()], true);
-            assert_eq!(
-                g["argument_keys"]["target"],
-                crate::engine::facts::TOOL_FACTS.files.target.as_str()
-            );
             assert_eq!(config.get("program").is_some(), hermes);
             assert_eq!(config.get("changes").is_some(), hermes);
         }

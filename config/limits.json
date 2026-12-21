@@ -30,7 +30,10 @@
     "max_request_bytes": 65536,
     "pending_requests": 16,
     "max_permission_bytes": 1048576,
-    "pending_permissions": 16
+    "pending_permissions": 16,
+    "max_attached_sessions": 64,
+    "max_observed_bytes": 16777216,
+    "max_result_bytes": 65536
   },
   "approvals": {
     "max_pending": 1,

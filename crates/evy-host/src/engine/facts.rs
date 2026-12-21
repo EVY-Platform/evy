@@ -1,20 +1,22 @@
-//! From a native tool call to policy facts: what a runtime's gate reported (its own tool name,
-//! the resolved arguments and the directory they resolve against) becomes the [`Facts`] the
-//! decision table assesses.
+//! From a native tool call to policy facts: what a runtime's hook sent (its own tool name and
+//! the arguments as the model wrote them), with what the host observed on disk for a file tool
+//! ([`observe`]), becomes the [`Facts`] the decision table assesses.
 //!
 //! The mapping is a resource, `config/contracts/tool-facts.json`, so both runtimes are described
 //! the same way and an equivalent effect through another route builds the same facts:
 //!
 //! | Route | Facts |
 //! | --- | --- |
-//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. A change records the target version the gate put on the arguments: the digest of an existing file, which makes a write an edit, or a report that the file is new. Any other shape establishes nothing. |
+//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, or a Hermes argument no checked path binds, is refused. |
 //! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
 //! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the last address EVY knows for it: from the call that opened it, and from the tab list the server prints in its replies ([`Pages`]). With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
-//! Paths are resolved lexically (`.` and `..`), as the runtime will see them; the gates enforce
-//! confinement at execution as well. Nothing here reads the file system, and nothing names a
-//! category or a risk: [`super::policy::assess`] does that from the facts.
+//! A command's words are resolved lexically (`.` and `..`). Only [`observe`] reads the file
+//! system, and nothing names a category or a risk: [`super::policy::assess`] does that from the
+//! facts.
+
+mod observe;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -28,7 +30,7 @@ use super::policy::{
     Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::PreflightRequest;
+pub(crate) use observe::{Observation, PathContext, Target, Version, observe};
 
 /// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
@@ -42,8 +44,27 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
-    /// The reason words the engine answers a gate with, besides the decision table's.
+    /// The reason words the engine answers a hook with, besides the decision table's.
     pub reasons: Reasons,
+    #[expect(
+        dead_code,
+        reason = "the hook protocol's engine reads it in the next commit"
+    )]
+    pub own_tools: OwnTools,
+}
+
+/// How a runtime names a tool of EVY's own MCP server.
+#[expect(
+    dead_code,
+    reason = "the hook protocol's engine reads it in the next commit"
+)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnTools {
+    /// With `{server}` and `{tool}`, each with every character but ASCII letters and digits
+    /// replaced by `separator`.
+    pub name: String,
+    pub separator: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,8 +74,12 @@ pub(crate) enum ToolRule {
         effect: EffectKind,
         /// The argument holding the path.
         path: String,
-        /// The path when the argument is absent (a search of the current directory).
-        default_path: Option<String>,
+        /// The argument holding the whole new content, for a tool that writes one.
+        #[expect(
+            dead_code,
+            reason = "the hook protocol's engine reads it in the next commit"
+        )]
+        content: Option<String>,
     },
     Shell {
         /// The argument holding the command line.
@@ -87,13 +112,8 @@ pub(crate) enum BrowserStep {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileRules {
-    /// What a file inside the runtime's workspace is, as a decision table resource.
+    /// What a file a tool resolves to is, as a decision table resource.
     pub nature: String,
-    /// The argument the gate sets to the target file's version.
-    pub target: String,
-    pub exists: String,
-    /// The existing file's digest, or null when it does not exist.
-    pub version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +165,10 @@ pub(crate) struct PageList {
     pub suffixes: Vec<String>,
 }
 
+#[expect(
+    dead_code,
+    reason = "the hook protocol's engine reads it in the next commit"
+)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reasons {
@@ -154,12 +178,48 @@ pub(crate) struct Reasons {
     pub withdrawn: String,
     pub too_many_questions: String,
     pub unknown_operation: String,
-    pub wrong_permit: String,
     pub store_unavailable: String,
     pub no_active_turn: String,
+    /// A tool outside the enabled groups, the browser and EVY's own.
+    pub not_enabled: String,
+    /// A session EVY did not create on this launch.
+    pub unknown_session: String,
+    /// An empty tool call id, or one already checked this turn.
+    pub repeated_call: String,
+    /// The target changed between the decision and the commit.
+    pub changed: String,
+    /// A change to EVY's own folder.
+    pub protected: String,
+    /// An argument no checked path binds.
+    pub unbound: String,
 }
 
 impl ToolFacts {
+    /// `tool` as `runtime` names a tool of EVY's own MCP server.
+    #[expect(
+        dead_code,
+        reason = "the hook protocol's engine reads it in the next commit"
+    )]
+    pub(crate) fn is_own_tool(&self, tool: &str, server: &str, tools: &[String]) -> bool {
+        let clean = |text: &str| -> String {
+            (text.chars())
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_string()
+                    } else {
+                        self.own_tools.separator.clone()
+                    }
+                })
+                .collect()
+        };
+        let server = clean(server);
+        tools.iter().any(|own| {
+            let name =
+                (self.own_tools.name.replace("{server}", &server)).replace("{tool}", &clean(own));
+            name == tool
+        })
+    }
+
     pub(super) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
@@ -196,6 +256,14 @@ pub(crate) struct Derived {
     pub shown: Shown,
     /// A page on a site whose subject EVY does not know yet: what to ask the local model.
     pub query: Option<PageQuery>,
+    /// The file a file tool acts on, as the host found it.
+    #[expect(
+        dead_code,
+        reason = "the hook protocol's engine reads it in the next commit"
+    )]
+    pub target: Option<Target>,
+    /// Why the call is refused before any rule (a word of [`Reasons`]).
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -216,39 +284,31 @@ impl fmt::Debug for Derived {
     }
 }
 
+/// `observed` is what [`observe`] found for this call.
 pub(crate) fn derive(
-    runtime: RuntimeKind,
-    request: &PreflightRequest,
-    workspace: &str,
+    paths: &PathContext,
+    tool: &str,
+    arguments: &Value,
+    observed: &Observation,
     pages: &Pages,
     subjects: &Subjects,
 ) -> Derived {
-    let rule = TOOL_FACTS.rule(runtime, &request.tool);
-    let text = |name: &str| request.arguments.get(name).and_then(Value::as_str);
+    let rule = TOOL_FACTS.rule(paths.runtime, tool);
+    let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
-        Some(ToolRule::File {
-            effect,
-            path,
-            default_path,
-        }) => {
-            let Some(path) = text(path).or(default_path.as_deref()) else {
-                return unresolved(Route::File, Shown::Unknown);
-            };
-            file(
-                runtime,
-                *effect,
-                path,
-                request.cwd.as_deref(),
-                workspace,
-                &request.arguments,
-            )
-        }
+        Some(ToolRule::File { effect, .. }) => file(paths.runtime, *effect, observed),
         Some(ToolRule::Shell { command, workdir }) => {
             let Some(command) = text(command) else {
                 return unresolved(Route::Shell, Shown::Unknown);
             };
-            let folder = workdir.as_deref().and_then(text).or(request.cwd.as_deref());
-            shell(command, folder, workspace)
+            let workspace = paths.workspace.to_string_lossy();
+            let cwd = paths.cwd.to_string_lossy();
+            let folder = workdir.as_deref().and_then(text);
+            let folder = match folder {
+                Some(folder) => resolve(folder, Some(&cwd), &workspace),
+                None => normalize(&cwd),
+            };
+            shell(command, folder.as_deref(), &workspace)
         }
         Some(ToolRule::Browser {
             step,
@@ -257,9 +317,7 @@ pub(crate) fn derive(
             page,
             ..
         }) => {
-            let page_id = page
-                .as_deref()
-                .and_then(|name| page_id(&request.arguments, name));
+            let page_id = page.as_deref().and_then(|name| page_id(arguments, name));
             let target = match step {
                 BrowserStep::List | BrowserStep::Close => return listed(*effect),
                 // A page a navigation opens shows a new title EVY does not know yet.
@@ -315,6 +373,8 @@ fn unresolved(route: Route, shown: Shown) -> Derived {
             target_version: None,
         },
         shown,
+        target: None,
+        refusal: None,
     }
 }
 
@@ -342,78 +402,52 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
     }
 }
 
-enum TargetReport {
-    New,
-    /// The digest of the existing file.
-    Existing(String),
-    /// A target version that is not the gate's shape, so nothing is established.
-    Invalid,
-}
-
-/// The gate's target version, and only that object. A version named somewhere else in the
-/// arguments is not it.
-fn target_report(arguments: &Value) -> TargetReport {
-    let files = &TOOL_FACTS.files;
-    let Some(value) = arguments.get(&files.target) else {
-        return TargetReport::Invalid;
-    };
-    let Some(object) = value.as_object() else {
-        return TargetReport::Invalid;
-    };
-    if object.len() != 2 {
-        return TargetReport::Invalid;
-    }
-    let exists = object.get(&files.exists).and_then(Value::as_bool);
-    let version = object.get(&files.version);
-    match (exists, version) {
-        (Some(false), Some(Value::Null)) => TargetReport::New,
-        (Some(true), Some(Value::String(sha))) if !sha.is_empty() => {
-            TargetReport::Existing(sha.clone())
+fn file(runtime: RuntimeKind, effect: EffectKind, observed: &Observation) -> Derived {
+    let target = match observed {
+        Observation::File(target) => target,
+        Observation::Unbound => {
+            let mut derived = unresolved(Route::File, Shown::Unknown);
+            derived.refusal = Some(TOOL_FACTS.reasons.unbound.clone());
+            return derived;
         }
-        _ => TargetReport::Invalid,
-    }
-}
-
-fn file(
-    runtime: RuntimeKind,
-    effect: EffectKind,
-    path: &str,
-    cwd: Option<&str>,
-    workspace: &str,
-    arguments: &Value,
-) -> Derived {
-    let resolved = resolve(path, cwd, workspace);
-    let shown = Shown::File {
-        path: resolved.clone().unwrap_or_else(|| path.to_owned()),
+        Observation::Unresolved { shown } => {
+            let shown = Shown::File {
+                path: shown.clone(),
+            };
+            return unresolved(Route::File, shown);
+        }
+        Observation::NotFile => return unresolved(Route::File, Shown::Unknown),
     };
-    let Some(resolved) = resolved.filter(|p| inside(p, workspace)) else {
-        return unresolved(Route::File, shown);
+    let shown = Shown::File {
+        path: target.path.clone(),
     };
     let mut facts = local(
         &TOOL_FACTS.files.nature,
         Route::File,
-        Some(resolved),
+        Some(target.path.clone()),
         effect,
     );
-    if effect != EffectKind::Read {
-        match target_report(arguments) {
-            TargetReport::Existing(version) => {
-                facts.target_version = Some(version);
-                if effect == EffectKind::Create {
-                    facts.effect = Effect::new(EffectKind::Edit, None).expect("not a payment");
-                }
+    match &target.version {
+        Some(Version::Sha256(version)) => {
+            facts.target_version = Some(version.clone());
+            if effect == EffectKind::Create {
+                facts.effect = Effect::new(EffectKind::Edit, None).expect("not a payment");
             }
-            TargetReport::New if runtime == RuntimeKind::Pi && effect == EffectKind::Edit => {
-                return unresolved(Route::File, shown);
-            }
-            TargetReport::New => {}
-            TargetReport::Invalid => return unresolved(Route::File, shown),
         }
+        // Pi's edit needs the file; a missing one establishes nothing.
+        Some(Version::Missing) if runtime == RuntimeKind::Pi && effect == EffectKind::Edit => {
+            return unresolved(Route::File, shown);
+        }
+        Some(Version::Missing) | None => {}
     }
     Derived {
         facts,
         shown,
         query: None,
+        target: Some(target.clone()),
+        refusal: target
+            .protected
+            .then(|| TOOL_FACTS.reasons.protected.clone()),
     }
 }
 
@@ -453,6 +487,8 @@ fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
             folder,
         },
         query: None,
+        target: None,
+        refusal: None,
     }
 }
 
@@ -461,6 +497,8 @@ fn listed(effect: EffectKind) -> Derived {
         facts: local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect),
         shown: Shown::Unknown,
         query: None,
+        target: None,
+        refusal: None,
     }
 }
 
@@ -483,6 +521,8 @@ fn page_facts(
             facts: local(&rules.unestablished, Route::Browser, None, effect),
             shown: Shown::Unknown,
             query: None,
+            target: None,
+            refusal: None,
         };
     };
     let subject = subjects.get(&site);
@@ -515,6 +555,8 @@ fn page_facts(
             url: page.as_str().to_owned(),
         },
         query,
+        target: None,
+        refusal: None,
     }
 }
 
@@ -731,8 +773,80 @@ fn inside(path: &str, workspace: &str) -> bool {
     path == root || root == "/" || path.starts_with(&format!("{root}/"))
 }
 
+/// Host fixtures' calls, shared by the tests that derive facts from them.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use serde::Deserialize;
+    use serde_json::Value;
+
+    use super::{Observation, PathContext, Version, observe};
+    use crate::runtime::RuntimeKind;
+
+    /// A call in a host fixture: its tool and arguments, with the digest of the existing file it
+    /// changes when there is one (the fixtures' workspace does not exist on disk).
+    #[derive(Deserialize)]
+    pub(crate) struct FixtureCall {
+        pub tool: String,
+        pub arguments: Value,
+        #[serde(default)]
+        observed_sha256: Option<String>,
+        #[allow(dead_code, reason = "the hook's session, unused by the facts")]
+        #[serde(default)]
+        session_id: Option<String>,
+        #[allow(dead_code, reason = "the hook's call id, unused by the facts")]
+        #[serde(default)]
+        tool_call_id: Option<String>,
+    }
+
+    impl FixtureCall {
+        pub(crate) fn new(value: &Value) -> FixtureCall {
+            serde_json::from_value(value.clone()).unwrap()
+        }
+
+        pub(crate) fn observed(&self, paths: &PathContext) -> Observation {
+            let mut observed = observe(&self.tool, &self.arguments, paths);
+            if let (Observation::File(target), Some(sha)) = (&mut observed, &self.observed_sha256) {
+                target.version = Some(Version::Sha256(sha.clone()));
+            }
+            observed
+        }
+    }
+
+    /// A workspace that does not exist on disk, with no home and EVY's folder elsewhere.
+    pub(crate) fn fixture_paths(runtime: RuntimeKind, workspace: &str) -> PathContext {
+        PathContext {
+            runtime,
+            cwd: workspace.into(),
+            workspace: workspace.into(),
+            home: None,
+            data: std::path::PathBuf::from(workspace).join(".evy-data-elsewhere"),
+            max_bytes: u64::try_from(crate::config::limits::PACKAGED.tools.max_observed_bytes)
+                .unwrap(),
+        }
+    }
+
+    /// What a fixture call derives: no pages, no subjects.
+    pub(crate) fn derived(
+        runtime: RuntimeKind,
+        workspace: &str,
+        request: &Value,
+    ) -> super::Derived {
+        let call = FixtureCall::new(request);
+        let paths = fixture_paths(runtime, workspace);
+        super::derive(
+            &paths,
+            &call.tool,
+            &call.arguments,
+            &call.observed(&paths),
+            &super::Pages::default(),
+            &super::Subjects::default(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::{FixtureCall, fixture_paths};
     use super::*;
     use crate::engine::policy::{AccessLabel, ActionLabel, Operation, Risk, TurnContext, assess};
 
@@ -824,17 +938,16 @@ mod tests {
         .unwrap()
     });
 
-    fn request(value: &Value) -> PreflightRequest {
-        serde_json::from_value(value.clone()).unwrap()
-    }
-
     fn derived(case: &Case) -> Derived {
         let table = &*TOOL_FACTS;
         let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
+        let call = FixtureCall::new(&case.request);
+        let paths = fixture_paths(case.runtime, &FX.workspace);
         derive(
-            case.runtime,
-            &request(&case.request),
-            &FX.workspace,
+            &paths,
+            &call.tool,
+            &call.arguments,
+            &call.observed(&paths),
             &pages,
             &FX.subjects,
         )
@@ -931,16 +1044,11 @@ mod tests {
         for runtime in RuntimeKind::ALL {
             let mut pages = Pages::default();
             let step_on = |pages: &Pages, page: u64| {
-                let call = serde_json::json!({
-                    "session_id": "session-1",
-                    "tool_call_id": "call-1",
-                    "tool": "mcp__chrome_devtools__click",
-                    "arguments": {"pageId": page, "uid": "1_4"},
-                });
                 derive(
-                    runtime,
-                    &request(&call),
-                    &FX.workspace,
+                    &fixture_paths(runtime, &FX.workspace),
+                    "mcp__chrome_devtools__click",
+                    &serde_json::json!({"pageId": page, "uid": "1_4"}),
+                    &Observation::NotFile,
                     pages,
                     &Subjects::new(),
                 )
@@ -1008,17 +1116,13 @@ mod tests {
         let (address, title) = listed.page(None).unwrap();
         assert_eq!(title, Some(fx.labelled_title.as_str()));
 
-        let call = serde_json::json!({
-            "session_id": "session-1",
-            "tool_call_id": "call-1",
-            "tool": "mcp__chrome_devtools__take_snapshot",
-            "arguments": {},
-        });
+        let paths = fixture_paths(RuntimeKind::Pi, &FX.workspace);
         let step = |subjects: &Subjects| {
             derive(
-                RuntimeKind::Pi,
-                &request(&call),
-                &FX.workspace,
+                &paths,
+                "mcp__chrome_devtools__take_snapshot",
+                &serde_json::json!({}),
+                &Observation::NotFile,
                 &listed,
                 subjects,
             )
@@ -1088,17 +1192,13 @@ mod tests {
         for runtime in RuntimeKind::ALL {
             for ruling in &FX.page_rulings {
                 let name = format!("{runtime} {}", ruling.name);
+                let paths = fixture_paths(runtime, &FX.workspace);
                 let derive_on = |arguments: &Value| {
-                    let call = serde_json::json!({
-                        "session_id": "session-1",
-                        "tool_call_id": "call-1",
-                        "tool": ruling.tool,
-                        "arguments": arguments,
-                    });
                     let derived = derive(
-                        runtime,
-                        &request(&call),
-                        &FX.workspace,
+                        &paths,
+                        &ruling.tool,
+                        arguments,
+                        &Observation::NotFile,
                         &pages,
                         &FX.subjects,
                     );
@@ -1156,14 +1256,14 @@ mod tests {
                     let site = site(&url).unwrap();
                     let subject = FX.subjects[op.account().unwrap()].clone();
                     subjects.insert(site, subject);
-                    let call = serde_json::json!({
-                        "session_id": "session-1",
-                        "tool_call_id": "call-1",
-                        "tool": ruling.tool,
-                        "arguments": moved,
-                    });
-                    let derived =
-                        derive(runtime, &request(&call), &FX.workspace, &pages, &subjects);
+                    let derived = derive(
+                        &paths,
+                        &ruling.tool,
+                        &moved,
+                        &Observation::NotFile,
+                        &pages,
+                        &subjects,
+                    );
                     Operation::new(name.as_str(), op.context().clone(), derived.facts, moved)
                         .unwrap()
                 };

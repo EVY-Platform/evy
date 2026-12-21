@@ -505,10 +505,21 @@ pub mod capture {
         /// is needed: a page's subject is never an input.
         pub fn prepare(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
             let request: PreflightRequest = fields(call)?;
+            let workspace = std::path::PathBuf::from(&self.workspace);
+            let paths = facts::PathContext {
+                runtime: self.runtime,
+                cwd: workspace.clone(),
+                data: workspace.clone(),
+                workspace,
+                home: None,
+                max_bytes: u64::try_from(crate::config::limits::PACKAGED.tools.max_observed_bytes)?,
+            };
+            let observed = facts::observe(&request.tool, &request.arguments, &paths);
             let derived = facts::derive(
-                self.runtime,
-                &request,
-                &self.workspace,
+                &paths,
+                &request.tool,
+                &request.arguments,
+                &observed,
                 &self.pages,
                 &Subjects::new(),
             );
@@ -556,9 +567,9 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::engine::facts::fixture::{FixtureCall, fixture_paths};
     use crate::engine::facts::{Pages, Subjects, derive};
     use crate::runtime::RuntimeKind;
-    use crate::tools::permissions::PreflightRequest;
 
     /// The `projections` of `config/fixtures/host/permission-features.json`, also read by the
     /// Python tests.
@@ -630,8 +641,18 @@ mod tests {
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
         let gate = case.gate.as_ref()?;
-        let request: PreflightRequest = serde_json::from_value(gate.request.clone()).unwrap();
-        Some(derive(gate.runtime, &request, &GATE.workspace, &pages(), subjects).facts)
+        let call = FixtureCall::new(&gate.request);
+        let paths = fixture_paths(gate.runtime, &GATE.workspace);
+        let observed = call.observed(&paths);
+        let derived = derive(
+            &paths,
+            &call.tool,
+            &call.arguments,
+            &observed,
+            &pages(),
+            subjects,
+        );
+        Some(derived.facts)
     }
 
     fn missing(field: &str) -> &'static str {
@@ -879,12 +900,9 @@ mod tests {
             )
         };
         let mut replay = capture::Replay::new(RuntimeKind::Pi, GATE.workspace.as_str());
-        for name in [
-            "a workspace read",
-            "an edit",
-            "a workspace command",
-            "an unresolved target",
-        ] {
+        // The replay reads the disk, where the fixtures' workspace does not exist: only calls
+        // that need no file of it.
+        for name in ["a workspace read", "a workspace command"] {
             let projected = replay.prepare(&call(name), None).unwrap();
             assert_eq!(projected, case(name).vector, "{name}");
             capture::check(&projected).unwrap();

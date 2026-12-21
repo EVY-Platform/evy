@@ -1600,6 +1600,30 @@ fn hook_set(flag: &AtomicBool) -> bool {
 /// each workspace two names: the one EVY tells the gates and decides on, and the real one the
 /// runtimes work in and every open file reports, which the gates then take for outside it.
 /// The folder may not exist before this, so it is created first.
+impl Core {
+    /// What `runtime`'s file tools resolve paths against on this launch. Its session folder is
+    /// the workspace, inside the canonical data folder.
+    pub(super) fn path_context(&self, runtime: RuntimeKind) -> facts::PathContext {
+        let workspace = std::path::PathBuf::from(self.adapter(runtime).describe().session_cwd);
+        let home = match runtime {
+            RuntimeKind::Pi => Some(self.config.layout().pi_home()),
+            RuntimeKind::Hermes => crate::runtime::policy::owner_home(
+                &crate::runtime::install::HostEnvironment::from_process(),
+            )
+            .map(std::path::PathBuf::from),
+        };
+        let max = self.config.settings.tools().limits.max_observed_bytes;
+        facts::PathContext {
+            runtime,
+            cwd: workspace.clone(),
+            workspace,
+            home,
+            data: self.config.data_dir.clone(),
+            max_bytes: u64::try_from(max).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
     config.data_dir = std::path::absolute(&config.data_dir)
         .with_context(|| format!("resolving {}", config.data_dir.display()))?;

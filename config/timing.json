@@ -27,7 +27,8 @@
   },
   "approvals": {
     "timeout_ms": 120000,
-    "reply_margin_ms": 5000
+    "reply_margin_ms": 5000,
+    "attach_wait_ms": 10000
   },
   "permissions": {
     "busy_timeout_ms": 5000,

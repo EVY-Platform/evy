@@ -80,7 +80,8 @@
     "mark": {
       "variable": "EVY_COMMAND_MARK",
       "file": "commands.mark"
-    }
+    },
+    "home": "HOME"
   },
   "builtin_tools": {
     "pi": [
@@ -139,7 +140,8 @@
   "gate": {
     "argument_keys": {
       "path": "path",
-      "command": "command"
+      "command": "command",
+      "target": "evy_target"
     },
     "messages": {
       "denied": "EVY did not allow this.",

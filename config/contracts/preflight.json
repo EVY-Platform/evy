@@ -3,6 +3,10 @@
   "scheme": "http",
   "route": "/permissions",
   "authorization_scheme": "Bearer",
+  "environment": {
+    "url": "EVY_HOOK_URL",
+    "token": "EVY_HOOK_TOKEN"
+  },
   "envelope": {
     "version": "version",
     "verb": "verb"

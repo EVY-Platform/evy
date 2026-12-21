@@ -14,7 +14,7 @@
 //!      The answer is proceed (with the
 //!      operation's id and a one-time permit), deny or pause. The owner may be answering a
 //!      question meanwhile, so the call stays open for up to
-//!      [`ToolSettings::prepare_wait`](crate::config::ToolSettings).
+//!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
 //!   2. `claim` immediately before the effect, with the permit and the final arguments. Only the
 //!      caller that is told `ok` may act, once, and passes the idempotency key on where the
 //!      provider takes one.
@@ -402,7 +402,7 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         Call::Prepare(request) => {
             let answer = match generation {
                 Some(generation) => state
-                    .ask(state.tools.prepare_wait, |reply, deadline| {
+                    .ask(state.tools.check_wait, |reply, deadline| {
                         ExecutorRequest::Prepare {
                             deadline,
                             runtime,
@@ -890,7 +890,7 @@ mod tests {
     #[tokio::test]
     async fn no_answer_in_time_is_a_refusal_and_the_engine_sees_the_gate_leave() {
         let mut h = Harness::with(|tools| {
-            tools.prepare_wait = fx().short_wait;
+            tools.check_wait = fx().short_wait;
             tools.tool_wait = fx().short_wait;
         })
         .in_turn();

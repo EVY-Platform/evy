@@ -126,6 +126,7 @@ pub struct ApprovalSettings {
     /// How long one question waits, from its receipt, before it expires unanswered.
     pub timeout: Duration,
     pub reply_margin: Duration,
+    pub attach_wait: Duration,
     pub limits: ApprovalLimits,
 }
 
@@ -302,6 +303,7 @@ impl Operational {
                 approvals: ApprovalSettings {
                     timeout: t.approvals.timeout,
                     reply_margin: t.approvals.reply_margin,
+                    attach_wait: t.approvals.attach_wait,
                     limits: l.approvals,
                 },
                 permissions: PermissionSettings {
@@ -489,13 +491,13 @@ mod tests {
         assert_eq!(changed.tools(), packaged.tools());
     }
 
-    /// A gate's `prepare` outlasts the approval it waits for by the reply margin.
+    /// A hook's `check` outlasts the approval it waits for by the reply margin.
     #[test]
-    fn the_prepare_wait_is_the_approval_timeout_plus_its_margin() {
+    fn the_check_wait_is_the_approval_timeout_plus_its_margin() {
         let s = Settings::defaults();
         let approvals = &s.engine().approvals;
         assert_eq!(
-            s.tools().prepare_wait,
+            s.tools().check_wait,
             approvals.timeout + approvals.reply_margin
         );
     }

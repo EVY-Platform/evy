@@ -682,8 +682,17 @@ pub struct PreflightContract {
     pub scheme: String,
     pub route: String,
     pub authorization_scheme: String,
+    /// The variables a hook reads the route's address and its launch's token from.
+    pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
     pub reasons: PreflightReasons,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookEnvironment {
+    pub url: String,
+    pub token: String,
 }
 
 /// The fields beside a request's own that every request carries.
