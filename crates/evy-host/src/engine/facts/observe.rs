@@ -34,9 +34,10 @@ use crate::runtime::policy::{hermes_path_default, hermes_refused_arguments};
 #[derive(Clone, Debug)]
 pub(crate) struct PathContext {
     pub runtime: RuntimeKind,
-    /// The session's folder: a relative path resolves against it.
+    /// The session's folder, the workspace root as configured: a relative path resolves
+    /// against it.
     pub cwd: PathBuf,
-    /// The runtime's workspace, judged by its canonical path.
+    /// The canonical workspace the launch pinned when it started ([`pin_workspace`]).
     pub workspace: PathBuf,
     /// Where `~` expands to, when the runtime has a home.
     pub home: Option<PathBuf>,
@@ -85,6 +86,16 @@ impl Observation {
             _ => None,
         }
     }
+}
+
+/// The canonical workspace a launch judges paths by, pinned when it starts. A root that is a
+/// link pins only its own name, which no path resolves to.
+pub(crate) fn pin_workspace(root: &Path) -> PathBuf {
+    let link = fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink());
+    (!link)
+        .then(|| canonical(root))
+        .flatten()
+        .unwrap_or_else(|| root.to_path_buf())
 }
 
 /// Reads the file system: call it off the engine loop.
@@ -183,7 +194,11 @@ fn respelled(runtime: RuntimeKind, text: &str) -> bool {
 /// The target at the absolute `path`, judged after links: `None` when the runtime would not
 /// act on exactly the canonical path.
 fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
-    let workspace = canonical(&paths.workspace)?;
+    // A workspace root that leads elsewhere than where the launch pinned it resolves nothing.
+    let workspace = &paths.workspace;
+    if canonical(&paths.cwd).as_ref() != Some(workspace) {
+        return None;
+    }
     let canonical = canonical(path)?;
     let text = canonical.to_str()?;
     if text.trim() != text || rewritten(paths.runtime, text) {
@@ -199,10 +214,10 @@ fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
         None
     };
     Some(Target {
-        outside: !canonical.starts_with(&workspace),
+        outside: !canonical.starts_with(workspace),
         protected: change
             && canonical.starts_with(&paths.data)
-            && !canonical.starts_with(&workspace),
+            && !canonical.starts_with(workspace),
         path: text.to_owned(),
         version,
     })
@@ -411,6 +426,48 @@ mod tests {
             observe("write", &write, &paths),
             Observation::Unresolved { .. }
         ));
+    }
+
+    /// Review finding 2: paths are judged by the workspace the launch pinned. A workspace root
+    /// replaced by a link into EVY's folder afterwards, or a link already when the launch
+    /// starts, resolves nothing, so that folder never passes for the workspace.
+    #[test]
+    fn the_workspace_is_the_one_the_launch_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (workspace, private) = (root.join("ws"), root.join("data/private"));
+        for folder in [&workspace, &private] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(private.join("a"), "private").unwrap();
+        let paths = || PathContext {
+            runtime: RuntimeKind::Pi,
+            cwd: workspace.clone(),
+            workspace: pin_workspace(&workspace),
+            home: None,
+            data: root.join("data"),
+            max_bytes: 1024,
+        };
+        let write = |path: &Path| serde_json::json!({"path": path, "content": "x"});
+        let pinned = paths();
+        assert!(matches!(
+            observe("write", &write(Path::new("a")), &pinned),
+            Observation::File(_)
+        ));
+        fs::rename(&workspace, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&private, &workspace).unwrap();
+        for launch in [pinned, paths()] {
+            for path in [Path::new("a"), &private.join("a")] {
+                assert!(
+                    matches!(
+                        observe("write", &write(path), &launch),
+                        Observation::Unresolved { .. }
+                    ),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
     }
 
     /// Without the runtime's effective home, `~` names nothing EVY can check.

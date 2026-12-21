@@ -52,6 +52,8 @@ use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, Repor
 pub(super) struct HookState {
     pub launch: u64,
     pub runtime: RuntimeKind,
+    /// The canonical workspace, pinned when the launch started.
+    pub workspace: std::path::PathBuf,
     /// The sessions loaded in this connection, each admitted by an open its hook attached for,
     /// oldest first. Bounded by `tools.max_attached_sessions`.
     pub sessions: Vec<Session>,
@@ -270,11 +272,14 @@ impl Core {
         &mut self,
         kind: RuntimeKind,
     ) -> crate::tools::permissions::PermissionEndpoint {
-        let paths = self.path_context(kind);
+        let mut paths = self.path_context(kind);
+        paths.workspace = facts::pin_workspace(&paths.cwd);
+        let workspace = paths.workspace.clone();
         let (launch, endpoint) = self.tool_server.issue_hook(paths, self.clock.clone());
         self.hook = Some(HookState {
             launch,
             runtime: kind,
+            workspace,
             sessions: Vec::new(),
             opening: None,
             calls: Vec::new(),

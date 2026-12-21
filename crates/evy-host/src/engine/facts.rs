@@ -31,7 +31,7 @@ use super::policy::{
 };
 use crate::runtime::RuntimeKind;
 pub(crate) use observe::{
-    Observation, PathContext, Target, Version, observe, reobserve, written_digest,
+    Observation, PathContext, Target, Version, observe, pin_workspace, reobserve, written_digest,
 };
 
 /// `config/contracts/tool-facts.json`.
@@ -313,14 +313,14 @@ pub(crate) fn derive(
             let Some(command) = text(command) else {
                 return unresolved(Route::Shell, Shown::Unknown);
             };
-            let workspace = paths.workspace.to_string_lossy();
+            // A command's words are judged as text, against the workspace root as configured.
             let cwd = paths.cwd.to_string_lossy();
             let folder = workdir.as_deref().and_then(text);
             let folder = match folder {
-                Some(folder) => resolve(folder, Some(&cwd), &workspace),
+                Some(folder) => resolve(folder, Some(&cwd), &cwd),
                 None => normalize(&cwd),
             };
-            shell(command, folder.as_deref(), &workspace)
+            shell(command, folder.as_deref(), &cwd)
         }
         Some(ToolRule::Browser {
             step,

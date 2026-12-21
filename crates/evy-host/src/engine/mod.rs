@@ -1697,15 +1697,19 @@ fn hook_set(flag: &AtomicBool) -> bool {
 /// every open file reports, which EVY would then take for outside it.
 /// The folder may not exist before this, so it is created first.
 impl Core {
-    /// What `runtime`'s file tools resolve paths against on this launch. Its session folder is
-    /// the workspace, inside the canonical data folder.
+    /// What `runtime`'s file tools resolve paths against on this launch: its session folder,
+    /// judged by the workspace the launch pinned.
     pub(super) fn path_context(&self, runtime: RuntimeKind) -> facts::PathContext {
-        let workspace = std::path::PathBuf::from(self.adapter(runtime).describe().session_cwd);
+        let cwd = std::path::PathBuf::from(self.adapter(runtime).describe().session_cwd);
+        let workspace = match &self.hook {
+            Some(hook) if hook.runtime == runtime => hook.workspace.clone(),
+            _ => facts::pin_workspace(&cwd),
+        };
         let home = self.adapter(runtime).file_home();
         let max = self.config.settings.tools().limits.max_observed_bytes;
         facts::PathContext {
             runtime,
-            cwd: workspace.clone(),
+            cwd,
             workspace,
             home,
             data: self.config.data_dir.clone(),
