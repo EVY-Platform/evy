@@ -90,6 +90,9 @@
         "timeout": 300
       },
       "command_allowlist": [],
+      "terminal": {
+        "home_mode": "real"
+      },
       "tools": {
         "tool_search": {
           "enabled": "off"
@@ -203,6 +206,9 @@
         "timeout": 300
       },
       "command_allowlist": [],
+      "terminal": {
+        "home_mode": "real"
+      },
       "tools": {
         "tool_search": {
           "enabled": "off"

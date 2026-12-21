@@ -1159,9 +1159,6 @@ pub struct HermesSessionContract {
 pub struct HermesLayout {
     pub profiles_dir: String,
     pub config: String,
-    /// A home folder of Hermes' own (`{HERMES_HOME}/home`): while one exists, Hermes may expand
-    /// `~` there rather than in `HOME`.
-    pub profile_home: String,
     /// Import file extension (without the dot).
     pub import_extension: String,
 }

@@ -581,20 +581,9 @@ impl RuntimeAdapter for HermesAdapter {
         RuntimeKind::Hermes
     }
 
-    /// The `HOME` the launch passes (`hermes_constants.get_subprocess_home`, then
-    /// `os.path.expanduser`), unless a profile home folder exists: then Hermes may use that one.
+    /// The real `HOME` the launch passes: the profile's `terminal.home_mode` is `real`, so
+    /// Hermes' backend shell expands `~` there (`hermes_constants.get_subprocess_home`).
     fn file_home(&self) -> Option<PathBuf> {
-        let data = self.layout.hermes_data();
-        let profile_home = &HERMES_SESSION.layout.profile_home;
-        if [
-            data.join(profile_home),
-            profile_dir(&data).join(profile_home),
-        ]
-        .iter()
-        .any(|home| home.symlink_metadata().is_ok())
-        {
-            return None;
-        }
         policy::owner_home(self.installer.host())
     }
 
@@ -1077,25 +1066,16 @@ mod tests {
         HermesAdapter::new(&config).with_installer(installer)
     }
 
-    /// Hermes' file tools expand `~` in the `HOME` the launch passes, and EVY resolves it there,
-    /// until a home folder of Hermes' own exists (its data folder's or the profile's): then `~`
-    /// is unresolved.
+    /// Hermes' file tools expand `~` in the real `HOME` the launch passes, also when a home
+    /// folder of Hermes' own exists: the profile asks for the real one.
     #[test]
-    fn tilde_is_the_owners_home_while_hermes_has_none_of_its_own() {
+    fn tilde_is_the_owners_home_whatever_folders_hermes_has() {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let owner = PathBuf::from(&FX.launch.host_env["HOME"]);
         assert_eq!(a.file_home(), Some(owner.clone()));
-        let data = a.layout.hermes_data();
-        for own in [
-            data.join(&HERMES_SESSION.layout.profile_home),
-            profile_dir(&data).join(&HERMES_SESSION.layout.profile_home),
-        ] {
-            std::fs::create_dir_all(&own).unwrap();
-            assert_eq!(a.file_home(), None, "{}", own.display());
-            std::fs::remove_dir(&own).unwrap();
-            assert_eq!(a.file_home(), Some(owner.clone()));
-        }
+        std::fs::create_dir_all(profile_dir(&a.layout.hermes_data()).join("home")).unwrap();
+        assert_eq!(a.file_home(), Some(owner));
     }
 
     /// A seeded install whose `hermes` and `python` are the given shell scripts.
