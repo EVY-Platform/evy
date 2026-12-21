@@ -14,13 +14,10 @@
 //!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
 //!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
 //!
-//!    Each ACP open (`session/new`, `session/load`, the load of an import) is one attempt
-//!    ([`super::hooks`]): a session is loaded in this connection, and prompted, only once its
-//!    hook attached for the open that admitted it. An open that is abandoned leaves nothing, so
-//!    the chat opens again next time. A session whose hook does not attach within
-//!    `approvals.attach_wait_ms` stops the runtime, and so does a Pi open that failed with no
-//!    answer, or with the agent failing inside, before its hook attached: its `pi` did not get
-//!    as far as the hook.
+//!    Each ACP open is one attempt ([`super::hooks`]): its session is prompted only once its
+//!    hook attached for that open, and an abandoned open leaves nothing. A hook that does not
+//!    attach within `approvals.attach_wait_ms` stops the runtime, and so does a Pi open that
+//!    died before its hook attached.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
@@ -106,18 +103,13 @@ impl Turn {
     fn write_reply_error(&self) -> Option<String> {
         let write = self.write_verification.as_ref()?;
         let errors = turn_errors();
-        let verified = write.write == Expected::Verified;
-        if verified && write.overflowed {
-            Some(errors.buffered_reply_too_large.clone())
-        } else if !verified {
-            Some(if write.declined && write.write == Expected::None {
-                errors.declined_write.clone()
-            } else {
-                errors.unverified_write.clone()
-            })
-        } else {
-            None
-        }
+        let error = match write.write {
+            Expected::Verified if write.overflowed => &errors.buffered_reply_too_large,
+            Expected::Verified => return None,
+            Expected::None if write.declined => &errors.declined_write,
+            _ => &errors.unverified_write,
+        };
+        Some(error.clone())
     }
 
     fn started_event(&self) -> Event {
@@ -222,9 +214,11 @@ impl OpenFailed {
             fallback: None,
         }
     }
+}
 
-    /// Something around the open failed: an import or saving the mapping.
-    fn other(error: anyhow::Error) -> OpenFailed {
+/// Something around the open failed: an import or saving the mapping.
+impl From<anyhow::Error> for OpenFailed {
+    fn from(error: anyhow::Error) -> OpenFailed {
         OpenFailed {
             error,
             died: false,
@@ -277,12 +271,7 @@ impl SessionJob {
             SessionPlan::New { old } => {
                 let session_id = (self.conn.new_session(&self.cwd).await)
                     .map_err(|e| OpenFailed::open(e.context("starting a new session")))?;
-                self.save(&session_id).map_err(OpenFailed::other)?;
-                let discarded = self.discard(old, &session_id).await;
-                Ok(SessionReady {
-                    session_id,
-                    discarded,
-                })
+                self.opened(session_id, old).await
             }
         }
     }
@@ -303,34 +292,34 @@ impl SessionJob {
             .adapter
             .import_history(&session_id, &self.history)
             .await)
-            .map_err(|e| OpenFailed::other(e.context("importing the conversation")))?;
+            .context("importing the conversation")?;
         (self.conn.load_session(&session_id, &self.cwd).await)
             .map_err(|e| OpenFailed::open(e.context("loading the imported conversation")))?;
-        self.save(&session_id).map_err(OpenFailed::other)?;
-        let discarded = self.discard(old, &session_id).await;
+        self.opened(session_id, old).await
+    }
+
+    /// The new native session holds exactly `base`: save it clean, then discard `old`.
+    async fn opened(
+        &self,
+        session_id: String,
+        old: Option<String>,
+    ) -> Result<SessionReady, OpenFailed> {
+        let row = RuntimeSession {
+            conversation_id: self.conversation_id.clone(),
+            runtime: self.runtime,
+            session_id: session_id.clone(),
+            seen_hash: self.base_hash.clone(),
+            dirty: false,
+        };
+        (self.store.put_runtime_session(&row)).context("saving the session mapping")?;
+        let discarded = old.filter(|old| *old != session_id);
+        if let Some(old) = &discarded {
+            self.adapter.discard_session(&self.conn, old).await;
+        }
         Ok(SessionReady {
             session_id,
             discarded,
         })
-    }
-
-    /// The new native session holds exactly `base`: save it clean.
-    fn save(&self, session_id: &str) -> Result<()> {
-        self.store
-            .put_runtime_session(&RuntimeSession {
-                conversation_id: self.conversation_id.clone(),
-                runtime: self.runtime,
-                session_id: session_id.to_owned(),
-                seen_hash: self.base_hash.clone(),
-                dirty: false,
-            })
-            .context("saving the session mapping")
-    }
-
-    async fn discard(&self, old: Option<String>, new: &str) -> Option<String> {
-        let old = old.filter(|o| o != new)?;
-        self.adapter.discard_session(&self.conn, &old).await;
-        Some(old)
     }
 }
 
@@ -409,25 +398,21 @@ impl Core {
         let plan = plan_session(row.as_ref(), &base, &base_hash, |session| {
             self.session_loaded(session)
         });
-        let conn_id = conn.id();
         self.log.info(
             Component::Engine,
             format!(
-                "turn in {conversation_id} on {kind} (connection {conn_id}): {plan:?}, {} turns",
+                "turn in {conversation_id} on {kind} (connection {}): {plan:?}, {} turns",
+                conn.id(),
                 base.len()
             ),
         );
         let adapter = self.adapter(kind);
         let cwd = adapter.describe().session_cwd;
         let limits = self.config.settings.engine().limits;
-        let write_verification = if scheduled.is_none() {
-            // EVY checks a write on its path after links, so the requested one is compared so.
-            let workspace = std::fs::canonicalize(&cwd)
-                .map_or_else(|_| cwd.clone(), |path| path.display().to_string());
-            WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
-        } else {
-            None
-        };
+        let workspace = self.path_context(kind).workspace.display().to_string();
+        let write_verification = (scheduled.is_none())
+            .then(|| WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes))
+            .flatten();
         let job = SessionJob {
             cwd,
             adapter,
@@ -442,7 +427,7 @@ impl Core {
         };
         let op = self.open_session(job);
         let is_scheduled = scheduled.is_some();
-        let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
+        let title = title_from_prompt(&text, limits.title_chars);
         let _ = self.turn.insert(Turn {
             conversation_id,
             turn_id: new_id(),
@@ -488,7 +473,7 @@ impl Core {
         };
         self.spawn_task(work, move |panic| TaskMsg::Session {
             op,
-            result: Err(OpenFailed::other(anyhow::anyhow!("panicked: {panic}"))),
+            result: Err(anyhow::anyhow!("panicked: {panic}").into()),
         });
         if let Some(turn) = self.turn.as_mut() {
             turn.phase = TurnPhase::Session { op };
@@ -508,14 +493,11 @@ impl Core {
         let ready = match result {
             Ok(ready) => ready,
             Err(failed) if failed.died && !attached && self.kind == RuntimeKind::Pi => {
-                let (kind, e) = (self.kind, failed.error);
-                self.log.warn(
-                    Component::Engine,
-                    format!("{kind} failed opening the session before its hook attached ({e:#}); stopping {kind}"),
-                );
-                let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
-                self.stop_runtime_itself(&error, &runtime_stops().not_attached);
-                return;
+                let e = failed.error;
+                return self.stop_not_attached(&format!(
+                    "{} failed opening the session before its hook attached ({e:#})",
+                    self.kind
+                ));
             }
             Err(OpenFailed {
                 error,
@@ -529,33 +511,17 @@ impl Core {
                 self.open_session(*job);
                 return;
             }
-            Err(failed) => {
-                let e = failed.error;
+            Err(OpenFailed { error: e, .. }) => {
                 self.log
                     .warn(Component::Engine, format!("turn not started: {e:#}"));
-                let kind = self.kind;
-                self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't open this chat in {kind}: {e:#}"),
+                return self.finish_turn(TurnEnd::Failed {
+                    error: format!("EVY couldn't open this chat in {}: {e:#}", self.kind),
                     cancelled: false,
                 });
-                return;
             }
         };
-        let turn = self.turn.as_ref().expect("checked above");
-        if turn.cancelling {
-            self.finish_turn(TurnEnd::Failed {
-                error: "Stopped.".to_owned(),
-                cancelled: true,
-            });
-            return;
-        }
-        if self.running().is_none() {
-            // The runtime is gone (its exit already failed the turn, or this is unreachable).
-            self.finish_turn(TurnEnd::Failed {
-                error: "EVY stopped before answering.".to_owned(),
-                cancelled: false,
-            });
-            return;
+        if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
+            return self.finish_turn(stopped(None));
         }
         if let Some(old) = &ready.discarded {
             self.forget_session(old);
@@ -609,11 +575,14 @@ impl Core {
         {
             return;
         }
+        let why = format!("{}'s hook did not attach the session in time", self.kind);
+        self.stop_not_attached(&why);
+    }
+
+    /// The runtime would run a session EVY does not decide the steps of: it is stopped.
+    fn stop_not_attached(&mut self, why: &str) {
         let kind = self.kind;
-        self.log.warn(
-            Component::Engine,
-            format!("{kind}'s hook did not attach the session in time; stopping {kind}"),
-        );
+        (self.log).warn(Component::Engine, format!("{why}; stopping {kind}"));
         let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
         self.stop_runtime_itself(&error, &runtime_stops().not_attached);
     }
@@ -723,16 +692,8 @@ impl Core {
                 self.snap.runtime.context_used = Some(used);
                 self.snap.runtime.context_size = Some(size);
             }
-            Some(TurnEvent::ToolStarted(activity)) => {
-                self.watch_tool_call(&activity, true);
-                let shown = self.shown_activity(activity);
-                self.show_tool_activity(shown);
-            }
-            Some(TurnEvent::ToolActivity(activity)) => {
-                self.watch_tool_call(&activity, false);
-                let shown = self.shown_activity(activity);
-                self.show_tool_activity(shown);
-            }
+            Some(TurnEvent::ToolStarted(activity)) => self.on_tool_activity(activity, true),
+            Some(TurnEvent::ToolActivity(activity)) => self.on_tool_activity(activity, false),
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
             Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(&key),
@@ -858,10 +819,7 @@ impl Core {
             started_at_ms: turn.started_at_ms,
             completed_at_ms,
             tool_activity: turn.tool_activity.clone(),
-            scheduled: turn
-                .scheduled
-                .as_ref()
-                .map(|scheduled| scheduled.occurrence.clone()),
+            scheduled: (turn.scheduled.as_ref()).map(|run| run.occurrence.clone()),
         };
         // The store writes the conversation only if nothing has saved it yet.
         let result = self.store.commit_turn(
@@ -987,16 +945,11 @@ impl Core {
     }
 }
 
+/// A turn the owner stopped, unless EVY ended it with `error`.
 fn stopped(error: Option<String>) -> TurnEnd {
-    match error {
-        Some(error) => TurnEnd::Failed {
-            error,
-            cancelled: false,
-        },
-        None => TurnEnd::Failed {
-            error: "Stopped.".to_owned(),
-            cancelled: true,
-        },
+    TurnEnd::Failed {
+        cancelled: error.is_none(),
+        error: error.unwrap_or_else(|| "Stopped.".to_owned()),
     }
 }
 

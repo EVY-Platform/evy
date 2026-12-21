@@ -32,7 +32,7 @@ use agent_client_protocol_schema::v1::ToolCallStatus;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::approval::turn_errors;
+use super::approval::{runtime_stops, turn_errors};
 use super::facts::{self, TOOL_FACTS, ToolRule};
 use super::grants::NewGrant;
 use super::operations::Outcome as Observed;
@@ -151,13 +151,8 @@ impl Allowed {
                 *text = own.to_owned();
                 quoted = Some(text.clone());
             }
-            for item in activity
-                .output
-                .as_mut()
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
+            let items = activity.output.as_mut().and_then(Value::as_array_mut);
+            for item in items.into_iter().flatten() {
                 if let Some(Value::String(text)) = item.pointer_mut("/content/text")
                     && text.contains(sent)
                 {
@@ -379,19 +374,14 @@ impl Core {
     /// The engine starts an ACP open (`reloading` a session no longer loaded): attaches the
     /// route authenticates from now on count for it.
     pub(super) fn begin_open(&mut self, reloading: Option<&str>) {
-        let Some(launch) = self.hook.as_ref().map(|hook| hook.launch) else {
+        let Some(hook) = self.hook.as_mut() else {
             return;
         };
-        let attempt = self.tool_server.open_attempt(launch);
-        if let Some(hook) = self.hook.as_mut() {
-            hook.opening = Some(Opening {
-                attempt,
-                attached: HashSet::new(),
-            });
-        }
-        if let Some(session) = reloading {
-            self.forget_session(session);
-        }
+        hook.opening = Some(Opening {
+            attempt: self.tool_server.open_attempt(hook.launch),
+            attached: HashSet::new(),
+        });
+        hook.sessions.retain(|s| Some(s.id.as_str()) != reloading);
     }
 
     /// Whether an attach counted for the open in flight.
@@ -458,15 +448,14 @@ impl Core {
         reply: oneshot::Sender<ReportReply>,
     ) {
         let current = self.hook_is(caller);
-        let Some(hook) = self.hook.as_mut().filter(|_| current) else {
+        let found = (self.hook.as_mut().filter(|_| current)).and_then(|hook| {
+            let at = hook.calls.iter().position(|c| c.key == request.operation)?;
+            Some(hook.calls.remove(at))
+        });
+        let Some(call) = found else {
             let _ = reply.send(ReportReply::NotRecorded);
             return;
         };
-        let Some(at) = hook.calls.iter().position(|c| c.key == request.operation) else {
-            let _ = reply.send(ReportReply::NotRecorded);
-            return;
-        };
-        let call = hook.calls.remove(at);
         let Some(allowed) = call.allowed else {
             let _ = reply.send(ReportReply::Recorded);
             return;
@@ -505,13 +494,13 @@ impl Core {
         {
             if *lists_pages {
                 let whole = result.filter(|_| completed && !request.truncated);
-                let listing = whole.and_then(|result| result_text(allowed.runtime, result));
+                let listing = whole.and_then(|result| result_text(allowed.runtime, result, true));
                 self.receive_listing(&call.session, &call.key, listing.as_deref());
             }
             if !completed {
                 let text = match result {
                     Some(result) if request.truncated => Some(result.to_owned()),
-                    Some(result) => reply_text(allowed.runtime, result),
+                    Some(result) => result_text(allowed.runtime, result, false),
                     None => None,
                 };
                 self.show_first_step(call.generation, text.as_deref());
@@ -521,18 +510,11 @@ impl Core {
             .filter(|turn| turn.generation == call.generation)
             .and_then(|turn| turn.write_verification.as_mut())
             .is_some_and(|write| completed && write.write.hash(&call.key));
-        match (allowed.writes, allowed.target) {
-            (Some(sha), Some(target)) if expected => {
-                self.hash_write(
-                    allowed.runtime,
-                    (call.generation, call.key),
-                    (target, sha),
-                    reply,
-                );
-            }
-            _ => {
-                let _ = reply.send(ReportReply::Recorded);
-            }
+        if let (Some(sha), Some(target), true) = (allowed.writes, allowed.target, expected) {
+            let written = (call.generation, call.key);
+            self.hash_write(allowed.runtime, written, (target, sha), reply);
+        } else {
+            let _ = reply.send(ReportReply::Recorded);
         }
     }
 
@@ -634,9 +616,9 @@ impl Core {
     }
 
     /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
-    /// updated.
-    pub(super) fn watch_tool_call(&mut self, activity: &ToolActivity, started: bool) {
-        let end = status(activity);
+    /// updated. The owner is shown what [`Self::shown_activity`] makes of it.
+    pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
+        let end = status(&activity);
         if matches!(
             end,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
@@ -645,17 +627,18 @@ impl Core {
                 call.state = CallState::Ended;
             }
         }
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        if turn.calls.saw(turn.runtime, &activity.id, started, end) {
+        if let Some(turn) = self.turn.as_mut()
+            && turn.calls.saw(turn.runtime, &activity.id, started, end)
+        {
             self.stop_unchecked(&activity.id);
         }
+        let shown = self.shown_activity(activity);
+        self.show_tool_activity(shown);
     }
 
     /// What the owner is shown of a tool call update of the live turn ([`Allowed::shown`]),
     /// bounded.
-    pub(super) fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
+    fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;
         let shaped = match self.turn_calls().find(|(id, _)| *id == activity.id) {
             Some((_, call)) => call.shown(activity),
@@ -688,13 +671,11 @@ impl Core {
 
     /// A Pi turn that ends normally with a call still open that was never checked.
     pub(super) fn unchecked_at_end(&mut self) -> bool {
-        let Some(turn) = self.turn.as_ref() else {
-            return false;
-        };
-        if turn.runtime != RuntimeKind::Pi {
-            return false;
-        }
-        let Some(id) = turn.calls.open_unchecked().map(str::to_owned) else {
+        let pi = self
+            .turn
+            .as_ref()
+            .filter(|turn| turn.runtime == RuntimeKind::Pi);
+        let Some(id) = pi.and_then(|turn| turn.calls.open_unchecked().map(str::to_owned)) else {
             return false;
         };
         self.stop_unchecked(&id);
@@ -707,11 +688,8 @@ impl Core {
             Component::Engine,
             format!("{kind} ran tool call {id:?}, which EVY did not check; stopping {kind}"),
         );
-        let error = turn_errors()
-            .unchecked_call
-            .replace("{runtime}", kind.display_name());
-        let stops = &super::approval::runtime_stops();
-        self.stop_runtime_itself(&error, &stops.unchecked);
+        let error = (turn_errors().unchecked_call).replace("{runtime}", kind.display_name());
+        self.stop_runtime_itself(&error, &runtime_stops().unchecked);
     }
 
     /// Stop the runtime for a reason of EVY's own: revoke the hook's token, cancel and end the
@@ -797,7 +775,7 @@ impl Core {
             return;
         }
         let (why, restart) = (why.clone(), *restart);
-        let stops = super::approval::runtime_stops();
+        let stops = runtime_stops();
         let mut stop = match stopped {
             Some(Stopped::Killed) => stops.killed.clone(),
             Some(Stopped::Exited) => stops.exited.clone(),
@@ -823,39 +801,25 @@ impl Core {
 /// runtime's tool call id has this form.
 pub(crate) const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
 
-/// The text of a failed tool's result: Pi's as it is, Hermes' from inside its envelope (the
-/// error, or the result when there is none). Anything else has no text to read.
-fn reply_text(runtime: RuntimeKind, result: &str) -> Option<String> {
-    match runtime {
-        RuntimeKind::Pi => Some(result.to_owned()),
-        RuntimeKind::Hermes => {
-            let envelope = &TOOL_FACTS.browser.result_envelope;
-            let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
-            let value = parsed
-                .get(&envelope.error)
-                .or_else(|| parsed.get(&envelope.result))?;
-            Some(match value {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            })
-        }
+/// The text of a browser tool's result: Pi's as it is, Hermes' from inside its envelope. A
+/// `completed` result has one only when the envelope holds nothing but a text result; a failed
+/// one reads the error, or the result when there is none.
+fn result_text(runtime: RuntimeKind, result: &str, completed: bool) -> Option<String> {
+    if runtime == RuntimeKind::Pi {
+        return Some(result.to_owned());
     }
-}
-
-/// The text of a listing tool's result: Pi's as it is, Hermes' from inside its envelope. An
-/// error, or anything else, has no listing to read.
-pub(crate) fn result_text(runtime: RuntimeKind, result: &str) -> Option<String> {
-    match runtime {
-        RuntimeKind::Pi => Some(result.to_owned()),
-        RuntimeKind::Hermes => {
-            let envelope = &TOOL_FACTS.browser.result_envelope;
-            let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
-            if parsed.contains_key(&envelope.error) || parsed.len() != 1 {
-                return None;
-            }
-            Some(parsed.get(&envelope.result)?.as_str()?.to_owned())
-        }
+    let envelope = &TOOL_FACTS.browser.result_envelope;
+    let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
+    if completed {
+        let only = parsed.get(&envelope.result).filter(|_| parsed.len() == 1)?;
+        return only.as_str().map(str::to_owned);
     }
+    let value = (parsed.get(&envelope.error)).or_else(|| parsed.get(&envelope.result))?;
+    Some(
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned),
+    )
 }
 
 #[cfg(test)]
@@ -972,10 +936,13 @@ mod tests {
         };
         let wrapped = field(&envelope.result, list.into()).to_string();
         assert_eq!(
-            result_text(RuntimeKind::Hermes, &wrapped).as_deref(),
+            result_text(RuntimeKind::Hermes, &wrapped, true).as_deref(),
             Some(list)
         );
-        assert_eq!(result_text(RuntimeKind::Pi, list).as_deref(), Some(list));
+        assert_eq!(
+            result_text(RuntimeKind::Pi, list, true).as_deref(),
+            Some(list)
+        );
         let mut both = field(&envelope.result, list.into());
         both[&envelope.error] = list.into();
         for unreadable in [
@@ -984,7 +951,13 @@ mod tests {
             field(&envelope.result, serde_json::json!([list])).to_string(),
             list.to_owned(),
         ] {
-            assert_eq!(result_text(RuntimeKind::Hermes, &unreadable), None);
+            assert_eq!(result_text(RuntimeKind::Hermes, &unreadable, true), None);
         }
+        // A failure's text is its error, which a listing never reads.
+        let failed = field(&envelope.error, list.into()).to_string();
+        assert_eq!(
+            result_text(RuntimeKind::Hermes, &failed, false).as_deref(),
+            Some(list)
+        );
     }
 }
