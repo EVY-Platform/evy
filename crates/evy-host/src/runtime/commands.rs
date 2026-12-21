@@ -123,8 +123,8 @@ mod tests {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// Review finding 11: a setup step that fails, or a mark file that holds another launch's
-    /// value, ends the command before it runs.
+    /// Review finding 11: a setup step that fails, or a mark file that holds anything but this
+    /// launch's value, ends the command before it runs.
     #[test]
     fn a_failed_step_or_another_mark_ends_the_command_before_it_runs() {
         let dir = tempfile::tempdir().unwrap();
@@ -140,8 +140,15 @@ mod tests {
         ended(&format!("readonly HOME\n{command}"));
         ended(&format!("readonly PI_SECRET\n{command}"));
         let value = std::fs::read_to_string(&mark).unwrap();
-        std::fs::write(&mark, "another launch").unwrap();
-        ended(&command);
+        for other in [
+            "another launch".to_owned(),
+            format!("{value}\n"),
+            format!("{value}\nmore"),
+            format!(" {value}"),
+        ] {
+            std::fs::write(&mark, other).unwrap();
+            ended(&command);
+        }
         std::fs::write(&mark, value).unwrap();
         assert_eq!(run(&command), "ran");
     }

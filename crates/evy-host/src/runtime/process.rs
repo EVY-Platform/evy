@@ -308,8 +308,8 @@ pub(crate) struct CommandMark {
     pub variable: String,
     pub value: String,
     /// Shell text EVY's prefix runs before every command, after `variable` is set: it opens the mark
-    /// file on the descriptor and reads this launch's value from it there, and the command does
-    /// not run if it cannot.
+    /// file on the descriptor and reads it there, and the command does not run unless the file
+    /// holds exactly this launch's value (`read` fails at the end of a file with no newline).
     pub prefix: String,
 }
 
@@ -353,7 +353,7 @@ impl MarkPlace {
             variable: self.variable.clone(),
             prefix: format!(
                 "exec {descriptor}<{file} || exit 126\n\
-                 read -r {variable} <&{descriptor}; [ \"${variable}\" = {value} ] || exit 126\n",
+                 ! IFS= read -r {variable} <&{descriptor} && [ \"${variable}\" = {value} ] || exit 126\n",
                 descriptor = MARK_DESCRIPTOR,
                 file = shell_word(path),
                 variable = self.variable,
@@ -371,7 +371,7 @@ impl MarkPlace {
         std::io::Read::read_to_string(&mut &file, &mut value).ok()?;
         let mut entry = OsString::from(&self.variable);
         entry.push("=");
-        entry.push(value.trim());
+        entry.push(value);
         Some(Mark {
             entry,
             dev: meta.dev(),
