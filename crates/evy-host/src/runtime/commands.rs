@@ -5,13 +5,15 @@
 //!
 //! Every value is one shell word, and every step ends the command (status 126) when it fails,
 //! including when the mark file the descriptor holds does not hold this launch's value. The
-//! steps are POSIX `sh` but one: unsetting variables by prefix needs bash's `${!PREFIX@}`, since
-//! POSIX `sh` can only list names by parsing `set` or `export -p`, whose values may span lines.
-//! So a prefix to unset makes the shell having to be bash a step of its own. A variable name that
+//! steps are POSIX `sh` but one: unsetting variables by prefix needs bash's `${!PREFIX@}` or
+//! zsh's `unset -m`, since POSIX `sh` can only list names by parsing `set` or `export -p`, whose
+//! values may span lines. So a prefix to unset makes the shell having to be bash or zsh a step of
+//! its own: Hermes runs a background command in the owner's login shell, zsh by default on macOS.
+//! Each shell's form is behind `eval`, so the other shell never parses it. A variable name that
 //! is not a plain name, or a launch with no mark, gives no prefix: the command is denied rather
-//! than run unmarked. The original command follows the prefix unchanged after a newline. The facts, the digest, the audit and what the
-//! owner is shown are the original command's; [`shown`] strips exactly the prefix issued for a
-//! call and nothing that only looks like it.
+//! than run unmarked. The original command follows the prefix unchanged after a newline. The
+//! facts, the digest, the audit and what the owner is shown are the original command's;
+//! [`shown`] strips exactly the prefix issued for a call and nothing that only looks like it.
 
 use super::policy::CommandEnvironment;
 use super::process::shell_word;
@@ -31,10 +33,13 @@ pub(crate) fn prefix(environment: &CommandEnvironment) -> Option<String> {
         steps.push(format!("unset {}", environment.unset.join(" ")));
     }
     if !environment.unset_prefixes.is_empty() {
-        steps.push("[ -n \"${BASH_VERSION-}\" ]".to_owned());
+        steps.push("[ -n \"${BASH_VERSION-}${ZSH_VERSION-}\" ]".to_owned());
     }
     for prefix in &environment.unset_prefixes {
-        steps.push(format!("unset ${{!{prefix}@}}"));
+        steps.push(format!(
+            "eval 'if [ -n \"${{ZSH_VERSION-}}\" ]; then unset -m \"{prefix}*\"; \
+             [ -z \"${{(k)parameters[(I){prefix}*]}}\" ]; else unset ${{!{prefix}@}}; fi'"
+        ));
     }
     let exported: Vec<String> = (environment.set.iter())
         .chain([(&mark.variable, &mark.value)])
@@ -96,7 +101,11 @@ mod tests {
 
     /// Runs `script` in bash with the runtime's variables, and no program to find on `PATH`.
     fn shell(script: &str) -> std::process::Output {
-        Command::new("/bin/bash")
+        shell_in("/bin/bash", script)
+    }
+
+    fn shell_in(program: &str, script: &str) -> std::process::Output {
+        Command::new(program)
             .arg("-c")
             .arg(script)
             .env("PI_SECRET", "runtime's")
@@ -137,10 +146,10 @@ mod tests {
         assert_eq!(run(&command), "ran");
     }
 
-    /// Only unsetting variables by prefix needs bash: in a POSIX `sh` that is not bash, the
-    /// prefix runs the command when there is no prefix to unset, and ends it when there is.
+    /// Only unsetting variables by prefix needs bash or zsh: in a POSIX `sh` that is neither,
+    /// the prefix runs the command when there is no prefix to unset, and ends it when there is.
     #[test]
-    fn only_a_prefix_to_unset_needs_bash() {
+    fn only_a_prefix_to_unset_needs_bash_or_zsh() {
         let dir = tempfile::tempdir().unwrap();
         let mut environment = environment(dir.path());
         let posix = |environment: &CommandEnvironment| {
@@ -160,6 +169,7 @@ mod tests {
         assert_eq!(ran.stdout, b"ran");
     }
 
+    /// In bash and in zsh alike (Hermes runs a background command in the owner's login shell).
     #[test]
     fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark() {
         let dir = tempfile::tempdir().unwrap();
@@ -168,15 +178,19 @@ mod tests {
         let command = "printf '%s|' \"$HOME\" \"$PATH\" \"${PI_SECRET-}\" \"${PI_OTHER-}\" \
                        \"${EVY_HOOK_TOKEN-}\" \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
                        test -e /dev/fd/9 && printf marked";
-        let out = run(&prefixed(&prefix, command));
         let mark = environment.mark.as_ref().unwrap();
-        assert_eq!(
-            out,
-            format!(
-                "{}|/usr/bin:/bin||||kept|{}|marked",
-                environment.set["HOME"], mark.value
-            )
-        );
+        for program in ["/bin/bash", "/bin/zsh"] {
+            let output = shell_in(program, &prefixed(&prefix, command));
+            assert!(output.status.success(), "{program}: {output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!(
+                    "{}|/usr/bin:/bin||||kept|{}|marked",
+                    environment.set["HOME"], mark.value
+                ),
+                "{program}"
+            );
+        }
     }
 
     #[test]
