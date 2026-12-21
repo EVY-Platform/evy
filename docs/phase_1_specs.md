@@ -431,7 +431,7 @@ Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`.
 
 ### What Phase 1 leaves open
 
-Phase 1 checks every tool call through a hook inside the runtime, and an allow covers one call. A call Hermes runs without asking is detected afterwards and stops the runtime. File tools are not confined to the workspace: a path outside it follows the same rules and is recorded as outside, and file tools cannot change EVY's own data folder. Confining the program after dispatch remains in [Phase 2](phase_2.md).
+Phase 1 checks every tool call through a hook inside the runtime, and an allow covers one call. A call Hermes runs without asking is detected afterwards and stops the runtime. On Pi, a completed call no check allowed stops it, and so does a call left open at the turn's end with more starts than checks. pi-acp folds a repeated open ID into one call and drops the end of a call with an empty ID, so overlapping Pi calls with such IDs can pass as one. File tools are not confined to the workspace: a path outside it follows the same rules and is recorded as outside, and file tools cannot change EVY's own data folder. Confining the program after dispatch remains in [Phase 2](phase_2.md).
 
 | Area | Phase 1 |
 | --- | --- |

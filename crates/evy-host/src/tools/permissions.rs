@@ -78,8 +78,9 @@ pub(crate) enum ExecutorRequest {
         /// On the engine's clock, when the call was queued.
         deadline: Instant,
         request: CheckRequest,
-        /// What the host found on disk for a file tool, read before the call was queued.
-        observed: Observation,
+        /// What the host found on disk for a file tool, read before the call was queued: `None`
+        /// when it could not look within `tools.observe_wait`.
+        observed: Option<Observation>,
         reply: oneshot::Sender<CheckReply>,
     },
     /// After an allowed call.
@@ -358,10 +359,9 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                 state.tools.observe_wait,
                 tokio::task::spawn_blocking(move || observe(&tool, &arguments, &paths)),
             )
-            .await;
-            let Ok(Ok(observed)) = observed else {
-                return Json(CheckReply::denied(&PREFLIGHT.reasons.unavailable)).into_response();
-            };
+            .await
+            .ok()
+            .and_then(Result::ok);
             let deadline = hook.clock.now() + state.tools.check_wait;
             let answer = state
                 .ask(state.tools.check_wait, |reply| ExecutorRequest::Check {

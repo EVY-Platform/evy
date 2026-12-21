@@ -535,7 +535,14 @@ impl Core {
                 request,
                 observed,
                 reply,
-            } => self.on_check(caller, generation, deadline, request, &observed, reply),
+            } => self.on_check(
+                caller,
+                generation,
+                deadline,
+                request,
+                observed.as_ref(),
+                reply,
+            ),
             ExecutorRequest::Report {
                 caller,
                 request,
@@ -581,7 +588,7 @@ impl Core {
         generation: u64,
         deadline: Instant,
         request: CheckRequest,
-        observed: &Observation,
+        observed: Option<&Observation>,
         reply: oneshot::Sender<CheckReply>,
     ) {
         let deadline = deadline - self.config.settings.engine().approvals.reply_margin;
@@ -621,6 +628,10 @@ impl Core {
         if !fresh || unreported {
             return deny(reply, &reasons.repeated_call);
         }
+        // Counted, so a start the stream shows for it is covered, but it does not run.
+        let Some(observed) = observed else {
+            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
+        };
         match self.exposure(runtime, &request.tool) {
             Exposure::Own => return self.allow_own(&request, reply),
             Exposure::Off => return deny(reply, &reasons.not_enabled),

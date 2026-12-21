@@ -423,6 +423,33 @@ async fn a_full_queue_or_a_stopped_engine_is_a_refusal() {
     );
 }
 
+/// Review finding 8: a check whose file EVY could not look at in time still reaches the engine,
+/// which counts it for the call before refusing it.
+#[tokio::test]
+async fn a_check_whose_file_could_not_be_read_in_time_still_reaches_the_engine() {
+    let mut h = Harness::with(|tools| tools.observe_wait = Duration::ZERO).in_turn();
+    let max = Settings::defaults().tools().limits.max_observed_bytes;
+    std::fs::write(h.workspace.path().join("notes.txt"), vec![0; max]).unwrap();
+    let call = tokio::spawn(answer_of(&h, &fx().file_check));
+    let Some(ExecutorRequest::Check {
+        request,
+        observed,
+        reply,
+        ..
+    }) = h.engine.recv().await
+    else {
+        panic!("expected the check");
+    };
+    assert_eq!(request.tool_call_id, fx().file_check["tool_call_id"]);
+    assert_eq!(observed, None);
+    let unavailable = CheckReply::denied(&PREFLIGHT.reasons.unavailable);
+    reply.send(unavailable).unwrap();
+    assert_eq!(
+        call.await.unwrap(),
+        (StatusCode::OK, denied(&PREFLIGHT.reasons.unavailable))
+    );
+}
+
 #[tokio::test]
 async fn no_answer_in_time_is_a_denial_and_the_engine_sees_the_hook_leave() {
     let mut h = Harness::with(|tools| tools.check_wait = fx().short_wait).in_turn();
@@ -487,7 +514,8 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     };
     assert_eq!((caller, generation), (h.caller(), fx().generation));
     assert_eq!(request.arguments, fx().file_check["arguments"]);
-    let target = observed.target().expect("the host read the workspace file");
+    let target = (observed.as_ref().and_then(Observation::target))
+        .expect("the host read the workspace file");
     let notes = std::fs::canonicalize(h.workspace.path().join("notes.txt")).unwrap();
     assert_eq!(target.path, notes.to_string_lossy());
     assert!(matches!(
@@ -509,7 +537,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     else {
         panic!("expected the check");
     };
-    assert_eq!(observed, Observation::NotFile);
+    assert_eq!(observed, Some(Observation::NotFile));
     reply
         .send(CheckReply::denied(replies.deny["reason"].as_str().unwrap()))
         .unwrap();

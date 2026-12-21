@@ -46,6 +46,8 @@ session/update {"sessionUpdate":"tool_call","toolCallId":"","title":"echo empty"
 
 **Why.** `tool_execution_start` uses `String(ev.toolCallId ?? crypto.randomUUID())` (`dist/index.js:1329`), which keeps `""` because `??` only replaces `null`/`undefined`. `tool_execution_update` and `tool_execution_end` both `break` on an empty id (`dist/index.js:1395-1397`, `1416-1418`). A client sees a call that never finishes, and cannot tell whether it ran.
 
+**What it costs a client.** pi-acp also turns a `tool_execution_start` whose id is already open in the session into an update of that call. With an empty or repeated id, two overlapping calls look like one, so a client that matches the calls it authorised against the stream cannot tell one authorised call from two, one of them unauthorised. Pi emits the start before it validates the arguments, so a call that fails validation shows a start the client never authorised; with an empty id it never ends.
+
 **Expected.** Every `tool_call` gets exactly one terminal update, with its real outcome.
 
 **Upstream since our pin.** PR #193 (merged 8 December, after `69377cb5`; not in our copy) adds `failUnfinishedToolCalls()`, which per its description closes calls left open as `failed` when the run ends. That stops the call hanging, but a call that completed is then reported as failed. `tool_execution_end` still `break`s on an empty id on `main`.
