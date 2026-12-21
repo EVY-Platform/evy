@@ -3,8 +3,11 @@
 //! runtime's own variables, and carrying this launch's mark ([`super::process`]), which lets
 //! the runtime's stop end what the command leaves running.
 //!
-//! Every value is one shell word. A variable name that is not a plain name, or a launch with no
-//! mark, gives no prefix: the command is denied rather than run unmarked. The original command
+//! Every value is one shell word, and every step ends the command (status 126) when it fails:
+//! the shell must be bash, which names the variables to unset by prefix itself, and the mark
+//! file the descriptor holds must hold this launch's value. A variable name that is not a plain
+//! name, or a launch with no mark, gives no prefix: the command is denied rather than run
+//! unmarked. The original command
 //! follows the prefix unchanged after a newline. The facts, the digest, the audit and what the
 //! owner is shown are the original command's; [`shown`] strips exactly the prefix issued for a
 //! call and nothing that only looks like it.
@@ -22,21 +25,22 @@ pub(crate) fn prefix(environment: &CommandEnvironment) -> Option<String> {
     if !names.into_iter().all(|name| plain_name(name)) {
         return None;
     }
-    let mut lines = Vec::new();
+    let mut steps = vec!["[ -n \"${BASH_VERSION-}\" ]".to_owned()];
     if !environment.unset.is_empty() {
-        lines.push(format!("unset {}", environment.unset.join(" ")));
+        steps.push(format!("unset {}", environment.unset.join(" ")));
     }
     for prefix in &environment.unset_prefixes {
-        lines.push(format!(
-            "unset $(env | sed -n 's/^\\({prefix}[A-Za-z0-9_]*\\)=.*/\\1/p')"
-        ));
+        steps.push(format!("unset ${{!{prefix}@}}"));
     }
     let exported: Vec<String> = (environment.set.iter())
         .chain([(&mark.variable, &mark.value)])
         .map(|(name, value)| format!("{name}={}", shell_word(value)))
         .collect();
-    lines.push(format!("export {}", exported.join(" ")));
-    Some(format!("{}\n{}", lines.join("\n"), mark.prefix))
+    steps.push(format!("export {}", exported.join(" ")));
+    let lines: Vec<String> = (steps.iter())
+        .map(|step| format!("{step} || exit 126\n"))
+        .collect();
+    Some(format!("{}{}", lines.concat(), mark.prefix))
 }
 
 /// `command` as the runtime runs it after `prefix`.
@@ -86,18 +90,47 @@ mod tests {
         }
     }
 
-    fn run(script: &str) -> String {
-        let output = Command::new("/bin/bash")
+    /// Runs `script` in bash with the runtime's variables, and no program to find on `PATH`.
+    fn shell(script: &str) -> std::process::Output {
+        Command::new("/bin/bash")
             .arg("-c")
             .arg(script)
             .env("PI_SECRET", "runtime's")
             .env("PI_OTHER", "x")
             .env("EVY_HOOK_TOKEN", "token")
             .env("KEPT", "kept")
+            .env("PATH", "/nonexistent")
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn run(script: &str) -> String {
+        let output = shell(script);
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Review finding 11: a setup step that fails, or a mark file that holds another launch's
+    /// value, ends the command before it runs.
+    #[test]
+    fn a_failed_step_or_another_mark_ends_the_command_before_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let environment = environment(dir.path());
+        let prefix = prefix(&environment).unwrap();
+        let command = prefixed(&prefix, "printf ran");
+        let mark = dir.path().join("commands.mark");
+        let ended = |script: &str| {
+            let output = shell(script);
+            assert_eq!(output.status.code(), Some(126), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+        };
+        ended(&format!("readonly HOME\n{command}"));
+        ended(&format!("readonly PI_SECRET\n{command}"));
+        let value = std::fs::read_to_string(&mark).unwrap();
+        std::fs::write(&mark, "another launch").unwrap();
+        ended(&command);
+        std::fs::write(&mark, value).unwrap();
+        assert_eq!(run(&command), "ran");
     }
 
     #[test]

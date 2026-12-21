@@ -307,8 +307,9 @@ pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
-    /// Shell text the gate puts before every command: it opens the mark file on the descriptor,
-    /// and the command does not run if it cannot.
+    /// Shell text the gate puts before every command, after `variable` is set: it opens the mark
+    /// file on the descriptor and reads this launch's value from it there, and the command does
+    /// not run if it cannot.
     pub prefix: String,
 }
 
@@ -351,9 +352,12 @@ impl MarkPlace {
         Ok(CommandMark {
             variable: self.variable.clone(),
             prefix: format!(
-                "exec {}<{} || exit 126\n",
-                MARK_DESCRIPTOR,
-                shell_word(path)
+                "exec {descriptor}<{file} || exit 126\n\
+                 read -r {variable} <&{descriptor}; [ \"${variable}\" = {value} ] || exit 126\n",
+                descriptor = MARK_DESCRIPTOR,
+                file = shell_word(path),
+                variable = self.variable,
+                value = shell_word(&value),
             ),
             value,
         })
