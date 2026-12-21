@@ -632,9 +632,10 @@ impl Pages {
         Some((address, self.titles.get(&page).map(String::as_str)))
     }
 
-    /// Learns from a browser step of `runtime`'s `tool` with `arguments`: the address a
-    /// completed navigation opened, then every page its `reply` lists. Any other tool, or a
-    /// reply without a list, leaves the rest as it was.
+    /// Learns from a browser step of `runtime`'s `tool` with `arguments`. A step that lists the
+    /// pages says which are open by its `reply` alone: one that is not a whole, unambiguous
+    /// listing (or no reply) leaves no page known. Otherwise a completed navigation records the
+    /// address it opened. Any other tool leaves the pages as they were.
     pub(crate) fn learn(
         &mut self,
         runtime: RuntimeKind,
@@ -654,6 +655,11 @@ impl Pages {
         else {
             return;
         };
+        if *lists_pages {
+            let listed = reply.and_then(|r| page_list(&TOOL_FACTS.browser.page_list, r));
+            *self = listed.unwrap_or_default();
+            return;
+        }
         if completed && *step == BrowserStep::Navigate {
             let opened = address
                 .as_deref()
@@ -669,32 +675,37 @@ impl Pages {
                 self.titles.remove(&at);
             }
         }
-        if *lists_pages
-            && let Some(listed) = reply.and_then(|r| page_list(&TOOL_FACTS.browser.page_list, r))
-        {
-            *self = listed;
-        }
     }
 }
 
-/// Every page a reply lists, or `None` when it lists none.
+/// Every page a reply lists: `None` unless the reply holds exactly one listing whose every line
+/// is a page, with no id twice and at most one selected.
 #[expect(
     clippy::string_slice,
     reason = "every index comes from rfind or ends_with of a whole string, so it is a char boundary"
 )]
 fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
-    let mut lines = reply
-        .lines()
-        .skip_while(|line| line.trim_end() != format.heading);
+    let is_heading = |line: &str| line.trim_end() == format.heading;
+    let mut lines = reply.lines().skip_while(|line| !is_heading(line));
     lines.next()?;
+    let mut listed: Vec<&str> = Vec::new();
+    let mut after = Vec::new();
+    for line in lines.by_ref() {
+        if line.starts_with(&format.section_prefix) {
+            after.push(line);
+            break;
+        }
+        if !line.trim().is_empty() {
+            listed.push(line);
+        }
+    }
+    if after.into_iter().chain(lines).any(is_heading) {
+        return None;
+    }
     let mut pages = Pages::default();
-    for line in lines.take_while(|line| !line.starts_with(&format.section_prefix)) {
-        let Some((id, rest)) = line.split_once(&format.separator) else {
-            continue;
-        };
-        let Ok(id) = id.trim().parse::<u64>() else {
-            continue;
-        };
+    for line in listed {
+        let (id, rest) = line.split_once(&format.separator)?;
+        let id = id.trim().parse::<u64>().ok()?;
         let mut rest = rest.trim_end();
         // Labels after the address, last first; each value holds no space.
         for suffix in format.suffixes.iter().rev() {
@@ -705,7 +716,9 @@ fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
             }
         }
         if let Some(stripped) = rest.strip_suffix(format.selected.as_str()) {
-            pages.selected = Some(id);
+            if pages.selected.replace(id).is_some() {
+                return None;
+            }
             rest = stripped;
         }
         let (title, address) = match rest.rfind(format.address_open.as_str()) {
@@ -715,11 +728,14 @@ fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
             ),
             _ => ("", rest),
         };
-        if !address.is_empty() && !address.contains(' ') {
-            pages.addresses.insert(id, address.to_owned());
-            if !title.is_empty() {
-                pages.titles.insert(id, title.to_owned());
-            }
+        if address.is_empty() || address.contains(' ') {
+            return None;
+        }
+        if pages.addresses.insert(id, address.to_owned()).is_some() {
+            return None;
+        }
+        if !title.is_empty() {
+            pages.titles.insert(id, title.to_owned());
         }
     }
     Some(pages)
@@ -887,13 +903,14 @@ mod tests {
         labelled_title: String,
         labelled_subject: String,
         navigation: Navigated,
+        /// Replies of a listing step that are not one whole, unambiguous listing, by why.
+        ambiguous: BTreeMap<String, String>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Navigated {
         arguments: Value,
-        page: u64,
     }
 
     #[derive(Deserialize)]
@@ -1078,18 +1095,37 @@ mod tests {
         }
     }
 
+    /// Review finding 6: a step that lists the pages is believed only for one whole,
+    /// unambiguous listing. Anything else leaves no page known, never a partial update.
     #[test]
-    fn tool_facts_a_navigation_learns_its_address_once_completed() {
+    fn tool_facts_a_listing_step_is_believed_only_for_one_whole_listing() {
         let tool = "mcp__chrome_devtools__navigate_page";
-        let navigation = &FX.pages.navigation;
-        let (arguments, page) = (&navigation.arguments, Some(navigation.page));
-        let address = arguments["url"].as_str().unwrap();
-        let mut pages = Pages::default();
-        pages.learn(RuntimeKind::Pi, tool, arguments, false, None);
-        assert_eq!(pages.address(page), None);
-        pages.learn(RuntimeKind::Pi, tool, arguments, true, None);
-        assert_eq!(pages.address(page), Some(address));
-        let other = navigation.page + 1;
+        let arguments = &FX.pages.navigation.arguments;
+        let listed = || {
+            let mut pages = Pages::default();
+            pages.learn(
+                RuntimeKind::Pi,
+                tool,
+                arguments,
+                true,
+                Some(&FX.pages.labelled),
+            );
+            pages
+        };
+        assert!(listed().page(None).is_some());
+        let replies = (FX.pages.ambiguous.iter()).map(|(why, reply)| (why.as_str(), Some(reply)));
+        for (why, reply) in replies.chain([("no reply", None)]) {
+            let mut pages = listed();
+            pages.learn(
+                RuntimeKind::Pi,
+                tool,
+                arguments,
+                true,
+                reply.map(String::as_str),
+            );
+            assert_eq!(pages, Pages::default(), "{why}");
+        }
+        let mut pages = listed();
         pages.learn(
             RuntimeKind::Pi,
             "bash",
@@ -1097,8 +1133,7 @@ mod tests {
             true,
             Some(&FX.pages.labelled),
         );
-        assert_eq!(pages.address(Some(other)), None);
-        assert!(!format!("{pages:?}").contains(address));
+        assert_eq!(pages, listed());
     }
 
     #[test]
@@ -1147,16 +1182,6 @@ mod tests {
             named.facts.resource.names,
             vec![asked.site, fx.labelled_title.clone()]
         );
-
-        let mut moved = listed.clone();
-        moved.learn(
-            RuntimeKind::Pi,
-            "mcp__chrome_devtools__navigate_page",
-            &serde_json::json!({"pageId": 4, "type": "url", "url": fx.navigation.arguments["url"]}),
-            true,
-            None,
-        );
-        assert_eq!(moved.page(Some(4)).unwrap().1, None);
         assert!(!format!("{listed:?}").contains(&fx.labelled_title));
     }
 

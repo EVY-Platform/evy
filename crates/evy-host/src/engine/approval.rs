@@ -1140,6 +1140,10 @@ impl Core {
         let previous =
             std::mem::replace(&mut gate.state, OpState::Dispatched { questioned: false });
         turn.calls.allow(&gate.tool_call_id);
+        let order = self.hook.as_mut().map_or(0, |hook| {
+            hook.dispatches += 1;
+            hook.dispatches
+        });
         let allow = CheckReply::Allow {
             operation: key.clone(),
             arguments: gate.replaced.clone(),
@@ -1153,10 +1157,10 @@ impl Core {
             connection: gate.op.context().connection,
             session: gate.op.context().session.clone(),
             runtime: gate.op.runtime(),
+            order,
             tool: gate.tool.clone(),
             parameters: gate.op.parameters().clone(),
             recorded: permit.is_some(),
-            wants_result: gate.wants_result,
             staged: std::mem::take(&mut gate.staged),
             write,
         };

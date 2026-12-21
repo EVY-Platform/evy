@@ -357,7 +357,7 @@ impl Core {
         let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
         let conn = running.conn.clone();
         if let SessionPlan::Load(session_id) = &plan {
-            self.forget_attach(session_id);
+            self.forget_session(session_id);
         }
         let conn_id = conn.id();
         self.log.info(

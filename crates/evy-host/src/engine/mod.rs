@@ -586,7 +586,7 @@ struct Running {
     loaded: HashSet<String>,
     /// The last address known for each browser page, by session (the browser's MCP server
     /// lives as long as the runtime's process). Memory only.
-    pages: HashMap<String, facts::Pages>,
+    pages: HashMap<String, hooks::SessionPages>,
 }
 
 enum Runtime {

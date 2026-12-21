@@ -52,6 +52,16 @@ pub(super) struct HookState {
     pub commands: Option<CommandEnvironment>,
     /// Reports of writes whose file EVY is hashing, by key: answered when the hash is known.
     pub hashing: HashMap<String, oneshot::Sender<ReportReply>>,
+    /// How many calls this launch allowed: each allowed call's order.
+    pub dispatches: u64,
+}
+
+/// The pages one session's browser has open, and the order of the allowed call they were
+/// last learned from (or of the last call allowed before the session was loaded again).
+#[derive(Default)]
+pub(super) struct SessionPages {
+    since: u64,
+    pages: facts::Pages,
 }
 
 /// An allowed call, as its report needs it.
@@ -61,11 +71,12 @@ pub(super) struct Dispatched {
     pub connection: u64,
     pub session: String,
     pub runtime: RuntimeKind,
+    /// Allowed after every call of this launch with a lower order.
+    pub order: u64,
     pub tool: String,
     pub parameters: serde_json::Value,
     /// Recorded in the store (not memory only).
     pub recorded: bool,
-    pub wants_result: bool,
     /// Saved when the report proves the hook received the allow.
     pub staged: Vec<NewGrant>,
     /// For the write the turn must verify: the checked target and the hash of the content.
@@ -177,6 +188,7 @@ impl Core {
             own: HashSet::new(),
             commands: None,
             hashing: HashMap::new(),
+            dispatches: 0,
         });
         endpoint
     }
@@ -214,10 +226,21 @@ impl Core {
         }
     }
 
-    /// A session about to be loaded attaches again.
-    pub(super) fn forget_attach(&mut self, session_id: &str) {
+    /// A session about to be loaded attaches again, and its browser pages are unknown until a
+    /// call allowed after the load lists them.
+    pub(super) fn forget_session(&mut self, session_id: &str) {
+        let since = self.hook.as_ref().map_or(0, |hook| hook.dispatches);
         if let Some(hook) = self.hook.as_mut() {
             hook.attached.remove(session_id);
+        }
+        if let Runtime::Running(running) = &mut self.runtime {
+            running.pages.insert(
+                session_id.to_owned(),
+                SessionPages {
+                    since,
+                    pages: facts::Pages::default(),
+                },
+            );
         }
     }
 
@@ -287,8 +310,10 @@ impl Core {
         }
     }
 
-    /// What a completed browser step teaches about the open pages of its session. A listing
-    /// that is too long, not decodable or not a list leaves no pages known (audit 9, review 11).
+    /// What a browser step teaches about the open pages of its session, when it was allowed
+    /// after whatever they were last learned from and after the session was last loaded. A
+    /// listing that is too long, not decodable or not a whole list leaves no pages known (audit
+    /// 9, review 11).
     fn learn_pages(&mut self, call: &Dispatched, completed: bool, result: Option<&str>) {
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Runtime::Running(running) = &mut self.runtime else {
@@ -297,15 +322,16 @@ impl Core {
         if running.conn.id() != call.connection {
             return;
         }
-        let text = (completed && call.wants_result)
+        let known = running.pages.entry(call.session.clone()).or_default();
+        if call.order <= known.since {
+            return;
+        }
+        known.since = call.order;
+        let text = completed
             .then(|| result.filter(|r| r.len() <= max))
             .flatten()
             .and_then(|result| result_text(call.runtime, result));
-        let pages = running.pages.entry(call.session.clone()).or_default();
-        if completed && call.wants_result && text.is_none() {
-            *pages = facts::Pages::default();
-        }
-        pages.learn(
+        known.pages.learn(
             call.runtime,
             &call.tool,
             &call.parameters,
@@ -315,7 +341,7 @@ impl Core {
     }
 
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
-        self.running()?.pages.get(session)
+        Some(&self.running()?.pages.get(session)?.pages)
     }
 
     /// EVY hashes the written file itself, off the loop.

@@ -790,8 +790,14 @@
         "pageId": 4,
         "type": "url",
         "url": "https://timetable.example.test/"
-      },
-      "page": 4
+      }
+    },
+    "ambiguous": {
+      "duplicate id": "## Pages\n1: https://a.example.test/ [selected]\n1: https://b.example.test/",
+      "two selected": "## Pages\n1: https://a.example.test/ [selected]\n2: https://b.example.test/ [selected]",
+      "malformed line": "## Pages\n1: https://a.example.test/ [selected]\nnot a page",
+      "second heading": "## Pages\n1: https://a.example.test/ [selected]\n## Console errors during this call\n## Pages\n2: https://b.example.test/ [selected]",
+      "missing heading": "Successfully navigated to https://a.example.test/."
     }
   },
   "page_rulings": [

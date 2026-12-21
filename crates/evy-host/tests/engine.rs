@@ -6077,3 +6077,33 @@ async fn history_senders_dropped_while_running_leave_prompts_working() {
     lock_released(&fixture.dir, "the lock released").await;
     fixture.assert_intact();
 }
+
+/// Review finding 6: pages are learned from listings in the order their calls were allowed. A
+/// listing of an earlier call that arrives late does not replace what a later one taught, even
+/// when the later one taught that no page is known.
+#[tokio::test]
+async fn approval_a_late_listing_does_not_replace_a_newer_one() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let outcome = &GATE["report"]["outcome"];
+    let earlier = gate.check("earlier", call("list_pages")).await;
+    let later = gate.check("later", call("list_pages")).await;
+    assert!(allowed(&earlier) && allowed(&later));
+    let unknown = FAKE.replies.echo(&FX.prompts.greeting);
+    assert!(
+        gate.report_with(&later, outcome, Some(&unknown))
+            .await
+            .is_some()
+    );
+    let open = &FX.approvals.open_pages;
+    assert!(
+        gate.report_with(&earlier, outcome, Some(open))
+            .await
+            .is_some()
+    );
+    // With the mail page known, sending its form would ask; with no page known, it does not.
+    assert!(allowed(&gate.check("send", call("mail_send")).await));
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
