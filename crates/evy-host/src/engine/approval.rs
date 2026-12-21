@@ -643,15 +643,8 @@ impl Core {
             pages,
             &self.page_subjects,
         );
-        if let Some(reason) = refusal {
-            return deny(reply, &reason);
-        }
         let rule = TOOL_FACTS.rule(runtime, &request.tool);
-        let Some((replaced, prefix)) = self.replacement(rule, &request.arguments, target.as_ref())
-        else {
-            // A command that cannot carry the owner's environment and the mark does not run.
-            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
-        };
+        let replacement = self.replacement(rule, &request.arguments, target.as_ref());
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op.located_outside(outside),
@@ -664,6 +657,21 @@ impl Core {
             }
         };
         let assessment = policy::assess(&op);
+        if let Some(reason) = refusal {
+            let category = assessment.category;
+            let refused = Audit::decided(
+                category,
+                Source::Policy,
+                Verdict::Denied,
+                AuditReason::Protected,
+            );
+            self.audit(&op, &refused);
+            return deny(reply, &reason);
+        }
+        let Some((replaced, prefix)) = replacement else {
+            // A command that cannot carry the owner's environment and the mark does not run.
+            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
+        };
         let id = op.id().to_owned();
         let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
         let Some(turn) = self.turn.as_mut() else {

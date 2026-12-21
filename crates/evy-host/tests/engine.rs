@@ -6408,18 +6408,19 @@ async fn hooks_file_tools_cannot_change_evys_own_folder() {
     write["arguments"]["path"] = json!(inside.display().to_string());
     let reply = hook.check("protected", &write).await;
     assert!(denied(&reply, reason("protected")), "{reply}");
+    // Review finding 13: the refusal is in the audit, outside the workspace.
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    let [refused] = audit.as_slice() else {
+        panic!("one refusal, not {audit:?}");
+    };
+    assert_eq!(refused.reason.as_deref(), Some(reason("protected")));
+    assert!(refused.outside, "{refused:?}");
     let mut read = call("workspace_read").clone();
     read["arguments"]["path"] = json!(inside.display().to_string());
     assert!(!denied(
         &hook.check("read", &read).await,
         reason("protected")
     ));
-    // Review finding 14: the protected write was outside the workspace, and its record says so.
-    let audit = permission_records(&fixture.dir).audit().unwrap();
-    assert!(
-        !audit.is_empty() && audit.iter().all(|row| row.outside),
-        "{audit:?}"
-    );
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

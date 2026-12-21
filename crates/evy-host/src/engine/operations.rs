@@ -106,6 +106,8 @@ pub(crate) enum Code {
 pub(crate) enum AuditReason {
     Policy(Reason),
     Store(Code),
+    /// A change to EVY's own folder, which never runs.
+    Protected,
 }
 
 impl AuditReason {
@@ -113,6 +115,7 @@ impl AuditReason {
         match self {
             AuditReason::Policy(reason) => word(&reason),
             AuditReason::Store(code) => word(&code),
+            AuditReason::Protected => super::facts::TOOL_FACTS.reasons.protected.clone(),
         }
     }
 }
