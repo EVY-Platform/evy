@@ -155,11 +155,6 @@ pub(crate) fn hermes_refused_arguments(tool: &str) -> &'static [String] {
     (CATALOG.hermes.refused_arguments.get(tool)).map_or(&[], Vec::as_slice)
 }
 
-/// The owner's home on `host`: where Hermes' file tools expand `~`.
-pub(crate) fn owner_home(host: &HostEnvironment) -> Option<String> {
-    host.get(&CATALOG.commands.home)
-}
-
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
     command_marks_in(&layout.runtime_dir(kind))
 }

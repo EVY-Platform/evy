@@ -1,20 +1,24 @@
 //! What a file tool's call names on disk, read by the host off the engine loop.
 //!
-//! A path is resolved the way the runtime resolves it, then judged after links: Pi drops a
-//! leading `@`, turns Unicode spaces into spaces, expands `~` to its own home and reads
-//! `file://` addresses; a Pi read of a missing name also tries the macOS screenshot spellings Pi
-//! tries (a narrow space before `AM`/`PM`, a curly apostrophe). Hermes trims the path and expands
-//! `~` to the owner's home. A relative path resolves against the session's folder. The checked
-//! path is the canonical one, with every existing ancestor's links resolved, and it is the path
-//! the allow hands back to the runtime.
+//! EVY hands the runtime back the canonical absolute path it checked, so it accepts only the
+//! plain forms both runtimes resolve the same way: a relative path (against the session's
+//! folder), an absolute one, `~` or `~/…` against the runtime's effective home when it is known,
+//! and Pi's leading `@`. Everything else is unresolved: file URLs, `~name`, `~//…`, surrounding
+//! whitespace, and any path, given or canonical, with a character the runtime rewrites
+//! (`files.rewrites` in the tool facts), or that a Pi read of a missing file would respell.
+//! Links are resolved as the OS resolves them, before `..`. The checked path has every existing
+//! ancestor's links resolved.
 //!
 //! A change reads the target's existence and SHA-256, bounded; a target that is not a regular
-//! file, is too large or cannot be read is unresolved. A change inside EVY's data folder but not
-//! inside the runtime's own workspace is protected (step 0 showed a write into Pi's extensions
-//! folder runs as code in the next session).
+//! file, has more than one hard link, is too large or cannot be read is unresolved. A change
+//! inside EVY's data folder but not inside the runtime's own workspace is protected (step 0
+//! showed a write into Pi's extensions folder runs as code in the next session). Before a change
+//! is committed, and before a reported write counts, the checked path is resolved again and must
+//! give the same target.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use data_encoding::HEXLOWER;
@@ -32,7 +36,7 @@ pub(crate) struct PathContext {
     pub runtime: RuntimeKind,
     /// The session's folder: a relative path resolves against it.
     pub cwd: PathBuf,
-    /// The runtime's workspace, canonical.
+    /// The runtime's workspace, judged by its canonical path.
     pub workspace: PathBuf,
     /// Where `~` expands to, when the runtime has a home.
     pub home: Option<PathBuf>,
@@ -103,50 +107,29 @@ pub(crate) fn observe(tool: &str, arguments: &Value, paths: &PathContext) -> Obs
         },
         _ => return unresolved(""),
     };
-    let Some(lexical) = lexical(raw, paths) else {
-        return unresolved(raw);
-    };
     let change = *effect != EffectKind::Read;
-    let lexical = if !change && paths.runtime == RuntimeKind::Pi {
-        match pi_read_spelling(lexical) {
-            Some(found) => found,
-            None => return unresolved(raw),
-        }
-    } else {
-        lexical
-    };
-    let Some(path) = canonical(&lexical) else {
-        return unresolved(raw);
-    };
-    let version = if change {
-        match version(&path, paths.max_bytes) {
-            Some(version) => Some(version),
-            None => return unresolved(raw),
-        }
-    } else {
-        None
-    };
-    let Some(text) = path.to_str().map(str::to_owned) else {
-        return unresolved(raw);
-    };
-    Observation::File(Target {
-        outside: !path.starts_with(&paths.workspace),
-        protected: change && path.starts_with(&paths.data) && !path.starts_with(&paths.workspace),
-        path: text,
-        version,
-    })
+    match absolute(raw, paths).and_then(|path| resolve(&path, change, paths)) {
+        Some(target) => Observation::File(target),
+        None => unresolved(raw),
+    }
 }
 
-/// A target's version, read again just before a change is committed.
-pub(crate) fn reobserve(path: &str, max_bytes: u64) -> Option<Version> {
-    version(Path::new(path), max_bytes)
+/// Whether the change `target` was checked for still finds exactly what it found then: the same
+/// canonical path, protection and version.
+pub(crate) fn reobserve(target: &Target, paths: &PathContext) -> bool {
+    resolve(Path::new(&target.path), true, paths).as_ref() == Some(target)
 }
 
-/// The SHA-256 of `path` when it is a regular file of at most `max_bytes`.
-pub(crate) fn digest(path: &str, max_bytes: u64) -> Option<String> {
-    match version(Path::new(path), max_bytes)? {
-        Version::Sha256(sha) => Some(sha),
-        Version::Missing => None,
+/// The SHA-256 of the file a write of `target` reported, when the checked path still resolves
+/// to the same place with the same protection and holds a regular file.
+pub(crate) fn written_digest(target: &Target, paths: &PathContext) -> Option<String> {
+    let found = resolve(Path::new(&target.path), true, paths)?;
+    let same = found.path == target.path
+        && found.protected == target.protected
+        && found.outside == target.outside;
+    match found.version? {
+        Version::Sha256(sha) if same => Some(sha),
+        _ => None,
     }
 }
 
@@ -156,100 +139,78 @@ fn unresolved(raw: &str) -> Observation {
     }
 }
 
-const UNICODE_SPACES: &[char] = &[
-    '\u{00A0}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
-    '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}', '\u{3000}',
-];
-
-/// The absolute path the runtime acts on, before links: `None` when the runtime would not
-/// resolve it to one place.
-fn lexical(raw: &str, paths: &PathContext) -> Option<PathBuf> {
-    let expanded = match paths.runtime {
-        RuntimeKind::Pi => {
-            let spaced: String = (raw.chars())
-                .map(|c| if UNICODE_SPACES.contains(&c) { ' ' } else { c })
-                .collect();
-            let bare = spaced.strip_prefix('@').unwrap_or(&spaced).to_owned();
-            if bare.starts_with("file://") {
-                url::Url::parse(&bare).ok()?.to_file_path().ok()?
-            } else {
-                home_expanded(&bare, paths.home.as_deref(), false)?
-            }
-        }
-        RuntimeKind::Hermes => home_expanded(raw.trim(), paths.home.as_deref(), true)?,
+/// The absolute path a plain form names: `None` for any other form.
+fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
+    if raw.is_empty() || raw.trim() != raw || rewritten(paths.runtime, raw) {
+        return None;
+    }
+    let bare = match paths.runtime {
+        RuntimeKind::Pi => raw.strip_prefix('@').unwrap_or(raw),
+        RuntimeKind::Hermes => raw,
     };
-    if expanded.as_os_str().is_empty() {
+    if bare.is_empty() || bare.starts_with("file:") {
         return None;
     }
-    normalize(&paths.cwd.join(expanded))
+    let path = if bare == "~" {
+        paths.home.clone()?
+    } else if let Some(rest) = bare.strip_prefix("~/") {
+        if rest.starts_with('/') {
+            return None;
+        }
+        paths.home.as_ref()?.join(rest)
+    } else if bare.starts_with('~') {
+        return None;
+    } else {
+        paths.cwd.join(bare)
+    };
+    path.is_absolute().then_some(path)
 }
 
-/// `~` and `~/…` against `home`. Hermes reads `~name` as another account's home, which EVY does
-/// not resolve; Pi takes it as a plain name.
-fn home_expanded(path: &str, home: Option<&Path>, accounts: bool) -> Option<PathBuf> {
-    if path == "~" {
-        return home.map(Path::to_path_buf);
-    }
-    if let Some(rest) = path.strip_prefix("~/") {
-        return home.map(|home| home.join(rest));
-    }
-    if accounts && path.starts_with('~') {
+/// Whether the runtime replaces a character of `text` in every path it is given.
+fn rewritten(runtime: RuntimeKind, text: &str) -> bool {
+    let rewrites = &TOOL_FACTS.files.rewrites[&runtime];
+    text.chars().any(|c| rewrites.characters.contains(&c))
+}
+
+/// Whether a read of the missing `text` would try another spelling.
+fn respelled(runtime: RuntimeKind, text: &str) -> bool {
+    let rewrites = &TOOL_FACTS.files.rewrites[&runtime];
+    let lower = text.to_lowercase();
+    (rewrites.missing_read.iter()).any(|sequence| lower.contains(sequence.as_str()))
+        || (rewrites.missing_read_non_ascii && !text.is_ascii())
+}
+
+/// The target at the absolute `path`, judged after links: `None` when the runtime would not
+/// act on exactly the canonical path.
+fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
+    let workspace = canonical(&paths.workspace)?;
+    let canonical = canonical(path)?;
+    let text = canonical.to_str()?;
+    if text.trim() != text || rewritten(paths.runtime, text) {
         return None;
     }
-    Some(PathBuf::from(path))
+    let exists = fs::symlink_metadata(&canonical).is_ok();
+    if !change && !exists && respelled(paths.runtime, text) {
+        return None;
+    }
+    let version = if change {
+        Some(version(&canonical, paths.max_bytes)?)
+    } else {
+        None
+    };
+    Some(Target {
+        outside: !canonical.starts_with(&workspace),
+        protected: change
+            && canonical.starts_with(&paths.data)
+            && !canonical.starts_with(&workspace),
+        path: text.to_owned(),
+        version,
+    })
 }
 
-/// `.` and `..` removed; `None` when it climbs above the root or is not absolute.
-pub(super) fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::RootDir => out.push("/"),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() || out.as_os_str().is_empty() {
-                    return None;
-                }
-            }
-            Component::Normal(name) => out.push(name),
-            Component::Prefix(_) => return None,
-        }
-    }
-    out.is_absolute().then_some(out)
-}
-
-/// Pi reads the first of these spellings that exists. A name with other non-ASCII characters
-/// may also be found under its decomposed form, which EVY cannot compute, so it is ambiguous.
-fn pi_read_spelling(path: PathBuf) -> Option<PathBuf> {
-    if fs::symlink_metadata(&path).is_ok() {
-        return Some(path);
-    }
-    let text = path.to_str()?;
-    let narrow = narrow_meridiem(text);
-    let curly = text.replace('\'', "\u{2019}");
-    for spelling in [&narrow, &curly] {
-        if spelling != text && fs::symlink_metadata(spelling).is_ok() {
-            return Some(PathBuf::from(spelling));
-        }
-    }
-    text.is_ascii().then_some(path)
-}
-
-/// ` AM.`/` PM.` (any case) with a narrow no-break space before the meridiem.
-fn narrow_meridiem(text: &str) -> String {
-    let mut parts = text.split(' ');
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let lower = part.to_ascii_lowercase();
-        let meridiem = lower.starts_with("am.") || lower.starts_with("pm.");
-        out.push(if meridiem { '\u{202F}' } else { ' ' });
-        out.push_str(part);
-    }
-    out
-}
-
-/// `path` with its deepest existing ancestor's links resolved and the missing rest appended. A
-/// link that leads nowhere is unresolved: a write through it would land where EVY cannot see.
+/// `path` with its deepest existing ancestor resolved by the OS (links before `..`) and the
+/// missing names appended. A missing `..` or `.`, or a link that leads nowhere, is unresolved:
+/// a write through it would land where EVY cannot see.
 fn canonical(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut current = path.to_path_buf();
@@ -264,7 +225,10 @@ fn canonical(path: &Path) -> Option<PathBuf> {
                 if fs::symlink_metadata(&current).is_ok() {
                     return None;
                 }
-                missing.push(current.file_name()?.to_owned());
+                let Some(Component::Normal(name)) = current.components().next_back() else {
+                    return None;
+                };
+                missing.push(name.to_owned());
                 current = current.parent()?.to_path_buf();
             }
             Err(_) => return None,
@@ -282,7 +246,8 @@ fn version(path: &Path, max_bytes: u64) -> Option<Version> {
         }
         Err(_) => return None,
     };
-    if !meta.is_file() || meta.len() > max_bytes {
+    // Another name for the same file may be anywhere, EVY's folder included.
+    if !meta.is_file() || meta.nlink() > 1 || meta.len() > max_bytes {
         return None;
     }
     let mut bytes = Vec::new();
@@ -429,11 +394,10 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_target_is_unresolved_and_a_reobserved_change_is_seen() {
+    fn an_oversized_target_is_unresolved() {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        let file = root.join("notes.txt");
-        fs::write(&file, "1234").unwrap();
+        fs::write(root.join("notes.txt"), "1234").unwrap();
         let paths = PathContext {
             runtime: RuntimeKind::Pi,
             cwd: root.clone(),
@@ -447,33 +411,80 @@ mod tests {
             observe("write", &write, &paths),
             Observation::Unresolved { .. }
         ));
+    }
+
+    /// Without the runtime's effective home, `~` names nothing EVY can check.
+    #[test]
+    fn an_unknown_home_leaves_tilde_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
         let paths = PathContext {
-            max_bytes: 4,
-            ..paths
+            runtime: RuntimeKind::Hermes,
+            cwd: root.clone(),
+            workspace: root.clone(),
+            home: None,
+            data: root.join("data"),
+            max_bytes: 1024,
         };
-        let Observation::File(target) = observe("write", &write, &paths) else {
-            panic!("a small file is read");
-        };
-        assert_eq!(reobserve(&target.path, 4), target.version);
-        fs::write(&file, "4321").unwrap();
-        assert_ne!(reobserve(&target.path, 4), target.version);
-        fs::remove_file(&file).unwrap();
-        assert_eq!(reobserve(&target.path, 4), Some(Version::Missing));
+        for path in ["~", "~/notes.txt"] {
+            assert!(matches!(
+                observe("read_file", &serde_json::json!({"path": path}), &paths),
+                Observation::Unresolved { .. }
+            ));
+        }
     }
 
+    /// Review finding 1: a change is committed, and a reported write counts, only while the
+    /// checked path still finds the same target. Swapping a parent for a link into EVY's folder
+    /// with an identical file, or a missing leaf, is a different target.
     #[test]
-    fn a_narrow_space_goes_before_each_meridiem_only() {
-        assert_eq!(
-            narrow_meridiem("/w/Shot 1.02.03 pm.png and AM. x"),
-            "/w/Shot 1.02.03\u{202F}pm.png and\u{202F}AM. x"
-        );
-        assert_eq!(narrow_meridiem("/w/a b"), "/w/a b");
-    }
+    fn a_change_counts_only_while_its_checked_path_finds_the_same_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (workspace, private) = (root.join("ws"), root.join("data/private"));
+        for folder in [workspace.join("sub"), private.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(workspace.join("sub/a"), "same").unwrap();
+        fs::write(private.join("a"), "same").unwrap();
+        let paths = PathContext {
+            runtime: RuntimeKind::Pi,
+            cwd: workspace.clone(),
+            workspace: workspace.clone(),
+            home: None,
+            data: root.join("data"),
+            max_bytes: 1024,
+        };
+        let target = |path: &str| match observe(
+            "write",
+            &serde_json::json!({"path": path, "content": "x"}),
+            &paths,
+        ) {
+            Observation::File(target) => target,
+            other => panic!("{path}: {other:?}"),
+        };
+        let (existing, missing) = (target("sub/a"), target("sub/b"));
+        assert!(reobserve(&existing, &paths) && reobserve(&missing, &paths));
+        assert!(written_digest(&existing, &paths).is_some());
+        fs::write(workspace.join("sub/a"), "else").unwrap();
+        assert!(!reobserve(&existing, &paths));
+        fs::write(workspace.join("sub/a"), "same").unwrap();
+        assert!(reobserve(&existing, &paths));
 
-    #[test]
-    fn normalize_refuses_climbing_above_the_root() {
-        assert_eq!(normalize(Path::new("/a/../b")), Some(PathBuf::from("/b")));
-        assert_eq!(normalize(Path::new("/..")), None);
-        assert_eq!(normalize(Path::new("a")), None);
+        fs::rename(workspace.join("sub"), workspace.join("old")).unwrap();
+        std::os::unix::fs::symlink(&private, workspace.join("sub")).unwrap();
+        assert!(!reobserve(&existing, &paths));
+        assert!(!reobserve(&missing, &paths));
+        assert_eq!(written_digest(&existing, &paths), None);
+        let swapped = target("sub/a");
+        assert!(swapped.protected, "{swapped:?}");
+
+        // Pi writes in place: another name for the file may be anywhere.
+        fs::hard_link(private.join("a"), workspace.join("alias")).unwrap();
+        let write = serde_json::json!({"path": "alias", "content": "x"});
+        assert!(matches!(
+            observe("write", &write, &paths),
+            Observation::Unresolved { .. }
+        ));
     }
 }

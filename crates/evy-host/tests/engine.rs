@@ -4095,7 +4095,25 @@ async fn approval_pi_replacements_require_one_decision_each() {
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
+    // Review finding 1: a parent swapped for a link to another folder holding an identical
+    // file while the owner decides is another target, and is not written either.
+    let waiting = gate.ask("swapped", &write);
+    let question = host.questions(1).await;
+    let (parent, name) = (existing.parent().unwrap(), existing.file_name().unwrap());
+    let private = fixture.dir.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::copy(&existing, private.join(name)).unwrap();
+    std::fs::rename(parent, parent.with_extension("old")).unwrap();
+    std::os::unix::fs::symlink(&private, parent).unwrap();
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.snap().grants.is_empty());
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    assert!(
+        !audit.is_empty() && audit.iter().all(|row| !row.outside),
+        "{audit:?}"
+    );
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
@@ -5798,6 +5816,12 @@ async fn hooks_file_tools_cannot_change_evys_own_folder() {
         &gate.check("read", &read).await,
         reason("protected")
     ));
+    // Review finding 14: the protected write was outside the workspace, and its record says so.
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    assert!(
+        !audit.is_empty() && audit.iter().all(|row| row.outside),
+        "{audit:?}"
+    );
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

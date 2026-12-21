@@ -68,8 +68,8 @@ pub(super) struct Dispatched {
     pub wants_result: bool,
     /// Saved when the report proves the hook received the allow.
     pub staged: Vec<NewGrant>,
-    /// For the write the turn must verify: the checked path and the hash of the content.
-    pub write: Option<(String, String)>,
+    /// For the write the turn must verify: the checked target and the hash of the content.
+    pub write: Option<(facts::Target, String)>,
 }
 
 /// Each tool call id of a turn: the checks its hook asked for and the occurrences the stream
@@ -135,12 +135,12 @@ impl ToolCalls {
     }
 }
 
-/// The checked path and the hash of the whole content of `op`, a write of `tool`.
+/// The checked target and the hash of the whole content of `op`, a write of `tool`.
 pub(super) fn written(
     op: &Operation,
     tool: &str,
     target: Option<&facts::Target>,
-) -> Option<(String, String)> {
+) -> Option<(facts::Target, String)> {
     let Some(ToolRule::File {
         content: Some(content),
         ..
@@ -150,7 +150,7 @@ pub(super) fn written(
     };
     let text = op.parameters().get(content)?.as_str()?;
     Some((
-        target?.path.clone(),
+        target?.clone(),
         crate::runtime::install::sha256_hex(text.as_bytes()),
     ))
 }
@@ -319,8 +319,8 @@ impl Core {
     }
 
     /// EVY hashes the written file itself, off the loop.
-    fn hash_write(&mut self, call: &Dispatched, key: &str, (path, sha): (String, String)) {
-        let max = self.config.settings.tools().limits.max_observed_bytes;
+    fn hash_write(&mut self, call: &Dispatched, key: &str, (target, sha): (facts::Target, String)) {
+        let paths = self.path_context(call.runtime);
         let (generation, connection, session, operation, key) = (
             call.generation,
             call.connection,
@@ -331,11 +331,11 @@ impl Core {
         let failed = (session.clone(), operation.clone(), key.clone());
         self.spawn_task(
             async move {
-                let max = u64::try_from(max).unwrap_or(u64::MAX);
-                let found = tokio::task::spawn_blocking(move || facts::digest(&path, max))
-                    .await
-                    .ok()
-                    .flatten();
+                let found =
+                    tokio::task::spawn_blocking(move || facts::written_digest(&target, &paths))
+                        .await
+                        .ok()
+                        .flatten();
                 TaskMsg::WriteHashed {
                     generation,
                     connection,

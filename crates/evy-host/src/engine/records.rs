@@ -14,6 +14,8 @@ pub struct AuditRecord {
     pub source: String,
     pub reason: Option<String>,
     pub outcome: String,
+    /// A file operation outside the runtime's workspace.
+    pub outside: bool,
 }
 
 #[derive(Debug)]
@@ -33,13 +35,14 @@ impl PermissionRecords {
     pub fn audit(&self) -> Result<Vec<AuditRecord>> {
         let mut query = self
             .conn
-            .prepare("SELECT operation, source, reason, outcome FROM audit ORDER BY id")?;
+            .prepare("SELECT operation, source, reason, outcome, outside FROM audit ORDER BY id")?;
         let rows = query.query_map([], |row| {
             Ok(AuditRecord {
                 operation: row.get(0)?,
                 source: row.get(1)?,
                 reason: row.get(2)?,
                 outcome: row.get(3)?,
+                outside: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

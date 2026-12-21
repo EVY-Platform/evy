@@ -259,14 +259,15 @@ pub(super) struct Row<'a> {
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
     pub check: Option<CheckSource>,
+    pub outside: bool,
 }
 
 /// Append an audit event, in a transaction that [`PermissionStore::audited`] prunes.
 pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           policy_version, source, reason, outcome, check_source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                           policy_version, source, reason, outcome, check_source, outside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             row.ts_ms,
             row.operation,
@@ -278,7 +279,8 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
             word(&row.source),
             row.reason.map(AuditReason::word),
             word(&row.outcome),
-            row.check.map(|check| word(&check))
+            row.check.map(|check| word(&check)),
+            row.outside
         ],
     )
     .context("appending an audit event")?;
@@ -286,6 +288,7 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
 }
 
 struct Record {
+    outside: bool,
     id: String,
     generation: i64,
     kind: Kind,
@@ -310,6 +313,7 @@ impl Record {
             reason: None,
             outcome,
             check: None,
+            outside: self.outside,
         }
     }
 }
@@ -317,7 +321,8 @@ impl Record {
 fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
     let row = conn
         .query_row(
-            "SELECT id, generation, kind, category, digest, policy_version, state, no_effect
+            "SELECT id, generation, kind, category, digest, policy_version, state, no_effect,
+                    outside
              FROM operations WHERE id = ?1",
             [id],
             |row| {
@@ -330,15 +335,18 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
                     row.get::<_, u32>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, bool>(7)?,
+                    row.get::<_, bool>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, generation, kind, category, digest, policy_version, state, no_effect)) = row
+    let Some((id, generation, kind, category, digest, policy_version, state, no_effect, outside)) =
+        row
     else {
         return Ok(None);
     };
     Ok(Some(Record {
+        outside,
         id,
         generation,
         kind: from_word(&kind)?,
@@ -555,8 +563,8 @@ impl PermissionStore {
                     tx.execute(
                         "INSERT INTO operations(id, owner, host, generation, kind, category,
                                                 digest, policy_version, state, no_effect,
-                                                created_at_ms, updated_at_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
+                                                created_at_ms, updated_at_ms, outside)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
                         params![
                             op.id(),
                             op.owner(),
@@ -567,7 +575,8 @@ impl PermissionStore {
                             op.digest(),
                             policy_version,
                             word(&State::Pending),
-                            now_ms
+                            now_ms,
+                            op.outside()
                         ],
                     )?;
                 }
@@ -868,6 +877,7 @@ impl PermissionStore {
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
                     check: event.check,
+                    outside: op.outside(),
                 },
             )
         })

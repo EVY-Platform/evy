@@ -30,7 +30,9 @@ use super::policy::{
     Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
 use crate::runtime::RuntimeKind;
-pub(crate) use observe::{Observation, PathContext, Target, Version, digest, observe, reobserve};
+pub(crate) use observe::{
+    Observation, PathContext, Target, Version, observe, reobserve, written_digest,
+};
 
 /// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
@@ -120,6 +122,21 @@ pub(crate) enum BrowserStep {
 pub(crate) struct FileRules {
     /// What a file a tool resolves to is, as a decision table resource.
     pub nature: String,
+    /// What each runtime's path resolver changes in a path it is given.
+    pub rewrites: BTreeMap<RuntimeKind, PathRewrites>,
+}
+
+/// A path containing any of these is one the runtime would not act on as given.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PathRewrites {
+    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces).
+    pub characters: Vec<char>,
+    /// Sequences (compared in lower case) after which a read of a missing file tries another
+    /// spelling (Pi: a narrow space before a meridiem, a curly apostrophe).
+    pub missing_read: Vec<String>,
+    /// A read of a missing file with a non-ASCII character also tries its decomposed form.
+    pub missing_read_non_ascii: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -708,7 +725,7 @@ fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
     Some(pages)
 }
 
-/// A lexical file identity inside the workspace. Native gates check confinement at execution.
+/// A lexical file identity inside the workspace, for matching the file a prompt names.
 pub(super) fn workspace_file(path: &str, workspace: &str) -> Option<String> {
     resolve(path, None, workspace)
         .filter(|path| inside(path, workspace) && Some(path) != normalize(workspace).as_ref())

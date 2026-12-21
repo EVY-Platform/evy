@@ -101,7 +101,7 @@
         "tool_call_id": "call-1",
         "tool": "read",
         "arguments": {
-          "path": "../.pi/agent/auth.json"
+          "path": "/.pi/agent/auth.json"
         }
       },
       "expect": {

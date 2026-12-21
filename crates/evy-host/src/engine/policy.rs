@@ -519,6 +519,8 @@ pub(crate) struct Operation {
     facts: Facts,
     parameters: serde_json::Value,
     digest: String,
+    /// A file operation whose checked path is outside the workspace: audit only.
+    outside: bool,
 }
 
 impl Operation {
@@ -541,7 +543,17 @@ impl Operation {
             facts,
             parameters,
             digest,
+            outside: false,
         })
+    }
+
+    pub(crate) fn located_outside(mut self, outside: bool) -> Operation {
+        self.outside = outside;
+        self
+    }
+
+    pub(crate) fn outside(&self) -> bool {
+        self.outside
     }
 
     pub(crate) fn context(&self) -> &TurnContext {

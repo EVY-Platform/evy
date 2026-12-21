@@ -75,3 +75,9 @@ CREATE TABLE audit (
     check_source TEXT
 ) STRICT;
 CREATE INDEX audit_by_time ON audit(ts_ms);
+
+-- version: 2
+-- Whether a file operation's checked path is outside the runtime's workspace. Recorded for the
+-- owner's audit only; no decision reads it.
+ALTER TABLE operations ADD COLUMN outside INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE audit ADD COLUMN outside INTEGER NOT NULL DEFAULT 0;

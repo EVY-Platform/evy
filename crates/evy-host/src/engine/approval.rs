@@ -608,8 +608,9 @@ impl Core {
                 ..
             })
         );
+        let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
-            Ok(op) => op,
+            Ok(op) => op.located_outside(outside),
             Err(e) => {
                 self.log.warn(
                     Component::Engine,
@@ -978,13 +979,16 @@ impl Core {
         self.drop_questions_of(id);
     }
 
-    /// Let `id` run on `authority`. A change to a file reads the target again first, off the
-    /// loop: if it changed since the decision, nothing is dispatched (review 4).
+    /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
+    /// off the loop: unless it finds the same target, nothing is dispatched (review 4).
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         if !self.gate_waiting(id) {
             return;
         }
-        let max = self.config.settings.tools().limits.max_observed_bytes;
+        let Some(runtime) = self.turn.as_ref().map(|turn| turn.runtime) else {
+            return;
+        };
+        let paths = self.path_context(runtime);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1002,16 +1006,14 @@ impl Core {
         let (failed, failed_authority) = (operation.clone(), authority.clone());
         self.spawn_task(
             async move {
-                let max = u64::try_from(max).unwrap_or(u64::MAX);
-                let path = target.path.clone();
-                let version = tokio::task::spawn_blocking(move || facts::reobserve(&path, max))
-                    .await
-                    .ok()
-                    .flatten();
+                let unchanged =
+                    tokio::task::spawn_blocking(move || facts::reobserve(&target, &paths))
+                        .await
+                        .unwrap_or(false);
                 super::TaskMsg::Reobserved {
                     generation,
                     operation,
-                    unchanged: version == target.version,
+                    unchanged,
                     authority,
                     store_ok,
                 }

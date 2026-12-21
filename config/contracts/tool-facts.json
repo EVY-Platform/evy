@@ -53,7 +53,19 @@
     }
   },
   "files": {
-    "nature": "workspace"
+    "nature": "workspace",
+    "rewrites": {
+      "pi": {
+        "characters": ["\u00a0", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"],
+        "missing_read": [" am.", " pm.", "'"],
+        "missing_read_non_ascii": true
+      },
+      "hermes": {
+        "characters": [],
+        "missing_read": [],
+        "missing_read_non_ascii": false
+      }
+    }
   },
   "shell": {
     "nature": "workspace",

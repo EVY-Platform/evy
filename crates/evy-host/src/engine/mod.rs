@@ -1682,12 +1682,11 @@ impl Core {
     /// the workspace, inside the canonical data folder.
     pub(super) fn path_context(&self, runtime: RuntimeKind) -> facts::PathContext {
         let workspace = std::path::PathBuf::from(self.adapter(runtime).describe().session_cwd);
+        // Where each runtime's file tools expand `~`. Hermes' depends on its profile's home
+        // mode, which this launch does not tell EVY, so its `~` is unresolved.
         let home = match runtime {
             RuntimeKind::Pi => Some(self.config.layout().pi_home()),
-            RuntimeKind::Hermes => crate::runtime::policy::owner_home(
-                &crate::runtime::install::HostEnvironment::from_process(),
-            )
-            .map(std::path::PathBuf::from),
+            RuntimeKind::Hermes => None,
         };
         let max = self.config.settings.tools().limits.max_observed_bytes;
         facts::PathContext {

@@ -1,5 +1,5 @@
 {
-  "about": "How the host resolves a file tool's path (crates/evy-host/src/engine/facts/observe.rs). The layout is built in a fresh folder: {root} is that folder, canonical. The data folder is {root}/data and each runtime's workspace and home are inside it, as on a real host. A case names the runtime, the tool (by role, through tools) and the arguments; it expects the checked path relative to {root}, whether it is outside the workspace or protected, and for a change the file whose content's digest it reads (or missing); or that the target is unresolved, or that an argument is unbound. Cases moved from config/fixtures/gates/cases.json keep their names.",
+  "about": "How the host resolves a file tool's path (crates/evy-host/src/engine/facts/observe.rs). The layout is built in a fresh folder: {root} is that folder, canonical. The data folder is {root}/data and each runtime's workspace and home are inside it, as on a real host. A case names the runtime, the tool (by role, through tools) and the arguments; it expects the checked path relative to {root}, whether it is outside the workspace or protected, and for a change the file whose content's digest it reads (or missing); or that the target is unresolved, or that an argument is unbound. Only the plain forms are resolved: a relative or absolute path, ~ or ~/ against the runtime's effective home, and Pi's leading @; the rest are unresolved (see observe.rs). Hard links cannot be written here; observe.rs's own tests cover them.",
   "data": "data",
   "workspaces": {
     "pi": "data/runtimes/pi/workspace",
@@ -19,14 +19,16 @@
     "data/permissions.db": "store\n",
     "outside/secret.txt": "secret\n",
     "owner/doc.txt": "doc\n",
-    "data/runtimes/pi/workspace/a b.txt": "spaced\n"
+    "data/runtimes/pi/workspace/a b.txt": "spaced\n",
+    "outside/a dir/x.txt": "spaced dir\n"
   },
   "links": {
     "data/runtimes/pi/workspace/link": "{root}/outside/secret.txt",
     "data/runtimes/pi/workspace/out": "{root}/outside",
     "data/runtimes/pi/workspace/evy": "{root}/data",
     "data/runtimes/pi/workspace/dangling": "{root}/nowhere/file.txt",
-    "data/runtimes/hermes/workspace/pi": "{root}/data/runtimes/pi/workspace"
+    "data/runtimes/hermes/workspace/pi": "{root}/data/runtimes/pi/workspace",
+    "data/runtimes/pi/workspace/spaced": "{root}/outside/a dir"
   },
   "tools": {
     "pi": {
@@ -135,47 +137,47 @@
       }
     },
     {
-      "name": "Pi reads a file URL",
+      "name": "a file URL is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "file://{root}/data/runtimes/pi/workspace/notes.txt"
       },
       "expect": {
-        "path": "data/runtimes/pi/workspace/notes.txt"
+        "unresolved": true
       }
     },
     {
-      "name": "Pi turns a no-break space into a space",
+      "name": "a path with a character Pi rewrites (a no-break space) is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "a b.txt"
       },
       "expect": {
-        "path": "data/runtimes/pi/workspace/a b.txt"
+        "unresolved": true
       }
     },
     {
-      "name": "Pi finds a screenshot named with a narrow space before PM",
+      "name": "a missing Pi read that Pi would respell (a narrow space before PM) is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "Shot 1.02.03 PM.png"
       },
       "expect": {
-        "path": "data/runtimes/pi/workspace/Shot 1.02.03 PM.png"
+        "unresolved": true
       }
     },
     {
-      "name": "Pi finds a name spelled with a curly apostrophe",
+      "name": "a missing Pi read that Pi would respell (a curly apostrophe) is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "it's.txt"
       },
       "expect": {
-        "path": "data/runtimes/pi/workspace/it’s.txt"
+        "unresolved": true
       }
     },
     {
@@ -202,26 +204,25 @@
       }
     },
     {
-      "name": "Pi takes ~name as a plain name in the workspace",
+      "name": "~name is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "~other/notes.txt"
       },
       "expect": {
-        "path": "data/runtimes/pi/workspace/~other/notes.txt"
+        "unresolved": true
       }
     },
     {
-      "name": "Hermes expands ~ to the owner's home and trims the path",
+      "name": "surrounding whitespace is unresolved",
       "runtime": "hermes",
       "tool": "read",
       "arguments": {
         "path": "  ~/doc.txt "
       },
       "expect": {
-        "path": "owner/doc.txt",
-        "outside": true
+        "unresolved": true
       }
     },
     {
@@ -247,11 +248,11 @@
       }
     },
     {
-      "name": "a path that climbs above the root is unresolved",
-      "runtime": "hermes",
+      "name": "a climb out of a missing folder is unresolved",
+      "runtime": "pi",
       "tool": "read",
       "arguments": {
-        "path": "/../../.."
+        "path": "nowhere/../notes.txt"
       },
       "expect": {
         "unresolved": true
@@ -454,6 +455,76 @@
       },
       "expect": {
         "unbound": true
+      }
+    },
+    {
+      "name": "Hermes expands ~ against its effective home",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "~/doc.txt"
+      },
+      "expect": {
+        "path": "owner/doc.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "~// is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "~//agent/settings.json"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a file URL whose name decodes to a character Pi rewrites is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "file://{root}/outside/a%C2%A0dir/new.txt",
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a link into a name with a character Pi rewrites is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "spaced/new.txt",
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a climb after a link leaves the link's target, as the OS resolves it",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "pi/../notes.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/notes.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "an existing Pi read is read as given, whatever its spelling",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "it’s.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/it’s.txt"
       }
     }
   ]
