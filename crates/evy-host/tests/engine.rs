@@ -5639,6 +5639,40 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     host.shutdown().await;
 }
 
+/// Review finding 8: attaches are kept only for sessions being opened or admitted on this
+/// launch. One outside any open is refused and kept nowhere, and a full launch makes room by
+/// dropping the oldest attach instead of refusing the next session (the dropped session is
+/// loaded, and attached, again when its chat is next used).
+#[tokio::test]
+async fn hooks_attaches_are_kept_only_for_open_or_admitted_sessions() {
+    let fixture = HostFixture::new();
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.limits.tools.max_attached_sessions = 1;
+    })
+    .unwrap();
+    let opts = Opts {
+        settings: Some(settings),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let attach = json!({
+        "version": GATE["attach"]["version"],
+        "verb": GATE["attach"]["verb"],
+        "session_id": FX.prompts.greeting,
+    });
+    assert_eq!(host.ask_hook(&attach).await.0, 403);
+    let first = host.prompt(None, &FX.prompts.greeting).await;
+    assert!(first.turn_id.is_some(), "{first:?}");
+    let second = host.prompt(None, &FX.prompts.greeting).await;
+    assert!(second.turn_id.is_some(), "{second:?}");
+    let again = host
+        .prompt(Some(&first.conversation_id), &FX.prompts.greeting)
+        .await;
+    assert!(again.turn_id.is_some(), "{again:?}");
+    assert_eq!(host.snap().runtime.state, RuntimeState::Ready);
+    host.shutdown().await;
+}
+
 /// A tool call the stream shows that no check allowed stops the runtime: Pi's completed call,
 /// Pi's call still open with an empty id when the turn ends, and any call Hermes starts.
 #[tokio::test]

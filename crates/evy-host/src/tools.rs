@@ -127,6 +127,8 @@ struct Hooks {
 pub(crate) struct HookLaunch {
     pub launch: u64,
     pub runtime: RuntimeKind,
+    /// How many sessions the engine started opening on this launch, as of the request.
+    pub opens: u64,
     token: String,
     pub paths: PathContext,
     /// The engine's clock: a check's deadline is set on it.
@@ -247,6 +249,7 @@ impl ToolServer {
         hooks.current = Some(HookLaunch {
             launch,
             runtime: paths.runtime,
+            opens: 0,
             token: token.clone(),
             paths,
             clock,
@@ -271,6 +274,19 @@ impl ToolServer {
     }
 
     /// `launch`'s token stops opening the route. A later launch's stays.
+    /// The engine starts opening a session on `launch`: its number, which every request
+    /// authenticated from now on carries.
+    pub(crate) fn open_attempt(&self, launch: u64) -> u64 {
+        let mut hooks = self.hooks.lock().expect("hook lock");
+        match hooks.current.as_mut().filter(|hook| hook.launch == launch) {
+            Some(hook) => {
+                hook.opens += 1;
+                hook.opens
+            }
+            None => 0,
+        }
+    }
+
     pub(crate) fn revoke_hook(&self, launch: u64) {
         let mut hooks = self.hooks.lock().expect("hook lock");
         if hooks

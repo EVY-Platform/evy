@@ -356,8 +356,10 @@ impl Core {
         let running = self.running().expect("admission checked Running");
         let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
         let conn = running.conn.clone();
-        if let SessionPlan::Load(session_id) = &plan {
-            self.forget_session(session_id);
+        match &plan {
+            SessionPlan::Reuse(_) => {}
+            SessionPlan::Load(session_id) => self.start_open(Some(session_id)),
+            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.start_open(None),
         }
         let conn_id = conn.id();
         self.log.info(
@@ -454,6 +456,10 @@ impl Core {
         if !wanted {
             return;
         }
+        match &result {
+            Ok(ready) => self.end_open(Some(&ready.session_id), ready.discarded.as_deref()),
+            Err(_) => self.end_open(None, None),
+        }
         let ready = match result {
             Ok(ready) => ready,
             Err(e) => {
@@ -483,7 +489,7 @@ impl Core {
             });
             return;
         }
-        if self.attached(&ready.session_id) {
+        if self.admit(&ready.session_id) {
             self.prompt_session(ready.session_id);
         } else {
             let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
@@ -495,12 +501,23 @@ impl Core {
         }
     }
 
-    /// The hook of `session_id` attached: a turn waiting for it is prompted.
+    /// The hook of `session_id` attached: a turn waiting for it is prompted, unless its time
+    /// ran out already.
     pub(super) fn on_session_attached(&mut self, session_id: &str) {
-        let waiting = self.turn.as_ref().is_some_and(|turn| {
-            matches!(&turn.phase, TurnPhase::Attaching { session_id: s, .. } if s == session_id)
+        let waiting = self.turn.as_ref().and_then(|turn| match &turn.phase {
+            TurnPhase::Attaching {
+                session_id: s,
+                deadline,
+            } if s == session_id => Some(*deadline),
+            _ => None,
         });
-        if waiting {
+        let Some(deadline) = waiting else {
+            return;
+        };
+        if deadline <= self.clock.now() {
+            return self.expire_attach();
+        }
+        if self.admit(session_id) {
             self.prompt_session(session_id.to_owned());
         }
     }
@@ -817,6 +834,8 @@ impl Core {
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         self.cancel_approvals();
+        // Only sessions a turn was prompted in keep their attach.
+        self.end_open(None, None);
         let Some(turn) = self.turn.take() else {
             return;
         };

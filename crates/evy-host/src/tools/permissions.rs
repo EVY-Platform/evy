@@ -59,6 +59,8 @@ pub(crate) type PermissionReceiver = mpsc::Receiver<ExecutorRequest>;
 pub(crate) struct Caller {
     pub runtime: RuntimeKind,
     pub launch: u64,
+    /// The launch's open attempts when the request was authenticated, before its body was read.
+    pub opens: u64,
 }
 
 /// One call from a runtime's hook. The engine owns the decision and every effect of it.
@@ -315,6 +317,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
     let caller = Caller {
         runtime: hook.runtime,
         launch: hook.launch,
+        opens: hook.opens,
     };
     let generation = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_permission_bytes;

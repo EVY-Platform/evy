@@ -154,6 +154,7 @@ impl Harness {
         Caller {
             runtime: RuntimeKind::Pi,
             launch: self.launch,
+            opens: 0,
         }
     }
 
@@ -539,6 +540,16 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         reply.send(recorded).unwrap();
         assert_eq!(call.await.unwrap(), (status, json!({})));
     }
+
+    // Review finding 8: a request carries the open attempts of its launch as authenticated.
+    assert_eq!(h.server.open_attempt(h.launch), 1);
+    let call = tokio::spawn(answer_of(&h, &fx().attach));
+    let Some(ExecutorRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
+        panic!("expected the attach");
+    };
+    assert_eq!(caller.opens, 1);
+    reply.send(AttachReply::Refused).unwrap();
+    assert_eq!(call.await.unwrap().0, StatusCode::FORBIDDEN);
 }
 
 /// Every request both hooks send in `config/fixtures/hooks/wire.json` reaches the engine as
