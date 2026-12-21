@@ -374,6 +374,10 @@ impl RuntimeAdapter for PiAdapter {
         RuntimeKind::Pi
     }
 
+    fn file_home(&self) -> Option<PathBuf> {
+        Some(self.layout.pi_home())
+    }
+
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Pi).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));

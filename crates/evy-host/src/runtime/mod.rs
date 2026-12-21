@@ -19,7 +19,7 @@ pub mod profiles;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -199,7 +199,7 @@ fn write_atomic_with(
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp_name);
+    let tmp = PathBuf::from(tmp_name);
     let written = (|| -> std::io::Result<()> {
         let mut f = open(&tmp)?;
         f.write_all(bytes)?;
@@ -292,6 +292,10 @@ pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
 
     fn describe(&self) -> RuntimeDescription;
+
+    /// Where the runtime's file tools expand `~` on its next start, when EVY can be sure of it.
+    /// `None` leaves every `~` path unresolved.
+    fn file_home(&self) -> Option<PathBuf>;
 
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.

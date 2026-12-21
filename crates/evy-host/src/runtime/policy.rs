@@ -360,6 +360,12 @@ pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The owner's home in `host`, when it has an absolute one: where Hermes' file tools expand `~`.
+pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
+    let home = PathBuf::from(host.get(&CATALOG.commands.home)?);
+    home.is_absolute().then_some(home)
+}
+
 /// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
 /// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

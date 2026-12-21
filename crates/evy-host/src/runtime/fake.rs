@@ -638,6 +638,10 @@ impl RuntimeAdapter for FakeAdapter {
         self.kind
     }
 
+    fn file_home(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn describe(&self) -> RuntimeDescription {
         RuntimeDescription {
             kind: self.kind,

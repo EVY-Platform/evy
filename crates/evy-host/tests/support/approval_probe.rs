@@ -35,7 +35,8 @@ use evy_host::config::endpoints::permission_url;
 use evy_host::contracts::PREFLIGHT;
 use evy_host::runtime::policy::GateEndpoint;
 use evy_host::runtime::{
-    HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
+    HistoryTurn, LeftRunning, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind,
+    StartedRuntime,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -178,7 +179,11 @@ impl RuntimeAdapter for Hooked {
         self.inner.discard_session(conn, session_id).await;
     }
 
-    async fn stop(&self) -> Result<()> {
+    fn file_home(&self) -> Option<PathBuf> {
+        self.inner.file_home()
+    }
+
+    async fn stop(&self) -> Result<LeftRunning> {
         self.inner.stop().await
     }
 
