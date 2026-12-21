@@ -51,7 +51,8 @@ pub(super) struct HookState {
     pub forgotten: HashMap<String, u64>,
     /// How many attaches were recorded: their age.
     pub attaches: u64,
-    /// Allowed calls whose report has not arrived, by key.
+    /// Allowed calls whose report has not arrived, by key. Bounded by
+    /// `tools.max_unreported_calls`.
     pub dispatched: HashMap<String, Dispatched>,
     /// Keys of EVY's own tools' calls, which have no record.
     pub own: HashSet<String>,
@@ -107,7 +108,8 @@ pub(super) struct Dispatched {
     /// Allowed after every call of this launch with a lower order.
     pub order: u64,
     pub tool: String,
-    pub parameters: serde_json::Value,
+    /// The arguments of a browser step, which its report may teach the open pages from.
+    pub parameters: Option<serde_json::Value>,
     /// Recorded in the store (not memory only).
     pub recorded: bool,
     /// Saved when the report proves the hook received the allow.
@@ -238,6 +240,23 @@ impl Core {
             dispatches: 0,
         });
         endpoint
+    }
+
+    /// Waits for the report of the call allowed under `key`, forgetting the oldest one past the
+    /// limit.
+    pub(super) fn await_report(&mut self, key: String, call: Dispatched) {
+        let max = self.config.settings.tools().limits.max_unreported_calls;
+        let Some(hook) = self.hook.as_mut() else {
+            return;
+        };
+        if hook.dispatched.len() >= max
+            && let Some(oldest) = (hook.dispatched.iter())
+                .min_by_key(|(_, call)| call.order)
+                .map(|(key, _)| key.clone())
+        {
+            hook.dispatched.remove(&oldest);
+        }
+        hook.dispatched.insert(key, call);
     }
 
     pub(super) fn hook_is(&self, caller: Caller) -> bool {
@@ -482,10 +501,13 @@ impl Core {
             .then(|| result.filter(|r| r.len() <= max))
             .flatten()
             .and_then(|result| result_text(call.runtime, result));
+        let Some(parameters) = &call.parameters else {
+            return;
+        };
         known.pages.learn(
             call.runtime,
             &call.tool,
-            &call.parameters,
+            parameters,
             completed,
             text.as_deref(),
         );

@@ -37,7 +37,7 @@
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -107,9 +107,45 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// The turn's operations in the order they were checked, found by id through one index.
+#[derive(Default)]
+struct Ops {
+    by_order: BTreeMap<u64, GateOp>,
+    order_of: HashMap<String, u64>,
+    next: u64,
+}
+
+impl Ops {
+    fn push(&mut self, gate: GateOp) {
+        self.next += 1;
+        self.order_of.insert(gate.op.id().to_owned(), self.next);
+        self.by_order.insert(self.next, gate);
+    }
+
+    fn get(&self, id: &str) -> Option<&GateOp> {
+        self.by_order.get(self.order_of.get(id)?)
+    }
+
+    fn get_mut(&mut self, id: &str) -> Option<&mut GateOp> {
+        self.by_order.get_mut(self.order_of.get(id)?)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &GateOp> {
+        self.by_order.values()
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut GateOp> {
+        self.by_order.values_mut()
+    }
+
+    fn len(&self) -> usize {
+        self.by_order.len()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Approvals {
-    ops: Vec<GateOp>,
+    ops: Ops,
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
     pub intent: Intent,
@@ -174,16 +210,16 @@ impl Approvals {
     }
 
     fn op(&self, id: &str) -> Option<&GateOp> {
-        self.ops.iter().find(|op| op.op.id() == id)
+        self.ops.get(id)
     }
 
     fn op_mut(&mut self, id: &str) -> Option<&mut GateOp> {
-        self.ops.iter_mut().find(|op| op.op.id() == id)
+        self.ops.get_mut(id)
     }
 
     /// The stream showed the call `tool_call_id` end: no question can use its allow any more.
     pub(super) fn ended(&mut self, tool_call_id: &str) {
-        for gate in &mut self.ops {
+        for gate in self.ops.iter_mut() {
             if gate.tool_call_id == tool_call_id && gate.state.running() {
                 gate.state = OpState::Ended;
             }
@@ -838,7 +874,7 @@ impl Core {
             return;
         };
         let mut named = Vec::new();
-        for gate in &mut turn.approvals.ops {
+        for gate in turn.approvals.ops.iter_mut() {
             if (gate.naming.as_ref()).is_none_or(|query| query.site != site) {
                 continue;
             }
@@ -996,7 +1032,7 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        let Some(gate) = approvals.ops.iter_mut().find(|g| g.op.id() == id) else {
+        let Some(gate) = approvals.ops.get_mut(id) else {
             return;
         };
         let OpState::Held { reply } = std::mem::replace(&mut gate.state, OpState::Closed) else {
@@ -1227,15 +1263,17 @@ impl Core {
             runtime: gate.op.runtime(),
             order,
             tool: gate.tool.clone(),
-            parameters: gate.op.parameters().clone(),
+            parameters: matches!(
+                TOOL_FACTS.rule(gate.op.runtime(), &gate.tool),
+                Some(ToolRule::Browser { .. })
+            )
+            .then(|| gate.op.parameters().clone()),
             recorded: permit.is_some(),
             staged: std::mem::take(&mut gate.staged),
             write,
         };
         self.drop_questions_of(id);
-        if let Some(hook) = self.hook.as_mut() {
-            hook.dispatched.insert(key, dispatched);
-        }
+        self.await_report(key, dispatched);
         if let Some(reply) = reply
             && reply.send(allow).is_err()
         {
@@ -1953,7 +1991,7 @@ impl Core {
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
-        for gate in &mut approvals.ops {
+        for gate in approvals.ops.iter_mut() {
             gate.scoring = None;
         }
         if !approvals.questions.is_empty() {

@@ -104,6 +104,9 @@ pub struct ToolLimits {
     pub pending_permissions: usize,
     /// Sessions whose hook may have attached on one launch at once.
     pub max_attached_sessions: usize,
+    /// Allowed calls of one launch whose report EVY waits for at once. Past it, the oldest is
+    /// forgotten: its report is not recorded, and the call ends unknown.
+    pub max_unreported_calls: usize,
     /// Largest file whose version the host reads to decide on a change to it.
     pub max_observed_bytes: usize,
     /// Largest tool result a report may carry for EVY to read the open pages from.
@@ -200,6 +203,7 @@ impl Limits {
             ("permission request limit", self.tools.max_permission_bytes),
             ("permission queue", self.tools.pending_permissions),
             ("attached session limit", self.tools.max_attached_sessions),
+            ("unreported call limit", self.tools.max_unreported_calls),
             ("observed file limit", self.tools.max_observed_bytes),
             ("reported result limit", self.tools.max_result_bytes),
             ("pending approval limit", self.approvals.max_pending),

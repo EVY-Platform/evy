@@ -5223,6 +5223,31 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     }
 }
 
+/// Review finding 16: EVY waits for a bounded number of reports at once. Past the limit the
+/// oldest allowed call is forgotten: its report is not recorded, the newer one's is.
+#[tokio::test]
+async fn approval_only_the_newest_unreported_calls_are_remembered() {
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.limits.tools.max_unreported_calls = 1;
+    })
+    .unwrap();
+    let opts = Opts {
+        settings: Some(settings),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let read = call("workspace_read");
+    let older = gate.check("older", read).await;
+    assert!(allowed(&older), "{older}");
+    let newer = gate.check("newer", read).await;
+    assert!(allowed(&newer), "{newer}");
+    assert!(gate.report(&older).await.is_none());
+    assert!(gate.report(&newer).await.is_some());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 /// An allow is committed when it is given: nothing waits on it to expire, and its report is
 /// recorded whenever it comes in the turn's launch.
 #[tokio::test]
