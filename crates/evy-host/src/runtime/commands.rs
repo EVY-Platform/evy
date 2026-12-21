@@ -169,9 +169,7 @@ mod tests {
         assert_eq!(ran.stdout, b"ran");
     }
 
-    /// In bash and in zsh alike (Hermes runs a background command in the owner's login shell).
-    #[test]
-    fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark() {
+    fn runs_with_the_owners_environment_and_the_mark(program: &str) {
         let dir = tempfile::tempdir().unwrap();
         let environment = environment(dir.path());
         let prefix = prefix(&environment).unwrap();
@@ -179,18 +177,29 @@ mod tests {
                        \"${EVY_HOOK_TOKEN-}\" \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
                        test -e /dev/fd/9 && printf marked";
         let mark = environment.mark.as_ref().unwrap();
-        for program in ["/bin/bash", "/bin/zsh"] {
-            let output = shell_in(program, &prefixed(&prefix, command));
-            assert!(output.status.success(), "{program}: {output:?}");
-            assert_eq!(
-                String::from_utf8(output.stdout).unwrap(),
-                format!(
-                    "{}|/usr/bin:/bin||||kept|{}|marked",
-                    environment.set["HOME"], mark.value
-                ),
-                "{program}"
-            );
-        }
+        let output = shell_in(program, &prefixed(&prefix, command));
+        assert!(output.status.success(), "{program}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{}|/usr/bin:/bin||||kept|{}|marked",
+                environment.set["HOME"], mark.value
+            ),
+            "{program}"
+        );
+    }
+
+    #[test]
+    fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark_in_bash() {
+        runs_with_the_owners_environment_and_the_mark("/bin/bash");
+    }
+
+    /// zsh is the owner's login shell by default on macOS, where Hermes runs a background
+    /// command in it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark_in_zsh() {
+        runs_with_the_owners_environment_and_the_mark("/bin/zsh");
     }
 
     #[test]

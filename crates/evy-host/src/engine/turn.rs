@@ -16,7 +16,8 @@
 //!
 //!    A session is prompted only once its hook attached on this launch ([`super::hooks`]): a
 //!    session about to be loaded forgets its earlier attach, and one whose hook does not attach
-//!    within `approvals.attach_wait_ms` stops the runtime.
+//!    within `approvals.attach_wait_ms` stops the runtime. So does a Pi session that could not
+//!    be opened because its `pi` exited before the hook attached.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
@@ -460,12 +461,23 @@ impl Core {
         if !wanted {
             return;
         }
+        let attached = self.open_attached();
         match &result {
             Ok(ready) => self.end_open(Some(&ready.session_id), ready.discarded.as_deref()),
             Err(_) => self.end_open(None, None),
         }
         let ready = match result {
             Ok(ready) => ready,
+            Err(e) if !attached && self.died_opening(&e) => {
+                let kind = self.kind;
+                self.log.warn(
+                    Component::Engine,
+                    format!("{kind} exited opening the session before its hook attached ({e:#}); stopping {kind}"),
+                );
+                let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
+                self.stop_runtime_itself(&error, &runtime_stops().not_attached);
+                return;
+            }
             Err(e) => {
                 self.log
                     .warn(Component::Engine, format!("turn not started: {e:#}"));
@@ -504,6 +516,20 @@ impl Core {
                 deadline,
             };
         }
+    }
+
+    /// Whether opening a session failed with `error` because the runtime's process for it
+    /// died. Pi starts a `pi` for every session it opens, and `pi` serves nothing before its
+    /// `session_start` handlers, the hook's attach among them, returned; the route answers an
+    /// attach only once it counted. So a Pi open the agent failed inside, with no attach, is a
+    /// `pi` that exited before its hook ran: the hook did not load, or `pi` could not start.
+    fn died_opening(&self, error: &anyhow::Error) -> bool {
+        self.kind == RuntimeKind::Pi
+            && error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<crate::acp::AgentError>()
+                    .is_some_and(crate::acp::AgentError::is_internal)
+            })
     }
 
     /// The hook of `session_id` attached: a turn waiting for it is prompted, unless its time

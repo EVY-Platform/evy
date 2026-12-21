@@ -1235,14 +1235,16 @@ impl Core {
         };
         let reply = gate.state.take_reply(OpState::Dispatched);
         turn.calls.allow(&gate.tool_call_id);
-        if let (Some(prefix), Some(field), super::Runtime::Running(running)) = (
+        if let (Some(prefix), Some((field, sent)), super::Runtime::Running(running)) = (
             gate.prefix.as_deref(),
-            (gate.replaced.as_ref()).and_then(|replaced| replaced.keys().next()),
+            (gate.replaced.as_ref()).and_then(|replaced| replaced.iter().next()),
             &self.runtime,
-        ) {
+        ) && let Some(sent) = sent.as_str()
+        {
+            let command = crate::runtime::commands::shown(sent, prefix);
             running
                 .conn
-                .issued_prefix(&gate.tool_call_id, field, prefix);
+                .issued_prefix(&gate.tool_call_id, field, prefix, command);
         }
         let order = self.hook.as_mut().map_or(0, |hook| {
             hook.dispatches += 1;

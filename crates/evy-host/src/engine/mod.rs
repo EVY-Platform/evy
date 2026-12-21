@@ -60,7 +60,7 @@ mod write_verification;
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
-/// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
+/// The live tests' check of the classifier inputs they capture (`tests/support/permission_capture.rs`).
 #[cfg(feature = "test-support")]
 pub use classifier::projection::capture as permission_capture;
 pub use classifier::reference as permission_reference;

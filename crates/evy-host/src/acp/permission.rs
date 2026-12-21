@@ -409,35 +409,39 @@ fn preview(fields: &ToolCallUpdateFields) -> Result<String, Rejection> {
     Ok(parts.join("\n\n"))
 }
 
-/// The prefix EVY put before the command of each call it allowed, by tool call id, with the
-/// argument that holds the command. Kept until the call ends.
+/// The prefix EVY put before the command of each call it allowed, by tool call id. Kept until
+/// the call ends.
 #[derive(Default)]
-pub(super) struct Issued(HashMap<String, (String, String)>);
+pub(super) struct Issued(HashMap<String, IssuedCommand>);
+
+pub(super) struct IssuedCommand {
+    /// The argument that holds the command.
+    pub field: String,
+    pub prefix: String,
+    /// The command as the model wrote it.
+    pub command: String,
+}
 
 impl Issued {
-    pub(super) fn insert(&mut self, tool_call_id: &str, field: &str, prefix: &str) {
-        (self.0).insert(
-            tool_call_id.to_owned(),
-            (field.to_owned(), prefix.to_owned()),
-        );
+    pub(super) fn insert(&mut self, tool_call_id: &str, issued: IssuedCommand) {
+        self.0.insert(tool_call_id.to_owned(), issued);
     }
 
     pub(super) fn remove(&mut self, tool_call_id: &str) {
         self.0.remove(tool_call_id);
     }
 
-    pub(super) fn of_call(&self, tool_call_id: &str) -> Option<(&str, &str)> {
-        let (field, prefix) = self.0.get(tool_call_id)?;
-        Some((field, prefix))
+    pub(super) fn of_call(&self, tool_call_id: &str) -> Option<&IssuedCommand> {
+        self.0.get(tool_call_id)
     }
 
     /// The field and prefix of an allowed call whose command `input` holds, prefix and all.
     fn of_input(&self, input: &Value) -> Option<(&str, &str)> {
-        self.0.values().find_map(|(field, prefix)| {
-            let command = input.get(field)?.as_str()?;
+        self.0.values().find_map(|issued| {
+            let command = input.get(&issued.field)?.as_str()?;
             command
-                .starts_with(prefix.as_str())
-                .then_some((field.as_str(), prefix.as_str()))
+                .starts_with(issued.prefix.as_str())
+                .then_some((issued.field.as_str(), issued.prefix.as_str()))
         })
     }
 }
@@ -445,6 +449,17 @@ impl Issued {
 pub(super) mod issued {
     use agent_client_protocol_schema::v1::{ContentBlock, ToolCallContent, ToolCallUpdateFields};
     use serde_json::Value;
+
+    /// A call's content (`content` of a tool call update) with every text block without `prefix`.
+    pub(in crate::acp) fn shown_content(content: &Value, prefix: &str) -> Value {
+        let mut content = content.clone();
+        for item in content.as_array_mut().into_iter().flatten() {
+            if let Some(Value::String(text)) = item.pointer_mut("/content/text") {
+                *text = shown_text(text, prefix);
+            }
+        }
+        content
+    }
 
     /// `input` with its command `field` (only that one) without `prefix` at its start.
     pub(in crate::acp) fn shown_input(input: &Value, field: &str, prefix: &str) -> Value {

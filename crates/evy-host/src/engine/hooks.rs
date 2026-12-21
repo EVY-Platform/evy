@@ -354,6 +354,11 @@ impl Core {
         }
     }
 
+    /// Whether an attach counted for the open in flight.
+    pub(super) fn open_attached(&self) -> bool {
+        (self.hook.as_ref()).is_some_and(|hook| hook.attached.values().any(|a| !a.admitted))
+    }
+
     /// The open ended: `session` (if it succeeded) is admitted once its attach counted, the
     /// session it replaced is forgotten, and every other early attach is dropped.
     pub(super) fn end_open(&mut self, session: Option<&str>, replaced: Option<&str>) {

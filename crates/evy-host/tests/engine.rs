@@ -5758,6 +5758,38 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     host.shutdown().await;
 }
 
+/// A Pi session that cannot be opened because its `pi` exited before the hook attached (the
+/// hook did not load) stops the runtime as a hook that never attaches does. A session the agent
+/// fails to open after its hook attached is an ordinary failure: the runtime stays.
+#[tokio::test]
+async fn hooks_a_pi_session_whose_process_exits_before_attaching_stops_pi() {
+    let pi = RuntimeKind::Pi;
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.fail_sessions();
+    let mut host = fixture.ready().await;
+    let failed = host.prompt(None, &FX.prompts.greeting).await;
+    assert!(failed.turn_id.is_none(), "{failed:?}");
+    assert_ne!(
+        failed.error.as_deref(),
+        Some(turn_error("not_attached", pi).as_str())
+    );
+    assert_eq!(host.snap().runtime.state, RuntimeState::Ready);
+    host.shutdown().await;
+
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.fail_sessions();
+    fixture.fakes.pi.skip_attach();
+    let mut host = fixture.ready().await;
+    let failed = host.prompt(None, &FX.prompts.greeting).await;
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(turn_error("not_attached", pi).as_str())
+    );
+    stopped_for(&mut host, "not_attached", pi).await;
+    assert!(fixture.fakes.pi.prompted().is_empty());
+    host.shutdown().await;
+}
+
 /// Review finding 8: attaches are kept only for sessions being opened or admitted on this
 /// launch. One outside any open is refused and kept nowhere, and a full launch makes room by
 /// dropping the oldest attach instead of refusing the next session (the dropped session is
@@ -6095,7 +6127,8 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
 
 /// Review finding 12: what the owner is shown of a command EVY allowed is the command without
 /// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
-/// them) and in the call's activity (its title and its command argument only).
+/// them) and in the call's activity (its command argument and text only, and a title that is
+/// the command even where the runtime titles it with its own rendering of the prefixed one).
 #[tokio::test]
 async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
     let hermes = RuntimeKind::Hermes;
@@ -6138,6 +6171,12 @@ async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
     assert_eq!(input["command"], original);
     let echoed = input[&FAKE.hook.echo_field].as_str().unwrap();
     assert!(echoed.ends_with(original) && echoed != original, "{echoed}");
+    let output = activity.output.as_ref().unwrap();
+    assert_eq!(
+        output.pointer("/0/content/text").and_then(Value::as_str),
+        Some(format!("$ {original}").as_str()),
+        "{output}"
+    );
     host.shutdown().await;
 }
 

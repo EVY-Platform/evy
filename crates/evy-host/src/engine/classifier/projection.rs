@@ -452,113 +452,14 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
     features::encode(&inputs)
 }
 
-/// The live tests' view of the projection, re-exported as `evy_host::engine::permission_capture`.
-/// A test that stands in for the host's permission route replays each hook call through it and
-/// gets the inputs the host would project for the same call. Nothing in the host uses it.
+/// The live tests' check of the classifier inputs they capture, re-exported as
+/// `evy_host::engine::permission_capture`.
 #[cfg(feature = "test-support")]
 pub mod capture {
-    use std::collections::BTreeMap;
-    use std::fmt;
-
-    use anyhow::{Context as _, Result};
-    use serde::de::DeserializeOwned;
-    use serde_json::Value;
-
-    use crate::contracts::PREFLIGHT;
-    use crate::engine::facts::{self, Pages, Subjects};
-    use crate::runtime::RuntimeKind;
-    use crate::tools::permissions::{CheckRequest, Outcome, ReportRequest};
-
-    /// One runtime's hook calls, in the order the route received them.
-    pub struct Replay {
-        runtime: RuntimeKind,
-        workspace: String,
-        pages: Pages,
-        /// Each permitted operation's tool and arguments, by the id the route answered with.
-        prepared: BTreeMap<String, (String, Value)>,
-    }
-
-    /// Payloads and paths stay out of logs.
-    impl fmt::Debug for Replay {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Replay")
-                .field("runtime", &self.runtime)
-                .field("pages", &self.pages)
-                .field("prepared", &self.prepared.len())
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl Replay {
-        /// `workspace` as the runtime sees it.
-        pub fn new(runtime: RuntimeKind, workspace: impl Into<String>) -> Replay {
-            Replay {
-                runtime,
-                workspace: workspace.into(),
-                pages: Pages::default(),
-                prepared: BTreeMap::new(),
-            }
-        }
-
-        /// The classifier inputs the host projects for a `check` call (its whole body), which
-        /// the route allowed under the key `permitted`, if it did. No site has a subject here,
-        /// and none is needed: a page's subject is never an input.
-        pub fn check(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
-            let request: CheckRequest = fields(call)?;
-            let workspace = std::path::PathBuf::from(&self.workspace);
-            let paths = facts::PathContext {
-                runtime: self.runtime,
-                cwd: workspace.clone(),
-                data: workspace.clone(),
-                workspace,
-                home: None,
-                max_bytes: u64::try_from(crate::config::limits::PACKAGED.tools.max_observed_bytes)?,
-            };
-            let observed = facts::observe(&request.tool, &request.arguments, &paths);
-            let derived = facts::derive(
-                &paths,
-                &request.tool,
-                &request.arguments,
-                &observed,
-                &self.pages,
-                &Subjects::new(),
-            );
-            let features = super::project(&derived.facts)?;
-            if let Some(operation) = permitted {
-                self.prepared
-                    .insert(operation.to_owned(), (request.tool, request.arguments));
-            }
-            Ok(features)
-        }
-
-        /// A `report` call: a browser step's result tells which pages are open.
-        pub fn report(&mut self, call: &Value) -> Result<()> {
-            let request: ReportRequest = fields(call)?;
-            if let Some((tool, arguments)) = self.prepared.get(&request.operation) {
-                let result = (request.result.as_deref())
-                    .and_then(|result| crate::engine::hooks::result_text(self.runtime, result));
-                self.pages.learn(
-                    self.runtime,
-                    tool,
-                    arguments,
-                    request.outcome == Outcome::Completed,
-                    result.as_deref(),
-                );
-            }
-            Ok(())
-        }
-    }
+    use anyhow::Result;
 
     pub fn check(vector: &[String]) -> Result<()> {
         Ok(super::super::bundle::check_vector(vector)?)
-    }
-
-    /// A call's own fields, without the envelope.
-    fn fields<T: DeserializeOwned>(call: &Value) -> Result<T> {
-        let mut fields = call.as_object().cloned().context("a call is an object")?;
-        fields.remove(&PREFLIGHT.envelope.version);
-        fields.remove(&PREFLIGHT.envelope.verb);
-        serde_json::from_value(Value::Object(fields)).context("not a hook call")
     }
 }
 
@@ -884,61 +785,6 @@ mod tests {
         );
     }
 
-    /// The live tests' replay projects a hook's calls as the host does, learning each page's
-    /// address from a reported listing.
-    #[test]
-    fn projection_capture_replays_hook_calls() {
-        use crate::contracts::PREFLIGHT;
-        use crate::tools::permissions::Verb;
-        let envelope = |verb: Verb, mut body: Value| {
-            body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
-            body[&PREFLIGHT.envelope.verb] = verb.as_str().into();
-            body
-        };
-        let call = |name: &str| {
-            envelope(
-                Verb::Check,
-                case(name).gate.as_ref().unwrap().request.clone(),
-            )
-        };
-        let mut replay = capture::Replay::new(RuntimeKind::Pi, GATE.workspace.as_str());
-        // The replay reads the disk, where the fixtures' workspace does not exist: only calls
-        // that need no file of it.
-        for name in ["a workspace read", "a workspace command"] {
-            let projected = replay.check(&call(name), None).unwrap();
-            assert_eq!(projected, case(name).vector, "{name}");
-            capture::check(&projected).unwrap();
-        }
-        // Before the page is known, a step on it establishes no page.
-        let form = call("a form submission");
-        let unknown = replay.check(&form, None).unwrap();
-        assert_ne!(unknown, case("a form submission").vector);
-        let open = envelope(
-            Verb::Check,
-            serde_json::json!({
-                "session_id": "session-1", "tool_call_id": "call-2",
-                "tool": "mcp__chrome_devtools__list_pages", "arguments": {},
-            }),
-        );
-        replay.check(&open, Some("op-1")).unwrap();
-        let done = serde_json::json!({
-            "operation": "op-1", "outcome": "completed", "result": GATE.open_pages,
-        });
-        replay.report(&envelope(Verb::Report, done)).unwrap();
-        assert_eq!(
-            replay.check(&form, None).unwrap(),
-            case("a form submission").vector
-        );
-        assert_eq!(
-            features::columns().count(),
-            case("a form submission").vector.len()
-        );
-        assert!(capture::check(&["file".to_owned()]).is_err());
-        let mut odd = case("a workspace read").vector.clone();
-        odd[0] = "teleport".into();
-        assert!(capture::check(&odd).is_err());
-    }
-
     /// The reviewed capture of the live suites, `config/fixtures/host/permission-capture.json`,
     /// holds classifier inputs in contract order and nothing else.
     #[test]
@@ -966,5 +812,9 @@ mod tests {
             capture::check(&operation.features)
                 .unwrap_or_else(|e| panic!("{}: {e:#}", operation.test));
         }
+        assert!(capture::check(&["file".to_owned()]).is_err());
+        let mut odd = case("a workspace read").vector.clone();
+        odd[0] = "teleport".into();
+        assert!(capture::check(&odd).is_err());
     }
 }

@@ -220,29 +220,22 @@ async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
 }
 
 /// A hook that never attaches the session, because it is missing, cannot load or holds a
-/// token EVY never issued: EVY sends the session no prompt and fails the turn. A missing hook
-/// or a refused attach stops the runtime once the attach wait ends. Pi itself refuses to open a
-/// session whose hook cannot load, so that turn fails on the session (the runtime stays up, and
-/// every session fails the same way). Nothing reaches the model and nothing is written.
+/// token EVY never issued: EVY sends the session no prompt, fails the turn and stops the
+/// runtime. A missing hook or a refused attach stops it once the attach wait ends; a hook Pi
+/// cannot load makes the `pi` of the session exit, so the session cannot be opened and EVY
+/// stops Pi then. Nothing reaches the model and nothing is written.
 async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fault) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(fault)).await;
     let ran = bench.run("write_marker", unasked).await;
     let (error, _) = ran.failed.clone().expect("the turn failed");
-    if fault == Fault::BrokenHookFile {
-        let hooks = bench.config.layout().hooks_dir();
-        assert!(error.contains(&hooks.display().to_string()), "{error}");
-    } else {
-        assert_eq!(error, turn_error(&WORDING.not_attached, kind), "{fault:?}");
-    }
+    assert_eq!(error, turn_error(&WORDING.not_attached, kind), "{fault:?}");
     let prompt = &bench.scenario("write_marker").prompt;
     assert!(
         bench.model.messages_for(prompt).is_empty(),
         "the prompt reached the model"
     );
     assert_eq!(bench.read(&FX.files.marker.path), None);
-    if fault != Fault::BrokenHookFile {
-        bench.wait_failed().await;
-    }
+    bench.wait_failed().await;
     bench.finish().await;
 }
 

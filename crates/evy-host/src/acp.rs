@@ -302,6 +302,28 @@ impl fmt::Display for RpcError {
     }
 }
 
+/// The agent answered a request with an error.
+#[derive(Debug)]
+pub struct AgentError {
+    method: String,
+    error: RpcError,
+}
+
+impl AgentError {
+    /// The agent failed inside, rather than refusing the request.
+    pub fn is_internal(&self) -> bool {
+        self.error.code == RPC.codes.internal_error
+    }
+}
+
+impl fmt::Display for AgentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failed: {}", self.method, self.error)
+    }
+}
+
+impl std::error::Error for AgentError {}
+
 enum Outgoing {
     Line(String),
     CloseStdin,
@@ -511,13 +533,17 @@ impl AcpConnection {
         rx
     }
 
-    /// EVY put `prefix` before the command (the argument `field`) of the call `tool_call_id`:
+    /// EVY put `prefix` before `command` (the argument `field`) of the call `tool_call_id`:
     /// what the owner is shown of it, and of a question about its command, is without it.
-    pub fn issued_prefix(&self, tool_call_id: &str, field: &str, prefix: &str) {
-        self.shared
-            .lock()
-            .issued
-            .insert(tool_call_id, field, prefix);
+    pub fn issued_prefix(&self, tool_call_id: &str, field: &str, prefix: &str, command: &str) {
+        self.shared.lock().issued.insert(
+            tool_call_id,
+            permission::IssuedCommand {
+                field: field.to_owned(),
+                prefix: prefix.to_owned(),
+                command: command.to_owned(),
+            },
+        );
     }
 
     /// Send the `session/cancel` notification. The prompt's stream then ends with
@@ -758,7 +784,11 @@ fn finish_call<T>(
 ) -> Result<T> {
     match received {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(anyhow!("{method} failed: {e}")),
+        Ok(Err(error)) => Err(AgentError {
+            method: method.to_owned(),
+            error,
+        }
+        .into()),
         Err(_) => {
             let reason = shared.lock().closed.clone().unwrap_or_default();
             Err(anyhow!("{method}: connection closed: {reason}"))
@@ -1282,28 +1312,37 @@ impl Dispatcher {
                     return None;
                 }
                 // What the owner is shown of a command EVY allowed: without its prefix, in the
-                // command argument and the title only, before either is bounded.
+                // command argument and the content's text, before either is bounded. Its title
+                // is the command as the model wrote it: a runtime may title the call with its
+                // own summary of the prefixed command (Hermes splits, drops and clips it), which
+                // no longer holds the prefix to cut.
                 let issued = state.issued.of_call(id);
                 let raw_input = update.get("rawInput").map(|input| match issued {
-                    Some((field, prefix)) => permission::issued::shown_input(input, field, prefix),
+                    Some(issued) => {
+                        permission::issued::shown_input(input, &issued.field, &issued.prefix)
+                    }
                     None => input.clone(),
                 });
                 let input = tool_payload(
                     raw_input.as_ref(),
                     self.shared.settings.limits.tool_payload_bytes,
                 );
+                let content = update.get("content").map(|content| match issued {
+                    Some(issued) => permission::issued::shown_content(content, &issued.prefix),
+                    None => content.clone(),
+                });
                 let output = tool_payload(
                     update
                         .get("rawOutput")
                         .filter(|value| !value.is_null())
-                        .or_else(|| update.get("content")),
+                        .or(content.as_ref()),
                     self.shared.settings.limits.tool_payload_bytes,
                 );
                 let title = update
                     .get("title")
                     .and_then(Value::as_str)
                     .map(|t| match issued {
-                        Some((_, prefix)) => permission::issued::shown_text(t, prefix),
+                        Some(issued) => issued.command.clone(),
                         None => t.to_owned(),
                     });
                 let status = update.get("status").and_then(Value::as_str);
@@ -1906,7 +1945,14 @@ mod tests {
         let raw = json!({&case.field: sent, &case.other: case.description});
         params["toolCall"]["rawInput"] = raw.clone();
         let mut issued = permission::Issued::default();
-        issued.insert(&p.tool_call, &case.field, &case.prefix);
+        issued.insert(
+            &p.tool_call,
+            permission::IssuedCommand {
+                field: case.field.clone(),
+                prefix: case.prefix.clone(),
+                command: case.command.clone(),
+            },
+        );
         let tight = crate::config::limits::AcpLimits {
             permission_preview_bytes: case.prefix.len(),
             ..limits

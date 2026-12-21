@@ -417,6 +417,8 @@ struct Knobs {
     end_turn_after_cancel: bool,
     /// Agents started from now on open sessions without their hook attaching.
     skip_attach: bool,
+    /// Agents started from now on answer every session open with an internal error.
+    fail_sessions: bool,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -521,6 +523,13 @@ impl FakeAdapter {
     /// whose hook did not load would.
     pub fn skip_attach(&self) {
         self.knobs().skip_attach = true;
+    }
+
+    /// Agents started from now on answer every `session/new` and `session/load` with an
+    /// internal error, after their hook attached unless [`Self::skip_attach`]: with it, as Pi
+    /// does when the `pi` it starts for the session exits because its hook did not load.
+    pub fn fail_sessions(&self) {
+        self.knobs().fail_sessions = true;
     }
 
     /// From now on every prompt streams its reply, then stays open until
@@ -698,6 +707,9 @@ impl RuntimeAdapter for FakeAdapter {
             }
             if knobs.skip_attach {
                 cmd.arg("--no-attach");
+            }
+            if knobs.fail_sessions {
+                cmd.arg("--fail-sessions");
             }
             if let Some(reply) = &knobs.held_reply {
                 cmd.arg("--held-reply").arg(reply);

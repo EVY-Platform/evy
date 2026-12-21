@@ -148,6 +148,9 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
+    /// Answer every session open with an internal error, once the hook attached it.
+    #[arg(long)]
+    fail_sessions: bool,
     #[arg(long, env = PREFLIGHT.environment.url.as_str())]
     hook_url: Option<String>,
     #[arg(long, env = PREFLIGHT.environment.token.as_str(), hide_env_values = true)]
@@ -354,7 +357,7 @@ impl Agent {
                         Ok(created) => {
                             let id = created["sessionId"].as_str().unwrap_or_default();
                             self.attach(id).await;
-                            Ok(created)
+                            self.opened(created)
                         }
                         Err(e) => Err(e),
                     }
@@ -365,7 +368,7 @@ impl Agent {
                     {
                         self.attach(&request.session_id.0).await;
                     }
-                    loaded
+                    loaded.and_then(|loaded| self.opened(loaded))
                 } else if method == m.session_list {
                     self.list_sessions(&message)
                 } else if method == m.session_close && !self.args.no_close {
@@ -409,6 +412,18 @@ impl Agent {
                 None
             }
         }
+    }
+
+    /// What a session open answers once the session exists and its hook had its chance to
+    /// attach.
+    fn opened(&self, result: Value) -> RpcResult {
+        if self.args.fail_sessions {
+            return Err((
+                RPC.codes.internal_error,
+                "the session's process exited".to_owned(),
+            ));
+        }
+        Ok(result)
     }
 
     async fn attach(&self, session_id: &str) {
@@ -542,11 +557,15 @@ impl Agent {
                     (answer["arguments"]["command"].as_str())
                         .unwrap_or_default()
                         .clone_into(&mut sent);
+                    // Titled and described as Hermes does: a title of its own rendering of the
+                    // command run, on one line, and the command run as text.
+                    let rendered = sent.split_whitespace().collect::<Vec<_>>().join(" ");
                     notify_update(
                         session_id,
                         SessionUpdate::ToolCall(
-                            ToolCall::new(id, sent.as_str())
+                            ToolCall::new(id, format!("{}: {rendered}", command.tool))
                                 .status(ToolCallStatus::InProgress)
+                                .content(vec![ToolCallContent::from(format!("$ {sent}"))])
                                 .raw_input(json!({
                                     "command": sent,
                                     &FAKE.hook.echo_field: sent,
