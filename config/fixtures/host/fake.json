@@ -114,6 +114,7 @@
         "arguments": {"command": "ls -la notes"}
       }
     },
+    "echo_field": "echo",
     "unchecked": {
       "tool_call_id": "call-unchecked",
       "title": "Run something EVY never saw"
@@ -144,6 +145,8 @@
     "second_tool_call": "call-2",
     "title": "Write a file",
     "command": "touch /workspace/notes.txt",
+    "description": "List the notes",
+    "description_field": "description",
     "count_window_ms": 60,
     "allow": {
       "id": "allow",

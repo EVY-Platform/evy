@@ -74,6 +74,9 @@ pub struct FakeHook {
     pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
     /// The command `checked_question` checks, by runtime.
     pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    /// An argument of a started command that repeats the command as sent: not the command, so
+    /// what EVY put before it stays.
+    pub echo_field: String,
     pub unchecked: FakeUnchecked,
     pub steps: FakeSteps,
 }
@@ -324,6 +327,11 @@ pub struct FakePermission {
     pub title: String,
     /// The raw input's `command`, which the client shows as the preview.
     pub command: String,
+    /// What a question about a command says it does, as Hermes words it: before the command in
+    /// the title (`<description>: <command>`) and the text (`<description>\n$ <command>`), and
+    /// in the raw input under `description_field`.
+    pub description: String,
+    pub description_field: String,
     /// How long the agent keeps counting responses after the first one.
     pub count_window_ms: u64,
     pub allow: FakePermissionOption,

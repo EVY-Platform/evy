@@ -201,14 +201,6 @@ impl Approvals {
         self.op(operation)
             .is_some_and(|gate| matches!(gate.state, OpState::Reported))
     }
-
-    /// The prefix EVY issued for the command of the call `id`.
-    pub(super) fn issued_prefix(&self, id: &str) -> Option<&str> {
-        (self.ops.iter())
-            .rev()
-            .find(|op| op.tool_call_id == id)
-            .and_then(|op| op.prefix.as_deref())
-    }
 }
 
 struct GateOp {
@@ -1207,6 +1199,15 @@ impl Core {
         };
         let reply = gate.state.take_reply(OpState::Dispatched);
         turn.calls.allow(&gate.tool_call_id);
+        if let (Some(prefix), Some(field), super::Runtime::Running(running)) = (
+            gate.prefix.as_deref(),
+            (gate.replaced.as_ref()).and_then(|replaced| replaced.keys().next()),
+            &self.runtime,
+        ) {
+            running
+                .conn
+                .issued_prefix(&gate.tool_call_id, field, prefix);
+        }
         let order = self.hook.as_mut().map_or(0, |hook| {
             hook.dispatches += 1;
             hook.dispatches

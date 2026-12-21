@@ -46,7 +46,6 @@ use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::config::Component;
 use crate::contracts::RUNTIMES;
 use crate::record::{ConversationBody, TurnBody, new_id, title_from_prompt};
-use crate::runtime::commands;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
@@ -742,21 +741,13 @@ impl Core {
         }
     }
 
-    /// A tool call's start or progress, as the owner sees it: a command without the text EVY
-    /// put before it.
-    fn show_tool_activity(&mut self, mut activity: ToolActivity) {
+    /// A tool call's start or progress, as the owner sees it (a command already without the
+    /// text EVY put before it).
+    fn show_tool_activity(&mut self, activity: ToolActivity) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let conversation_id = turn.conversation_id.clone();
-        if let Some(prefix) = turn.approvals.issued_prefix(&activity.id) {
-            if let Some(title) = &mut activity.title {
-                *title = commands::shown(title, prefix).to_owned();
-            }
-            if let Some(input) = &mut activity.input {
-                strip_prefix(input, prefix);
-            }
-        }
         let stored = (turn.tool_activity.iter_mut()).find(|previous| previous.id == activity.id);
         let activity = if let Some(stored) = stored {
             stored.title = activity.title.or_else(|| stored.title.take());
@@ -929,19 +920,6 @@ impl Core {
 }
 
 /// Every string in `value` without the exact `prefix` it starts with.
-fn strip_prefix(value: &mut serde_json::Value, prefix: &str) {
-    match value {
-        serde_json::Value::String(text) => {
-            if let Some(rest) = text.strip_prefix(prefix) {
-                *text = rest.to_owned();
-            }
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| strip_prefix(v, prefix)),
-        serde_json::Value::Object(map) => map.values_mut().for_each(|v| strip_prefix(v, prefix)),
-        _ => {}
-    }
-}
-
 fn stopped(error: Option<String>) -> TurnEnd {
     match error {
         Some(error) => TurnEnd::Failed {

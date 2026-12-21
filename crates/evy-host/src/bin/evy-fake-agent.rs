@@ -97,7 +97,7 @@ use agent_client_protocol_schema::v1::{
     NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
     RequestPermissionRequest, SessionCapabilities, SessionCloseCapabilities, SessionInfo,
     SessionListCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
 use clap::Parser;
 use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
@@ -528,6 +528,17 @@ impl Agent {
                     (answer["arguments"]["command"].as_str())
                         .unwrap_or_default()
                         .clone_into(&mut sent);
+                    notify_update(
+                        session_id,
+                        SessionUpdate::ToolCall(
+                            ToolCall::new(id, sent.as_str())
+                                .status(ToolCallStatus::InProgress)
+                                .raw_input(json!({
+                                    "command": sent,
+                                    &FAKE.hook.echo_field: sent,
+                                })),
+                        ),
+                    );
                 }
                 continue;
             }
@@ -606,14 +617,19 @@ impl Agent {
     /// Asks the question Hermes asks about a command it finds dangerous, showing `shown`.
     async fn command_question(&self, session_id: &str, tool_call_id: &str, shown: &str) -> String {
         let p = &FAKE.permission;
+        let text = format!("{}\n$ {shown}", p.description);
         let request = RequestPermissionRequest::new(
             session_id.to_owned(),
             ToolCallUpdate::new(
                 tool_call_id.to_owned(),
                 ToolCallUpdateFields::new()
-                    .title(p.title.as_str())
+                    .title(format!("{}: {shown}", p.description))
                     .kind(ToolKind::Execute)
-                    .raw_input(json!({"command": shown})),
+                    .content(vec![ToolCallContent::from(text)])
+                    .raw_input(json!({
+                        "command": shown,
+                        &p.description_field: p.description,
+                    })),
             ),
             vec![
                 PermissionOption::new(

@@ -135,6 +135,14 @@
       "close_reason": "agent exited with code 3",
       "raised_cap": 2,
       "tiny_preview_bytes": 4,
+      "issued": {
+        "about": "A question about a command EVY allowed, shaped as Hermes asks it (title '<description>: <command>', text '<description>\\n$ <command>', the raw input with both). The prefix is longer than the preview may be.",
+        "field": "command",
+        "prefix": "[ -n \"${BASH_VERSION-}\" ] || exit 126\nexport HOME='/home/owner' PATH='/a/very/long/path/that/the/owner/has/set/up/over/many/years:/usr/local/bin:/usr/bin:/bin' EVY_COMMAND_MARK='0123456789abcdef' || exit 126\n",
+        "command": "ls notes",
+        "description": "list the notes",
+        "other": "description"
+      },
       "tiny_budget_bytes": 4,
       "small_request_bytes": 64,
       "cases": [

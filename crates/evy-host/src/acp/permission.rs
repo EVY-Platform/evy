@@ -18,6 +18,10 @@
 //! - **Nothing is granted by default.** A malformed, ambiguous or oversized ask, one without
 //!   anything to show, and a question that is not an approval (no choice between allowing and
 //!   refusing) are answered `cancelled` and never reach the stream.
+//! - **The owner's command.** EVY puts a prefix before a command it allows ([`Issued`]). A
+//!   question whose raw command field starts with it shows that command without it, in its
+//!   title and text as well, before anything is clipped; the raw input EVY compares with the
+//!   allowed call stays as sent.
 //! - **Nothing is logged or printed.** `Debug` on these types shows the key, session and tool
 //!   kind only; titles, previews, raw inputs and options stay out of logs.
 
@@ -248,13 +252,19 @@ pub(super) fn validate(
     params: &Value,
     wire_bytes: usize,
     limits: &AcpLimits,
+    issued: &Issued,
 ) -> Result<PermissionRequest, Rejection> {
     if wire_bytes > limits.permission_request_bytes {
         return Err(Rejection::Invalid("it is larger than the size limit"));
     }
     let request: RequestPermissionRequest = serde_json::from_value(params.clone())
         .map_err(|_invalid| Rejection::Invalid("it is not a valid permission request"))?;
-    let fields = &request.tool_call.fields;
+    let raw_input = (request.tool_call.fields.raw_input.clone()).filter(|input| !input.is_null());
+    let shown = raw_input
+        .as_ref()
+        .and_then(|input| issued.of_input(input))
+        .map(|(field, prefix)| issued::shown_fields(&request.tool_call.fields, field, prefix));
+    let fields = shown.as_ref().unwrap_or(&request.tool_call.fields);
 
     // The schema types drop a field they cannot read. A dropped part of the action would leave
     // a preview that looks complete, so those asks are refused instead.
@@ -327,7 +337,7 @@ pub(super) fn validate(
         },
         preview_clipped,
         options,
-        raw_input: fields.raw_input.clone().filter(|input| !input.is_null()),
+        raw_input,
         diffs: (content.iter())
             .filter_map(|item| match item {
                 ToolCallContent::Diff(diff) => Some(NativeDiff {
@@ -397,6 +407,79 @@ fn preview(fields: &ToolCallUpdateFields) -> Result<String, Rejection> {
     }
     parts.retain(|part| !part.is_empty());
     Ok(parts.join("\n\n"))
+}
+
+/// The prefix EVY put before the command of each call it allowed, by tool call id, with the
+/// argument that holds the command. Kept until the call ends.
+#[derive(Default)]
+pub(super) struct Issued(HashMap<String, (String, String)>);
+
+impl Issued {
+    pub(super) fn insert(&mut self, tool_call_id: &str, field: &str, prefix: &str) {
+        (self.0).insert(
+            tool_call_id.to_owned(),
+            (field.to_owned(), prefix.to_owned()),
+        );
+    }
+
+    pub(super) fn remove(&mut self, tool_call_id: &str) {
+        self.0.remove(tool_call_id);
+    }
+
+    pub(super) fn of_call(&self, tool_call_id: &str) -> Option<(&str, &str)> {
+        let (field, prefix) = self.0.get(tool_call_id)?;
+        Some((field, prefix))
+    }
+
+    /// The field and prefix of an allowed call whose command `input` holds, prefix and all.
+    fn of_input(&self, input: &Value) -> Option<(&str, &str)> {
+        self.0.values().find_map(|(field, prefix)| {
+            let command = input.get(field)?.as_str()?;
+            command
+                .starts_with(prefix.as_str())
+                .then_some((field.as_str(), prefix.as_str()))
+        })
+    }
+}
+
+pub(super) mod issued {
+    use agent_client_protocol_schema::v1::{ContentBlock, ToolCallContent, ToolCallUpdateFields};
+    use serde_json::Value;
+
+    /// `input` with its command `field` (only that one) without `prefix` at its start.
+    pub(in crate::acp) fn shown_input(input: &Value, field: &str, prefix: &str) -> Value {
+        let mut input = input.clone();
+        if let Some(command) = input.get_mut(field)
+            && let Some(text) = command.as_str()
+        {
+            *command = Value::String(crate::runtime::commands::shown(text, prefix).to_owned());
+        }
+        input
+    }
+
+    /// What the owner is shown of a title or text that quotes the command: without the prefix.
+    pub(in crate::acp) fn shown_text(text: &str, prefix: &str) -> String {
+        text.replace(prefix, "")
+    }
+
+    /// The fields of a question about a prefixed command, as the owner is shown them.
+    pub(super) fn shown_fields(
+        fields: &ToolCallUpdateFields,
+        field: &str,
+        prefix: &str,
+    ) -> ToolCallUpdateFields {
+        let mut shown = fields.clone();
+        shown.title = (shown.title.take()).map(|title| shown_text(&title, prefix));
+        shown.raw_input = (shown.raw_input.take()).map(|input| shown_input(&input, field, prefix));
+        for item in shown.content.iter_mut().flatten() {
+            if let ToolCallContent::Content(content) = item
+                && let ContentBlock::Text(text) = &mut content.content
+            {
+                text.text = shown_text(&text.text, prefix);
+            }
+        }
+        shown
+    }
 }
 
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {

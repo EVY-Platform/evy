@@ -172,6 +172,8 @@ struct State {
     /// The agent's permission requests that wait for a reply (apart from `pending`, which holds
     /// the client's own requests).
     inbound: permission::Inbound,
+    /// The prefix EVY put before each allowed command, for what the owner is shown.
+    issued: permission::Issued,
 }
 
 /// How [`AcpConnection::shutdown`] ended the agent.
@@ -507,6 +509,15 @@ impl AcpConnection {
             let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
         }
         rx
+    }
+
+    /// EVY put `prefix` before the command (the argument `field`) of the call `tool_call_id`:
+    /// what the owner is shown of it, and of a question about its command, is without it.
+    pub fn issued_prefix(&self, tool_call_id: &str, field: &str, prefix: &str) {
+        self.shared
+            .lock()
+            .issued
+            .insert(tool_call_id, field, prefix);
     }
 
     /// Send the `session/cancel` notification. The prompt's stream then ends with
@@ -1147,19 +1158,21 @@ impl Dispatcher {
             return;
         }
         let key = state.inbound.next_key(self.conn_id, wire_id);
-        let request = match permission::validate(key.clone(), params, wire_bytes, limits) {
-            Ok(request) => request,
-            Err(rejection) => {
-                drop(state);
-                refuse();
-                let line = format!("{method} {key} in {session} answered cancelled: {rejection}");
-                match rejection {
-                    permission::Rejection::Clarification => self.log.info(Component::Acp, line),
-                    permission::Rejection::Invalid(_) => self.log.warn(Component::Acp, line),
+        let request =
+            match permission::validate(key.clone(), params, wire_bytes, limits, &state.issued) {
+                Ok(request) => request,
+                Err(rejection) => {
+                    drop(state);
+                    refuse();
+                    let line =
+                        format!("{method} {key} in {session} answered cancelled: {rejection}");
+                    match rejection {
+                        permission::Rejection::Clarification => self.log.info(Component::Acp, line),
+                        permission::Rejection::Invalid(_) => self.log.warn(Component::Acp, line),
+                    }
+                    return;
                 }
-                return;
-            }
-        };
+            };
         if !state.inbound.admits(&request, limits) {
             // Before withdrawal, so Core retires approvals and stops for too many questions.
             let _ = tx.send(TurnEvent::PermissionOverflow);
@@ -1230,13 +1243,13 @@ impl Dispatcher {
             state.replay_dropped += 1;
             return;
         }
+        let event = self.classify(kind, &params, &mut state);
         let stream = state.pending.values().find_map(|p| match p {
             Pending::Prompt {
                 session_id: s, tx, ..
             } if s == session_id => Some(tx),
             _ => None,
         });
-        let event = self.classify(kind, &params, &state.inbound);
         match (stream, event) {
             (Some(tx), Some(event)) => {
                 let _ = tx.send(event);
@@ -1249,19 +1262,15 @@ impl Dispatcher {
         }
     }
 
-    fn classify(
-        &self,
-        kind: &str,
-        params: &Value,
-        inbound: &permission::Inbound,
-    ) -> Option<TurnEvent> {
+    fn classify(&self, kind: &str, params: &Value, state: &mut State) -> Option<TurnEvent> {
         let update = &params["update"];
         let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
                 let session_id = params.get("sessionId").and_then(Value::as_str);
-                if kind == "tool_call_update" && inbound.mirrors(session_id.unwrap_or_default(), id)
+                if kind == "tool_call_update"
+                    && state.inbound.mirrors(session_id.unwrap_or_default(), id)
                 {
                     // A card for the question itself, not progress of a tool: the question is
                     // already on the stream, and the tool has not been allowed to run. A start
@@ -1272,8 +1281,15 @@ impl Dispatcher {
                     );
                     return None;
                 }
+                // What the owner is shown of a command EVY allowed: without its prefix, in the
+                // command argument and the title only, before either is bounded.
+                let issued = state.issued.of_call(id);
+                let raw_input = update.get("rawInput").map(|input| match issued {
+                    Some((field, prefix)) => permission::issued::shown_input(input, field, prefix),
+                    None => input.clone(),
+                });
                 let input = tool_payload(
-                    update.get("rawInput"),
+                    raw_input.as_ref(),
                     self.shared.settings.limits.tool_payload_bytes,
                 );
                 let output = tool_payload(
@@ -1283,12 +1299,20 @@ impl Dispatcher {
                         .or_else(|| update.get("content")),
                     self.shared.settings.limits.tool_payload_bytes,
                 );
+                let title = update
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| match issued {
+                        Some((_, prefix)) => permission::issued::shown_text(t, prefix),
+                        None => t.to_owned(),
+                    });
+                let status = update.get("status").and_then(Value::as_str);
+                if matches!(status, Some("completed" | "failed")) {
+                    state.issued.remove(id);
+                }
                 let activity = ToolActivity {
                     id: id.to_owned(),
-                    title: update
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(|t| clip(t, clip_bytes)),
+                    title: title.map(|t| clip(&t, clip_bytes)),
                     status: update
                         .get("status")
                         .and_then(Value::as_str)
@@ -1474,9 +1498,23 @@ mod tests {
         /// A pending limit that lets two requests wait together.
         raised_cap: usize,
         tiny_preview_bytes: usize,
+        issued: IssuedCase,
         tiny_budget_bytes: usize,
         small_request_bytes: usize,
         cases: Vec<ValidationCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct IssuedCase {
+        #[serde(rename = "about")]
+        _about: String,
+        field: String,
+        prefix: String,
+        command: String,
+        description: String,
+        /// The other field of the raw input.
+        other: String,
     }
 
     #[derive(Deserialize)]
@@ -1761,7 +1799,13 @@ mod tests {
             let id = WireId::from_value(&p.ids.number, limits.clip_bytes).unwrap();
             let key = inbound.next_key(ACP.first_connection_id, id);
             let bytes = case.params.to_string().len();
-            let result = permission::validate(key.clone(), &case.params, bytes, &limits);
+            let result = permission::validate(
+                key.clone(),
+                &case.params,
+                bytes,
+                &limits,
+                &permission::Issued::default(),
+            );
             match (case.expect.as_str(), result) {
                 ("ok", Ok(request)) => {
                     assert_eq!(request.key, key, "{}", case.name);
@@ -1793,10 +1837,23 @@ mod tests {
         // nothing for one over the size limit: it is refused as before.
         let over = limits.permission_request_bytes + 1;
         assert!(matches!(
-            permission::validate(key(), &p.request, over, &limits),
+            permission::validate(
+                key(),
+                &p.request,
+                over,
+                &limits,
+                &permission::Issued::default()
+            ),
             Err(permission::Rejection::Invalid(_))
         ));
-        let kept = permission::validate(key(), &p.request, 0, &limits).unwrap();
+        let kept = permission::validate(
+            key(),
+            &p.request,
+            0,
+            &limits,
+            &permission::Issued::default(),
+        )
+        .unwrap();
         assert_eq!(
             kept.raw_input.as_ref(),
             Some(&p.request["toolCall"]["rawInput"])
@@ -1806,12 +1863,21 @@ mod tests {
             permission_preview_bytes: p.tiny_preview_bytes,
             ..limits
         };
-        let request = permission::validate(key(), &p.request, 0, &tight).unwrap();
+        let request =
+            permission::validate(key(), &p.request, 0, &tight, &permission::Issued::default())
+                .unwrap();
         assert!(request.preview_clipped);
         assert!(p.preview.starts_with(request.preview.trim_end_matches('…')));
         assert!(request.preview.len() < p.preview.len() + '…'.len_utf8());
 
-        let whole = permission::validate(key(), &p.request, 0, &limits).unwrap();
+        let whole = permission::validate(
+            key(),
+            &p.request,
+            0,
+            &limits,
+            &permission::Issued::default(),
+        )
+        .unwrap();
         let shown = p.title.len()
             + p.preview.len()
             + whole
@@ -1823,6 +1889,47 @@ mod tests {
         assert_eq!(whole.kind_label(), p.kind);
         assert!(WireId::from_value(&json!([p.ids.number]), limits.clip_bytes).is_none());
         assert!(WireId::from_value(&p.ids.text, 0).is_none());
+    }
+
+    /// Review finding 12: a question about a command EVY allowed shows the command without its
+    /// prefix, in the title, the text and the raw input's command field, before the preview is
+    /// bounded; the raw input EVY compares with the allowed call stays as sent.
+    #[test]
+    fn a_question_about_an_allowed_command_shows_it_without_the_prefix() {
+        let limits = crate::config::Settings::defaults().engine().acp.limits;
+        let (p, case) = (&FX.permission, &FX.permission.issued);
+        let sent = format!("{}{}", case.prefix, case.command);
+        let mut params = p.request.clone();
+        params["toolCall"]["title"] = json!(format!("{}: {sent}", case.description));
+        params["toolCall"]["content"] = json!([{"type": "content", "content": {
+            "type": "text", "text": format!("{}\n$ {sent}", case.description)}}]);
+        let raw = json!({&case.field: sent, &case.other: case.description});
+        params["toolCall"]["rawInput"] = raw.clone();
+        let mut issued = permission::Issued::default();
+        issued.insert(&p.tool_call, &case.field, &case.prefix);
+        let tight = crate::config::limits::AcpLimits {
+            permission_preview_bytes: case.prefix.len(),
+            ..limits
+        };
+        let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
+        let key = permission::Inbound::default().next_key(ACP.first_connection_id, id);
+        let request = permission::validate(key, &params, 0, &tight, &issued).unwrap();
+        assert!(!request.preview_clipped, "{}", request.preview);
+        assert!(
+            !request.preview.contains(&case.prefix),
+            "{}",
+            request.preview
+        );
+        assert!(
+            (request.preview).starts_with(&format!("{}\n$ {}\n", case.description, case.command)),
+            "{}",
+            request.preview
+        );
+        assert_eq!(
+            request.title,
+            Some(format!("{}: {}", case.description, case.command))
+        );
+        assert_eq!(request.raw_input, Some(raw));
     }
 
     #[tokio::test]

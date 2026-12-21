@@ -6039,6 +6039,54 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     }
 }
 
+/// Review finding 12: what the owner is shown of a command EVY allowed is the command without
+/// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
+/// them) and in the call's activity (its title and its command argument only).
+#[tokio::test]
+async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
+    let hermes = RuntimeKind::Hermes;
+    let s = &FAKE.hook.steps;
+    let p = &FAKE.permission;
+    let original = FAKE.hook.commands[&hermes].arguments["command"]
+        .as_str()
+        .unwrap();
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        runtime: Some(hermes),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let steps = hook_steps(&[&s.check_command, &s.ask_command, &s.ask_command]);
+    let chat = host.begin(None, &steps).await;
+    let question = host.questions(1).await;
+    let titled = format!("{}: {original}", p.description);
+    assert!(
+        question.effect.iter().any(|fact| fact.value == titled),
+        "{:?}",
+        question.effect
+    );
+    let text = format!("{}\n$ {original}\n", p.description);
+    assert!(question.details.contains(&text), "{}", question.details);
+    assert!(
+        question
+            .choices
+            .iter()
+            .any(|c| c.decision == OwnerDecision::Approve),
+        "{question:?}"
+    );
+    host.answer(&question, OwnerDecision::Decline);
+    let reply = host.finish(&chat).await;
+    assert!(reply.turn_id.is_some(), "{reply:?}");
+    let turns = host.store.turns(&chat).unwrap();
+    let activity = &turns[0].tool_activity[0];
+    assert_eq!(activity.title.as_deref(), Some(original));
+    let input = activity.input.as_ref().unwrap();
+    assert_eq!(input["command"], original);
+    let echoed = input[&FAKE.hook.echo_field].as_str().unwrap();
+    assert!(echoed.ends_with(original) && echoed != original, "{echoed}");
+    host.shutdown().await;
+}
+
 /// A file tool may not change EVY's own folder, wherever the path points from; reading it is
 /// not refused for that.
 #[tokio::test]
