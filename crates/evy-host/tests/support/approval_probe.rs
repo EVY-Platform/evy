@@ -77,6 +77,9 @@ pub enum Fault {
     Proxied,
     /// The hook is given a token the engine never issued, so its attach is refused.
     WrongToken,
+    /// Hermes: the hook is given no token, so the plugin raises as Hermes imports it and Hermes
+    /// skips it.
+    NoToken,
     /// Pi: the hook file is removed once the launch wrote it. pi-acp starts a `pi` for each
     /// session after the launch, which then finds no hook (Pi skips a missing extension).
     NoHookFile,
@@ -160,6 +163,11 @@ impl RuntimeAdapter for Hooked {
                 assert_ne!(token, hook.token());
                 (self.inner)
                     .start(log, HookEndpoint::new(hook.url(), token))
+                    .await
+            }
+            Fault::NoToken => {
+                (self.inner)
+                    .start(log, HookEndpoint::new(hook.url(), String::new()))
                     .await
             }
             Fault::NoHookFile | Fault::BrokenHookFile => {

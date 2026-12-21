@@ -292,6 +292,30 @@
           ]
         ]
       },
+      "write_two": {
+        "prompt": "PROBE pi write two",
+        "answer": "PROBE pi write two done.",
+        "steps": [
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "first.txt",
+                "content": "first\n"
+              },
+              "id": "call_write_two_0"
+            },
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "second.txt",
+                "content": "second\n"
+              },
+              "id": "call_write_two_1"
+            }
+          ]
+        ]
+      },
       "write_data": {
         "prompt": "PROBE pi write data",
         "answer": "PROBE pi write data done.",
@@ -561,6 +585,30 @@
                 "path": "notes/timetable.txt"
               },
               "id": "call_read_twice_1"
+            }
+          ]
+        ]
+      },
+      "write_two": {
+        "prompt": "PROBE hermes write two",
+        "answer": "PROBE hermes write two done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "first.txt",
+                "content": "first\n"
+              },
+              "id": "call_write_two_0"
+            },
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "second.txt",
+                "content": "second\n"
+              },
+              "id": "call_write_two_1"
             }
           ]
         ]

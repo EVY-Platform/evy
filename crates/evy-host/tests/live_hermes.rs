@@ -120,6 +120,18 @@ impl Harness {
         self.adapter.describe().session_cwd
     }
 
+    /// Opens a new session, whose hook must have attached, as EVY requires before a prompt.
+    async fn open(&self, conn: &AcpConnection) -> String {
+        let session = conn.new_session(&self.cwd()).await.unwrap();
+        self.assert_attached(&session);
+        session
+    }
+
+    fn assert_attached(&self, session: &str) {
+        let attached = self.route.attached().iter().any(|s| s == session);
+        assert!(attached, "the hook of {session} did not attach");
+    }
+
     async fn start(&self) -> StartedRuntime {
         let started = Instant::now();
         let rt = self
@@ -147,6 +159,7 @@ impl Harness {
         conn.load_session(&session_id, &self.cwd())
             .await
             .unwrap_or_else(|e| panic!("load {session_id}: {e:#}"));
+        self.assert_attached(&session_id);
         eprintln!("load: {:?}", started.elapsed());
         session_id
     }
@@ -279,11 +292,7 @@ async fn long_history_import() {
 async fn cancel_then_prompt_a_fresh_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(&h.cwd()).await.unwrap();
-    assert!(
-        h.route.attached().contains(&session),
-        "the session's hook attached"
-    );
+    let session = h.open(&conn).await;
     let mut rx = conn.prompt(&session, &FX.cancel_prompt);
     let started = Instant::now();
     let outcome = tokio::time::timeout(TIMING.live(), async {
@@ -368,13 +377,13 @@ async fn ready_when_start_returns() {
         "temp files left behind: {leftovers:?}"
     );
 
-    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let session = h.open(&conn).await;
     assert_pong(&conn, &session).await;
 
     // A second start while the first gateway runs (crash leftover) replaces it.
     drop(conn);
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let session = h.open(&conn).await;
     assert_pong(&conn, &session).await;
     conn.shutdown(TIMING.short_timeout()).await;
 

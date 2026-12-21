@@ -219,8 +219,8 @@ async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
     the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Hermes).await;
 }
 
-/// A hook that never attaches the session, because it is missing, cannot load or holds a
-/// token EVY never issued: EVY sends the session no prompt, fails the turn and stops the
+/// A hook that never attaches the session, because it is missing, cannot load or import, or
+/// holds a token EVY never issued: EVY sends the session no prompt, fails the turn and stops the
 /// runtime. A missing hook or a refused attach stops it once the attach wait ends; a hook Pi
 /// cannot load makes the `pi` of the session exit, so the session cannot be opened and EVY
 /// stops Pi then. Nothing reaches the model and nothing is written.
@@ -261,6 +261,12 @@ async fn pi_a_hook_with_a_wrong_token_gets_no_prompt() {
 #[ignore = "installs the runtimes"]
 async fn hermes_a_hook_with_a_wrong_token_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::WrongToken).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_a_hook_that_fails_to_import_gets_no_prompt() {
+    a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::NoToken).await;
 }
 
 /// EVY becomes unreachable between two steps of one turn: the read before ran, the write after
@@ -326,7 +332,7 @@ async fn hermes_an_unchecked_call_stops_the_runtime() {
 /// The model asks for the same read twice in one step: Pi runs both, each checked, dispatched
 /// and completed on its own; Hermes collapses identical calls of one step into one before any
 /// hook sees them. Either way the runtime keeps running.
-async fn two_identical_calls_at_once_each_run_once(kind: RuntimeKind) {
+async fn identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(kind: RuntimeKind) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
     bench.run("read_twice", unasked).await.finished();
     let calls = match kind {
@@ -344,14 +350,45 @@ async fn two_identical_calls_at_once_each_run_once(kind: RuntimeKind) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn pi_two_identical_calls_at_once_each_run_once() {
-    two_identical_calls_at_once_each_run_once(RuntimeKind::Pi).await;
+async fn pi_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
+    identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn hermes_two_identical_calls_at_once_each_run_once() {
-    two_identical_calls_at_once_each_run_once(RuntimeKind::Hermes).await;
+async fn hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
+    identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Hermes).await;
+}
+
+/// Two writes with their own ids in one step each run once, on their own allow: both files
+/// hold what their call wrote, and each call was dispatched and completed once.
+async fn two_calls_in_one_step_each_run_once(kind: RuntimeKind) {
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    bench.run("write_two", unasked).await.finished();
+    let scenario = &bench.scenario("write_two").steps[0];
+    for call in scenario {
+        let path = call.arguments["path"].as_str().unwrap();
+        assert_eq!(
+            bench.read(path).as_deref(),
+            call.arguments["content"].as_str(),
+            "{path}"
+        );
+    }
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, scenario.len());
+    assert_eq!(bench.count(AuditOutcome::Completed).await, scenario.len());
+    bench.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_two_calls_in_one_step_each_run_once() {
+    two_calls_in_one_step_each_run_once(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_two_calls_in_one_step_each_run_once() {
+    two_calls_in_one_step_each_run_once(RuntimeKind::Hermes).await;
 }
 
 fn written(bench: &Bench, path: &str) -> String {
@@ -851,7 +888,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         .await
         .expect("the engine stopped")
         .ok();
-    tokio::time::sleep(TIMING.settle()).await;
     assert!(alive(&left), "the crash left {left} running");
     projected.extend(observed.take_projected());
     let (host, mut observed) = Engine::start_observed(config()).unwrap();
