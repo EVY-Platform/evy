@@ -1072,7 +1072,8 @@ impl Core {
     }
 
     /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
-    /// off the loop: unless it finds the same target, nothing is dispatched (review 4).
+    /// off the loop and within `tools.observe_wait`: unless it finds the same target in that
+    /// time, nothing is dispatched (review 4).
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         let committing = (self.turn.as_ref().and_then(|t| t.approvals.op(id)))
             .is_some_and(|gate| matches!(gate.state, OpState::Committing { .. }));
@@ -1100,12 +1101,11 @@ impl Core {
         let operation = id.to_owned();
         let authority = authority.to_vec();
         let (failed, failed_authority) = (operation.clone(), authority.clone());
+        let wait = self.config.settings.tools().observe_wait;
         self.spawn_task(
             async move {
-                let unchanged =
-                    tokio::task::spawn_blocking(move || facts::reobserve(&target, &paths))
-                        .await
-                        .unwrap_or(false);
+                let read = tokio::task::spawn_blocking(move || facts::reobserve(&target, &paths));
+                let unchanged = matches!(tokio::time::timeout(wait, read).await, Ok(Ok(true)));
                 super::TaskMsg::Reobserved {
                     generation,
                     operation,

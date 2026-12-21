@@ -3,12 +3,13 @@
 //! runtime's own variables, and carrying this launch's mark ([`super::process`]), which lets
 //! the runtime's stop end what the command leaves running.
 //!
-//! Every value is one shell word, and every step ends the command (status 126) when it fails:
-//! the shell must be bash, which names the variables to unset by prefix itself, and the mark
-//! file the descriptor holds must hold this launch's value. A variable name that is not a plain
-//! name, or a launch with no mark, gives no prefix: the command is denied rather than run
-//! unmarked. The original command
-//! follows the prefix unchanged after a newline. The facts, the digest, the audit and what the
+//! Every value is one shell word, and every step ends the command (status 126) when it fails,
+//! including when the mark file the descriptor holds does not hold this launch's value. The
+//! steps are POSIX `sh` but one: unsetting variables by prefix needs bash's `${!PREFIX@}`, since
+//! POSIX `sh` can only list names by parsing `set` or `export -p`, whose values may span lines.
+//! So a prefix to unset makes the shell having to be bash a step of its own. A variable name that
+//! is not a plain name, or a launch with no mark, gives no prefix: the command is denied rather
+//! than run unmarked. The original command follows the prefix unchanged after a newline. The facts, the digest, the audit and what the
 //! owner is shown are the original command's; [`shown`] strips exactly the prefix issued for a
 //! call and nothing that only looks like it.
 
@@ -25,9 +26,12 @@ pub(crate) fn prefix(environment: &CommandEnvironment) -> Option<String> {
     if !names.into_iter().all(|name| plain_name(name)) {
         return None;
     }
-    let mut steps = vec!["[ -n \"${BASH_VERSION-}\" ]".to_owned()];
+    let mut steps = Vec::new();
     if !environment.unset.is_empty() {
         steps.push(format!("unset {}", environment.unset.join(" ")));
+    }
+    if !environment.unset_prefixes.is_empty() {
+        steps.push("[ -n \"${BASH_VERSION-}\" ]".to_owned());
     }
     for prefix in &environment.unset_prefixes {
         steps.push(format!("unset ${{!{prefix}@}}"));
@@ -131,6 +135,29 @@ mod tests {
         ended(&command);
         std::fs::write(&mark, value).unwrap();
         assert_eq!(run(&command), "ran");
+    }
+
+    /// Only unsetting variables by prefix needs bash: in a POSIX `sh` that is not bash, the
+    /// prefix runs the command when there is no prefix to unset, and ends it when there is.
+    #[test]
+    fn only_a_prefix_to_unset_needs_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut environment = environment(dir.path());
+        let posix = |environment: &CommandEnvironment| {
+            let command = prefixed(&prefix(environment).unwrap(), "printf ran");
+            Command::new("/bin/dash")
+                .arg("-c")
+                .arg(command)
+                .output()
+                .unwrap()
+        };
+        let ended = posix(&environment);
+        assert_eq!(ended.status.code(), Some(126), "{ended:?}");
+        assert!(ended.stdout.is_empty(), "{ended:?}");
+        environment.unset_prefixes.clear();
+        let ran = posix(&environment);
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(ran.stdout, b"ran");
     }
 
     #[test]
