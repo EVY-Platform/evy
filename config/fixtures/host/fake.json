@@ -126,7 +126,10 @@
       "complete": "complete",
       "fail": "fail",
       "report": "report",
-      "wait_cancel": "wait-cancel"
+      "wait_cancel": "wait-cancel",
+      "check_command": "check-command",
+      "ask_command": "ask-command",
+      "end_command": "end-command"
     }
   },
   "unknown": {

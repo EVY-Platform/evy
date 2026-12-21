@@ -144,7 +144,10 @@ impl Approvals {
         write: &super::write_verification::WriteVerification,
     ) -> bool {
         self.ops.iter().any(|gate| {
-            matches!(gate.state, OpState::Dispatched { .. }) && write.matches(&gate.op, &gate.tool)
+            matches!(
+                gate.state,
+                OpState::Dispatched | OpState::Questioned | OpState::Ended
+            ) && write.matches(&gate.op, &gate.tool)
         })
     }
 
@@ -156,7 +159,9 @@ impl Approvals {
     pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
         (self.ops.iter_mut())
             .filter_map(|op| match &mut op.state {
-                OpState::Held { reply } | OpState::Asking { reply, .. } => Some(reply),
+                OpState::Held { reply }
+                | OpState::Asking { reply, .. }
+                | OpState::Committing { reply } => Some(reply),
                 _ => None,
             })
             .collect()
@@ -176,16 +181,25 @@ impl Approvals {
         self.ops.iter_mut().find(|op| op.op.id() == id)
     }
 
+    /// The stream showed the call `tool_call_id` end: no question can use its allow any more.
+    pub(super) fn ended(&mut self, tool_call_id: &str) {
+        for gate in &mut self.ops {
+            if gate.tool_call_id == tool_call_id && gate.state.running() {
+                gate.state = OpState::Ended;
+            }
+        }
+    }
+
     /// The allowed call `operation` was reported: no question can use it any more.
     pub(super) fn reported(&mut self, operation: &str) {
         if let Some(gate) = self.op_mut(operation) {
-            gate.reported = true;
-            gate.state = OpState::Closed;
+            gate.state = OpState::Reported;
         }
     }
 
     pub(super) fn was_reported(&self, operation: &str) -> bool {
-        self.op(operation).is_some_and(|gate| gate.reported)
+        self.op(operation)
+            .is_some_and(|gate| matches!(gate.state, OpState::Reported))
     }
 
     /// The prefix EVY issued for the command of the call `id`.
@@ -220,10 +234,6 @@ struct GateOp {
     prefix: Option<String>,
     /// Whether the report must carry the result (a tool whose reply lists the open pages).
     wants_result: bool,
-    /// The target is being read again before the commit.
-    committing: bool,
-    /// The report arrived.
-    reported: bool,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
@@ -238,20 +248,54 @@ impl GateOp {
 
 enum OpState {
     /// Waiting for intent extraction, or for the page's subject, before deciding.
-    Held { reply: oneshot::Sender<CheckReply> },
+    Held {
+        reply: oneshot::Sender<CheckReply>,
+    },
     Asking {
         reply: oneshot::Sender<CheckReply>,
         /// Checks still to answer, the one asked first.
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Allowed and recorded as dispatched; the report has not arrived.
-    Dispatched {
-        /// One of Hermes' own questions about it was answered already.
-        questioned: bool,
+    /// Allowed; its target is being read again before the allow is sent.
+    Committing {
+        reply: oneshot::Sender<CheckReply>,
     },
-    /// Reported, denied or withdrawn.
+    /// Allowed and recorded as dispatched; running as far as EVY knows.
+    Dispatched,
+    /// Running, and one of the runtime's own questions about it was answered by its allow.
+    Questioned,
+    /// The stream showed it end; its report has not arrived.
+    Ended,
+    Reported,
+    /// Denied or withdrawn.
     Closed,
+}
+
+impl OpState {
+    /// The check's reply, while the hook waits for it.
+    fn reply(&self) -> Option<&oneshot::Sender<CheckReply>> {
+        match self {
+            OpState::Held { reply }
+            | OpState::Asking { reply, .. }
+            | OpState::Committing { reply } => Some(reply),
+            _ => None,
+        }
+    }
+
+    fn take_reply(&mut self, next: OpState) -> Option<oneshot::Sender<CheckReply>> {
+        match std::mem::replace(self, next) {
+            OpState::Held { reply }
+            | OpState::Asking { reply, .. }
+            | OpState::Committing { reply } => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// Allowed, not reported, and not seen ending.
+    fn running(&self) -> bool {
+        matches!(self, OpState::Dispatched | OpState::Questioned)
+    }
 }
 
 enum Asks {
@@ -271,6 +315,31 @@ struct Question {
     view: ApprovalView,
     deadline: Instant,
     asks: Asks,
+}
+
+/// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `gate`:
+/// the checked tool, arguments and path, replacing the text EVY read.
+fn edit_asked_about(
+    gate: &GateOp,
+    tool: &str,
+    arguments: &serde_json::Value,
+    diff: &crate::acp::NativeDiff,
+) -> bool {
+    let Some(target) = &gate.target else {
+        return false;
+    };
+    let mut checked = gate.op.parameters().clone();
+    if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &gate.replaced) {
+        fields.extend(replaced.clone());
+    }
+    let baseline = match (&target.version, &diff.old_text) {
+        (Some(facts::Version::Sha256(sha)), Some(old)) => {
+            crate::runtime::install::sha256_hex(old.as_bytes()) == *sha
+        }
+        (Some(facts::Version::Missing), None) => true,
+        _ => false,
+    };
+    gate.tool == tool && checked == *arguments && diff.path == target.path && baseline
 }
 
 /// The narrowest option that allows: allow once. A request offering only broader ones gets
@@ -639,8 +708,6 @@ impl Core {
             replaced,
             prefix,
             wants_result,
-            committing: false,
-            reported: false,
             deadline,
             expires_at_ms: self.clock.now_ms()
                 + deadline
@@ -809,7 +876,7 @@ impl Core {
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return false;
         };
-        let (OpState::Held { reply } | OpState::Asking { reply, .. }) = &gate.state else {
+        let Some(reply) = gate.state.reply() else {
             return false;
         };
         if reply.is_closed() {
@@ -965,10 +1032,7 @@ impl Core {
             write.declined = true;
         }
         gate.scoring = None;
-        gate.committing = false;
-        if let OpState::Held { reply } | OpState::Asking { reply, .. } =
-            std::mem::replace(&mut gate.state, OpState::Closed)
-        {
+        if let Some(reply) = gate.state.take_reply(OpState::Closed) {
             let _ = reply.send(CheckReply::denied(reason));
         }
         if let Some(audit) = audit
@@ -982,7 +1046,9 @@ impl Core {
     /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
     /// off the loop: unless it finds the same target, nothing is dispatched (review 4).
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
-        if !self.gate_waiting(id) {
+        let committing = (self.turn.as_ref().and_then(|t| t.approvals.op(id)))
+            .is_some_and(|gate| matches!(gate.state, OpState::Committing { .. }));
+        if committing || !self.gate_waiting(id) {
             return;
         }
         let Some(runtime) = self.turn.as_ref().map(|turn| turn.runtime) else {
@@ -999,7 +1065,9 @@ impl Core {
         let Some(target) = gate.target.clone().filter(|t| t.version.is_some()) else {
             return self.commit_operation(id, authority, store_ok);
         };
-        gate.committing = true;
+        if let Some(reply) = gate.state.take_reply(OpState::Closed) {
+            gate.state = OpState::Committing { reply };
+        }
         self.drop_questions_of(id);
         let operation = id.to_owned();
         let authority = authority.to_vec();
@@ -1043,10 +1111,10 @@ impl Core {
             return;
         };
         let current = turn.generation == generation && !turn.cancelling;
-        let Some(gate) = turn.approvals.op_mut(operation).filter(|g| g.committing) else {
+        let committing = |g: &&mut GateOp| matches!(g.state, OpState::Committing { .. });
+        let Some(gate) = turn.approvals.op_mut(operation).filter(committing) else {
             return;
         };
-        gate.committing = false;
         if !current || Some(gate.op.context().connection) != connection {
             return self.close_operation(operation, &TOOL_FACTS.reasons.cancelled, None);
         }
@@ -1137,8 +1205,7 @@ impl Core {
         let Some(gate) = turn.approvals.op_mut(id) else {
             return;
         };
-        let previous =
-            std::mem::replace(&mut gate.state, OpState::Dispatched { questioned: false });
+        let reply = gate.state.take_reply(OpState::Dispatched);
         turn.calls.allow(&gate.tool_call_id);
         let order = self.hook.as_mut().map_or(0, |hook| {
             hook.dispatches += 1;
@@ -1168,7 +1235,7 @@ impl Core {
         if let Some(hook) = self.hook.as_mut() {
             hook.dispatched.insert(key, dispatched);
         }
-        if let OpState::Held { reply } | OpState::Asking { reply, .. } = previous
+        if let Some(reply) = reply
             && reply.send(allow).is_err()
         {
             // The hook left after the dispatch was recorded: the call may still run, so it
@@ -1283,10 +1350,8 @@ impl Core {
         if let Some(option) = allow_once(&request)
             && let Some(id) = self.allowed_call_asked_about(&request)
         {
-            if let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id))
-                && let OpState::Dispatched { questioned, .. } = &mut gate.state
-            {
-                *questioned = true;
+            if let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) {
+                gate.state = OpState::Questioned;
             }
             return answer(PermissionReply::Selected(option));
         }
@@ -1314,60 +1379,45 @@ impl Core {
     }
 
     /// The call this runtime question is about, when EVY allowed exactly it in this session and
-    /// turn, it is still running and no question used it yet (audit 5, reviews 4 and 9). A
-    /// command must be the only one running and read exactly as EVY sent it; an edit must name
-    /// the checked tool, arguments and path, and replace the text EVY read.
+    /// turn, it is still running and no question used it yet (audit 5, reviews 4 and 9). Every
+    /// call still running counts, questioned or not, so the question binds only when it can name
+    /// no other: a command must be the only command running and read exactly as EVY sent it; an
+    /// edit must be the only running call with the checked tool, arguments and path that replaces
+    /// the text EVY read. Anything else is the owner's question.
     fn allowed_call_asked_about(&self, request: &PermissionRequest) -> Option<String> {
         let connection = self.running()?.conn.id();
         let turn = self.turn.as_ref()?;
         let words = &TOOL_FACTS.native_questions;
         let raw = request.raw_input.as_ref()?;
-        let live: Vec<&GateOp> = (turn.approvals.ops.iter())
-            .filter(|gate| {
-                matches!(
-                    gate.state,
-                    OpState::Dispatched {
-                        questioned: false,
-                        ..
-                    }
-                ) && gate.op.context().connection == connection
-                    && gate.op.context().session == request.session_id
-            })
-            .collect();
-        if let Some(command) = raw.get(&words.command).and_then(serde_json::Value::as_str) {
-            let commands: Vec<&&GateOp> = (live.iter())
-                .filter(|gate| gate.op.facts().route == policy::Route::Shell)
-                .collect();
-            let [only] = commands.as_slice() else {
-                return None;
+        let running = (turn.approvals.ops.iter()).filter(|gate| {
+            gate.state.running()
+                && gate.op.context().connection == connection
+                && gate.op.context().session == request.session_id
+        });
+        let candidates: Vec<&GateOp> =
+            if let Some(command) = raw.get(&words.command).and_then(serde_json::Value::as_str) {
+                let commands: Vec<&GateOp> = running
+                    .filter(|gate| gate.op.facts().route == policy::Route::Shell)
+                    .collect();
+                let [only] = commands.as_slice() else {
+                    return None;
+                };
+                let sent = only.replaced.as_ref()?.values().next()?.as_str()?;
+                commands.into_iter().filter(|_| sent == command).collect()
+            } else {
+                let tool = raw.get(&words.tool)?.as_str()?;
+                let arguments = raw.get(&words.arguments)?;
+                let [diff] = request.diffs.as_slice() else {
+                    return None;
+                };
+                running
+                    .filter(|gate| edit_asked_about(gate, tool, arguments, diff))
+                    .collect()
             };
-            let sent = only.replaced.as_ref()?.values().next()?.as_str()?;
-            return (sent == command).then(|| only.op.id().to_owned());
-        }
-        let tool = raw.get(&words.tool)?.as_str()?;
-        let arguments = raw.get(&words.arguments)?;
-        let [diff] = request.diffs.as_slice() else {
+        let [only] = candidates.as_slice() else {
             return None;
         };
-        live.iter()
-            .find(|gate| {
-                let Some(target) = &gate.target else {
-                    return false;
-                };
-                let mut checked = gate.op.parameters().clone();
-                if let (Some(fields), Some(replaced)) = (checked.as_object_mut(), &gate.replaced) {
-                    fields.extend(replaced.clone());
-                }
-                let baseline = match (&target.version, &diff.old_text) {
-                    (Some(facts::Version::Sha256(sha)), Some(old)) => {
-                        crate::runtime::install::sha256_hex(old.as_bytes()) == *sha
-                    }
-                    (Some(facts::Version::Missing), None) => true,
-                    _ => false,
-                };
-                gate.tool == tool && checked == *arguments && diff.path == target.path && baseline
-            })
-            .map(|gate| gate.op.id().to_owned())
+        matches!(only.state, OpState::Dispatched).then(|| only.op.id().to_owned())
     }
 
     pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {
@@ -1854,10 +1904,7 @@ impl Core {
     pub(super) fn on_gate_left(&mut self) {
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())
-                .filter(|g| match &g.state {
-                    OpState::Held { reply } | OpState::Asking { reply, .. } => reply.is_closed(),
-                    _ => false,
-                })
+                .filter(|g| g.state.reply().is_some_and(oneshot::Sender::is_closed))
                 .map(|g| g.op.id().to_owned())
                 .collect()
         });
@@ -1919,7 +1966,7 @@ impl Core {
             }
         }
         let closing: Vec<String> = (approvals.ops.iter())
-            .filter(|g| matches!(g.state, OpState::Held { .. } | OpState::Asking { .. }))
+            .filter(|g| g.state.reply().is_some())
             .map(|g| g.op.id().to_owned())
             .collect();
         for id in closing {
@@ -1928,7 +1975,7 @@ impl Core {
                 .as_ref()
                 .and_then(|t| t.approvals.op(&id))
                 .and_then(|g| {
-                    matches!(g.state, OpState::Held { .. } | OpState::Asking { .. }).then(|| {
+                    g.state.reply().is_some().then(|| {
                         Audit::decided(
                             g.assessment.category.clone(),
                             Source::Policy,

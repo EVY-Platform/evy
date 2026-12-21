@@ -419,10 +419,14 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if turn
-            .calls
-            .saw(turn.runtime, &activity.id, started, status(activity))
-        {
+        let end = status(activity);
+        if matches!(
+            end,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        ) {
+            turn.approvals.ended(&activity.id);
+        }
+        if turn.calls.saw(turn.runtime, &activity.id, started, end) {
             self.stop_unchecked(&activity.id);
         }
     }

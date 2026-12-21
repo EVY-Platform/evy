@@ -482,31 +482,7 @@ impl Agent {
             .or_else(|| call.arguments["command"].as_str())
             .unwrap_or_default();
         let shown = if other { p.command.as_str() } else { sent };
-        let request = RequestPermissionRequest::new(
-            session_id.to_owned(),
-            ToolCallUpdate::new(
-                call.tool_call_id.as_str(),
-                ToolCallUpdateFields::new()
-                    .title(p.title.as_str())
-                    .kind(ToolKind::Execute)
-                    .raw_input(json!({"command": shown})),
-            ),
-            vec![
-                PermissionOption::new(
-                    p.allow.id.as_str(),
-                    p.allow.name.as_str(),
-                    PermissionOptionKind::AllowOnce,
-                ),
-                PermissionOption::new(
-                    p.reject.id.as_str(),
-                    p.reject.name.as_str(),
-                    PermissionOptionKind::RejectOnce,
-                ),
-            ],
-        );
-        let reply = self
-            .settle(self.ask(self.permission_id(false), &request))
-            .await;
+        let reply = (self.command_question(session_id, &call.tool_call_id, shown)).await;
         let _ = (self.hook(
             report,
             json!({"operation": operation, "outcome": completed}),
@@ -516,13 +492,59 @@ impl Agent {
     }
 
     /// Runs the hook steps `words` names (`hook.steps`) for the runtime's call of `hook.calls`.
-    async fn hook_steps(&self, session_id: &str, words: &[&str], cancel: &AtomicBool) {
+    /// Returns the answers to the questions it asked, in order.
+    async fn hook_steps(
+        &self,
+        session_id: &str,
+        words: &[&str],
+        cancel: &AtomicBool,
+    ) -> Vec<String> {
         let [_, check, report] = PREFLIGHT.verbs();
         let [completed, _] = PREFLIGHT.outcomes();
         let steps = &FAKE.hook.steps;
-        let call = &FAKE.hook.calls[&self.args.runtime.expect("hook-steps needs --runtime")];
+        let runtime = self.args.runtime.expect("hook-steps needs --runtime");
+        let call = &FAKE.hook.calls[&runtime];
+        let command = &FAKE.hook.commands[&runtime];
         let mut allowed = std::collections::VecDeque::new();
+        let mut answers = Vec::new();
+        // Each checked command gets its own id; the last one's is the one asked about or ended.
+        let mut commands = 0;
+        let mut sent = String::new();
         for word in words {
+            let command_id = format!("{}-{commands}", command.tool_call_id);
+            if *word == steps.check_command {
+                commands += 1;
+                let id = format!("{}-{commands}", command.tool_call_id);
+                let asked = json!({
+                    "session_id": session_id,
+                    "tool_call_id": id,
+                    "tool": command.tool,
+                    "arguments": command.arguments,
+                });
+                if let Some((_, answer)) = self.hook(check, asked).await
+                    && let Some(operation) = answer["operation"].as_str()
+                {
+                    allowed.push_back(operation.to_owned());
+                    (answer["arguments"]["command"].as_str())
+                        .unwrap_or_default()
+                        .clone_into(&mut sent);
+                }
+                continue;
+            }
+            if *word == steps.ask_command {
+                answers.push(self.command_question(session_id, &command_id, &sent).await);
+                continue;
+            }
+            if *word == steps.end_command {
+                notify_update(
+                    session_id,
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        command_id.clone(),
+                        ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+                    )),
+                );
+                continue;
+            }
             let id = if *word == steps.check_empty || *word == steps.start_empty {
                 ""
             } else {
@@ -578,6 +600,36 @@ impl Agent {
                 panic!("unknown hook step {word}");
             }
         }
+        answers
+    }
+
+    /// Asks the question Hermes asks about a command it finds dangerous, showing `shown`.
+    async fn command_question(&self, session_id: &str, tool_call_id: &str, shown: &str) -> String {
+        let p = &FAKE.permission;
+        let request = RequestPermissionRequest::new(
+            session_id.to_owned(),
+            ToolCallUpdate::new(
+                tool_call_id.to_owned(),
+                ToolCallUpdateFields::new()
+                    .title(p.title.as_str())
+                    .kind(ToolKind::Execute)
+                    .raw_input(json!({"command": shown})),
+            ),
+            vec![
+                PermissionOption::new(
+                    p.allow.id.as_str(),
+                    p.allow.name.as_str(),
+                    PermissionOptionKind::AllowOnce,
+                ),
+                PermissionOption::new(
+                    p.reject.id.as_str(),
+                    p.reject.name.as_str(),
+                    PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        );
+        self.settle(self.ask(self.permission_id(false), &request))
+            .await
     }
 
     /// A tool call no check allowed: it completes (`open: false`), or starts with an empty id
@@ -796,8 +848,12 @@ impl Agent {
             Self::unchecked_call(&session_id, keyword == keywords.unchecked_open);
             replies.echo(trimmed)
         } else if keyword == keywords.hook_steps {
-            self.hook_steps(&session_id, &rest, &cancel).await;
-            replies.echo(trimmed)
+            let answers = self.hook_steps(&session_id, &rest, &cancel).await;
+            if answers.is_empty() {
+                replies.echo(trimmed)
+            } else {
+                answers.join("\n")
+            }
         } else if keyword == keywords.recall {
             let key = rest.join(" ");
             self.recall(&session_id, &key)

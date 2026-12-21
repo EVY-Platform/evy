@@ -5798,6 +5798,51 @@ async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_al
     host.shutdown().await;
 }
 
+/// Review findings 7 and 15: a runtime question binds to an allow only when it can name no
+/// other running call. A second question against one allow, a question while two commands with
+/// the same text run (one of them already questioned), and a question about a command the
+/// stream showed ending are all the owner's.
+#[tokio::test]
+async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
+    let s = &FAKE.hook.steps;
+    let (p, replies) = (&FAKE.permission, &FAKE.replies);
+    let allowed = replies.permission(&replies.permission_selected(&p.allow.id), 1);
+    let refused = replies.permission(&replies.permission_selected(&p.reject.id), 1);
+    for (steps, expected) in [
+        (
+            &[&s.check_command, &s.ask_command, &s.ask_command][..],
+            vec![&allowed, &refused],
+        ),
+        (
+            &[
+                &s.check_command,
+                &s.ask_command,
+                &s.check_command,
+                &s.ask_command,
+            ][..],
+            vec![&allowed, &refused],
+        ),
+        (
+            &[&s.check_command, &s.end_command, &s.ask_command][..],
+            vec![&refused],
+        ),
+    ] {
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            runtime: Some(RuntimeKind::Hermes),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let chat = host.begin(None, &hook_steps(steps)).await;
+        let question = host.questions(1).await;
+        host.answer(&question, OwnerDecision::Decline);
+        let reply = host.finish(&chat).await;
+        let expected: Vec<&str> = expected.iter().map(|text| text.as_str()).collect();
+        assert_eq!(reply.ok(), expected.join("\n"), "{steps:?}");
+        host.shutdown().await;
+    }
+}
+
 /// A file tool may not change EVY's own folder, wherever the path points from; reading it is
 /// not refused for that.
 #[tokio::test]

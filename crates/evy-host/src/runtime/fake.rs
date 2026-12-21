@@ -98,6 +98,12 @@ pub struct FakeSteps {
     pub report: String,
     /// Show a thought (the prompt reached the agent), then wait until it is cancelled.
     pub wait_cancel: String,
+    /// Check the command of `commands` under a fresh id (its id with a count appended).
+    pub check_command: String,
+    /// Ask Hermes' question about the last checked command, showing the command EVY sent.
+    pub ask_command: String,
+    /// Show the last checked command completed.
+    pub end_command: String,
 }
 
 #[derive(Debug, Deserialize)]
