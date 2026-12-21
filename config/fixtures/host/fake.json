@@ -61,6 +61,7 @@
     "unchecked_open": "unchecked-open",
     "checked_question": "checked-question",
     "checked_question_other": "checked-question-other",
+    "hook_steps": "hook-steps",
     "recall": "recall",
     "unknown_update": "unknown-update",
     "unknown_stop": "unknown-stop",
@@ -116,6 +117,16 @@
     "unchecked": {
       "tool_call_id": "call-unchecked",
       "title": "Run something EVY never saw"
+    },
+    "steps": {
+      "check": "check",
+      "check_empty": "check-empty",
+      "start": "start",
+      "start_empty": "start-empty",
+      "complete": "complete",
+      "fail": "fail",
+      "report": "report",
+      "wait_cancel": "wait-cancel"
     }
   },
   "unknown": {

@@ -63,11 +63,12 @@
 //! | `permission-replay` | the same request twice under one wire id, then waits |
 //! | `permission-disconnect` | one request, then exits with code 3 |
 //! | `permission-clarify` | a question whose options are all answers (none refuses), then waits |
-//! | `permission-card` | one request, a `tool_call` for the request's own tool call (the card), a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
+//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id, a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
 //! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
 //! | `checked-question` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing the command EVY sent, then reports it; replies with the question's outcome as `permission` does |
 //! | `checked-question-other` | the same, with the question showing `permission.command` instead |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
+//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (check, start, complete, fail, report, wait for cancel), then echoes |
 //! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |
 //! | `noise` | writes a non-JSON line to stdout, then echoes |
 //! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
@@ -514,6 +515,71 @@ impl Agent {
         reply
     }
 
+    /// Runs the hook steps `words` names (`hook.steps`) for the runtime's call of `hook.calls`.
+    async fn hook_steps(&self, session_id: &str, words: &[&str], cancel: &AtomicBool) {
+        let [_, check, report] = PREFLIGHT.verbs();
+        let [completed, _] = PREFLIGHT.outcomes();
+        let steps = &FAKE.hook.steps;
+        let call = &FAKE.hook.calls[&self.args.runtime.expect("hook-steps needs --runtime")];
+        let mut allowed = std::collections::VecDeque::new();
+        for word in words {
+            let id = if *word == steps.check_empty || *word == steps.start_empty {
+                ""
+            } else {
+                call.tool_call_id.as_str()
+            };
+            let update = |status| {
+                notify_update(
+                    session_id,
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        id,
+                        ToolCallUpdateFields::new().status(status),
+                    )),
+                );
+            };
+            if *word == steps.check || *word == steps.check_empty {
+                let asked = json!({
+                    "session_id": session_id,
+                    "tool_call_id": id,
+                    "tool": call.tool,
+                    "arguments": call.arguments,
+                });
+                if let Some((_, answer)) = self.hook(check, asked).await
+                    && let Some(operation) = answer["operation"].as_str()
+                {
+                    allowed.push_back(operation.to_owned());
+                }
+            } else if *word == steps.start || *word == steps.start_empty {
+                notify_update(
+                    session_id,
+                    SessionUpdate::ToolCall(
+                        ToolCall::new(id, call.tool.as_str()).status(ToolCallStatus::InProgress),
+                    ),
+                );
+            } else if *word == steps.complete {
+                update(ToolCallStatus::Completed);
+            } else if *word == steps.fail {
+                update(ToolCallStatus::Failed);
+            } else if *word == steps.report {
+                let operation = allowed
+                    .pop_front()
+                    .expect("report follows an allowed check");
+                let reported = json!({"operation": operation, "outcome": completed});
+                let _ = self.hook(report, reported).await;
+            } else if *word == steps.wait_cancel {
+                notify_update(
+                    session_id,
+                    SessionUpdate::AgentThoughtChunk(text_chunk(&FAKE.replies.thought)),
+                );
+                while !cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(self.delay()).await;
+                }
+            } else {
+                panic!("unknown hook step {word}");
+            }
+        }
+    }
+
     /// A tool call no check allowed: it completes (`open: false`), or starts with an empty id
     /// and never ends (`open: true`).
     fn unchecked_call(session_id: &str, open: bool) {
@@ -728,6 +794,9 @@ impl Agent {
             (self.checked_question(&session_id, keyword == keywords.checked_question_other)).await
         } else if keyword == keywords.unchecked_call || keyword == keywords.unchecked_open {
             Self::unchecked_call(&session_id, keyword == keywords.unchecked_open);
+            replies.echo(trimmed)
+        } else if keyword == keywords.hook_steps {
+            self.hook_steps(&session_id, &rest, &cancel).await;
             replies.echo(trimmed)
         } else if keyword == keywords.recall {
             let key = rest.join(" ");
@@ -949,6 +1018,13 @@ impl Agent {
                 serde_json::from_value(json!(name)).expect("fixture names a tool call status")
             };
             let ask = self.ask(self.permission_id(false), &usual(&p.tool_call));
+            notify_update(
+                session_id,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    p.tool_call.as_str(),
+                    ToolCallUpdateFields::new().title(p.title.as_str()),
+                )),
+            );
             notify_update(
                 session_id,
                 SessionUpdate::ToolCall(ToolCall::new(p.tool_call.as_str(), p.title.as_str())),

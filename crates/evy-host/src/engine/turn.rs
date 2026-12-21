@@ -631,11 +631,6 @@ impl Core {
                 self.snap.runtime.context_used = Some(used);
                 self.snap.runtime.context_size = Some(size);
             }
-            Some(TurnEvent::ToolStarted(activity) | TurnEvent::ToolActivity(activity))
-                if turn.cancelling =>
-            {
-                self.show_tool_activity(activity);
-            }
             Some(TurnEvent::ToolStarted(activity)) => {
                 self.watch_tool_call(&activity, true);
                 self.show_tool_activity(activity);
@@ -651,6 +646,7 @@ impl Core {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
+                // A check Pi withdrew when the turn was cancelled may never have arrived.
                 if !turn.cancelling && self.unchecked_at_end() {
                     return None;
                 }

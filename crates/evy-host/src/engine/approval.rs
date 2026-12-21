@@ -37,7 +37,7 @@
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -117,10 +117,6 @@ pub(super) struct Approvals {
     extraction: Option<AbortOnDrop>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
-    /// Ids of calls of EVY's own tools allowed in this turn.
-    pub own: Vec<String>,
-    /// Every tool call id checked in this turn, allowed or not: each is checked once.
-    checked: HashSet<String>,
     /// A question or native request was cancelled, expired or overflowed: a reply that still
     /// ends normally is not committed.
     pub interrupted: bool,
@@ -180,17 +176,6 @@ impl Approvals {
         self.ops.iter_mut().find(|op| op.op.id() == id)
     }
 
-    /// How many calls with the id `id` were allowed in this turn.
-    pub(super) fn allowed(&self, id: &str) -> usize {
-        (self.ops.iter())
-            .filter(|op| {
-                op.tool_call_id == id
-                    && (op.reported || matches!(op.state, OpState::Dispatched { .. }))
-            })
-            .count()
-            + self.own.iter().filter(|own| *own == id).count()
-    }
-
     /// The allowed call `operation` was reported: no question can use it any more.
     pub(super) fn reported(&mut self, operation: &str) {
         if let Some(gate) = self.op_mut(operation) {
@@ -201,11 +186,6 @@ impl Approvals {
 
     pub(super) fn was_reported(&self, operation: &str) -> bool {
         self.op(operation).is_some_and(|gate| gate.reported)
-    }
-
-    /// Whether `id` was checked in this turn at all, allowed or not.
-    pub(super) fn was_checked(&self, id: &str) -> bool {
-        self.checked.contains(id)
     }
 
     /// The prefix EVY issued for the command of the call `id`.
@@ -586,8 +566,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let fresh = !request.tool_call_id.is_empty()
-            && turn.approvals.checked.insert(request.tool_call_id.clone());
+        let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
         if !fresh {
             return deny(reply, &reasons.repeated_call);
         }
@@ -1158,6 +1137,7 @@ impl Core {
         };
         let previous =
             std::mem::replace(&mut gate.state, OpState::Dispatched { questioned: false });
+        turn.calls.allow(&gate.tool_call_id);
         let allow = CheckReply::Allow {
             operation: key.clone(),
             arguments: gate.replaced.clone(),
@@ -1204,7 +1184,7 @@ impl Core {
     ) {
         let key = uuid::Uuid::new_v4().simple().to_string();
         if let Some(turn) = self.turn.as_mut() {
-            turn.approvals.own.push(request.tool_call_id.clone());
+            turn.calls.allow(&request.tool_call_id);
         }
         if let Some(hook) = self.hook.as_mut().filter(|h| h.launch == caller.launch) {
             hook.own.insert(key.clone());

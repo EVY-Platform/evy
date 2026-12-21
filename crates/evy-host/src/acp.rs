@@ -40,8 +40,8 @@
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
 //!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
-//!   While a request waits, `tool_call` updates for its tool call only mirror the question and
-//!   are dropped.
+//!   While a request waits, `tool_call_update`s for its tool call only mirror the question and
+//!   are dropped; a `tool_call` start with that id still arrives.
 //! - A permission request outside a live prompt (no prompt in that session, one being
 //!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
@@ -1261,9 +1261,11 @@ impl Dispatcher {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
                 let session_id = params.get("sessionId").and_then(Value::as_str);
-                if inbound.mirrors(session_id.unwrap_or_default(), id) {
+                if kind == "tool_call_update" && inbound.mirrors(session_id.unwrap_or_default(), id)
+                {
                     // A card for the question itself, not progress of a tool: the question is
-                    // already on the stream, and the tool has not been allowed to run.
+                    // already on the stream, and the tool has not been allowed to run. A start
+                    // with that id is a tool call all the same.
                     self.log.debug(
                         Component::Acp,
                         format!("{kind} mirroring a waiting permission request dropped"),

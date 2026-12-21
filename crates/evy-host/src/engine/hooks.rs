@@ -72,13 +72,67 @@ pub(super) struct Dispatched {
     pub write: Option<(String, String)>,
 }
 
-/// The tool calls a turn's stream showed.
+/// Each tool call id of a turn: the checks its hook asked for and the occurrences the stream
+/// showed, counted one by one.
 #[derive(Default)]
-pub(super) struct ToolCalls {
-    /// Started and not ended.
-    pub open: HashSet<String>,
-    /// How many calls with each id ended completed.
-    pub completed: HashMap<String, usize>,
+pub(super) struct ToolCalls(HashMap<String, Occurrences>);
+
+#[derive(Default)]
+struct Occurrences {
+    /// Checks that reached the turn, refused ones included.
+    checks: usize,
+    /// Checks that were allowed (EVY's own tools included): one occurrence each.
+    allows: usize,
+    starts: usize,
+    completed: usize,
+    /// Occurrences that ended, completed or failed.
+    ended: usize,
+}
+
+impl ToolCalls {
+    /// Records a check of `id`; whether it is the first in this turn.
+    pub(super) fn check(&mut self, id: &str) -> bool {
+        let calls = self.0.entry(id.to_owned()).or_default();
+        calls.checks += 1;
+        calls.checks == 1
+    }
+
+    pub(super) fn allow(&mut self, id: &str) {
+        self.0.entry(id.to_owned()).or_default().allows += 1;
+    }
+
+    /// Counts one stream event for `id`; whether it shows an occurrence no allow covers.
+    /// Hermes starts only what its hook let through, one start per allow. Pi reports every
+    /// call it ran completed, one per allow.
+    fn saw(
+        &mut self,
+        runtime: RuntimeKind,
+        id: &str,
+        started: bool,
+        end: Option<ToolCallStatus>,
+    ) -> bool {
+        let calls = self.0.entry(id.to_owned()).or_default();
+        calls.starts += usize::from(started);
+        if matches!(
+            end,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        ) {
+            calls.ended += 1;
+        }
+        calls.completed += usize::from(end == Some(ToolCallStatus::Completed));
+        match runtime {
+            RuntimeKind::Hermes => started && calls.starts > calls.allows,
+            RuntimeKind::Pi => calls.completed > calls.allows,
+        }
+    }
+
+    /// A call still open with more starts than checks: pi-acp hides the end of a call with an
+    /// empty id, so only its start shows.
+    fn open_unchecked(&self) -> Option<&str> {
+        (self.0.iter())
+            .find(|(_, c)| c.starts > c.ended && c.starts > c.checks)
+            .map(|(id, _)| id.as_str())
+    }
 }
 
 /// The checked path and the hash of the whole content of `op`, a write of `tool`.
@@ -333,46 +387,21 @@ impl Core {
         }
     }
 
-    /// A tool call on the stream of the live turn: started (`started`) or updated.
+    /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
+    /// updated.
     pub(super) fn watch_tool_call(&mut self, activity: &ToolActivity, started: bool) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if turn.cancelling {
-            return;
-        }
-        let id = activity.id.clone();
-        let terminal = matches!(
-            status(activity),
-            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
-        );
-        let calls = &mut turn.calls;
-        if started {
-            calls.open.insert(id.clone());
-        }
-        if terminal {
-            calls.open.remove(&id);
-        }
-        let unchecked = match turn.runtime {
-            // Hermes starts only what its hook let through.
-            RuntimeKind::Hermes => started && turn.approvals.allowed(&id) == 0,
-            RuntimeKind::Pi => {
-                if status(activity) == Some(ToolCallStatus::Completed) {
-                    let done = calls.completed.entry(id.clone()).or_default();
-                    *done += 1;
-                    *done > turn.approvals.allowed(&id)
-                } else {
-                    false
-                }
-            }
-        };
-        if unchecked {
-            self.stop_unchecked(&id);
+        if turn
+            .calls
+            .saw(turn.runtime, &activity.id, started, status(activity))
+        {
+            self.stop_unchecked(&activity.id);
         }
     }
 
-    /// A Pi turn that ends normally with a call still open that was never checked: pi-acp
-    /// hides the end of a call with an empty id.
+    /// A Pi turn that ends normally with a call still open that was never checked.
     pub(super) fn unchecked_at_end(&mut self) -> bool {
         let Some(turn) = self.turn.as_ref() else {
             return false;
@@ -380,8 +409,7 @@ impl Core {
         if turn.runtime != RuntimeKind::Pi {
             return false;
         }
-        let open = (turn.calls.open.iter()).find(|id| !turn.approvals.was_checked(id));
-        let Some(id) = open.cloned() else {
+        let Some(id) = turn.calls.open_unchecked().map(str::to_owned) else {
             return false;
         };
         self.stop_unchecked(&id);

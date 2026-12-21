@@ -75,6 +75,29 @@ pub struct FakeHook {
     /// The command `checked_question` checks, by runtime.
     pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
     pub unchecked: FakeUnchecked,
+    pub steps: FakeSteps,
+}
+
+/// The words of a `hook_steps` prompt, run in order. The call is the runtime's of `calls`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeSteps {
+    /// Check the call; an allow's operation waits for `report`.
+    pub check: String,
+    /// Check a call with an empty id.
+    pub check_empty: String,
+    /// Show the call starting.
+    pub start: String,
+    /// Show a call with an empty id starting.
+    pub start_empty: String,
+    /// Show the call completed.
+    pub complete: String,
+    /// Show the call failed.
+    pub fail: String,
+    /// Report the oldest allowed operation not reported yet as completed.
+    pub report: String,
+    /// Show a thought (the prompt reached the agent), then wait until it is cancelled.
+    pub wait_cancel: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +219,8 @@ pub struct FakeKeywords {
     pub checked_question: String,
     /// The same, but the question shows another command.
     pub checked_question_other: String,
+    /// The hook steps of `hook.steps` the rest of the prompt names, in order, then an echo.
+    pub hook_steps: String,
     pub recall: String,
     pub unknown_update: String,
     pub unknown_stop: String,

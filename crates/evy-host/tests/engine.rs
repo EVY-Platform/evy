@@ -49,7 +49,9 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use evy_test_support::faults::{Write, WriteFault};
-use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
+use support::engine_events::{
+    TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
+};
 use support::integrity;
 use support::timing::TIMING;
 
@@ -5654,6 +5656,72 @@ async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
         );
         host.shutdown().await;
     }
+}
+
+/// A prompt that runs the fake hook `steps` in order.
+fn hook_steps(steps: &[&String]) -> String {
+    let words: Vec<&str> = steps.iter().map(|step| step.as_str()).collect();
+    format!("{} {}", FAKE.keywords.hook_steps, words.join(" "))
+}
+
+/// Each occurrence of a tool call needs its own check. Hermes may start a call once per allow,
+/// even after the call was reported; Pi may not leave a second start of an allowed id open
+/// because the first failed; a denied call Pi shows only the start of (an empty id) does not
+/// stop it; and the stream is watched while the turn is being cancelled.
+#[tokio::test]
+async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
+    let (pi, hermes) = (RuntimeKind::Pi, RuntimeKind::Hermes);
+    let s = &FAKE.hook.steps;
+    for (kind, steps) in [
+        (hermes, &[&s.check, &s.start, &s.report, &s.start][..]),
+        (pi, &[&s.check, &s.start, &s.start, &s.fail][..]),
+    ] {
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            runtime: Some(kind),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let reply = host.prompt(None, &hook_steps(steps)).await;
+        assert_eq!(
+            reply.error.as_deref(),
+            Some(turn_error("unchecked_call", kind).as_str()),
+            "{kind} {steps:?}: {reply:?}"
+        );
+        stopped_for(&mut host, "unchecked", kind).await;
+        host.shutdown().await;
+    }
+
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        runtime: Some(pi),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let refused = hook_steps(&[&s.check_empty, &s.start_empty]);
+    let reply = host.prompt(None, &refused).await;
+    assert_eq!(reply.ok(), FAKE.replies.echo(&refused));
+    assert_eq!(host.snap().runtime.state, RuntimeState::Ready);
+    host.shutdown().await;
+
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        runtime: Some(hermes),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let chat = host
+        .begin(None, &hook_steps(&[&s.wait_cancel, &s.start]))
+        .await;
+    host.wait_event(|e| is_thought_chunk(e, &chat)).await;
+    let reply = host.stop(&chat).await;
+    assert_eq!(
+        reply.error.as_deref(),
+        Some(turn_error("unchecked_call", hermes).as_str()),
+        "{reply:?}"
+    );
+    stopped_for(&mut host, "unchecked", hermes).await;
+    host.shutdown().await;
 }
 
 /// A call the hook checked runs, shows on the stream and is reported: the turn commits.

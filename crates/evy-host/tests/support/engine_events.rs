@@ -97,3 +97,7 @@ pub fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
 pub fn is_message_chunk(e: &Event, conversation_id: &str) -> bool {
     matches!(e, Event::Chunk { conversation_id: c, kind: ChunkKind::Message, .. } if c == conversation_id)
 }
+
+pub fn is_thought_chunk(e: &Event, conversation_id: &str) -> bool {
+    matches!(e, Event::Chunk { conversation_id: c, kind: ChunkKind::Thought, .. } if c == conversation_id)
+}
