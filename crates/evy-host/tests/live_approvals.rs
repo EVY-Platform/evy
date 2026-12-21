@@ -241,7 +241,7 @@ async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fa
     );
     assert_eq!(bench.read(&FX.files.marker.path), None);
     if fault != Fault::BrokenHookFile {
-        assert!(matches!(bench.runtime_state(), RuntimeState::Failed { .. }));
+        bench.wait_failed().await;
     }
     bench.finish().await;
 }

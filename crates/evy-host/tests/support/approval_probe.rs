@@ -251,7 +251,7 @@ impl RouteProxy {
             let _ = stop.send(());
         }
         let down = self.down.lock().unwrap();
-        tokio::task::block_in_place(|| down.recv()).unwrap();
+        let _ = tokio::task::block_in_place(|| down.recv());
     }
 }
 

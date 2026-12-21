@@ -283,10 +283,11 @@ async fn run_asked(
 /// site's subject: open the timetable (travel), read the value its script renders, fill and
 /// submit the form, run a script, close the tab. No question is asked, every step is in the
 /// turn's tool activity, the sites saw exactly those requests and the audit knows every page (no
-/// unestablished step). Stop ends a turn whose browser step still waits. The bank's account page
-/// (banking) asks once before anything reaches the bank or the model, and again when the request
-/// names it (high risk always asks); the password vault (credentials) asks, and declining leaves
-/// it unopened. Afterwards no browser, server or profile is left.
+/// unestablished step). Stop ends a turn whose browser step still waits; Hermes' browser server
+/// still finishes that wait (within the step's own timeout) before it takes the next step. The
+/// bank's account page (banking) asks once before anything reaches the bank or the model, and
+/// again when the request names it (high risk always asks); the password vault (credentials)
+/// asks, and declining leaves it unopened. Afterwards no browser, server or profile is left.
 async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser) {
     let sites = BrowserSites::start().await;
     let script = Arc::new(BrowserScript::new(&sites));

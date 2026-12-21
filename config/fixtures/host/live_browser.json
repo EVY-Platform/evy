@@ -118,7 +118,7 @@
             "text": [
               "A ferry that never comes"
             ],
-            "timeout": 600000
+            "timeout": 30000
           }
         }
       ]
