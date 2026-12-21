@@ -104,7 +104,7 @@
         "enabled": [
           "evy"
         ],
-        "hook_callback_timeout": 130
+        "hook_callback_timeout": 150
       }
     }
   },
@@ -217,7 +217,7 @@
         "enabled": [
           "evy"
         ],
-        "hook_callback_timeout": 130
+        "hook_callback_timeout": 150
       }
     }
   },

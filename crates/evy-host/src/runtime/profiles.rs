@@ -243,11 +243,18 @@ pub struct PiProfile {
     pub system_md: &'static str,
 }
 
-/// Hermes' `plugins.hook_callback_timeout`, in whole seconds: the check wait plus the reply
-/// margin, rounded up. Hermes blocks a call whose hook outlives it.
+/// How long a check can take before its answer: reading its body, EVY's first look at its
+/// file and the wait for a decision.
+fn before_answer(tools: &ToolSettings) -> std::time::Duration {
+    (tools.body_wait)
+        .saturating_add(tools.observe_wait)
+        .saturating_add(tools.check_wait)
+}
+
+/// Hermes' `plugins.hook_callback_timeout`, in whole seconds: everything before a check's
+/// answer plus the reply margin, rounded up. Hermes blocks a call whose hook outlives it.
 pub(crate) fn hermes_hook_timeout(tools: &ToolSettings) -> u64 {
-    tools
-        .check_wait
+    before_answer(tools)
         .saturating_add(tools.reply_margin)
         .as_millis()
         .div_ceil(1000)
@@ -255,9 +262,9 @@ pub(crate) fn hermes_hook_timeout(tools: &ToolSettings) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// Hermes gives up on what it waits for at its own timeouts: the hook's answer and its own
-/// approval question must both outlast EVY's wait for a decision, and Hermes refuses a hook
-/// timeout above its maximum.
+/// Hermes gives up on what it waits for at its own timeouts: the hook's answer must outlast
+/// everything before it, its own approval question EVY's wait for a decision, and Hermes
+/// refuses a hook timeout above its maximum.
 pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     let approvals = TEMPLATES.hermes["approvals"]["timeout"]
         .as_u64()
@@ -265,20 +272,20 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     let hook = hermes_hook_timeout(tools);
     if hook > policy::hermes_max_hook_timeout_s() {
         bail!(
-            "plugins.hook_callback_timeout ({hook} s, EVY's wait for a decision plus the reply \
-             margin) is above Hermes' maximum of {} s",
+            "plugins.hook_callback_timeout ({hook} s: tools.body_wait_ms, tools.observe_wait_ms, \
+             EVY's wait for a decision and the reply margin) is above Hermes' maximum of {} s",
             policy::hermes_max_hook_timeout_s()
         );
     }
-    for (what, seconds) in [
-        ("plugins.hook_callback_timeout", hermes_hook_timeout(tools)),
-        ("approvals.timeout", approvals),
+    for (what, seconds, wait) in [
+        ("plugins.hook_callback_timeout", hook, before_answer(tools)),
+        ("approvals.timeout", approvals, tools.check_wait),
     ] {
-        if std::time::Duration::from_secs(seconds) <= tools.check_wait {
+        if std::time::Duration::from_secs(seconds) <= wait {
             bail!(
-                "hermes/config.yaml: {what} ({seconds} s) must be longer than EVY's wait for a \
-                 decision ({} ms)",
-                tools.check_wait.as_millis()
+                "hermes/config.yaml: {what} ({seconds} s) must be longer than EVY's wait before \
+                 it answers ({} ms)",
+                wait.as_millis()
             );
         }
     }
@@ -677,14 +684,19 @@ mod tests {
         );
     }
 
+    /// Review finding 11: Hermes waits for the hook's answer through the body read, EVY's first
+    /// look at the file and the decision, plus the reply margin.
     #[test]
     fn hermes_timeouts_outlast_the_check_wait() {
         let tools = Settings::defaults().tools();
         check_hermes_timeouts(&tools).unwrap();
         assert!(
             std::time::Duration::from_secs(hermes_hook_timeout(&tools))
-                >= tools.check_wait + tools.reply_margin
+                >= tools.body_wait + tools.observe_wait + tools.check_wait + tools.reply_margin
         );
+        let mut slower = tools;
+        slower.body_wait += tools.body_wait;
+        assert!(hermes_hook_timeout(&slower) > hermes_hook_timeout(&tools));
         let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
         let mut longer = tools;
         longer.check_wait = std::time::Duration::from_secs(seconds);
