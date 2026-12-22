@@ -1049,8 +1049,8 @@ impl Core {
         self.commit_operation(operation);
     }
 
-    /// Record `id` as checked and dispatched on its authority in back-to-back store transactions,
-    /// then allow it once under a fresh key.
+    /// Record `id` as checked and dispatched on its authority in one store transaction, then
+    /// allow it once under a fresh key.
     ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
@@ -1074,33 +1074,20 @@ impl Core {
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let now_ms = self.clock.now_ms();
-        let begun = match self.store() {
-            Some(store) if *store_ok => Some(
-                store
-                    .begin_checked(
-                        &entry.op,
-                        &entry.assessment.category,
-                        authority,
-                        &checks,
-                        store.policy_version(),
-                        now_ms,
-                    )
-                    .and_then(|_| store.claim_dispatch(id, entry.op.digest(), now_ms)),
-            ),
+        let dispatched = match self.store() {
+            Some(store) if *store_ok => Some(store.dispatch(
+                &entry.op,
+                &entry.assessment.category,
+                authority,
+                &checks,
+                store.policy_version(),
+                now_ms,
+            )),
             _ => None,
         };
-        let permit = match begun {
+        let permit = match dispatched {
             Some(Ok(permit)) => Some(permit),
             Some(Err(refusal)) => {
-                // The operation may have been recorded as pending: it never runs.
-                if let Some(store) = self.store()
-                    && let Err(e) = store.cancel(id, now_ms)
-                {
-                    self.log.warn(
-                        Component::Engine,
-                        format!("cancelling operation {id} after its commit failed: {e}"),
-                    );
-                }
                 let reason: Why = match refusal {
                     Refusal::Refused(code) => {
                         self.log.warn(

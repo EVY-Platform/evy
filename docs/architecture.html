@@ -690,7 +690,7 @@ sequenceDiagram
             UI->>E: approve once, remember or decline
         end
         E->>E: for a change, read the target again. A changed file is denied
-        E->>P: begin and claim back to back: dispatching, one-time authority spent
+        E->>P: record as dispatching and spend one-time authority, in one transaction
         E-->>K: allow with an operation key and any replacement arguments
         K->>K: the runtime runs its own tool
         K->>T: report with the outcome

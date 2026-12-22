@@ -5212,10 +5212,9 @@ fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
     records.operations_in(state).unwrap()
 }
 
-/// A second store write that fails after the first recorded the check, and a host that dies
-/// while an allowed call runs: neither runs again. While recovery fails, protected work waits
-/// and routine work runs in memory only. (A process that dies between the two writes is
-/// `operations::tests::operations_crash_at_each_boundary`.)
+/// A commit that fails partway records nothing and its call does not run. A host that dies while
+/// an allowed call runs does not run it again. While recovery fails, protected work waits and
+/// routine work runs in memory only.
 #[tokio::test]
 async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
@@ -5225,20 +5224,28 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     // Allowed and never reported: the host dies while it runs.
     let in_flight = hook.check("in-flight", write).await;
     assert!(allowed(&in_flight), "{in_flight}");
-    // The second write fails: the step was recorded as checked, is never dispatched and does
-    // not run.
+    // The step was inserted when the write that dispatches it fails: the insert is undone too.
     let fault = WriteFault::on(&db, "operations", &[Write::UpdateOf("state")]);
-    let pending = hook.check("pending", write).await;
-    assert!(denied(&pending, reason("store_unavailable")), "{pending}");
-    let [id] = in_state(&permission_records(&fixture.dir), "pending")
-        .try_into()
-        .expect("one pending operation");
-    host.wait_logged(&format!(
-        "cancelling operation {id} after its commit failed: "
-    ))
-    .await;
-    host.wait_logged(&format!("commit of operation {id} failed: "))
-        .await;
+    let failed = hook.check("failed", write).await;
+    assert!(denied(&failed, reason("store_unavailable")), "{failed}");
+    host.wait_logged("commit of operation ").await;
+    let refused = (host.seen.iter())
+        .find_map(|event| match event {
+            Event::Log(line) => line.message.strip_prefix("commit of operation "),
+            _ => None,
+        })
+        .and_then(|rest| rest.split_once(" failed: "))
+        .map(|(id, _)| id.to_owned())
+        .expect("the failed commit's operation");
+    let only_in_flight = |records: &PermissionRecords| {
+        assert!(in_state(records, "pending").is_empty());
+        let [id] =
+            (in_state(records, "dispatching").try_into()).expect("one dispatching operation");
+        id
+    };
+    let records = permission_records(&fixture.dir);
+    assert_eq!(records.operation_state(&refused).unwrap(), None);
+    let in_flight: String = only_in_flight(&records);
     host.kill().await;
     drop(host);
 
@@ -5259,19 +5266,12 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
 
     drop(fault);
     let records = permission_records(&fixture.dir);
-    let (pending, in_flight) = match (
-        in_state(&records, "pending").as_slice(),
-        in_state(&records, "dispatching").as_slice(),
-    ) {
-        ([pending], [in_flight]) => (pending.clone(), in_flight.clone()),
-        other => panic!("one pending and one dispatching operation, not {other:?}"),
-    };
+    assert_eq!(only_in_flight(&records), in_flight);
     let state = |id: &str| records.operation_state(id).unwrap();
     for _ in 0..2 {
         let mut host = fixture.ready().await;
-        assert_eq!(state(&pending).as_deref(), Some("expired"));
         assert_eq!(state(&in_flight).as_deref(), Some("unknown"));
-        assert_eq!(recovered_rows(&records), 2);
+        assert_eq!(recovered_rows(&records), 1);
         host.shutdown().await;
     }
 }

@@ -1,17 +1,16 @@
 //! Operation records: check once, consume once, dispatch once, and never guess afterwards.
 //!
 //! 1. **Identify.** The host gives an intended effect one id before asking anything, and keeps
-//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin_checked`] records it
-//!    as pending with the digest of its final parameters, the policy version it was decided
-//!    under and, for each kind of check, the authority it relies on: the owner's current
-//!    request, an answered question with its expiry, or a saved grant. Identical content is
-//!    never taken to be the same effect; a deliberate second send has its own id.
-//! 2. **Check and consume.** Immediately before acting, the trusted executor calls
-//!    [`PermissionStore::claim_dispatch`]. One immediate transaction verifies every authority is
-//!    still valid, the digest matches and the policy has not changed, moves the operation from
-//!    pending to dispatching only if it is still pending, spends every one-time authority and
-//!    appends the decision and dispatch events. Exactly one caller wins; the
-//!    [`DispatchPermit`] exists only after that commit.
+//!    it across duplicate requests, retries and restarts. Identical content is never taken to be
+//!    the same effect; a deliberate second send has its own id.
+//! 2. **Record, check and consume.** Immediately before acting, the trusted executor calls
+//!    [`PermissionStore::dispatch`]. One immediate transaction records the operation with the
+//!    digest of its final parameters, the policy version it was decided under and, for each kind
+//!    of check, the authority it relies on: the owner's current request, an answered question
+//!    with its expiry, or a saved grant. It verifies every authority is still valid, the digest
+//!    matches and the policy has not changed, moves the operation to dispatching, spends every
+//!    one-time authority and appends the decision and dispatch events. Exactly one caller wins;
+//!    the [`DispatchPermit`] exists only after that commit.
 //! 3. **Observe.** The executor passes the operation id to providers that accept an idempotency
 //!    key and reports what it saw with [`PermissionStore::record_outcome`]. A timeout alone is
 //!    [`Outcome::Unknown`], never a failure.
@@ -183,8 +182,8 @@ pub(crate) struct Begun {
     pub fresh: bool,
 }
 
-/// Permission to dispatch one operation once. Only [`PermissionStore::claim_dispatch`] makes
-/// one, after its transaction has committed.
+/// Permission to dispatch one operation once. Only the store makes one, after the
+/// transaction that dispatches the operation has committed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DispatchPermit {
     operation: String,
@@ -458,7 +457,7 @@ fn class(op: &Operation) -> Kind {
     }
 }
 
-/// What a second [`PermissionStore::begin_checked`] may do with a row that already has this id.
+/// What [`begin_in`] may do with a row that already has this id.
 enum Prior {
     /// Same digest, still pending: leave the recorded authority in place.
     Pending,
@@ -476,6 +475,209 @@ fn prior(record: &Record, digest: &str) -> Result<Prior, Code> {
         State::Failed if record.no_effect => Ok(Prior::Restart),
         _ => Err(Code::AlreadyDispatched),
     }
+}
+
+/// Record `op` as pending on `authority`, unless a grant it relies on does not count now or
+/// [`prior`] refuses the row it already has. A refusal is `Ok(Err)`: the transaction commits,
+/// including any audit it wrote. A database error is `Err` and rolls the transaction back.
+fn begin_in(
+    tx: &Transaction<'_>,
+    op: &Operation,
+    category: &Category,
+    authority: &[(Kind, Authority)],
+    checks: &[(Kind, CheckSource)],
+    policy_version: u32,
+    now_ms: i64,
+) -> anyhow::Result<Result<Begun, Code>> {
+    let generation = i64::try_from(op.generation()).context("turn generation")?;
+    for (kind, held) in authority {
+        let Authority::Grant(id) = held else {
+            continue;
+        };
+        match grant_in(tx, id.as_str(), now_ms)? {
+            Err(code) => return Ok(Err(code)),
+            Ok(grant) if !grant.covers(op, category, *kind) => {
+                return Ok(Err(Code::GrantMismatch));
+            }
+            Ok(_) => {}
+        }
+    }
+    match record_in(tx, op.id())? {
+        None => {
+            tx.execute(
+                "INSERT INTO operations(id, owner, host, generation, kind, category,
+                                        digest, policy_version, state, no_effect,
+                                        created_at_ms, updated_at_ms, outside)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
+                params![
+                    op.id(),
+                    op.owner(),
+                    op.host(),
+                    generation,
+                    word(&class(op)),
+                    category.as_str(),
+                    op.digest(),
+                    policy_version,
+                    word(&State::Pending),
+                    now_ms,
+                    op.outside()
+                ],
+            )?;
+        }
+        Some(record) => match prior(&record, op.digest()) {
+            Ok(Prior::Pending) => {
+                return Ok(Ok(Begun {
+                    id: record.id,
+                    fresh: false,
+                }));
+            }
+            Ok(Prior::Restart) => {
+                tx.execute(
+                    "UPDATE operations SET generation = ?2, category = ?3,
+                        policy_version = ?4, state = ?5, no_effect = 0, provider_ref = NULL,
+                        updated_at_ms = ?6
+                     WHERE id = ?1",
+                    params![
+                        op.id(),
+                        generation,
+                        category.as_str(),
+                        policy_version,
+                        word(&State::Pending),
+                        now_ms
+                    ],
+                )?;
+                tx.execute("DELETE FROM authorities WHERE operation = ?1", [op.id()])?;
+            }
+            Err(code) => return Ok(Err(code)),
+        },
+    }
+    for (kind, held) in authority {
+        let (grant, expires_at_ms) = match held {
+            Authority::Grant(id) => (Some(id.as_str()), None),
+            Authority::PromptResponse { expires_at_ms } => (None, Some(*expires_at_ms)),
+            Authority::OwnerRequest => (None, None),
+        };
+        let check = (checks.iter())
+            .find(|(k, _)| k == kind)
+            .map(|(_, check)| word(check));
+        tx.execute(
+            "INSERT INTO authorities(operation, kind, source, grant_id, expires_at_ms,
+                                     spent, check_source)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![
+                op.id(),
+                word(kind),
+                word(&held.source()),
+                grant,
+                expires_at_ms,
+                check
+            ],
+        )?;
+    }
+    Ok(Ok(Begun {
+        id: op.id().to_owned(),
+        fresh: true,
+    }))
+}
+
+/// Verify every authority the pending operation `id` relies on is still valid, `digest` is the
+/// one it was begun with and it was decided under the `current` policy; move it to dispatching;
+/// spend its one-time authority; and append the decision and dispatch events. Refusals are
+/// returned as in [`begin_in`].
+fn claim_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    digest: &str,
+    current: u32,
+    now_ms: i64,
+) -> anyhow::Result<Result<(), Code>> {
+    let Some(record) = record_in(tx, id)? else {
+        return Ok(Err(Code::UnknownOperation));
+    };
+    match record.state {
+        State::Pending => {}
+        State::Cancelled => return Ok(Err(Code::Cancelled)),
+        State::Expired => return Ok(Err(Code::AuthorityExpired)),
+        State::Revoked => return Ok(Err(Code::GrantRevoked)),
+        State::Dispatching | State::Completed | State::Failed | State::Unknown => {
+            return Ok(Err(Code::AlreadyDispatched));
+        }
+    }
+    let stop = |state: Option<State>,
+                source: Source,
+                outcome: AuditOutcome,
+                code: Code|
+     -> anyhow::Result<Result<(), Code>> {
+        if let Some(state) = state {
+            set_state(tx, id, state, now_ms)?;
+        }
+        let mut row = record.row(now_ms, source, outcome);
+        row.reason = Some(AuditReason::Store(code));
+        append(tx, &row)?;
+        Ok(Err(code))
+    };
+    if record.digest != digest {
+        return stop(
+            None,
+            Source::Policy,
+            AuditOutcome::Denied,
+            Code::DigestChanged,
+        );
+    }
+    if record.policy_version != current {
+        return stop(
+            Some(State::Expired),
+            Source::Policy,
+            AuditOutcome::Expired,
+            Code::PolicyChanged,
+        );
+    }
+    let held = authorities_in(tx, id)?;
+    for h in &held {
+        let failed = match (h.source, &h.grant) {
+            (Source::Grant, Some(grant)) => grant_in(tx, grant, now_ms)?.err(),
+            (Source::Grant, None) => Some(Code::UnknownGrant),
+            _ if h.spent => Some(Code::AuthorityConsumed),
+            _ if h.expires_at_ms.is_some_and(|at| at <= now_ms) => Some(Code::AuthorityExpired),
+            _ => None,
+        };
+        let Some(code) = failed else {
+            continue;
+        };
+        let expired = code == Code::AuthorityExpired;
+        return if h.source == Source::Grant && !expired {
+            stop(Some(State::Revoked), h.source, AuditOutcome::Revoked, code)
+        } else {
+            stop(Some(State::Expired), h.source, AuditOutcome::Expired, code)
+        };
+    }
+    let moved = tx.execute(
+        "UPDATE operations SET state = ?2, updated_at_ms = ?4 WHERE id = ?1 AND state = ?3",
+        params![id, word(&State::Dispatching), word(&State::Pending), now_ms],
+    )?;
+    if moved != 1 {
+        return Ok(Err(Code::AlreadyDispatched));
+    }
+    tx.execute(
+        "UPDATE authorities SET spent = 1 WHERE operation = ?1 AND source IN (?2, ?3)",
+        params![id, word(&Source::OwnerRequest), word(&Source::Prompt)],
+    )?;
+    for h in &held {
+        let mut row = record.row(now_ms, h.source, AuditOutcome::Allowed);
+        row.kind = Some(h.kind);
+        row.grant = h.grant.as_deref();
+        row.check = h.check;
+        append(tx, &row)?;
+    }
+    if held.is_empty() {
+        append(
+            tx,
+            &record.row(now_ms, Source::Policy, AuditOutcome::Allowed),
+        )?;
+    }
+    let source = primary(&held, record.kind);
+    append(tx, &record.row(now_ms, source, AuditOutcome::Dispatched))?;
+    Ok(Ok(()))
 }
 
 impl PermissionStore {
@@ -509,14 +711,39 @@ impl PermissionStore {
         self.begin_checked(op, category, authority, &[], policy_version, now_ms)
     }
 
-    /// Record `op` as pending on `authority`, one entry per kind of check it needed (none for
-    /// an operation the policy let proceed by itself), with which answer required each check
-    /// (`checks`). `category` is its assessed subject and `policy_version` the decision table
-    /// it was decided under.
+    /// Record `op` as dispatched on `authority` and give the one permit to run it, in one
+    /// transaction. `authority` has one entry per kind of check it needed (none for an operation
+    /// the policy let proceed by itself), and `checks` which answer required each. `category` is
+    /// its assessed subject and `policy_version` the decision table it was decided under.
     ///
-    /// Repeating the request for a pending operation with the same digest changes nothing. An
-    /// operation that never reached dispatch, or failed with no effect, is begun again with this
-    /// fresh authority. One that was dispatched is refused.
+    /// An operation that never reached dispatch, or failed with no effect, is recorded again with
+    /// this fresh authority. One still pending is checked on the authority it was recorded with.
+    /// One that was dispatched is refused. A database error records nothing.
+    pub(crate) fn dispatch(
+        &self,
+        op: &Operation,
+        category: &Category,
+        authority: &[(Kind, Authority)],
+        checks: &[(Kind, CheckSource)],
+        policy_version: u32,
+        now_ms: i64,
+    ) -> Result<DispatchPermit, Refusal> {
+        self.admit(op, authority, policy_version, now_ms)?;
+        let outcome = self.audited(|tx| {
+            match begin_in(tx, op, category, authority, checks, policy_version, now_ms)? {
+                Ok(_) => claim_in(tx, op.id(), op.digest(), policy_version, now_ms),
+                Err(code) => Ok(Err(code)),
+            }
+        })?;
+        outcome.map_err(Refusal::Refused)?;
+        Ok(DispatchPermit {
+            operation: op.id().to_owned(),
+        })
+    }
+
+    /// The first half of [`PermissionStore::dispatch`] alone: `op` stays pending. Repeating the
+    /// request for a pending operation with the same digest changes nothing.
+    #[cfg(test)]
     pub(crate) fn begin_checked(
         &self,
         op: &Operation,
@@ -526,6 +753,21 @@ impl PermissionStore {
         policy_version: u32,
         now_ms: i64,
     ) -> Result<Begun, Refusal> {
+        self.admit(op, authority, policy_version, now_ms)?;
+        let outcome = self
+            .transact(|tx| begin_in(tx, op, category, authority, checks, policy_version, now_ms))?;
+        outcome.map_err(Refusal::Refused)
+    }
+
+    /// Refuse what needs no look at the store: another policy version, or `authority` that
+    /// cannot count for `op` at `now_ms`.
+    fn admit(
+        &self,
+        op: &Operation,
+        authority: &[(Kind, Authority)],
+        policy_version: u32,
+        now_ms: i64,
+    ) -> Result<(), Refusal> {
         if policy_version != self.policy_version() {
             return Err(Refusal::Refused(Code::PolicyChanged));
         }
@@ -544,109 +786,11 @@ impl PermissionStore {
                 _ => {}
             }
         }
-        let generation = i64::try_from(op.generation())
-            .context("turn generation")
-            .map_err(StoreUnavailable::from)?;
-        let kind = class(op);
-        let outcome = self.transact(|tx| -> anyhow::Result<Result<Begun, Code>> {
-            for (kind, held) in authority {
-                let Authority::Grant(id) = held else {
-                    continue;
-                };
-                match grant_in(tx, id.as_str(), now_ms)? {
-                    Err(code) => return Ok(Err(code)),
-                    Ok(grant) if !grant.covers(op, category, *kind) => {
-                        return Ok(Err(Code::GrantMismatch));
-                    }
-                    Ok(_) => {}
-                }
-            }
-            // A refusal is `Ok(Err)`: the transaction commits, including any audit it wrote.
-            // A database error is `Err` and rolls the transaction back.
-            match record_in(tx, op.id())? {
-                None => {
-                    tx.execute(
-                        "INSERT INTO operations(id, owner, host, generation, kind, category,
-                                                digest, policy_version, state, no_effect,
-                                                created_at_ms, updated_at_ms, outside)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
-                        params![
-                            op.id(),
-                            op.owner(),
-                            op.host(),
-                            generation,
-                            word(&kind),
-                            category.as_str(),
-                            op.digest(),
-                            policy_version,
-                            word(&State::Pending),
-                            now_ms,
-                            op.outside()
-                        ],
-                    )?;
-                }
-                Some(record) => match prior(&record, op.digest()) {
-                    Ok(Prior::Pending) => {
-                        return Ok(Ok(Begun {
-                            id: record.id,
-                            fresh: false,
-                        }));
-                    }
-                    Ok(Prior::Restart) => {
-                        tx.execute(
-                            "UPDATE operations SET generation = ?2, category = ?3,
-                                policy_version = ?4, state = ?5, no_effect = 0, provider_ref = NULL,
-                                updated_at_ms = ?6
-                             WHERE id = ?1",
-                            params![
-                                op.id(),
-                                generation,
-                                category.as_str(),
-                                policy_version,
-                                word(&State::Pending),
-                                now_ms
-                            ],
-                        )?;
-                        tx.execute("DELETE FROM authorities WHERE operation = ?1", [op.id()])?;
-                    }
-                    Err(code) => return Ok(Err(code)),
-                },
-            }
-            for (kind, held) in authority {
-                let (grant, expires_at_ms) = match held {
-                    Authority::Grant(id) => (Some(id.as_str()), None),
-                    Authority::PromptResponse { expires_at_ms } => (None, Some(*expires_at_ms)),
-                    Authority::OwnerRequest => (None, None),
-                };
-                let check = (checks.iter())
-                    .find(|(k, _)| k == kind)
-                    .map(|(_, check)| word(check));
-                tx.execute(
-                    "INSERT INTO authorities(operation, kind, source, grant_id, expires_at_ms,
-                                             spent, check_source)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-                    params![
-                        op.id(),
-                        word(kind),
-                        word(&held.source()),
-                        grant,
-                        expires_at_ms,
-                        check
-                    ],
-                )?;
-            }
-            Ok(Ok(Begun {
-                id: op.id().to_owned(),
-                fresh: true,
-            }))
-        })?;
-        outcome.map_err(Refusal::Refused)
+        Ok(())
     }
 
-    /// Check and consume: in one transaction, verify every authority `id` relies on is still
-    /// valid, `digest` is the one it was begun with and the policy has not changed; move it from
-    /// pending to dispatching; spend its one-time authority; and append the decision and
-    /// dispatch events. Only the caller that wins that move gets a permit.
+    /// The second half of [`PermissionStore::dispatch`] alone, for an operation left pending.
+    #[cfg(test)]
     pub(crate) fn claim_dispatch(
         &self,
         id: &str,
@@ -654,97 +798,7 @@ impl PermissionStore {
         now_ms: i64,
     ) -> Result<DispatchPermit, Refusal> {
         let current = self.policy_version();
-        let outcome = self.audited(|tx| -> anyhow::Result<Result<(), Code>> {
-            let Some(record) = record_in(tx, id)? else {
-                return Ok(Err(Code::UnknownOperation));
-            };
-            match record.state {
-                State::Pending => {}
-                State::Cancelled => return Ok(Err(Code::Cancelled)),
-                State::Expired => return Ok(Err(Code::AuthorityExpired)),
-                State::Revoked => return Ok(Err(Code::GrantRevoked)),
-                State::Dispatching | State::Completed | State::Failed | State::Unknown => {
-                    return Ok(Err(Code::AlreadyDispatched));
-                }
-            }
-            let stop = |state: Option<State>,
-                        source: Source,
-                        outcome: AuditOutcome,
-                        code: Code|
-             -> anyhow::Result<Result<(), Code>> {
-                if let Some(state) = state {
-                    set_state(tx, id, state, now_ms)?;
-                }
-                let mut row = record.row(now_ms, source, outcome);
-                row.reason = Some(AuditReason::Store(code));
-                append(tx, &row)?;
-                Ok(Err(code))
-            };
-            if record.digest != digest {
-                return stop(
-                    None,
-                    Source::Policy,
-                    AuditOutcome::Denied,
-                    Code::DigestChanged,
-                );
-            }
-            if record.policy_version != current {
-                return stop(
-                    Some(State::Expired),
-                    Source::Policy,
-                    AuditOutcome::Expired,
-                    Code::PolicyChanged,
-                );
-            }
-            let held = authorities_in(tx, id)?;
-            for h in &held {
-                let failed = match (h.source, &h.grant) {
-                    (Source::Grant, Some(grant)) => grant_in(tx, grant, now_ms)?.err(),
-                    (Source::Grant, None) => Some(Code::UnknownGrant),
-                    _ if h.spent => Some(Code::AuthorityConsumed),
-                    _ if h.expires_at_ms.is_some_and(|at| at <= now_ms) => {
-                        Some(Code::AuthorityExpired)
-                    }
-                    _ => None,
-                };
-                let Some(code) = failed else {
-                    continue;
-                };
-                let expired = code == Code::AuthorityExpired;
-                return if h.source == Source::Grant && !expired {
-                    stop(Some(State::Revoked), h.source, AuditOutcome::Revoked, code)
-                } else {
-                    stop(Some(State::Expired), h.source, AuditOutcome::Expired, code)
-                };
-            }
-            let moved = tx.execute(
-                "UPDATE operations SET state = ?2, updated_at_ms = ?4 WHERE id = ?1 AND state = ?3",
-                params![id, word(&State::Dispatching), word(&State::Pending), now_ms],
-            )?;
-            if moved != 1 {
-                return Ok(Err(Code::AlreadyDispatched));
-            }
-            tx.execute(
-                "UPDATE authorities SET spent = 1 WHERE operation = ?1 AND source IN (?2, ?3)",
-                params![id, word(&Source::OwnerRequest), word(&Source::Prompt)],
-            )?;
-            for h in &held {
-                let mut row = record.row(now_ms, h.source, AuditOutcome::Allowed);
-                row.kind = Some(h.kind);
-                row.grant = h.grant.as_deref();
-                row.check = h.check;
-                append(tx, &row)?;
-            }
-            if held.is_empty() {
-                append(
-                    tx,
-                    &record.row(now_ms, Source::Policy, AuditOutcome::Allowed),
-                )?;
-            }
-            let source = primary(&held, record.kind);
-            append(tx, &record.row(now_ms, source, AuditOutcome::Dispatched))?;
-            Ok(Ok(()))
-        })?;
+        let outcome = self.audited(|tx| claim_in(tx, id, digest, current, now_ms))?;
         outcome.map_err(Refusal::Refused)?;
         Ok(DispatchPermit {
             operation: id.to_owned(),
@@ -824,6 +878,7 @@ impl PermissionStore {
     }
 
     /// Cancel `id` before dispatch. Returns whether it was pending.
+    #[cfg(test)]
     pub(crate) fn cancel(&self, id: &str, now_ms: i64) -> Result<bool, StoreUnavailable> {
         self.retire(id, State::Cancelled, Code::Cancelled, now_ms)
     }
@@ -834,6 +889,7 @@ impl PermissionStore {
         self.retire(id, State::Expired, Code::AuthorityExpired, now_ms)
     }
 
+    #[cfg(test)]
     fn retire(
         &self,
         id: &str,
@@ -986,6 +1042,8 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
+    use evy_test_support::faults::{Write, WriteFault};
+
     use super::*;
     use crate::engine::grants::tests::{FX, new_grant, op, open, settings};
     use crate::engine::policy::{Destination, Operation, Place, assess};
@@ -1097,6 +1155,131 @@ mod tests {
                 AuditOutcome::Completed
             ]
         );
+    }
+
+    fn dispatch(
+        store: &PermissionStore,
+        op: &Operation,
+        authority: &[(Kind, Authority)],
+        now_ms: i64,
+    ) -> Result<DispatchPermit, Refusal> {
+        store.dispatch(
+            op,
+            &category(op),
+            authority,
+            &[],
+            store.policy_version(),
+            now_ms,
+        )
+    }
+
+    #[test]
+    fn operations_dispatch_is_begin_and_claim_in_one_step() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (store, stepped) = (open(one.path()), open(two.path()));
+        let send = op("send-1", "send");
+        let authority = [(Kind::Action, prompt())];
+        let checks = [(Kind::Action, CheckSource::Table)];
+        let permit = store
+            .dispatch(
+                &send,
+                &category(&send),
+                &authority,
+                &checks,
+                store.policy_version(),
+                FX.now_ms,
+            )
+            .unwrap();
+        stepped
+            .begin_checked(
+                &send,
+                &category(&send),
+                &authority,
+                &checks,
+                stepped.policy_version(),
+                FX.now_ms,
+            )
+            .unwrap();
+        assert_eq!(permit, claim(&stepped, &send).unwrap());
+        assert_eq!(permit.idempotency_key(), send.id());
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Dispatching));
+        assert_eq!(
+            outcomes(&store),
+            [AuditOutcome::Allowed, AuditOutcome::Dispatched]
+        );
+        let audit = audit_dump(&store);
+        assert_eq!(audit, audit_dump(&stepped));
+
+        assert_eq!(
+            code(dispatch(&store, &send, &authority, FX.now_ms)),
+            Code::AlreadyDispatched
+        );
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Dispatching));
+        assert_eq!(audit_dump(&store), audit);
+    }
+
+    /// An operation already pending keeps the authority it was recorded with, so the claim can
+    /// refuse what the new request alone would allow.
+    #[test]
+    fn operations_refused_dispatch_leaves_nothing_pending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let late = FX.now_ms + FX.answer_ms;
+        let answered = op("send-1", "send");
+        begin(&store, &answered, &[(Kind::Action, prompt())]);
+        let renewed = Authority::PromptResponse {
+            expires_at_ms: late + FX.answer_ms,
+        };
+        assert_eq!(
+            code(dispatch(
+                &store,
+                &answered,
+                &[(Kind::Action, renewed)],
+                late
+            )),
+            Code::AuthorityExpired
+        );
+        assert_eq!(store.state(answered.id()).unwrap(), Some(State::Expired));
+        assert_eq!(outcomes(&store), [AuditOutcome::Expired]);
+
+        let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
+        assert!(store.revoke(&grant, FX.now_ms).unwrap());
+        let on_grant = op("send-2", "send");
+        let authority = [(Kind::Action, Authority::Grant(grant))];
+        assert_eq!(
+            code(dispatch(&store, &on_grant, &authority, FX.now_ms)),
+            Code::GrantRevoked
+        );
+        assert_eq!(store.state(on_grant.id()).unwrap(), None);
+        assert!(ids_in(&store.lock(), State::Pending).unwrap().is_empty());
+    }
+
+    #[test]
+    fn operations_failed_dispatch_records_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let send = op("send-1", "send");
+        let authority = [(Kind::Action, prompt())];
+        for (table, write) in [
+            ("operations", Write::UpdateOf("state")),
+            ("authorities", Write::UpdateOf("spent")),
+            ("audit", Write::Insert),
+        ] {
+            let fault = WriteFault::on(store.path(), table, &[write]);
+            assert!(
+                matches!(
+                    dispatch(&store, &send, &authority, FX.now_ms),
+                    Err(Refusal::Unavailable(_))
+                ),
+                "{table}"
+            );
+            drop(fault);
+            assert_eq!(store.state(send.id()).unwrap(), None, "{table}");
+            let held = authorities_in(&store.lock(), send.id()).unwrap();
+            assert!(held.is_empty(), "{table}");
+            assert!(outcomes(&store).is_empty(), "{table}");
+        }
+        assert!(dispatch(&store, &send, &authority, FX.now_ms).is_ok());
     }
 
     #[test]
