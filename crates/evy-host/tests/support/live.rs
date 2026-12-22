@@ -9,7 +9,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use evy_host::api::{Command, LogLevel, LogLine, RuntimeState, ToolActivity};
+use evy_host::api::{
+    ApprovalView, Command, Event, LogLevel, LogLine, OwnerDecision, RuntimeState, ToolActivity,
+};
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
@@ -369,7 +371,7 @@ impl SwitchHistory {
 
 /// Only approve the pinned Hermes edit card for a new file with this exact diff.
 /// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
-pub fn expected_edit(q: &evy_host::api::ApprovalView, path: &Path, expected: &str) -> bool {
+pub fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
     use evy_host::api::{ApprovalKind, OwnerDecision};
     let diff = q
         .details
@@ -506,6 +508,82 @@ pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &
             text: text.to_owned(),
         })
         .unwrap();
+}
+
+/// How one prompt ended.
+#[derive(Debug)]
+pub struct Ran {
+    /// Every question the owner got, in order.
+    pub asked: Vec<ApprovalView>,
+    /// `Some` when the turn failed: the error and whether it was cancelled.
+    pub failed: Option<(String, bool)>,
+    /// The last state of each tool call the turn showed.
+    pub activity: BTreeMap<String, ToolActivity>,
+}
+
+impl Ran {
+    pub fn finished(&self) {
+        assert_eq!(self.failed, None, "{self:?}");
+    }
+
+    /// The questions that were the runtime's own, which EVY did not bind to a call it allowed.
+    pub fn native(&self, question: &str) -> usize {
+        self.asked.iter().filter(|q| q.question == question).count()
+    }
+}
+
+/// Sends `prompt` in a new chat and runs its turn to the end, answering each question the owner
+/// gets with `decide`.
+pub async fn run_turn(
+    host: &mut EngineHandle,
+    prompt: &str,
+    mut decide: impl FnMut(&ApprovalView) -> OwnerDecision,
+) -> Ran {
+    send_prompt(host, None, prompt);
+    tokio::time::timeout(TIMING.live(), async {
+        let mut ran = Ran {
+            asked: Vec::new(),
+            failed: None,
+            activity: BTreeMap::new(),
+        };
+        loop {
+            let pending = host.snapshot.borrow().pending_approvals.clone();
+            for question in pending {
+                if ran
+                    .asked
+                    .iter()
+                    .any(|seen| seen.request == question.request)
+                {
+                    continue;
+                }
+                let decision = decide(&question);
+                host.commands
+                    .send(Command::ResolvePermission {
+                        request: question.request.clone(),
+                        decision,
+                    })
+                    .unwrap();
+                ran.asked.push(question);
+            }
+            tokio::select! {
+                event = host.events.recv() => match event.expect("engine closed") {
+                    Event::ToolActivity { activity, .. } => {
+                        ran.activity.insert(activity.id.clone(), activity);
+                    }
+                    Event::TurnFinished { .. } => return ran,
+                    Event::TurnFailed { error, cancelled, .. } => {
+                        ran.failed = Some((error, cancelled));
+                        return ran;
+                    }
+                    Event::Log(line) if line.level >= LogLevel::Warn => eprintln!("{line}"),
+                    _ => {}
+                },
+                changed = host.snapshot.changed() => changed.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{prompt} timed out"))
 }
 
 pub async fn shut_down(host: EngineHandle) {

@@ -6,8 +6,7 @@
 
 use super::support;
 use evy_host::api::{
-    ApprovalView, AuditOutcome, AuditView, Command, Event, HistoryRequest, LogLevel, OwnerDecision,
-    RuntimeState, ToolActivity,
+    ApprovalView, AuditOutcome, AuditView, HistoryRequest, OwnerDecision, RuntimeState,
 };
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
@@ -20,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use support::approval_probe::{Fault, Hooked, PROBE, ProxySlot, RouteProxy};
-use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+use support::live::{Dir, Ran, host_config, run_turn, shut_down, wait_until_ready, workspace};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
@@ -359,28 +358,6 @@ pub(super) enum Launch {
     Faulted(Fault),
 }
 
-/// How one prompt ended.
-#[derive(Debug)]
-pub(super) struct Ran {
-    /// Every question the owner got, in order.
-    pub(super) asked: Vec<ApprovalView>,
-    /// `Some` when the turn failed: the error and whether it was cancelled.
-    pub(super) failed: Option<(String, bool)>,
-    /// The last state of each tool call the turn showed.
-    pub(super) activity: BTreeMap<String, ToolActivity>,
-}
-
-impl Ran {
-    pub(super) fn finished(&self) {
-        assert_eq!(self.failed, None, "{self:?}");
-    }
-
-    /// The questions that were the runtime's own, which EVY did not bind to a call it allowed.
-    pub(super) fn native(&self, question: &str) -> usize {
-        self.asked.iter().filter(|q| q.question == question).count()
-    }
-}
-
 /// The real engine on one runtime with `groups` on, the scripted model, the planted files, and
 /// a guard that ends every runtime process of the data dir.
 pub(super) struct Bench {
@@ -505,54 +482,9 @@ impl Bench {
     pub(super) async fn run_prompt(
         &mut self,
         prompt: &str,
-        mut decide: impl FnMut(&ApprovalView) -> OwnerDecision,
+        decide: impl FnMut(&ApprovalView) -> OwnerDecision,
     ) -> Ran {
-        let host = &mut self.host;
-        send_prompt(host, None, prompt);
-        let ran = tokio::time::timeout(TIMING.live(), async {
-            let mut ran = Ran {
-                asked: Vec::new(),
-                failed: None,
-                activity: BTreeMap::new(),
-            };
-            loop {
-                let pending = host.snapshot.borrow().pending_approvals.clone();
-                for question in pending {
-                    if ran
-                        .asked
-                        .iter()
-                        .any(|seen| seen.request == question.request)
-                    {
-                        continue;
-                    }
-                    let decision = decide(&question);
-                    host.commands
-                        .send(Command::ResolvePermission {
-                            request: question.request.clone(),
-                            decision,
-                        })
-                        .unwrap();
-                    ran.asked.push(question);
-                }
-                tokio::select! {
-                    event = host.events.recv() => match event.expect("engine closed") {
-                        Event::ToolActivity { activity, .. } => {
-                            ran.activity.insert(activity.id.clone(), activity);
-                        }
-                        Event::TurnFinished { .. } => return ran,
-                        Event::TurnFailed { error, cancelled, .. } => {
-                            ran.failed = Some((error, cancelled));
-                            return ran;
-                        }
-                        Event::Log(line) if line.level >= LogLevel::Warn => eprintln!("{line}"),
-                        _ => {}
-                    },
-                    changed = host.snapshot.changed() => changed.unwrap(),
-                }
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{prompt} timed out"));
+        let ran = run_turn(&mut self.host, prompt, decide).await;
         eprintln!(
             "[{}] {prompt}: asked={} failed={:?} tools={:?}",
             self.kind,

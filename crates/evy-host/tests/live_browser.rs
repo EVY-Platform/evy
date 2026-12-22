@@ -30,7 +30,7 @@ use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, Throwaw
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
-use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready};
+use support::live::{Dir, host_config, run_turn, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -245,36 +245,13 @@ async fn run_asked(
     decision: OwnerDecision,
     before: impl Fn(),
 ) -> Vec<ApprovalView> {
-    send_prompt(host, None, prompt);
-    tokio::time::timeout(TIMING.live(), async {
-        let mut asked: Vec<ApprovalView> = Vec::new();
-        loop {
-            let pending = host.snapshot.borrow().pending_approvals.clone();
-            for question in pending {
-                if asked.iter().any(|seen| seen.request == question.request) {
-                    continue;
-                }
-                before();
-                host.commands
-                    .send(Command::ResolvePermission {
-                        request: question.request.clone(),
-                        decision,
-                    })
-                    .unwrap();
-                asked.push(question);
-            }
-            tokio::select! {
-                event = host.events.recv() => match event.expect("engine closed") {
-                    Event::TurnFinished { .. } => return asked,
-                    Event::TurnFailed { error, .. } => panic!("{prompt} failed: {error}"),
-                    _ => {}
-                },
-                changed = host.snapshot.changed() => changed.unwrap(),
-            }
-        }
+    let ran = run_turn(host, prompt, |_| {
+        before();
+        decision
     })
-    .await
-    .unwrap_or_else(|_| panic!("{prompt} timed out"))
+    .await;
+    ran.finished();
+    ran.asked
 }
 
 /// Through the real engine with the browser group on, the scripted local model naming each
