@@ -574,9 +574,22 @@ impl Core {
         }
         self.save_staged(&allowed.staged);
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
-            let listing = lists_pages.then_some((call.session.as_str(), call.key.as_str()));
+            let max = self.config.settings.tools().limits.max_result_bytes;
+            let result = request.result.as_deref().filter(|r| r.len() <= max);
             let envelope = stream.result_envelope.as_ref();
-            self.learn_from_browser(envelope, call.generation, listing, request);
+            if *lists_pages && let Some(launched) = self.launched.as_mut() {
+                let whole = result.filter(|_| completed && !request.truncated);
+                let listing = whole.and_then(|result| listing_text(envelope, result));
+                launched.receive_listing(&call.session, &call.key, listing.as_deref());
+            }
+            if !completed {
+                let text = match result {
+                    Some(result) if request.truncated => Some(result.to_owned()),
+                    Some(result) => failure_text(envelope, result),
+                    None => None,
+                };
+                self.show_first_step(call.generation, text.as_deref());
+            }
         }
         let expected = (self.turn.as_mut())
             .filter(|turn| turn.generation == call.generation)
@@ -584,8 +597,8 @@ impl Core {
             .is_some_and(|write| completed && write.expected.reported(&call.key));
         let _ = reply.send(ReportReply::Recorded);
         let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
-        if let Some(written) = written.filter(|_| expected) {
-            self.hash_write((call.generation, call.key), written);
+        if let Some((target, sha)) = written.filter(|_| expected) {
+            self.hash_write(call.generation, call.key, target, sha);
         }
     }
 
@@ -611,36 +624,6 @@ impl Core {
             );
         }
         recorded.is_ok()
-    }
-
-    /// What the report of a browser step of the turn `generation` says: the open pages of its
-    /// session when it is the `listing` (session and key) and lists them whole, and, when it
-    /// failed, whether the server could not reach the browser.
-    fn learn_from_browser(
-        &mut self,
-        envelope: Option<&ResultEnvelope>,
-        generation: u64,
-        listing: Option<(&str, &str)>,
-        request: &ReportRequest,
-    ) {
-        let max = self.config.settings.tools().limits.max_result_bytes;
-        let result = request.result.as_deref().filter(|r| r.len() <= max);
-        let completed = request.outcome == Outcome::Completed;
-        if let Some((session, key)) = listing {
-            let whole = result.filter(|_| completed && !request.truncated);
-            let text = whole.and_then(|result| listing_text(envelope, result));
-            if let Some(launched) = self.launched.as_mut() {
-                launched.receive_listing(session, key, text.as_deref());
-            }
-        }
-        if !completed {
-            let text = match result {
-                Some(result) if request.truncated => Some(result.to_owned()),
-                Some(result) => failure_text(envelope, result),
-                None => None,
-            };
-            self.show_first_step(generation, text.as_deref());
-        }
     }
 
     /// Shows the owner the browser's first-time step, once in the turn `generation`, when a
@@ -672,11 +655,7 @@ impl Core {
 
     /// EVY hashes the file of the turn's expected write itself, off the loop, within
     /// `tools.observe_wait`: a file it cannot read in that time is not verified.
-    fn hash_write(
-        &mut self,
-        (generation, key): (u64, String),
-        (target, sha): (facts::Target, String),
-    ) {
+    fn hash_write(&mut self, generation: u64, key: String, target: facts::Target, sha: String) {
         let Some(paths) = self.path_context() else {
             return self.on_write_hashed(generation, &key, false);
         };
