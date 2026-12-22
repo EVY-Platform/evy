@@ -103,6 +103,20 @@ pub struct Turn<'a> {
     pub results: Vec<&'a Value>,
 }
 
+impl Turn<'_> {
+    /// Whether the runtime offers the model a tool whose name ends with `tool`.
+    pub fn offers(&self, tool: &str) -> bool {
+        (offered(self.request).iter()).any(|name| name.ends_with(tool))
+    }
+}
+
+/// The names of the tools `request` offers the model.
+fn offered(request: &Value) -> Vec<&str> {
+    (request["tools"].as_array().into_iter().flatten())
+        .filter_map(|definition| definition["function"]["name"].as_str())
+        .collect()
+}
+
 /// One scripted tool call. `tool` is matched against the end of an advertised tool name, so a
 /// script names `schedule_create` whatever prefix the runtime's MCP bridge adds.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,12 +318,7 @@ async fn completion(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let advertised: Vec<&str> = request["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|definition| definition["function"]["name"].as_str())
-        .collect();
+    let advertised = offered(&request);
     if !advertised.is_empty() {
         *state.advertised.lock().unwrap() = advertised.iter().map(|n| (*n).to_owned()).collect();
     }

@@ -69,9 +69,19 @@ impl HookRoute {
         self.endpoint.clone()
     }
 
-    /// Every session a hook attached, oldest first.
-    pub fn attached(&self) -> Vec<String> {
-        self.attached.lock().unwrap().clone()
+    /// Opens a new session, whose hook must have attached, as EVY requires before a prompt.
+    pub async fn open(&self, conn: &AcpConnection, cwd: &str) -> String {
+        let session = conn.new_session(cwd).await.unwrap();
+        self.assert_attached(&session);
+        session
+    }
+
+    pub fn assert_attached(&self, session: &str) {
+        let attached = self.attached.lock().unwrap();
+        assert!(
+            attached.iter().any(|s| s == session),
+            "the hook of {session} did not attach"
+        );
     }
 }
 

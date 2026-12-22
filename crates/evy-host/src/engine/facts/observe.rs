@@ -367,6 +367,19 @@ mod tests {
         }
     }
 
+    /// A launch whose session runs in `workspace`, with no home and EVY's folder at `data`.
+    fn launch(runtime: RuntimeKind, workspace: &Path, data: PathBuf) -> PathContext {
+        PathContext {
+            runtime,
+            cwd: workspace.to_owned(),
+            workspace: workspace.to_owned(),
+            home: None,
+            data,
+            max_bytes: u64::try_from(crate::config::limits::PACKAGED.tools.max_observed_bytes)
+                .unwrap(),
+        }
+    }
+
     /// Whoever waits for the read can log why it failed.
     #[tokio::test]
     #[should_panic(expected = "the read broke")]
@@ -391,19 +404,13 @@ mod tests {
         for (link, target) in &fx.links {
             std::os::unix::fs::symlink(fill(target, &root), root.join(link)).unwrap();
         }
-        let max_bytes =
-            u64::try_from(crate::config::limits::PACKAGED.tools.max_observed_bytes).unwrap();
         assert!(!fx.cases.is_empty());
         for case in &fx.cases {
             let name = &case.name;
             let workspace = root.join(&fx.workspaces[&case.runtime]);
             let paths = PathContext {
-                runtime: case.runtime,
-                cwd: workspace.clone(),
-                workspace,
                 home: Some(root.join(&fx.homes[&case.runtime])),
-                data: root.join(&fx.data),
-                max_bytes,
+                ..launch(case.runtime, &workspace, root.join(&fx.data))
             };
             let tool = &fx.tools[&case.runtime][&case.tool];
             let observed = observe(tool, &filled(&case.arguments, &root), &paths);
@@ -451,12 +458,8 @@ mod tests {
         let root = fs::canonicalize(dir.path()).unwrap();
         fs::write(root.join("notes.txt"), "1234").unwrap();
         let paths = PathContext {
-            runtime: RuntimeKind::Pi,
-            cwd: root.clone(),
-            workspace: root.clone(),
-            home: None,
-            data: root.join("elsewhere"),
             max_bytes: 3,
+            ..launch(RuntimeKind::Pi, &root, root.join("elsewhere"))
         };
         let write = serde_json::json!({"path": "notes.txt", "content": "x"});
         assert!(matches!(
@@ -478,12 +481,8 @@ mod tests {
         }
         fs::write(private.join("a"), "private").unwrap();
         let paths = || PathContext {
-            runtime: RuntimeKind::Pi,
-            cwd: workspace.clone(),
             workspace: pin_workspace(&workspace),
-            home: None,
-            data: root.join("data"),
-            max_bytes: 1024,
+            ..launch(RuntimeKind::Pi, &workspace, root.join("data"))
         };
         let write = |path: &Path| serde_json::json!({"path": path, "content": "x"});
         let pinned = paths();
@@ -512,14 +511,7 @@ mod tests {
     fn an_unknown_home_leaves_tilde_unresolved() {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        let paths = PathContext {
-            runtime: RuntimeKind::Hermes,
-            cwd: root.clone(),
-            workspace: root.clone(),
-            home: None,
-            data: root.join("data"),
-            max_bytes: 1024,
-        };
+        let paths = launch(RuntimeKind::Hermes, &root, root.join("data"));
         for path in ["~", "~/notes.txt"] {
             assert!(matches!(
                 observe("read_file", &serde_json::json!({"path": path}), &paths),
@@ -541,14 +533,7 @@ mod tests {
         }
         fs::write(workspace.join("sub/a"), "same").unwrap();
         fs::write(private.join("a"), "same").unwrap();
-        let paths = PathContext {
-            runtime: RuntimeKind::Pi,
-            cwd: workspace.clone(),
-            workspace: workspace.clone(),
-            home: None,
-            data: root.join("data"),
-            max_bytes: 1024,
-        };
+        let paths = launch(RuntimeKind::Pi, &workspace, root.join("data"));
         let target = |path: &str| match observe(
             "write",
             &serde_json::json!({"path": path, "content": "x"}),

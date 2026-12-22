@@ -228,14 +228,7 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
         .await
         .unwrap()
         .conn;
-    let session = conn
-        .new_session(&adapter.describe().session_cwd)
-        .await
-        .unwrap();
-    assert!(
-        route.attached().contains(&session),
-        "the session's hook attached"
-    );
+    let session = route.open(&conn, &adapter.describe().session_cwd).await;
     let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
     let reply = collect_reply(&conn, &session, &prompt).await;
     conn.shutdown(TIMING.short_timeout()).await;

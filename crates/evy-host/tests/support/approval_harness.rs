@@ -326,15 +326,7 @@ impl Script for Scripted {
             return Reply::Say(scenario.answer.clone());
         };
         let step = &scenario.steps[index];
-        let offered = |tool: &str| {
-            turn.request["tools"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|definition| definition["function"]["name"].as_str())
-                .any(|name| name.ends_with(tool))
-        };
-        if !step.iter().all(|call| offered(&call.tool)) {
+        if !step.iter().all(|call| turn.offers(&call.tool)) {
             return Reply::Say(FX.answers.unavailable.clone());
         }
         if let Some(before) = &*self.before_step.lock().unwrap() {

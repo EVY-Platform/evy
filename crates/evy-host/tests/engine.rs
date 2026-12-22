@@ -4838,10 +4838,7 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming_request(&FX.approvals.intents["taxes"]).await;
     let waiting = hook.ask("open", call("taxly_page"));
-    let mut reply = timeout(TIMING.timeout(), calls.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut reply = next_call(&mut calls).await;
     timeout(TIMING.timeout(), host.observed.next_projected())
         .await
         .expect("the operation was projected in time")
@@ -4866,6 +4863,15 @@ fn scripted_classifier(answer: &'static str) -> ClassifierScript {
         let json = FX.approvals.predictions[answer].to_string();
         Box::pin(std::future::ready(Some(json)))
     })
+}
+
+/// The reply handle of the next call a scripted model gets.
+async fn next_call(
+    calls: &mut mpsc::UnboundedReceiver<oneshot::Sender<String>>,
+) -> oneshot::Sender<String> {
+    (timeout(TIMING.timeout(), calls.recv()).await)
+        .expect("the model was called in time")
+        .expect("the engine is running")
 }
 
 /// A classifier whose every answer the test gives through the reply handle it receives.
@@ -4934,10 +4940,7 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let waiting = hook.ask("write", call("workspace_write"));
-    let late = timeout(TIMING.timeout(), calls.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let late = next_call(&mut calls).await;
     let reply = waiting.await.unwrap().unwrap();
     assert!(allowed(&reply), "{reply}");
     host.wait_logged("no answer from the local permission model")
@@ -4964,10 +4967,7 @@ async fn classifier_stop_while_scoring_denies_the_step() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let waiting = hook.ask("write", call("workspace_write"));
-    let mut scoring = timeout(TIMING.timeout(), calls.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut scoring = next_call(&mut calls).await;
     assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
     timeout(TIMING.timeout(), scoring.closed())
@@ -4994,20 +4994,14 @@ async fn classifier_answers_are_matched_by_operation() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let first = hook.ask("write", call("workspace_write"));
-    let earlier = timeout(TIMING.timeout(), calls.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let earlier = next_call(&mut calls).await;
     host.send(Command::CancelTurn);
     assert!(denied(&first.await.unwrap().unwrap(), reason("cancelled")));
     assert!(host.finish(&chat).await.cancelled);
 
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let second = hook.ask("write", call("workspace_write"));
-    let current = timeout(TIMING.timeout(), calls.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let current = next_call(&mut calls).await;
     // The earlier answer is a flag; it cannot reach the new operation.
     let _ = earlier.send(FX.approvals.predictions["flags_action"].to_string());
     assert!(host.snap().pending_approvals.is_empty());

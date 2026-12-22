@@ -150,16 +150,8 @@ impl Harness {
         self.adapter.describe().session_cwd
     }
 
-    /// Opens a new session, whose hook must have attached, as EVY requires before a prompt.
     async fn open(&self, conn: &AcpConnection) -> String {
-        let session = conn.new_session(&self.cwd()).await.unwrap();
-        self.assert_attached(&session);
-        session
-    }
-
-    fn assert_attached(&self, session: &str) {
-        let attached = self.route.attached().iter().any(|s| s == session);
-        assert!(attached, "the hook of {session} did not attach");
+        self.route.open(conn, &self.cwd()).await
     }
 }
 
@@ -202,7 +194,7 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
         .await
         .unwrap();
     let dropped = conn.load_session(session_id, &h.cwd()).await.unwrap();
-    h.assert_attached(session_id);
+    h.route.assert_attached(session_id);
     eprintln!("import + load {session_id}: {:.2?}", t.elapsed());
     // The load replayed the history (a user and an assistant message per turn) and the
     // connection dropped it.

@@ -151,15 +151,11 @@ impl Script for BrowserScript {
         let Some(step) = scenario.steps.get(turn.results.len()) else {
             return Reply::Say(scenario.answer.clone());
         };
-        let offered = turn.request["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|definition| definition["function"]["name"].as_str())
-            .any(|name| name.ends_with(&step.tool));
         let arguments = self.fill(&step.arguments, &result_texts(turn));
         match arguments {
-            Some(arguments) if offered => Reply::Call(vec![ToolCall::new(&step.tool, arguments)]),
+            Some(arguments) if turn.offers(&step.tool) => {
+                Reply::Call(vec![ToolCall::new(&step.tool, arguments)])
+            }
             _ => Reply::Say(BROWSER.answers.unavailable.clone()),
         }
     }
