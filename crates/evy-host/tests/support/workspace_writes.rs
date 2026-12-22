@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use support::approval_probe::PROBE;
-use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+use support::live::{
+    Dir, host_config, permission_history, send_prompt, shut_down, wait_until_ready, workspace,
+};
 use support::processes::RuntimeGuard;
 use support::scripted_model::ModelFixture;
 use support::timing::TIMING;
@@ -109,16 +111,7 @@ async fn finish_write(
 }
 
 async fn audit(host: &EngineHandle) -> Vec<AuditOutcome> {
-    let (reply, result) = tokio::sync::oneshot::channel();
-    host.history
-        .send(HistoryRequest::Permissions { reply })
-        .unwrap();
-    tokio::time::timeout(TIMING.live(), result)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-        .into_iter()
+    (permission_history(host).await.into_iter())
         .map(|row| row.outcome)
         .collect()
 }

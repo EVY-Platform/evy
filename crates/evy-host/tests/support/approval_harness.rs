@@ -5,9 +5,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use super::support;
-use evy_host::api::{
-    ApprovalView, AuditOutcome, AuditView, HistoryRequest, OwnerDecision, RuntimeState,
-};
+use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::RuntimeKind;
@@ -20,7 +18,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use support::approval_probe::{Fault, Hooked, PROBE, ProxySlot, RouteProxy};
 use support::live::{
-    APPROVAL_TEXT, Dir, Ran, host_config, run_turn, shut_down, wait_until_ready, workspace,
+    APPROVAL_TEXT, Dir, Ran, host_config, permission_history, run_turn, shut_down,
+    wait_until_ready, workspace,
 };
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
@@ -505,22 +504,8 @@ impl Bench {
         ran
     }
 
-    /// The local permission history, newest first.
-    pub(super) async fn audit(&self) -> Vec<AuditView> {
-        let (reply, history) = tokio::sync::oneshot::channel();
-        self.host
-            .history
-            .send(HistoryRequest::Permissions { reply })
-            .unwrap();
-        tokio::time::timeout(TIMING.live(), history)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-    }
-
     pub(super) async fn count(&self, outcome: AuditOutcome) -> usize {
-        (self.audit().await.iter())
+        (permission_history(&self.host).await.iter())
             .filter(|row| row.outcome == outcome)
             .count()
     }

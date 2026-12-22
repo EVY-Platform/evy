@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
-    ApprovalView, Command, Event, LogLevel, LogLine, OwnerDecision, RuntimeState, ToolActivity,
+    ApprovalView, AuditView, Command, Event, HistoryRequest, LogLevel, LogLine, OwnerDecision,
+    RuntimeState, ToolActivity,
 };
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
@@ -585,6 +586,19 @@ pub async fn run_turn(
     })
     .await
     .unwrap_or_else(|_| panic!("{prompt} timed out"))
+}
+
+/// The local permission history, newest first.
+pub async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
+    let (reply, history) = tokio::sync::oneshot::channel();
+    host.history
+        .send(HistoryRequest::Permissions { reply })
+        .unwrap();
+    tokio::time::timeout(TIMING.live(), history)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
 }
 
 pub async fn shut_down(host: EngineHandle) {

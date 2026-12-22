@@ -19,7 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use evy_host::HookDenial;
 use evy_host::api::{
-    ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, ClassifierStatus, Command,
+    ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
     HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection,
     RevokeOutcome, RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
@@ -1366,6 +1366,20 @@ impl Host {
             reply,
         });
         answer
+    }
+
+    fn ask_permissions(&self) -> Answer<Vec<AuditView>> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(HistoryRequest::Permissions { reply });
+        answer
+    }
+
+    /// The permission history, newest first.
+    async fn permissions(&self) -> Vec<AuditView> {
+        answered("the permission history", self.ask_permissions())
+            .await
+            .expect("the history worker dropped the reply")
+            .expect("the permission history failed")
     }
 
     async fn list(&self) -> Vec<ConversationSummary> {
@@ -4273,12 +4287,7 @@ async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     assert!(denied(&reply, reason("declined")), "{reply}");
     assert!(host.snap().grants.is_empty());
 
-    let (reply, history) = oneshot::channel();
-    host.ask(HistoryRequest::Permissions { reply });
-    let rows = answered("permission history", history)
-        .await
-        .unwrap()
-        .unwrap();
+    let rows = host.permissions().await;
     assert!(!rows.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -4293,8 +4302,7 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
     })
     .await;
     let (chat, _) = host.streaming(&FX.approvals.prompt).await;
-    let (reply, history) = oneshot::channel();
-    host.ask(HistoryRequest::Permissions { reply });
+    let history = host.ask_permissions();
     held.wait_held().await;
     assert!(host.stop(&chat).await.cancelled);
     held.release_one();
@@ -4629,12 +4637,7 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
     }
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
-    let (reply, history) = oneshot::channel();
-    host.ask(HistoryRequest::Permissions { reply });
-    let rows = answered("permission history", history)
-        .await
-        .unwrap()
-        .unwrap();
+    let rows = host.permissions().await;
     assert!(
         rows.iter()
             .all(|row| row.outcome != AuditOutcome::Requested),
@@ -4879,16 +4882,6 @@ fn held_classifier() -> (
     (script, calls)
 }
 
-/// The permission history, newest first.
-async fn permission_history(host: &Host) -> Vec<evy_host::api::AuditView> {
-    let (reply, history) = oneshot::channel();
-    host.ask(HistoryRequest::Permissions { reply });
-    answered("permission history", history)
-        .await
-        .unwrap()
-        .unwrap()
-}
-
 /// A step the table lets go ahead asks when the classifier flags it; the history says EVY added
 /// the check. One it clears goes ahead.
 #[tokio::test]
@@ -4909,7 +4902,7 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
     assert!(allowed(&reply), "{reply}");
     assert!(hook.report(&reply).await.is_some());
     host.wait_logged("adds a check").await;
-    let history = permission_history(&host).await;
+    let history = host.permissions().await;
     assert!(history.iter().any(|row| row.added_by_evy), "{history:#?}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
@@ -5507,7 +5500,7 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         assert_eq!(state().as_ref(), Some(&fx.states.recovered), "{groups:?}");
         // Recovered once, at the first start after the interruption, and never again.
         assert_eq!(recovered(), fx.recovered_events, "{groups:?}");
-        let history = permission_history(&host).await;
+        let history = host.permissions().await;
         let unknown = (history.iter()).filter(|row| row.outcome == AuditOutcome::Unknown);
         assert_eq!(unknown.count(), 1, "{groups:?}: {history:#?}");
 
@@ -6390,12 +6383,7 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
     let (prepares, starts) = (pi.prepares(), pi.starts());
     let prepare = pi.hold_next_prepare();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    let (reply, history) = oneshot::channel();
-    host.ask(HistoryRequest::Permissions { reply });
-    answered("permission history during startup", history)
-        .await
-        .unwrap()
-        .unwrap();
+    host.permissions().await;
     assert_eq!(host.list().await, saved);
     // Asked again while startup is known to be stuck in prepare.
     wait_until("startup reaches prepare", || pi.prepares() == prepares + 1).await;
