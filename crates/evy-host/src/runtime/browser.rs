@@ -23,8 +23,9 @@ use serde_json::Value;
 
 use crate::api::LogSink;
 use crate::config::{HostConfig, Os};
+use crate::contracts::load;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
-use crate::runtime::native_tools::ToolGroup;
+use crate::runtime::native_tools::{self, ToolGroup};
 use crate::runtime::{ProgressSink, RuntimeKind};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
@@ -140,12 +141,10 @@ struct ServerLaunch {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let catalog: Catalog = serde_json::from_str(BROWSER_JSON)
-        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e}"));
-    catalog
-        .validate()
-        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e:#}"));
-    catalog
+    load(
+        ("config/runtimes/browser.json", BROWSER_JSON),
+        Catalog::validate,
+    )
 });
 
 static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
@@ -549,9 +548,7 @@ pub(crate) fn launch_groups(
                 format!("the browser tools are unavailable: {error:#}"),
             );
             LaunchGroups {
-                groups: (groups.iter().copied())
-                    .filter(|g| *g != ToolGroup::Browser)
-                    .collect(),
+                groups: native_tools::builtin_groups(groups),
                 browser: None,
             }
         }
@@ -745,9 +742,7 @@ mod tests {
         let config = HostConfig::new("browser", dir.path());
         let installer = Installer::new(dir.path(), &config.settings);
         let native = NativeLaunch::new(RuntimeKind::Hermes, &config);
-        let without: Vec<ToolGroup> = (native.groups.iter().copied())
-            .filter(|g| *g != ToolGroup::Browser)
-            .collect();
+        let without = native_tools::builtin_groups(&native.groups);
         let (log, mut lines) = LogSink::channel();
         native.keep(native.resolve(&installer, &log).await.unwrap());
         assert!(lines.try_recv().is_ok());

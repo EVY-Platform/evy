@@ -39,7 +39,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::config::DataLayout;
-use crate::contracts::PREFLIGHT;
+use crate::contracts::{PREFLIGHT, load};
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
@@ -157,12 +157,10 @@ pub(crate) fn command_marks_in(dir: &Path) -> process::MarkPlace {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let catalog: Catalog = serde_json::from_str(NATIVE_TOOLS_JSON)
-        .unwrap_or_else(|e| panic!("config/runtimes/native_tools.json: {e}"));
-    catalog
-        .validate()
-        .unwrap_or_else(|e| panic!("config/runtimes/native_tools.json: {e:#}"));
-    catalog
+    load(
+        ("config/runtimes/native_tools.json", NATIVE_TOOLS_JSON),
+        Catalog::validate,
+    )
 });
 
 impl Catalog {
@@ -238,13 +236,16 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     out
 }
 
-/// The runtime's own built-in tools `groups` turn on (Pi's `defaultTools`): the browser group's
-/// come from its server.
-pub(crate) fn builtin_tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
-    let builtin: Vec<ToolGroup> = (groups.iter().copied())
+/// `groups` without the browser's, whose tools come from its server.
+pub(crate) fn builtin_groups(groups: &[ToolGroup]) -> Vec<ToolGroup> {
+    (groups.iter().copied())
         .filter(|g| *g != ToolGroup::Browser)
-        .collect();
-    tools(kind, &builtin)
+        .collect()
+}
+
+/// The runtime's own built-in tools `groups` turn on (Pi's `defaultTools`).
+pub(crate) fn builtin_tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
+    tools(kind, &builtin_groups(groups))
 }
 
 /// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own).

@@ -36,7 +36,10 @@ macro_rules! resource {
 }
 
 /// Parse and validate one embedded contract. Panics with its name: only a broken build can fail.
-fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Result<()>) -> T {
+pub(crate) fn load<T: DeserializeOwned>(
+    (name, text): (&str, &str),
+    validate: fn(&T) -> Result<()>,
+) -> T {
     let value: T = crate::config::defaults::embedded(name, text);
     validate(&value).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
     value

@@ -39,6 +39,7 @@ use tokio::io::AsyncWriteExt as _;
 
 use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
+use crate::contracts::load;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
@@ -87,12 +88,10 @@ pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
 }
 
 pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
-    let toolchain: Toolchain = serde_json::from_str(TOOLCHAIN_JSON)
-        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e}"));
-    toolchain
-        .validate()
-        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e:#}"));
-    toolchain
+    load(
+        ("config/runtimes/toolchain.json", TOOLCHAIN_JSON),
+        Toolchain::validate,
+    )
 });
 
 #[derive(Debug, Deserialize)]

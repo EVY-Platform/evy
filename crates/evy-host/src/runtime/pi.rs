@@ -364,10 +364,6 @@ impl RuntimeAdapter for PiAdapter {
         Some(self.layout.pi_home())
     }
 
-    fn stream(&self) -> &'static crate::contracts::StreamFacts {
-        &crate::contracts::RUNTIMES.streams[&RuntimeKind::Pi]
-    }
-
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Pi).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
@@ -799,11 +795,8 @@ mod tests {
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
         // No browser server is installed here: the browser group stays off.
-        let groups: Vec<ToolGroup> = (a.native.groups.iter().copied())
-            .filter(|g| *g != ToolGroup::Browser)
-            .collect();
         let launch = LaunchGroups {
-            groups,
+            groups: native_tools::builtin_groups(&a.native.groups),
             browser: None,
         };
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();

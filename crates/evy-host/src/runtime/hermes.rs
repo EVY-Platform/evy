@@ -562,10 +562,6 @@ impl RuntimeAdapter for HermesAdapter {
         native_tools::owner_home(self.installer.host())
     }
 
-    fn stream(&self) -> &'static crate::contracts::StreamFacts {
-        &crate::contracts::RUNTIMES.streams[&RuntimeKind::Hermes]
-    }
-
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Hermes).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
@@ -1075,11 +1071,8 @@ mod tests {
 
     /// The profile `a` writes when no browser server is installed (the browser group stays off).
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
-        let groups: Vec<ToolGroup> = (a.native.groups.iter().copied())
-            .filter(|g| *g != ToolGroup::Browser)
-            .collect();
         let launch = LaunchGroups {
-            groups,
+            groups: native_tools::builtin_groups(&a.native.groups),
             browser: None,
         };
         profiles::render_hermes(&a.model, tools, &launch, &a.timing).unwrap()

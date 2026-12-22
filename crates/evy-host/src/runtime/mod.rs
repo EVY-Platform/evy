@@ -297,7 +297,9 @@ pub trait RuntimeAdapter: Send + Sync {
     fn describe(&self) -> RuntimeDescription;
 
     /// What its ACP stream and session open show.
-    fn stream(&self) -> &'static StreamFacts;
+    fn stream(&self) -> &'static StreamFacts {
+        &RUNTIMES.streams[&self.kind()]
+    }
 
     /// Where the runtime's file tools expand `~` on its next start, when EVY can be sure of it.
     /// `None` leaves every `~` path unresolved.
