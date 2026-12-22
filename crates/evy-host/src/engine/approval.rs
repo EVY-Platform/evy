@@ -334,6 +334,16 @@ impl Audit {
         }
     }
 
+    /// A denial without a question: by the owner's own words when they prohibited it, else by
+    /// policy.
+    fn denied(category: Category, reason: AuditReason) -> Audit {
+        let source = match reason {
+            AuditReason::Policy(Reason::OwnerProhibited) => Source::OwnerRequest,
+            _ => Source::Policy,
+        };
+        Audit::decided(category, source, Verdict::Denied, reason)
+    }
+
     fn prompted(check: &Check, verdict: Verdict) -> Audit {
         Audit {
             kind: Some(check.kind),
@@ -683,13 +693,7 @@ impl Core {
         };
         let assessment = policy::assess(&op);
         if let Some(reason) = refusal {
-            let category = assessment.category;
-            let refused = Audit::decided(
-                category,
-                Source::Policy,
-                Verdict::Denied,
-                AuditReason::Protected,
-            );
+            let refused = Audit::denied(assessment.category, AuditReason::Protected);
             self.audit(&op, &refused);
             return deny(reply, reason);
         }
@@ -934,33 +938,10 @@ impl Core {
         }
 
         match decision {
-            Decision::Deny(reason) => {
-                let source = if reason == Reason::OwnerProhibited {
-                    Source::OwnerRequest
-                } else {
-                    Source::Policy
-                };
-                self.close_operation(
-                    id,
-                    reason,
-                    Some(Audit::decided(
-                        category,
-                        source,
-                        Verdict::Denied,
-                        AuditReason::Policy(reason),
-                    )),
-                );
+            Decision::Deny(reason) | Decision::Pause(reason) => {
+                let audit = Audit::denied(category, AuditReason::Policy(reason));
+                self.close_operation(id, reason, Some(audit));
             }
-            Decision::Pause(reason) => self.close_operation(
-                id,
-                reason,
-                Some(Audit::decided(
-                    category,
-                    Source::Policy,
-                    Verdict::Denied,
-                    AuditReason::Policy(reason),
-                )),
-            ),
             Decision::Proceed => {
                 if unestablished
                     && let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
@@ -1915,14 +1896,8 @@ impl Core {
             self.close_operation(
                 &id,
                 Denial::Cancelled,
-                category.map(|category| {
-                    Audit::decided(
-                        category,
-                        Source::Policy,
-                        Verdict::Denied,
-                        AuditReason::Store(Code::Cancelled),
-                    )
-                }),
+                category
+                    .map(|category| Audit::denied(category, AuditReason::Store(Code::Cancelled))),
             );
         }
     }
@@ -1959,12 +1934,7 @@ impl Core {
             .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))
             .collect();
         for (id, category) in closing {
-            let audit = Audit::decided(
-                category,
-                Source::Policy,
-                Verdict::Denied,
-                AuditReason::Store(code),
-            );
+            let audit = Audit::denied(category, AuditReason::Store(code));
             self.close_operation(&id, reason, Some(audit));
         }
     }
