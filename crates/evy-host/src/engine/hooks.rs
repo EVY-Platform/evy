@@ -506,6 +506,11 @@ impl Core {
         (self.launched.as_mut()).filter(|launched| launched.number == stamp.launch)
     }
 
+    /// An id a runtime chose, short enough for a log line.
+    pub(super) fn clip_id(&self, id: &str) -> String {
+        crate::acp::clip(id, self.config.settings.engine().acp.limits.clip_bytes)
+    }
+
     /// An attach that does not count ([`Launched::attach`]) is refused.
     pub(super) fn on_attach(
         &mut self,
@@ -759,8 +764,9 @@ impl Core {
 
     fn stop_unchecked(&mut self, id: &str) {
         let what = format!(
-            "{} ran tool call {id:?}, which EVY did not check",
-            self.kind
+            "{} ran tool call {:?}, which EVY did not check",
+            self.kind,
+            self.clip_id(id)
         );
         self.stop_runtime_itself(&what, &own_stops().unchecked);
     }

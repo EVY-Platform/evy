@@ -82,7 +82,10 @@ export default function (pi: ExtensionAPI) {
 			const { status } = await send(body);
 			if (status !== 200) process.stderr.write(`EVY hook: ${body.verb} answered ${status}\n`);
 		} catch (error) {
-			process.stderr.write(`EVY hook: ${body.verb} failed: ${String(error)}\n`);
+			// A failed fetch says only "fetch failed"; its cause's code says why.
+			const code = error instanceof Error && isObject(error.cause) ? error.cause.code : undefined;
+			const why = code === undefined ? "" : ` (${String(code)})`;
+			process.stderr.write(`EVY hook: ${body.verb} failed: ${String(error)}${why}\n`);
 		}
 	};
 

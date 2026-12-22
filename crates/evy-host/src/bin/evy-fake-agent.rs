@@ -507,8 +507,10 @@ impl Agent {
             return;
         }
         let [attach, ..] = PREFLIGHT.verbs();
-        if let Some((status, _)) = self.hook(attach, json!({"session_id": session_id})).await {
-            eprintln!("evy-fake-agent: attached {session_id}: {status}");
+        if let Some((status, _)) = self.hook(attach, json!({"session_id": session_id})).await
+            && status != 200
+        {
+            eprintln!("evy-fake-agent: attach of {session_id} answered {status}");
         }
     }
 

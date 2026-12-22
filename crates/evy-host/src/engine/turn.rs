@@ -520,8 +520,6 @@ impl Core {
                 return;
             }
             Err(OpenFailed { error: e, .. }) => {
-                self.log
-                    .warn(Component::Engine, format!("turn not started: {e:#}"));
                 return self.fail_turn(format!(
                     "EVY couldn't open this chat in {}: {e:#}",
                     self.kind
@@ -913,6 +911,13 @@ impl Core {
                 });
             }
             TurnEnd::Failed { error, cancelled } => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "turn in {conversation_id} {}: {error}",
+                        if cancelled { "cancelled" } else { "failed" }
+                    ),
+                );
                 if let Some(run) = turn.scheduled {
                     if !run.claimed && !cancelled && self.defer_scheduled_setup(&run) {
                         return;
@@ -927,13 +932,6 @@ impl Core {
                         return;
                     }
                 }
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "turn in {conversation_id} {}: {error}",
-                        if cancelled { "cancelled" } else { "failed" }
-                    ),
-                );
                 self.emit(Event::TurnFailed {
                     conversation_id,
                     error,

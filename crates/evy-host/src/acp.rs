@@ -1351,7 +1351,10 @@ impl Dispatcher {
                 } else {
                     self.log.warn(
                         Component::Acp,
-                        format!("malformed usage_update ignored: {update}"),
+                        format!(
+                            "malformed usage_update ignored: {}",
+                            clip(&update.to_string(), self.shared.settings.limits.clip_bytes)
+                        ),
                     );
                     None
                 }
@@ -1924,6 +1927,33 @@ mod tests {
         assert_eq!(written.len(), 1, "{written:?}");
         assert_eq!(written[0]["id"], p.ids.number);
         assert_eq!(written[0]["result"], p.selected);
+    }
+
+    #[test]
+    fn a_malformed_usage_update_is_logged_cut_short() {
+        let mut w = wire();
+        let max = w.conn.shared.settings.limits.clip_bytes;
+        let (start, end) = (&FX.clip.short, &FX.clip.char);
+        let update = json!({
+            "sessionUpdate": "usage_update",
+            "filler": format!("{start}{}{end}", end.repeat(max)),
+        });
+        let (mut rx, _prompt) = w.prompt(&FX.wire.prompt.session_id);
+        w.feed(&json!({
+            "jsonrpc": RPC.jsonrpc,
+            "method": ACP.methods.session_update,
+            "params": {"sessionId": FX.wire.prompt.session_id, "update": update},
+        }));
+        assert!(seen(&mut rx).is_empty());
+        let logs = w.log_text();
+        let line = (logs.lines())
+            .find(|line| line.contains("malformed usage_update ignored"))
+            .unwrap();
+        assert!(
+            line.contains(start.as_str()) && line.ends_with('…'),
+            "{line}"
+        );
+        assert!(line.len() < update.to_string().len(), "{line}");
     }
 
     /// The decision is made right before the agent's final response is handled: the request is

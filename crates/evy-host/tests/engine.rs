@@ -3639,7 +3639,8 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
         now + FX.scheduling.retry_due_in_ms,
     );
     host.pass_ms(FX.scheduling.retry_due_in_ms);
-    host.wait_logged("turn not started:").await;
+    host.wait_logged("failed: EVY couldn't open this chat in Hermes: ")
+        .await;
     host.clock.advance(
         evy_host::config::Settings::defaults()
             .engine()
@@ -4411,10 +4412,15 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
             message: APPROVAL_TEXT["refresh_failed"].as_str().unwrap().to_owned(),
         }
     );
+    host.wait_logged("reading the saved permissions: ").await;
     host.wait_snap("only the confirmed withdrawal disappears", |s| {
         s.grants == grants[1..]
     })
     .await;
+    let unread = hook.check("unread", form).await;
+    assert!(denied(&unread, reason("store_unavailable")), "{unread}");
+    host.wait_logged("reading the saved permissions for operation ")
+        .await;
     db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
         .unwrap();
     assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
@@ -5164,6 +5170,15 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let fault = WriteFault::on(&db, "operations", &[Write::UpdateOf("state")]);
     let pending = hook.check("pending", write).await;
     assert!(denied(&pending, reason("store_unavailable")), "{pending}");
+    let [id] = in_state(&permission_records(&fixture.dir), "pending")
+        .try_into()
+        .expect("one pending operation");
+    host.wait_logged(&format!(
+        "cancelling operation {id} after its commit failed: "
+    ))
+    .await;
+    host.wait_logged(&format!("commit of operation {id} failed: "))
+        .await;
     host.kill().await;
     drop(host);
 
@@ -5734,6 +5749,9 @@ async fn hooks_a_pi_open_that_fails_before_its_hook_attached_stops_pi() {
         let mut host = fixture.ready().await;
         let failed = host.prompt(None, &FX.prompts.greeting).await;
         assert!(failed.turn_id.is_none(), "{ordinary:?}: {failed:?}");
+        let error = failed.error.as_deref().unwrap();
+        assert!(error.starts_with("EVY couldn't open this chat"), "{error}");
+        host.wait_logged(&format!("failed: {error}")).await;
         assert_ne!(
             failed.error.as_deref(),
             Some(own_stop_error("not_attached", pi).as_str())
@@ -5857,6 +5875,7 @@ async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
         );
         assert!(reply.turn_id.is_none() && !reply.cancelled, "{reply:?}");
         assert!(host.turn_ids(&reply.conversation_id).is_empty());
+        host.wait_logged("which EVY did not check; stopping").await;
         stopped_for(&mut host, "unchecked", kind).await;
         // The owner restarts it, and it answers again.
         restart(&mut host, kind).await;

@@ -473,7 +473,10 @@ impl Core {
         match views {
             Some(Ok(views)) => self.snap.grants = views,
             Some(Err(e)) => {
-                self.log.warn(Component::Engine, format!("{e}"));
+                self.log.warn(
+                    Component::Engine,
+                    format!("reading the saved permissions: {e}"),
+                );
                 return false;
             }
             None => self.snap.grants.clear(),
@@ -888,7 +891,10 @@ impl Core {
         let (saved, store_ok) = match saved {
             Some(Ok(saved)) => (saved, true),
             Some(Err(e)) => {
-                self.log.warn(Component::Engine, format!("{e}"));
+                self.log.warn(
+                    Component::Engine,
+                    format!("reading the saved permissions for operation {id}: {e}"),
+                );
                 (Vec::new(), false)
             }
             None => (Vec::new(), false),
@@ -1090,12 +1096,18 @@ impl Core {
                 if let Some(store) = self.store()
                     && let Err(e) = store.cancel(id, now_ms)
                 {
-                    self.log.warn(Component::Engine, format!("{e}"));
+                    self.log.warn(
+                        Component::Engine,
+                        format!("cancelling operation {id} after its commit failed: {e}"),
+                    );
                 }
                 let reason: Why = match refusal {
                     Refusal::Refused(code) => code.into(),
                     Refusal::Unavailable(e) => {
-                        self.log.warn(Component::Engine, format!("{e}"));
+                        self.log.warn(
+                            Component::Engine,
+                            format!("commit of operation {id} failed: {e}"),
+                        );
                         Denial::StoreUnavailable.into()
                     }
                 };

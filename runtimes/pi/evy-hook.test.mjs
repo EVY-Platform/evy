@@ -124,6 +124,7 @@ async function run(handlers, step) {
 	}
 	assert.equal(stderr !== "", step.stderr === true, `stderr: ${stderr}`);
 	assert.ok(!stderr.includes(wire.token), "the token reached stderr");
+	if (step.stderr && step.answer === "unreachable") assert.match(stderr, / \([A-Z_]+\)\n$/, "no cause");
 
 	if (event.kind !== "tool_call") {
 		assert.equal(step.expect, undefined);
