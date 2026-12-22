@@ -17,9 +17,9 @@
 //!
 //! The audit history records each decision, automatic or the owner's, and each observed
 //! outcome by class only: when, which operation and turn (opaque ids), which kind and category,
-//! the policy version, where the decision came from, a reason code and the outcome. Never a
-//! prompt, address, recipient, amount, body, secret or digest. Pruning it never touches the
-//! operation records that prevent a second dispatch.
+//! where the decision came from, a reason code and the outcome. Never a prompt, address,
+//! recipient, amount, body, secret or digest. Pruning it never touches the operation records
+//! that prevent a second dispatch.
 
 use std::collections::BTreeMap;
 
@@ -230,7 +230,6 @@ pub(super) struct Row<'a> {
     pub generation: Option<i64>,
     pub kind: Option<Kind>,
     pub category: &'a str,
-    pub policy_version: u32,
     pub source: Source,
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
@@ -242,8 +241,8 @@ pub(super) struct Row<'a> {
 pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           policy_version, source, reason, outcome, check_source, outside)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                           source, reason, outcome, check_source, outside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.ts_ms,
             row.operation,
@@ -251,7 +250,6 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
             row.generation,
             row.kind.map(|kind| word(&kind)),
             row.category,
-            row.policy_version,
             word(&row.source),
             row.reason.map(AuditReason::word),
             word(&row.outcome),
@@ -269,7 +267,6 @@ struct Record {
     generation: i64,
     kind: Kind,
     category: String,
-    policy_version: u32,
     state: State,
 }
 
@@ -282,7 +279,6 @@ impl Record {
             generation: Some(self.generation),
             kind: Some(self.kind),
             category: &self.category,
-            policy_version: self.policy_version,
             source,
             reason: None,
             outcome,
@@ -295,7 +291,7 @@ impl Record {
 fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
     let row = conn
         .query_row(
-            "SELECT id, generation, kind, category, policy_version, state, outside
+            "SELECT id, generation, kind, category, state, outside
              FROM operations WHERE id = ?1",
             [id],
             |row| {
@@ -304,14 +300,13 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, u32>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, bool>(6)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, generation, kind, category, policy_version, state, outside)) = row else {
+    let Some((id, generation, kind, category, state, outside)) = row else {
         return Ok(None);
     };
     Ok(Some(Record {
@@ -320,7 +315,6 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
         generation,
         kind: from_word("kind", &kind)?,
         category,
-        policy_version,
         state: from_word("state", &state)?,
     }))
 }
@@ -408,13 +402,12 @@ fn insert_in(
         generation: i64::try_from(op.generation()).context("turn generation")?,
         kind: class(op),
         category: category.as_str().to_owned(),
-        policy_version: PERMISSIONS.policy_version,
         state: State::Dispatching,
     };
     tx.execute(
-        "INSERT INTO operations(id, owner, host, generation, kind, category, policy_version,
+        "INSERT INTO operations(id, owner, host, generation, kind, category,
                                 state, created_at_ms, updated_at_ms, outside)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
         params![
             record.id,
             op.owner(),
@@ -422,7 +415,6 @@ fn insert_in(
             record.generation,
             word(&record.kind),
             record.category,
-            record.policy_version,
             word(&record.state),
             now_ms,
             record.outside
@@ -598,7 +590,6 @@ impl PermissionStore {
                     generation: Some(generation),
                     kind: event.kind,
                     category: event.category.as_str(),
-                    policy_version: PERMISSIONS.policy_version,
                     source: event.source,
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
@@ -768,7 +759,7 @@ mod tests {
         let mut stmt = conn
             .prepare(
                 "SELECT quote(ts_ms) || quote(operation) || quote(grant_id) || quote(generation)
-                     || quote(kind) || quote(category) || quote(policy_version) || quote(source)
+                     || quote(kind) || quote(category) || quote(source)
                      || quote(reason) || quote(outcome) || quote(check_source)
                  FROM audit",
             )

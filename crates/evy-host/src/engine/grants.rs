@@ -30,7 +30,7 @@ use super::operations::{self, AuditReason, Code, Refusal, Source};
 use super::policy::{Category, EffectKind, Grant, Kind, Risk, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
 use crate::config::{DataLayout, PermissionSettings, create_private_dir};
-use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS, PERMISSIONS_SQL, fill, wire_name};
+use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS_SQL, fill, wire_name};
 
 /// The store could not read or commit what protected work depends on. Pause that work; keep
 /// verifiably ordinary tasks available.
@@ -383,7 +383,6 @@ impl Ended<'_> {
                 generation: None,
                 kind: Some(self.kind),
                 category: self.category,
-                policy_version: PERMISSIONS.policy_version,
                 source: Source::OwnerRequest,
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
@@ -438,8 +437,8 @@ fn insert_grant(
     let id = crate::record::new_id();
     tx.execute(
         "INSERT INTO grants(id, owner, host, account, account_label, category, kind,
-                            selector, operation, policy_version, issued_at_ms, expires_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            selector, operation, issued_at_ms, expires_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             new.owner,
@@ -450,7 +449,6 @@ fn insert_grant(
             new.kind.as_str(),
             selector,
             operation,
-            PERMISSIONS.policy_version,
             now_ms,
             now_ms.saturating_add(lifetime_ms)
         ],
