@@ -302,7 +302,7 @@ const MARK_DESCRIPTOR: u8 = 9;
 #[cfg(target_os = "macos")]
 const PROC_PIDFDVNODEINFO: i32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,

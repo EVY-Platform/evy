@@ -18,7 +18,7 @@
 
 mod observe;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -30,8 +30,11 @@ use super::policy::{
     Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
 use crate::runtime::RuntimeKind;
+#[cfg(test)]
+pub(crate) use observe::observe;
 pub(crate) use observe::{
-    Observation, PathContext, Target, Version, observe, pin_workspace, reobserve, written_digest,
+    Look, Observation, PathContext, Target, Version, pin_workspace, reobserve, within,
+    written_digest,
 };
 
 /// `config/contracts/tool-facts.json`.
@@ -215,32 +218,31 @@ pub(crate) struct Reasons {
 }
 
 impl ToolFacts {
-    /// `tool` as `runtime` names a tool of EVY's own MCP server.
-    pub(crate) fn is_own_tool(&self, tool: &str, server: &str, tools: &[String]) -> bool {
-        let clean = |text: &str| -> String {
-            (text.chars())
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_string()
-                    } else {
-                        self.own_tools.separator.clone()
-                    }
-                })
-                .collect()
-        };
-        let server = clean(server);
-        tools.iter().any(|own| {
-            let name =
-                (self.own_tools.name.replace("{server}", &server)).replace("{tool}", &clean(own));
-            name == tool
-        })
-    }
-
     pub(super) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
     }
 }
+
+/// The names the runtimes call the tools of EVY's own MCP server by.
+pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let own = &TOOL_FACTS.own_tools;
+    let clean = |text: &str| -> String {
+        (text.chars())
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_string()
+                } else {
+                    own.separator.clone()
+                }
+            })
+            .collect()
+    };
+    let server = clean(&crate::contracts::MCP.server_name);
+    (crate::contracts::MCP.tools.iter())
+        .map(|tool| (own.name.replace("{server}", &server)).replace("{tool}", &clean(&tool.name)))
+        .collect()
+});
 
 pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
     crate::config::defaults::embedded(
@@ -938,10 +940,7 @@ mod tests {
         assert!(known(&table.browser.unestablished));
         let subjects = &table.browser.subjects;
         assert_eq!(
-            subjects
-                .keys()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>(),
+            subjects.keys().cloned().collect::<BTreeSet<_>>(),
             crate::contracts::PAGE_SUBJECT.subjects()
         );
         let unknown = &crate::contracts::PERMISSIONS.vocabulary.unknown_category;

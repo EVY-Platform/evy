@@ -583,7 +583,7 @@ fn start_inner<T>(
         classifier: None,
         page_subjects: facts::Subjects::new(),
         naming: HashSet::new(),
-        hook: None,
+        launched: None,
         history,
     };
     rt.spawn(core.run(done_tx));
@@ -692,6 +692,13 @@ enum TaskMsg {
         generation: u64,
         operation: String,
         result: Result<policy::Prediction, String>,
+    },
+    /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
+    /// end within `tools.observe_wait`.
+    Observed {
+        generation: u64,
+        key: String,
+        observed: Option<facts::Observation>,
     },
     /// The target of operation `operation` of turn `generation` was read again before its
     /// commit: `unchanged` when it is as the decision saw it.
@@ -807,7 +814,7 @@ pub(crate) struct Core {
     permissions: Option<PermissionStore>,
     intent: Arc<dyn IntentExtractor>,
     /// The hook of the launch that is running or starting.
-    hook: Option<hooks::HookState>,
+    launched: Option<hooks::Launched>,
     page_namer: Arc<dyn PageNamer>,
     /// Taken by startup.
     classifier_source: Option<ClassifierSource>,
@@ -1063,6 +1070,11 @@ impl Core {
                 operation,
                 result,
             } => self.on_classified(generation, &operation, result),
+            TaskMsg::Observed {
+                generation,
+                key,
+                observed,
+            } => self.on_observed(generation, &key, observed),
             TaskMsg::Reobserved {
                 generation,
                 operation,
@@ -1318,12 +1330,12 @@ impl Core {
         let StartedRuntime {
             conn,
             info,
-            commands,
+            command_prefix,
             first_step,
         } = started;
-        if let Some(hook) = self.hook.as_mut() {
-            hook.commands = commands;
-            hook.first_step = first_step;
+        if let Some(launched) = self.launched.as_mut() {
+            launched.command_prefix = command_prefix;
+            launched.first_step = first_step;
         }
         self.log.info(
             Component::Engine,
@@ -1683,28 +1695,6 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 
 fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
-}
-
-impl Core {
-    /// What `runtime`'s file tools resolve paths against on this launch: its session folder,
-    /// judged by the workspace the launch pinned.
-    pub(super) fn path_context(&self, runtime: RuntimeKind) -> facts::PathContext {
-        let cwd = std::path::PathBuf::from(self.adapter(runtime).describe().session_cwd);
-        let workspace = match &self.hook {
-            Some(hook) if hook.runtime == runtime => hook.workspace.clone(),
-            _ => facts::pin_workspace(&cwd),
-        };
-        let home = self.adapter(runtime).file_home();
-        let max = self.config.settings.tools().limits.max_observed_bytes;
-        facts::PathContext {
-            runtime,
-            cwd,
-            workspace,
-            home,
-            data: self.config.data_dir.clone(),
-            max_bytes: u64::try_from(max).unwrap_or(u64::MAX),
-        }
-    }
 }
 
 /// Creates the data folder and its folders, and names it in `config` by its real path from then

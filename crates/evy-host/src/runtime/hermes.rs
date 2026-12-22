@@ -338,7 +338,7 @@ impl HermesAdapter {
             Ok(_) => Ok(StartedRuntime {
                 conn,
                 info,
-                commands: None,
+                command_prefix: None,
                 first_step: None,
             }),
             Err(e) => {
@@ -662,7 +662,7 @@ impl RuntimeAdapter for HermesAdapter {
             let _ = self.stop_gateway().await;
         }
         ready.map(|started| StartedRuntime {
-            commands: Some(commands),
+            command_prefix: super::commands::prefix(&commands),
             first_step,
             ..started
         })

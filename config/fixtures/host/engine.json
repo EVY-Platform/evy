@@ -292,7 +292,8 @@
       "approval_timeout_ms": 2000,
       "intent_timeout_ms": 500,
       "page_subject_timeout_ms": 200,
-      "observe_wait_ms": 500
+      "observe_wait_ms": 500,
+      "look_wait_ms": 1
     },
     "calls": {
       "workspace_write": {

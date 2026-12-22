@@ -341,7 +341,7 @@ fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     choose(os, &home, default.as_deref(), Path::exists)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
     pub name: String,
@@ -355,7 +355,7 @@ pub(crate) struct BrowserServer {
 
 /// What the owner does once when the browser server cannot attach, and the texts of the
 /// server's replies that mean it could not.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FirstStep {
     pub text: String,
     pub unreachable: Vec<String>,

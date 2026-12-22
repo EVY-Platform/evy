@@ -12,21 +12,21 @@
 //!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
 //!      attached on this launch.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
-//!      model wrote them. The host reads what a file tool names on disk first, off the engine
-//!      loop ([`crate::engine::facts::observe`]). The answer is allow (with the operation's key,
-//!      the arguments to overwrite and whether to report the result text) or deny with a
-//!      sentence for the model. The owner may be answering a question meanwhile, so the call
-//!      stays open for up to [`ToolSettings::check_wait`](crate::config::ToolSettings).
+//!      model wrote them. The answer is allow (with the operation's key, the arguments to
+//!      overwrite and how much of the result text to report) or deny with a sentence for the
+//!      model. The owner may be answering a question meanwhile, so the call stays open for up to
+//!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
 //!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
 //!      not recorded, never with silence.
-//! - **Bound to the launch.** Every call carries the launch its token proved ([`Caller`]); the
-//!   engine compares it with the launch it holds when it acts on the call, so a request
-//!   authenticated under an older launch reaches nothing. A `check` also captures the
-//!   generation of the streaming turn when it arrives and is refused here outside a turn.
-//! - **Fail closed.** The engine receives each call as an [`HookRequest`] on a bounded queue
-//!   and answers through its one-shot reply with a typed answer. A full queue, a stopped engine
-//!   or no answer in time is a denial (`check`), a refusal (`attach`) or "not recorded"
-//!   (`report`). Nothing here ever allows by default.
+//! - **Stamped.** The route only authenticates, parses and queues. Every call carries the
+//!   [`Stamp`] the engine had published when its token was checked: the launch, the streaming
+//!   turn and the latest session open. The engine compares it with what it holds when it acts,
+//!   so a request authenticated under an older launch, outside the turn or before an open
+//!   reaches nothing.
+//! - **Fail closed.** The engine receives each call as a [`HookRequest`] on a bounded queue
+//!   (a full one holds the call until there is room) and answers through its one-shot reply
+//!   with a typed answer. A stopped engine or no answer in time is a denial (`check`), a
+//!   refusal (`attach`) or "not recorded" (`report`). Nothing here ever allows by default.
 //! - **Withdrawal.** When the hook hangs up or the wait runs out, the reply's receiving end is
 //!   dropped: the engine sees `reply.is_closed()` and withdraws the check.
 //!
@@ -43,49 +43,41 @@ use axum::{Json, Router, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant;
 
-use super::{ActiveGeneration, HookSlot, read_body};
+use super::{IngressSlot, read_body};
 use crate::config::ToolSettings;
 use crate::contracts::PREFLIGHT;
-use crate::engine::facts::{Observation, observe};
-use crate::runtime::RuntimeKind;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
 pub(crate) type PermissionReceiver = mpsc::Receiver<HookRequest>;
 
-/// Whose hook made a call: the runtime and the launch its token was issued for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Caller {
-    pub runtime: RuntimeKind,
+/// What the engine had published when a request's token was checked, before its body was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    /// The launch the token was issued for.
     pub launch: u64,
-    /// The launch's open attempts when the request was authenticated, before its body was read.
-    pub opens: u64,
+    /// The generation of the turn whose prompt was streaming.
+    pub turn: Option<u64>,
+    /// The latest session open the engine started.
+    pub open: u64,
 }
 
 /// One call from a runtime's hook. The engine owns the decision and every effect of it.
 pub(crate) enum HookRequest {
     Attach {
-        caller: Caller,
+        stamp: Stamp,
         session_id: String,
         reply: oneshot::Sender<AttachReply>,
     },
     /// Before a tool runs. `reply.is_closed()` turns true when the hook stops waiting.
     Check {
-        caller: Caller,
-        /// Generation of the turn that was active when the call arrived.
-        generation: u64,
-        /// On the engine's clock, when the call was queued.
-        deadline: Instant,
+        stamp: Stamp,
         request: CheckRequest,
-        /// What the host found on disk for a file tool, read before the call was queued: `None`
-        /// when it could not look within `tools.observe_wait`.
-        observed: Option<Observation>,
         reply: oneshot::Sender<CheckReply>,
     },
     /// After an allowed call.
     Report {
-        caller: Caller,
+        stamp: Stamp,
         request: ReportRequest,
         reply: oneshot::Sender<ReportReply>,
     },
@@ -227,10 +219,8 @@ pub(crate) enum ReportReply {
 #[derive(Clone)]
 pub(super) struct PermissionState {
     pub tools: ToolSettings,
-    /// The launch whose hook may call. Never the MCP credentials.
-    pub hooks: HookSlot,
+    pub ingress: IngressSlot,
     pub requests: mpsc::Sender<HookRequest>,
-    pub active_turn: ActiveGeneration,
 }
 
 pub(super) fn router(state: PermissionState) -> Router {
@@ -263,16 +253,10 @@ impl Body {
 }
 
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
-    let hook = match super::hook_caller(&state.hooks, request.headers()) {
-        Ok(hook) => hook,
+    let stamp = match super::hook_caller(&state.ingress, request.headers()) {
+        Ok(stamp) => stamp,
         Err(status) => return status.into_response(),
     };
-    let caller = Caller {
-        runtime: hook.runtime,
-        launch: hook.launch,
-        opens: hook.opens,
-    };
-    let generation = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_permission_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,
@@ -285,7 +269,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
         Body::Attach(AttachRequest { session_id }) => {
             let attached = state
                 .ask(state.tools.tool_wait, |reply| HookRequest::Attach {
-                    caller,
+                    stamp,
                     session_id,
                     reply,
                 })
@@ -298,26 +282,10 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
             }
         }
         Body::Check(request) => {
-            let Some(generation) = generation else {
-                return Json(CheckReply::denied(&PREFLIGHT.reasons.no_active_turn)).into_response();
-            };
-            let paths = hook.paths.clone();
-            let (tool, arguments) = (request.tool.clone(), request.arguments.clone());
-            let observed = tokio::time::timeout(
-                state.tools.observe_wait,
-                tokio::task::spawn_blocking(move || observe(&tool, &arguments, &paths)),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok);
-            let deadline = hook.clock.now() + state.tools.check_wait;
             let answer = state
                 .ask(state.tools.check_wait, |reply| HookRequest::Check {
-                    caller,
-                    generation,
-                    deadline,
+                    stamp,
                     request,
-                    observed,
                     reply,
                 })
                 .await
@@ -327,7 +295,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
         Body::Report(request) => {
             let recorded = state
                 .ask(state.tools.tool_wait, |reply| HookRequest::Report {
-                    caller,
+                    stamp,
                     request,
                     reply,
                 })
@@ -343,23 +311,25 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
 }
 
 impl PermissionState {
-    /// Hand one call to the engine and wait for its answer. `Err` is the reason word there is
-    /// none: the caller turns it into a refusal, never into an answer the engine did not give.
+    /// Hand one call to the engine, once the queue has room, and wait for its answer, all
+    /// within `wait`. `Err` is the reason word there is none: the caller turns it into a
+    /// refusal, never into an answer the engine did not give.
     async fn ask<T>(
         &self,
         wait: Duration,
         call: impl FnOnce(oneshot::Sender<T>) -> HookRequest,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        if self.requests.try_send(call(reply)).is_err() {
-            return Err(PREFLIGHT.reasons.unavailable.clone());
-        }
         // Dropping `answer` here, or with this whole future when the hook hangs up, is what
         // closes the engine's reply handle.
-        match tokio::time::timeout(wait, answer).await {
-            Ok(Ok(answer)) => Ok(answer),
-            _ => Err(PREFLIGHT.reasons.no_answer.clone()),
-        }
+        let asked = async {
+            if self.requests.send(call(reply)).await.is_err() {
+                return Err(PREFLIGHT.reasons.unavailable.clone());
+            }
+            (answer.await.ok()).ok_or_else(|| PREFLIGHT.reasons.no_answer.clone())
+        };
+        (tokio::time::timeout(wait, asked).await)
+            .unwrap_or_else(|_| Err(PREFLIGHT.reasons.no_answer.clone()))
     }
 }
 

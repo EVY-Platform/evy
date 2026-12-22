@@ -8,8 +8,7 @@ use super::*;
 use crate::config::Settings;
 use crate::config::operational::millis;
 use crate::contracts::{MCP, RPC};
-use crate::engine::Clock;
-use crate::engine::facts::PathContext;
+use crate::runtime::RuntimeKind;
 use crate::runtime::policy::HookEndpoint;
 use crate::tools::{ToolRequest, ToolServer};
 
@@ -27,6 +26,8 @@ struct ToolsFixture {
 struct Fixture {
     url: String,
     tokens: FixtureTokens,
+    /// The launch the harness issues its hook for.
+    launch: u64,
     /// The turn the scripted engine is in.
     generation: u64,
     #[serde(rename = "short_wait_ms", deserialize_with = "millis")]
@@ -36,7 +37,7 @@ struct Fixture {
     attach: Value,
     /// A browser step: nothing on disk to read.
     check: Value,
-    /// A write to a file of the launch's workspace.
+    /// A write to a file.
     file_check: Value,
     report: Value,
     failed_report: Value,
@@ -118,8 +119,6 @@ struct Harness {
     engine: PermissionReceiver,
     client: reqwest::Client,
     hook: HookEndpoint,
-    launch: u64,
-    workspace: tempfile::TempDir,
 }
 
 impl Harness {
@@ -133,29 +132,28 @@ impl Harness {
         adjust(&mut tools);
         let (server, tool_requests, engine) =
             ToolServer::bind(settings.host().tool_bind(), tools).unwrap();
-        let workspace = tempfile::tempdir().unwrap();
-        let (launch, hook) = server.issue_hook(paths(workspace.path()), Clock::default());
+        let hook = server.issue_hook(fx().launch);
         Harness {
             server,
             tools: tool_requests,
             engine,
             client: reqwest::Client::new(),
             hook,
-            launch,
-            workspace,
         }
     }
 
     fn in_turn(self) -> Harness {
-        self.server.set_turn(Some(fx().generation));
+        self.server
+            .publish(|stamp| stamp.turn = Some(fx().generation));
         self
     }
 
-    fn caller(&self) -> Caller {
-        Caller {
-            runtime: RuntimeKind::Pi,
-            launch: self.launch,
-            opens: 0,
+    /// What the harness's requests carry in its turn.
+    fn stamp() -> Stamp {
+        Stamp {
+            launch: fx().launch,
+            turn: Some(fx().generation),
+            open: 0,
         }
     }
 
@@ -172,18 +170,6 @@ impl Harness {
 
     async fn send(&self, body: &Value) -> (StatusCode, Value) {
         answer(self.post(&self.hook.authorization(), body)).await
-    }
-}
-
-fn paths(workspace: &std::path::Path) -> PathContext {
-    let workspace = std::fs::canonicalize(workspace).unwrap();
-    PathContext {
-        runtime: RuntimeKind::Pi,
-        cwd: workspace.clone(),
-        data: workspace.join("data"),
-        workspace,
-        home: None,
-        max_bytes: u64::try_from(Settings::defaults().tools().limits.max_observed_bytes).unwrap(),
     }
 }
 
@@ -250,22 +236,20 @@ async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once()
     let url = url::Url::parse(h.hook.url()).unwrap();
     assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
 
-    let (launch, next) = h
-        .server
-        .issue_hook(paths(h.workspace.path()), Clock::default());
-    assert_ne!(launch, h.launch);
+    let launch = fx().launch + 1;
+    let next = h.server.issue_hook(launch);
     assert_ne!(next.authorization(), h.hook.authorization());
     let (status, _) = h.send(&fx().attach).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(h.engine.try_recv().is_err());
 
     // Revoking an older launch leaves the newer one; revoking the newer one ends it.
-    h.server.revoke_hook(h.launch);
+    h.server.revoke_hook(fx().launch);
     let call = tokio::spawn(answer(h.post(&next.authorization(), &fx().attach)));
-    let Some(HookRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Attach { stamp, reply, .. }) = h.engine.recv().await else {
         panic!("expected the attach");
     };
-    assert_eq!(caller.launch, launch);
+    assert_eq!(stamp.launch, launch);
     reply.send(AttachReply::Attached).unwrap();
     assert_eq!(call.await.unwrap(), (StatusCode::OK, json!({})));
     h.server.revoke_hook(launch);
@@ -371,13 +355,19 @@ async fn a_malformed_request_or_another_version_is_refused() {
     assert!(h.engine.try_recv().is_err());
 }
 
+/// The route does not judge the turn: a call outside one reaches the engine stamped with none,
+/// and the engine's answer is the hook's.
 #[tokio::test]
-async fn outside_a_turn_a_check_is_denied_and_attach_and_report_still_reach_the_engine() {
+async fn outside_a_turn_every_call_reaches_the_engine_stamped_with_no_turn() {
     let mut h = Harness::start();
-    let (status, answer) = h.send(&fx().check).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer, denied(&PREFLIGHT.reasons.no_active_turn));
-    assert!(h.engine.try_recv().is_err());
+    let call = tokio::spawn(answer_of(&h, &fx().check));
+    let Some(HookRequest::Check { stamp, reply, .. }) = h.engine.recv().await else {
+        panic!("expected the check");
+    };
+    assert_eq!(stamp.turn, None);
+    let outside = &PREFLIGHT.reasons.no_active_turn;
+    reply.send(CheckReply::denied(outside)).unwrap();
+    assert_eq!(call.await.unwrap(), (StatusCode::OK, denied(outside)));
 
     let call = tokio::spawn(answer_of(&h, &fx().report));
     let Some(HookRequest::Report { reply, request, .. }) = h.engine.recv().await else {
@@ -392,15 +382,45 @@ fn answer_of(h: &Harness, body: &Value) -> impl Future<Output = (StatusCode, Val
     answer(h.post(&h.hook.authorization(), body))
 }
 
+/// A full queue holds a call until the engine makes room; a stopped engine drops what waited
+/// (no answer) and takes nothing more (unavailable).
 #[tokio::test]
-async fn a_full_queue_or_a_stopped_engine_is_a_refusal() {
+async fn a_full_queue_holds_a_call_and_a_stopped_engine_is_a_refusal() {
     let mut h =
         Harness::with(|tools| tools.limits.pending_permissions = fx().small_queue).in_turn();
-    // One call the engine does not take fills the queue.
+    // One call the engine does not take fills the queue; the next waits for room.
+    let first = tokio::spawn(answer_of(&h, &fx().check));
+    while h.engine.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let second = tokio::spawn(answer_of(&h, &fx().report));
+    let Some(HookRequest::Check { reply, .. }) = h.engine.recv().await else {
+        panic!("expected the check");
+    };
+    let Some(HookRequest::Report {
+        reply: recorded, ..
+    }) = h.engine.recv().await
+    else {
+        panic!("expected the report that waited");
+    };
+    let busy = &PREFLIGHT.reasons.unavailable;
+    reply.send(CheckReply::denied(busy)).unwrap();
+    recorded.send(ReportReply::Recorded).unwrap();
+    assert_eq!(first.await.unwrap(), (StatusCode::OK, denied(busy)));
+    assert_eq!(second.await.unwrap(), (StatusCode::OK, json!({})));
+
     let waiting = tokio::spawn(answer_of(&h, &fx().check));
     while h.engine.is_empty() {
         tokio::task::yield_now().await;
     }
+    drop(std::mem::replace(
+        &mut h.engine,
+        mpsc::channel(fx().small_queue).1,
+    ));
+    assert_eq!(
+        waiting.await.unwrap(),
+        (StatusCode::OK, denied(&PREFLIGHT.reasons.no_answer))
+    );
     assert_eq!(
         h.send(&fx().check).await,
         (StatusCode::OK, denied(&PREFLIGHT.reasons.unavailable))
@@ -409,45 +429,6 @@ async fn a_full_queue_or_a_stopped_engine_is_a_refusal() {
     assert_eq!(
         h.send(&fx().report).await.0,
         StatusCode::SERVICE_UNAVAILABLE
-    );
-    // A stopped engine drops what waited, and takes nothing more.
-    drop(std::mem::replace(
-        &mut h.engine,
-        mpsc::channel(fx().small_queue).1,
-    ));
-    let (status, body) = waiting.await.unwrap();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, denied(&PREFLIGHT.reasons.no_answer));
-    assert_eq!(
-        h.send(&fx().check).await,
-        (StatusCode::OK, denied(&PREFLIGHT.reasons.unavailable))
-    );
-}
-
-/// A check whose file EVY could not look at in time still reaches the engine,
-/// which counts it for the call before refusing it.
-#[tokio::test]
-async fn a_check_whose_file_could_not_be_read_in_time_still_reaches_the_engine() {
-    let mut h = Harness::with(|tools| tools.observe_wait = Duration::ZERO).in_turn();
-    let max = Settings::defaults().tools().limits.max_observed_bytes;
-    std::fs::write(h.workspace.path().join("notes.txt"), vec![0; max]).unwrap();
-    let call = tokio::spawn(answer_of(&h, &fx().file_check));
-    let Some(HookRequest::Check {
-        request,
-        observed,
-        reply,
-        ..
-    }) = h.engine.recv().await
-    else {
-        panic!("expected the check");
-    };
-    assert_eq!(request.tool_call_id, fx().file_check["tool_call_id"]);
-    assert_eq!(observed, None);
-    let unavailable = CheckReply::denied(&PREFLIGHT.reasons.unavailable);
-    reply.send(unavailable).unwrap();
-    assert_eq!(
-        call.await.unwrap(),
-        (StatusCode::OK, denied(&PREFLIGHT.reasons.unavailable))
     );
 }
 
@@ -485,44 +466,33 @@ async fn the_engine_sees_a_hook_that_hangs_up_while_the_owner_decides() {
 async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     let mut h = Harness::start().in_turn();
     let replies = &fx().replies;
-    std::fs::write(h.workspace.path().join("notes.txt"), "old\n").unwrap();
 
     let call = tokio::spawn(answer_of(&h, &fx().attach));
     let Some(HookRequest::Attach {
-        caller,
+        stamp,
         session_id,
         reply,
     }) = h.engine.recv().await
     else {
         panic!("expected the attach");
     };
-    assert_eq!(caller, h.caller());
+    assert_eq!(stamp, Harness::stamp());
     assert_eq!(session_id, fx().attach["session_id"]);
     reply.send(AttachReply::Attached).unwrap();
     assert_eq!(call.await.unwrap(), (StatusCode::OK, json!({})));
 
     let call = tokio::spawn(answer_of(&h, &fx().file_check));
     let Some(HookRequest::Check {
-        caller,
-        generation,
+        stamp,
         request,
-        observed,
         reply,
-        ..
     }) = h.engine.recv().await
     else {
         panic!("expected the check");
     };
-    assert_eq!((caller, generation), (h.caller(), fx().generation));
+    assert_eq!(stamp, Harness::stamp());
+    assert_eq!(request.tool, fx().file_check["tool"]);
     assert_eq!(request.arguments, fx().file_check["arguments"]);
-    let target = (observed.as_ref().and_then(Observation::target))
-        .expect("the host read the workspace file");
-    let notes = std::fs::canonicalize(h.workspace.path().join("notes.txt")).unwrap();
-    assert_eq!(target.path, notes.to_string_lossy());
-    assert!(matches!(
-        target.version,
-        Some(crate::engine::facts::Version::Sha256(_))
-    ));
     let allow: CheckReply = CheckReply::Allow {
         operation: replies.allow["operation"].as_str().unwrap().to_owned(),
         arguments: replies.allow["arguments"].as_object().cloned(),
@@ -532,13 +502,9 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     assert_eq!(call.await.unwrap(), (StatusCode::OK, replies.allow.clone()));
 
     let call = tokio::spawn(answer_of(&h, &fx().check));
-    let Some(HookRequest::Check {
-        observed, reply, ..
-    }) = h.engine.recv().await
-    else {
+    let Some(HookRequest::Check { reply, .. }) = h.engine.recv().await else {
         panic!("expected the check");
     };
-    assert_eq!(observed, Some(Observation::NotFile));
     reply
         .send(CheckReply::denied(replies.deny["reason"].as_str().unwrap()))
         .unwrap();
@@ -570,13 +536,14 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         assert_eq!(call.await.unwrap(), (status, json!({})));
     }
 
-    // A request carries the open attempts of its launch as authenticated.
-    assert_eq!(h.server.open_attempt(h.launch), 1);
+    // A request carries the latest open the engine had published when it was authenticated.
+    let open = fx().generation + 1;
+    h.server.publish(|stamp| stamp.open = open);
     let call = tokio::spawn(answer_of(&h, &fx().attach));
-    let Some(HookRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Attach { stamp, reply, .. }) = h.engine.recv().await else {
         panic!("expected the attach");
     };
-    assert_eq!(caller.opens, 1);
+    assert_eq!(stamp.open, open);
     reply.send(AttachReply::Refused).unwrap();
     assert_eq!(call.await.unwrap().0, StatusCode::FORBIDDEN);
 }

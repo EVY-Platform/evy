@@ -398,7 +398,7 @@ pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
 
 /// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
 /// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
@@ -408,7 +408,6 @@ pub(crate) struct CommandEnvironment {
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<CommandMark>,
 }
 

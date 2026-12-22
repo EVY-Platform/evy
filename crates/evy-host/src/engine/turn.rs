@@ -409,10 +409,13 @@ impl Core {
         let adapter = self.adapter(kind);
         let cwd = adapter.describe().session_cwd;
         let limits = self.config.settings.engine().limits;
-        let workspace = self.path_context(kind).workspace.display().to_string();
-        let write_verification = (scheduled.is_none())
-            .then(|| WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes))
-            .flatten();
+        let workspace = self
+            .path_context()
+            .map(|paths| paths.workspace.display().to_string());
+        let write_verification =
+            (workspace.filter(|_| scheduled.is_none())).and_then(|workspace| {
+                WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
+            });
         let job = SessionJob {
             cwd,
             adapter,
@@ -461,12 +464,12 @@ impl Core {
     }
     /// Runs `job` for the live turn, as an open of its own when it opens a session.
     fn open_session(&mut self, job: SessionJob) -> u64 {
+        let op = self.next_op();
         match &job.plan {
             SessionPlan::Reuse(_) => {}
-            SessionPlan::Load(session_id) => self.begin_open(Some(session_id)),
-            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.begin_open(None),
+            SessionPlan::Load(session_id) => self.begin_open(op, Some(session_id)),
+            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.begin_open(op, None),
         }
-        let op = self.next_op();
         let work = async move {
             let result = job.run().await;
             TaskMsg::Session { op, result }
@@ -643,7 +646,8 @@ impl Core {
             return;
         }
         self.snap.runtime.session_id = Some(session_id.clone());
-        self.tool_server.set_turn(Some(generation));
+        self.tool_server
+            .publish(|stamp| stamp.turn = Some(generation));
         let stream = conn.prompt(&session_id, &prompt);
         let turn = self
             .turn
@@ -899,7 +903,7 @@ impl Core {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        self.tool_server.set_turn(None);
+        self.tool_server.publish(|stamp| stamp.turn = None);
         let conversation_id = turn.conversation_id;
         let prompted = matches!(turn.phase, TurnPhase::Streaming { .. });
         match end {

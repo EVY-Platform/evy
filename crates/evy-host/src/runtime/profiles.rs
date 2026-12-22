@@ -243,12 +243,10 @@ pub struct PiProfile {
     pub system_md: &'static str,
 }
 
-/// How long a check can take before its answer: reading its body, EVY's first look at its
-/// file and the wait for a decision.
+/// How long a check can take before its answer: reading its body and the wait for a decision,
+/// which EVY's look at its file is part of.
 fn before_answer(tools: &ToolSettings) -> std::time::Duration {
-    (tools.body_wait)
-        .saturating_add(tools.observe_wait)
-        .saturating_add(tools.check_wait)
+    tools.body_wait.saturating_add(tools.check_wait)
 }
 
 /// Hermes' `plugins.hook_callback_timeout`, in whole seconds: everything before a check's
@@ -272,8 +270,8 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     let hook = hermes_hook_timeout(tools);
     if hook > policy::hermes_max_hook_timeout_s() {
         bail!(
-            "plugins.hook_callback_timeout ({hook} s: tools.body_wait_ms, tools.observe_wait_ms, \
-             EVY's wait for a decision and the reply margin) is above Hermes' maximum of {} s",
+            "plugins.hook_callback_timeout ({hook} s: tools.body_wait_ms, EVY's wait for a \
+             decision and the reply margin) is above Hermes' maximum of {} s",
             policy::hermes_max_hook_timeout_s()
         );
     }
@@ -684,15 +682,15 @@ mod tests {
         );
     }
 
-    /// Hermes waits for the hook's answer through the body read, EVY's first
-    /// look at the file and the decision, plus the reply margin.
+    /// Hermes waits for the hook's answer through the body read and the decision,
+    /// plus the reply margin.
     #[test]
     fn hermes_timeouts_outlast_the_check_wait() {
         let tools = Settings::defaults().tools();
         check_hermes_timeouts(&tools).unwrap();
         assert!(
             std::time::Duration::from_secs(hermes_hook_timeout(&tools))
-                >= tools.body_wait + tools.observe_wait + tools.check_wait + tools.reply_margin
+                >= tools.body_wait + tools.check_wait + tools.reply_margin
         );
         let mut slower = tools;
         slower.body_wait += tools.body_wait;

@@ -703,13 +703,13 @@ pub struct PreflightEnvelope {
     pub verb: String,
 }
 
-/// Why the route itself refuses a call before the engine decided anything.
+/// Why a hook's call is refused before any rule decided it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightReasons {
     /// No turn is streaming, so the call belongs to nothing the owner asked for.
     pub no_active_turn: String,
-    /// The engine cannot take the call: its queue is full or it is shutting down.
+    /// The engine cannot take the call: it is shutting down, or could not look at the file in time.
     pub unavailable: String,
     /// The engine took the call and did not answer in time.
     pub no_answer: String,

@@ -1,13 +1,14 @@
 //! The hooks of one launch: which sessions attached, the record of each call it allowed, and
 //! the tool calls the ACP stream shows that no check allowed.
 //!
-//! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]).
-//!   A call is acted on only when it carries this launch ([`Core::hook_is`]); the token of an
-//!   earlier launch stopped opening the route when this one was issued.
+//! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]) and
+//!   pins what its file tools resolve paths against. A call is acted on only when it carries
+//!   this launch ([`Core::hook_is`]); the token of an earlier launch stopped opening the route
+//!   when this one was issued.
 //! - **Attach.** A session is loaded in this connection, and prompted, only once its hook
 //!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
-//!   counts for the open in flight when the route authenticated it after that open started.
-//!   An open that is abandoned or fails admits nothing.
+//!   counts for the open in flight when the route stamped it after that open started. An open
+//!   that is abandoned or fails admits nothing.
 //! - **Calls.** Each allowed call has one record ([`Call`]) until its report: it is all that
 //!   accepts the report, shapes what the owner is shown of the call in its own session and
 //!   turn, and lets a runtime question use the allow. A check of a call id whose record in the
@@ -25,7 +26,8 @@
 //!   turn ends that was never checked counts too. EVY revokes the token, cancels the turn,
 //!   stops the connection and the adapter, and tells the owner how the stop went.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use agent_client_protocol_schema::v1::ToolCallStatus;
 use serde_json::Value;
@@ -43,16 +45,17 @@ use crate::api::ToolActivity;
 use crate::config::Component;
 use crate::contracts::wire_name;
 use crate::runtime::browser::FirstStep;
-use crate::runtime::policy::CommandEnvironment;
 use crate::runtime::{LeftRunning, RuntimeKind};
-use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, ReportRequest};
+use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
 
-/// The hook of the launch that is running or starting.
-pub(super) struct HookState {
-    pub launch: u64,
-    pub runtime: RuntimeKind,
-    /// The canonical workspace, pinned when the launch started.
-    pub workspace: std::path::PathBuf,
+/// The launch whose runtime is running or starting, as its hook sees it.
+pub(super) struct Launched {
+    /// Unique among launches: the route stamps this launch's requests with it.
+    pub number: u64,
+    /// What its file tools resolve paths against, pinned when it started.
+    pub paths: Arc<facts::PathContext>,
+    /// The native tools it turned on.
+    pub enabled: BTreeSet<String>,
     /// The sessions loaded in this connection, each admitted by an open its hook attached for,
     /// oldest first. Bounded by `tools.max_attached_sessions`.
     pub sessions: Vec<Session>,
@@ -61,8 +64,9 @@ pub(super) struct HookState {
     /// The allowed calls whose report has not arrived, oldest first. Bounded by
     /// `tools.max_unreported_calls`.
     pub calls: Vec<Call>,
-    /// What a command of this launch runs with, once the runtime started.
-    pub commands: Option<CommandEnvironment>,
+    /// What goes before a command of this launch, once the runtime started. Without it no
+    /// command runs.
+    pub command_prefix: Option<String>,
     /// What the owner does once so this launch's browser server can attach.
     pub first_step: Option<FirstStep>,
 }
@@ -260,31 +264,47 @@ fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
 }
 
 impl Core {
-    /// A fresh token for `kind`'s hook on the launch that starts now. Whatever an earlier
-    /// launch's hook still had in flight reaches nothing.
+    /// A fresh token for `kind`'s hook on the launch that starts now, which pins its session
+    /// folder's workspace. Whatever an earlier launch's hook still had in flight reaches nothing.
     pub(super) fn issue_hook(&mut self, kind: RuntimeKind) -> crate::runtime::policy::HookEndpoint {
-        let mut paths = self.path_context(kind);
-        paths.workspace = facts::pin_workspace(&paths.cwd);
-        let workspace = paths.workspace.clone();
-        let (launch, endpoint) = self.tool_server.issue_hook(paths, self.clock.clone());
-        self.hook = Some(HookState {
-            launch,
+        let adapter = self.adapter(kind);
+        let cwd = std::path::PathBuf::from(adapter.describe().session_cwd);
+        let max = self.config.settings.tools().limits.max_observed_bytes;
+        let paths = facts::PathContext {
             runtime: kind,
-            workspace,
+            workspace: facts::pin_workspace(&cwd),
+            cwd,
+            home: adapter.file_home(),
+            data: self.config.data_dir.clone(),
+            max_bytes: u64::try_from(max).unwrap_or(u64::MAX),
+        };
+        let number = self.next_op();
+        let groups = self.config.settings.native_tools(kind);
+        self.launched = Some(Launched {
+            number,
+            paths: Arc::new(paths),
+            enabled: crate::runtime::policy::tools(kind, groups)
+                .into_iter()
+                .collect(),
             sessions: Vec::new(),
             opening: None,
             calls: Vec::new(),
-            commands: None,
+            command_prefix: None,
             first_step: None,
         });
-        endpoint
+        self.tool_server.issue_hook(number)
+    }
+
+    /// What the launch's file tools resolve paths against.
+    pub(super) fn path_context(&self) -> Option<Arc<facts::PathContext>> {
+        Some(self.launched.as_ref()?.paths.clone())
     }
 
     /// Keeps `call` until its report, forgetting the oldest call past the limit. An allowed
     /// listing makes its session's pages unknown until its report.
     pub(super) fn remember_call(&mut self, call: Call) {
         let max = self.config.settings.tools().limits.max_unreported_calls;
-        let Some(hook) = self.hook.as_mut() else {
+        let Some(hook) = self.launched.as_mut() else {
             return;
         };
         let lists = (call.allowed.as_ref()).is_some_and(|allowed| {
@@ -309,7 +329,7 @@ impl Core {
     /// Whether `session`'s call `tool_call_id` was allowed on this launch and has not been
     /// reported.
     pub(super) fn unreported(&self, session: &str, tool_call_id: &str) -> bool {
-        (self.hook.as_ref()).is_some_and(|hook| {
+        (self.launched.as_ref()).is_some_and(|hook| {
             (hook.calls.iter()).any(|c| c.session == session && c.tool_call_id == tool_call_id)
         })
     }
@@ -320,7 +340,7 @@ impl Core {
             TurnPhase::Streaming { session_id, .. } => Some((turn.generation, session_id.clone())),
             _ => None,
         });
-        (self.hook.as_mut().map(|hook| hook.calls.iter_mut()))
+        (self.launched.as_mut().map(|hook| hook.calls.iter_mut()))
             .into_iter()
             .flatten()
             .filter(move |call| {
@@ -329,28 +349,27 @@ impl Core {
             .filter_map(|call| Some((call.tool_call_id.as_str(), call.allowed.as_mut()?)))
     }
 
-    pub(super) fn hook_is(&self, caller: Caller) -> bool {
-        (self.hook.as_ref())
-            .is_some_and(|hook| hook.launch == caller.launch && hook.runtime == caller.runtime)
+    pub(super) fn hook_is(&self, stamp: Stamp) -> bool {
+        (self.launched.as_ref()).is_some_and(|launched| launched.number == stamp.launch)
     }
 
     /// An attach counts for a session loaded in this connection, or for the open in flight when
-    /// the route authenticated it after that open started. Anything else is refused.
+    /// the route stamped it after that open started. Anything else is refused.
     pub(super) fn on_attach(
         &mut self,
-        caller: Caller,
+        stamp: Stamp,
         session_id: &str,
         reply: oneshot::Sender<AttachReply>,
     ) {
         let max = self.config.settings.tools().limits.max_attached_sessions;
-        let current = self.hook_is(caller);
-        let counted = (self.hook.as_mut().filter(|_| current)).is_some_and(|hook| {
+        let current = self.hook_is(stamp);
+        let counted = (self.launched.as_mut().filter(|_| current)).is_some_and(|hook| {
             if hook.sessions.iter().any(|s| s.id == session_id) {
                 return true;
             }
             match &mut hook.opening {
                 Some(open)
-                    if caller.opens >= open.attempt
+                    if stamp.open >= open.attempt
                         && (open.attached.len() < max || open.attached.contains(session_id)) =>
                 {
                     open.attached.insert(session_id.to_owned());
@@ -367,14 +386,15 @@ impl Core {
         self.on_session_attached(session_id);
     }
 
-    /// The engine starts an ACP open (`reloading` a session no longer loaded): attaches the
-    /// route authenticates from now on count for it.
-    pub(super) fn begin_open(&mut self, reloading: Option<&str>) {
-        let Some(hook) = self.hook.as_mut() else {
+    /// The engine starts the ACP open `op` (`reloading` a session no longer loaded): attaches
+    /// the route stamps from now on count for it.
+    pub(super) fn begin_open(&mut self, op: u64, reloading: Option<&str>) {
+        let Some(hook) = self.launched.as_mut() else {
             return;
         };
+        self.tool_server.publish(|stamp| stamp.open = op);
         hook.opening = Some(Opening {
-            attempt: self.tool_server.open_attempt(hook.launch),
+            attempt: op,
             attached: HashSet::new(),
         });
         hook.sessions.retain(|s| Some(s.id.as_str()) != reloading);
@@ -382,27 +402,27 @@ impl Core {
 
     /// Whether an attach counted for the open in flight.
     pub(super) fn open_attached(&self) -> bool {
-        (self.hook.as_ref())
+        (self.launched.as_ref())
             .and_then(|hook| hook.opening.as_ref())
             .is_some_and(|open| !open.attached.is_empty())
     }
 
     /// The open in flight admits nothing any more.
     pub(super) fn abandon_open(&mut self) {
-        if let Some(hook) = self.hook.as_mut() {
+        if let Some(hook) = self.launched.as_mut() {
             hook.opening = None;
         }
     }
 
     pub(super) fn session_loaded(&self, session: &str) -> bool {
-        (self.hook.as_ref()).is_some_and(|hook| hook.sessions.iter().any(|s| s.id == session))
+        (self.launched.as_ref()).is_some_and(|hook| hook.sessions.iter().any(|s| s.id == session))
     }
 
     /// Whether `session` is loaded in this connection, or now admitted because its hook
     /// attached for the open in flight (which then ends). The oldest session makes room.
     pub(super) fn admit(&mut self, session: &str) -> bool {
         let max = self.config.settings.tools().limits.max_attached_sessions;
-        let Some(hook) = self.hook.as_mut() else {
+        let Some(hook) = self.launched.as_mut() else {
             return false;
         };
         if hook.sessions.iter().any(|s| s.id == session) {
@@ -425,26 +445,26 @@ impl Core {
 
     /// `session` is no longer loaded in this connection.
     pub(super) fn forget_session(&mut self, session: &str) {
-        if let Some(hook) = self.hook.as_mut() {
+        if let Some(hook) = self.launched.as_mut() {
             hook.sessions.retain(|s| s.id != session);
         }
     }
 
     /// The launch's connection is gone: its hook reaches nothing any more.
     pub(super) fn forget_hook(&mut self) {
-        if let Some(hook) = self.hook.take() {
-            self.tool_server.revoke_hook(hook.launch);
+        if let Some(launched) = self.launched.take() {
+            self.tool_server.revoke_hook(launched.number);
         }
     }
 
     pub(super) fn on_report(
         &mut self,
-        caller: Caller,
+        stamp: Stamp,
         request: &ReportRequest,
         reply: oneshot::Sender<ReportReply>,
     ) {
-        let current = self.hook_is(caller);
-        let found = (self.hook.as_mut().filter(|_| current)).and_then(|hook| {
+        let current = self.hook_is(stamp);
+        let found = (self.launched.as_mut().filter(|_| current)).and_then(|hook| {
             let at = hook.calls.iter().position(|c| c.key == request.operation)?;
             Some(hook.calls.remove(at))
         });
@@ -508,7 +528,7 @@ impl Core {
             .is_some_and(|write| completed && write.write.hash(&call.key));
         if let (Some(sha), Some(target), true) = (allowed.writes, allowed.target, expected) {
             let written = (call.generation, call.key);
-            self.hash_write(allowed.runtime, written, (target, sha), reply);
+            self.hash_write(written, (target, sha), reply);
         } else {
             let _ = reply.send(ReportReply::Recorded);
         }
@@ -518,7 +538,7 @@ impl Core {
     /// only from the session's latest listing. A listing that is missing, cut or not a whole
     /// list leaves no page known.
     fn receive_listing(&mut self, session: &str, key: &str, listing: Option<&str>) {
-        let Some(known) = (self.hook.as_mut())
+        let Some(known) = (self.launched.as_mut())
             .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == session))
             .filter(|s| s.listing.as_deref() == Some(key))
         else {
@@ -534,7 +554,11 @@ impl Core {
     /// failed browser step's result `text` says the server could not reach the browser. The
     /// step is an entry of the turn's tool activity of its own, so it is saved with the turn.
     fn show_first_step(&mut self, generation: u64, text: Option<&str>) {
-        let Some(step) = self.hook.as_ref().and_then(|hook| hook.first_step.clone()) else {
+        let Some(step) = self
+            .launched
+            .as_ref()
+            .and_then(|hook| hook.first_step.clone())
+        else {
             return;
         };
         let Some(turn) = self.turn.as_mut() else {
@@ -557,7 +581,7 @@ impl Core {
     }
 
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
-        let hook = self.hook.as_ref()?;
+        let hook = self.launched.as_ref()?;
         Some(&hook.sessions.iter().find(|s| s.id == session)?.pages)
     }
 
@@ -566,29 +590,31 @@ impl Core {
     /// the write's report, so the runtime cannot end the turn before EVY saw what was written.
     fn hash_write(
         &mut self,
-        runtime: RuntimeKind,
         (generation, key): (u64, String),
         (target, sha): (facts::Target, String),
         reply: oneshot::Sender<ReportReply>,
     ) {
-        let paths = self.path_context(runtime);
+        let Some(paths) = self.path_context() else {
+            let _ = reply.send(ReportReply::Recorded);
+            return self.on_write_hashed(generation, &key, false);
+        };
         let wait = self.config.settings.tools().observe_wait;
         let gate = self.hooks.write_hash_gate.clone();
         let failed = key.clone();
         self.spawn_task(
             async move {
-                let hash = tokio::task::spawn_blocking(move || {
+                let found = facts::within(wait, move || {
                     if let Some(gate) = gate {
                         gate.pass();
                     }
                     facts::written_digest(&target, &paths)
                 });
-                let found = tokio::time::timeout(wait, hash).await;
+                let found = found.await.flatten();
                 let _ = reply.send(ReportReply::Recorded);
                 TaskMsg::WriteHashed {
                     generation,
                     key,
-                    verified: matches!(found, Ok(Ok(Some(found))) if found == sha),
+                    verified: found.is_some_and(|found| found == sha),
                 }
             },
             move |_| TaskMsg::WriteHashed {

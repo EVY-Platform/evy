@@ -64,7 +64,7 @@ use crate::config::Component;
 use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::{Caller, CheckReply, CheckRequest, HookRequest};
+use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest, Stamp};
 
 mod view;
 
@@ -111,6 +111,8 @@ impl Drop for AbortOnDrop {
 
 #[derive(Default)]
 pub(super) struct Approvals {
+    /// Checks whose file is being looked at, before they become operations.
+    looking: Vec<Looking>,
     /// The checks still waiting for their answer, in the order they arrived.
     ops: Vec<CheckedOp>,
     /// Unresolved questions, oldest first.
@@ -148,7 +150,10 @@ impl Approvals {
 
     /// Reply handles of checks still waiting, to notice a hook that hangs up.
     pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
-        self.ops.iter_mut().map(|op| &mut op.reply).collect()
+        let looking = self.looking.iter_mut().map(|looked| &mut looked.reply);
+        looking
+            .chain(self.ops.iter_mut().map(|op| &mut op.reply))
+            .collect()
     }
 
     fn ready(&self, id: &str) -> bool {
@@ -170,6 +175,15 @@ impl Approvals {
         let at = self.ops.iter().position(|entry| entry.op.id() == id)?;
         Some(self.ops.remove(at))
     }
+}
+
+/// A check whose file EVY is looking at, off the loop ([`super::TaskMsg::Observed`]).
+struct Looking {
+    key: String,
+    request: CheckRequest,
+    deadline: Instant,
+    reply: oneshot::Sender<CheckReply>,
+    _look: AbortOnDrop,
 }
 
 struct CheckedOp {
@@ -309,14 +323,6 @@ type Replacement = (
     Option<serde_json::Map<String, serde_json::Value>>,
     Option<String>,
 );
-
-enum Exposure {
-    /// A tool of EVY's own MCP server.
-    Own,
-    /// A tool of a group this launch turned on.
-    On,
-    Off,
-}
 
 impl Audit {
     fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
@@ -466,53 +472,37 @@ impl Core {
     pub(super) fn on_permission(&mut self, request: HookRequest) {
         match request {
             HookRequest::Attach {
-                caller,
+                stamp,
                 session_id,
                 reply,
-            } => self.on_attach(caller, &session_id, reply),
+            } => self.on_attach(stamp, &session_id, reply),
             HookRequest::Check {
-                caller,
-                generation,
-                deadline,
+                stamp,
                 request,
-                observed,
                 reply,
-            } => self.on_check(
-                caller,
-                generation,
-                deadline,
-                request,
-                observed.as_ref(),
-                reply,
-            ),
+            } => self.on_check(stamp, request, reply),
             HookRequest::Report {
-                caller,
+                stamp,
                 request,
                 reply,
-            } => self.on_report(caller, &request, reply),
+            } => self.on_report(stamp, &request, reply),
         }
     }
 
-    fn live_context(
-        &self,
-        runtime: RuntimeKind,
-        generation: u64,
-        session: &str,
-    ) -> Option<TurnContext> {
+    fn live_context(&self, generation: u64, session: &str) -> Option<TurnContext> {
         let turn = self.turn.as_ref()?;
         let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
             return None;
         };
         let connection = self.running()?.conn.id();
         let live = turn.generation == generation
-            && turn.runtime == runtime
             && session_id == session
             && !turn.cancelling
             && self.closing.is_none();
         live.then(|| TurnContext {
             owner: self.owner(),
             host: self.host_id.clone(),
-            runtime,
+            runtime: turn.runtime,
             connection,
             session: session_id.clone(),
             generation,
@@ -524,16 +514,18 @@ impl Core {
         })
     }
 
+    /// A check arrived: its time runs from now, it counts for its call whatever is answered,
+    /// and a file tool's file is looked at off the loop, within `tools.observe_wait`, before
+    /// the check is decided.
     fn on_check(
         &mut self,
-        caller: Caller,
-        generation: u64,
-        deadline: Instant,
+        stamp: Stamp,
         request: CheckRequest,
-        observed: Option<&Observation>,
         reply: oneshot::Sender<CheckReply>,
     ) {
-        let deadline = deadline - self.config.settings.engine().approvals.reply_margin;
+        let tools = self.config.settings.tools();
+        let margin = self.config.settings.engine().approvals.reply_margin;
+        let deadline = self.clock.now() + tools.check_wait - margin;
         let reasons = &TOOL_FACTS.reasons;
         let deny = |reply: oneshot::Sender<CheckReply>, reason: &str| {
             let _ = reply.send(CheckReply::denied(reason));
@@ -541,14 +533,10 @@ impl Core {
         if reply.is_closed() {
             return;
         }
-        if !self.hook_is(caller) {
+        let Some(generation) = stamp.turn.filter(|_| self.hook_is(stamp)) else {
             return deny(reply, &reasons.no_active_turn);
-        }
-        if deadline <= self.clock.now() {
-            return deny(reply, &reasons.expired);
-        }
-        let runtime = caller.runtime;
-        let Some(context) = self.live_context(runtime, generation, &request.session_id) else {
+        };
+        if self.live_context(generation, &request.session_id).is_none() {
             let other_session = (self.turn.as_ref()).is_some_and(|turn| {
                 matches!(&turn.phase, TurnPhase::Streaming { session_id, .. }
                     if *session_id != request.session_id)
@@ -559,27 +547,117 @@ impl Core {
                 &reasons.no_active_turn
             };
             return deny(reply, reason);
-        };
-        // Each call id is checked once in a turn, whatever was answered, and not
-        // again in its session while an allowed call under it waits for its report.
+        }
+        // Each call id is checked once in a turn, whatever was answered, and not again in its
+        // session while an allowed call under it waits for its report.
         let unreported = self.unreported(&request.session_id, &request.tool_call_id);
-        let Some(turn) = self.turn.as_mut() else {
+        let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {
             return;
         };
         let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
         if !fresh || unreported {
             return deny(reply, &reasons.repeated_call);
         }
-        // Counted, so a start the stream shows for it is covered, but it does not run.
-        let Some(observed) = observed else {
-            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
-        };
-        match self.exposure(runtime, &request.tool) {
-            Exposure::Own => return self.allow_own(&request, reply),
-            Exposure::Off => return deny(reply, &reasons.not_enabled),
-            Exposure::On => {}
+        if facts::OWN_TOOLS.contains(&request.tool) {
+            return self.allow_own(&request, reply);
         }
-        let paths = self.path_context(runtime);
+        if !launched.enabled.contains(&request.tool) {
+            return deny(reply, &reasons.not_enabled);
+        }
+        let paths = launched.paths.clone();
+        let look = match facts::Look::of(paths.runtime, &request.tool, &request.arguments) {
+            Ok(look) => look,
+            Err(known) => return self.checked(generation, request, &known, deadline, reply),
+        };
+        let key = new_id();
+        let looked = key.clone();
+        let failed = key.clone();
+        let task = self.spawn_task(
+            async move {
+                let observed = facts::within(tools.observe_wait, move || look.observe(&paths));
+                super::TaskMsg::Observed {
+                    generation,
+                    key: looked,
+                    observed: observed.await,
+                }
+            },
+            move |_| super::TaskMsg::Observed {
+                generation,
+                key: failed,
+                observed: None,
+            },
+        );
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.looking.push(Looking {
+                key,
+                request,
+                deadline,
+                reply,
+                _look: AbortOnDrop(task),
+            });
+        }
+    }
+
+    /// The look `key` of turn `generation` ended: what the file system showed, or `None` when
+    /// EVY could not look in time, which denies the check.
+    pub(super) fn on_observed(
+        &mut self,
+        generation: u64,
+        key: &str,
+        observed: Option<Observation>,
+    ) {
+        let Some(turn) = self
+            .turn
+            .as_mut()
+            .filter(|turn| turn.generation == generation)
+        else {
+            return;
+        };
+        let looking = &mut turn.approvals.looking;
+        let Some(at) = looking.iter().position(|looked| looked.key == key) else {
+            return;
+        };
+        let looked = looking.remove(at);
+        let Some(observed) = observed else {
+            let unavailable = CheckReply::denied(&crate::contracts::PREFLIGHT.reasons.unavailable);
+            let _ = looked.reply.send(unavailable);
+            return;
+        };
+        self.checked(
+            generation,
+            looked.request,
+            &observed,
+            looked.deadline,
+            looked.reply,
+        );
+    }
+
+    /// Decides a counted check once what it names on disk is known.
+    fn checked(
+        &mut self,
+        generation: u64,
+        request: CheckRequest,
+        observed: &Observation,
+        deadline: Instant,
+        reply: oneshot::Sender<CheckReply>,
+    ) {
+        let reasons = &TOOL_FACTS.reasons;
+        let deny = |reply: oneshot::Sender<CheckReply>, reason: &str| {
+            let _ = reply.send(CheckReply::denied(reason));
+        };
+        if reply.is_closed() {
+            return;
+        }
+        if deadline <= self.clock.now() {
+            return deny(reply, &reasons.expired);
+        }
+        let (Some(context), Some(paths)) = (
+            self.live_context(generation, &request.session_id),
+            self.path_context(),
+        ) else {
+            return deny(reply, &reasons.no_active_turn);
+        };
+        let runtime = context.runtime;
         let no_pages = facts::Pages::default();
         let pages = self.session_pages(&request.session_id).unwrap_or(&no_pages);
         let Derived {
@@ -658,22 +736,6 @@ impl Core {
         self.decide_if_ready(&id);
     }
 
-    /// Whether `tool` is one of EVY's own, one the launch turned on, or neither.
-    fn exposure(&self, runtime: RuntimeKind, tool: &str) -> Exposure {
-        let own: Vec<String> = (crate::contracts::MCP.tools.iter())
-            .map(|tool| tool.name.clone())
-            .collect();
-        if TOOL_FACTS.is_own_tool(tool, &crate::contracts::MCP.server_name, &own) {
-            return Exposure::Own;
-        }
-        let groups = self.config.settings.native_tools(runtime);
-        if crate::runtime::policy::tools(runtime, groups).contains(&tool.to_owned()) {
-            Exposure::On
-        } else {
-            Exposure::Off
-        }
-    }
-
     /// The arguments an allow overwrites and the prefix a command gets: `None` when a command
     /// cannot carry them.
     fn replacement(
@@ -692,8 +754,7 @@ impl Core {
             }
             (Some(ToolRule::Shell { command, .. }), _) => {
                 let text = arguments.get(command).and_then(serde_json::Value::as_str)?;
-                let commands = self.hook.as_ref()?.commands.as_ref()?;
-                let prefix = crate::runtime::commands::prefix(commands)?;
+                let prefix = self.launched.as_ref()?.command_prefix.clone()?;
                 let replaced = serde_json::Map::from_iter([(
                     command.clone(),
                     serde_json::Value::String(crate::runtime::commands::prefixed(&prefix, text)),
@@ -978,11 +1039,7 @@ impl Core {
         if committing || !self.check_waiting(id) {
             return;
         }
-        let Some(runtime) = self.turn.as_ref().map(|turn| turn.runtime) else {
-            return;
-        };
-        let paths = self.path_context(runtime);
-        let Some(turn) = self.turn.as_mut() else {
+        let (Some(paths), Some(turn)) = (self.path_context(), self.turn.as_mut()) else {
             return;
         };
         let generation = turn.generation;
@@ -1002,8 +1059,8 @@ impl Core {
         let wait = self.config.settings.tools().observe_wait;
         self.spawn_task(
             async move {
-                let read = tokio::task::spawn_blocking(move || facts::reobserve(&target, &paths));
-                let unchanged = matches!(tokio::time::timeout(wait, read).await, Ok(Ok(true)));
+                let read = facts::within(wait, move || facts::reobserve(&target, &paths));
+                let unchanged = read.await == Some(true);
                 super::TaskMsg::Reobserved {
                     generation,
                     operation,
@@ -1838,6 +1895,11 @@ impl Core {
     }
 
     pub(super) fn on_check_left(&mut self) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals
+                .looking
+                .retain(|looked| !looked.reply.is_closed());
+        }
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())
                 .filter(|g| g.reply.is_closed())
@@ -1897,6 +1959,9 @@ impl Core {
             {
                 let _ = conn.resolve_permission(&key, PermissionReply::Cancelled);
             }
+        }
+        for looked in approvals.looking.drain(..) {
+            let _ = looked.reply.send(CheckReply::denied(reason));
         }
         let closing: Vec<(String, Category)> = (approvals.ops.iter())
             .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))

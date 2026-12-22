@@ -98,31 +98,68 @@ pub(crate) fn pin_workspace(root: &Path) -> PathBuf {
         .unwrap_or_else(|| root.to_path_buf())
 }
 
-/// Reads the file system: call it off the engine loop.
+/// The path a file tool's call names, read from its arguments alone, for [`Look::observe`].
+pub(crate) struct Look {
+    raw: String,
+    change: bool,
+}
+
+impl Look {
+    /// What `tool`'s call with `arguments` names on `runtime`: `Err` with what the arguments
+    /// already establish when no look at the file system is needed.
+    pub(crate) fn of(
+        runtime: RuntimeKind,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<Look, Observation> {
+        let Some(ToolRule::File { effect, path, .. }) = TOOL_FACTS.rule(runtime, tool) else {
+            return Err(Observation::NotFile);
+        };
+        let hermes = runtime == RuntimeKind::Hermes;
+        if hermes
+            && (hermes_refused_arguments(tool).iter())
+                .any(|name| arguments.get(name).is_some_and(|v| !v.is_null()))
+        {
+            return Err(Observation::Unbound);
+        }
+        let raw = match arguments.get(path) {
+            Some(Value::String(raw)) => raw.as_str(),
+            None | Some(Value::Null) if hermes => match hermes_path_default(tool) {
+                Some(default) => default,
+                None => return Err(unresolved("")),
+            },
+            _ => return Err(unresolved("")),
+        };
+        Ok(Look {
+            raw: raw.to_owned(),
+            change: *effect != EffectKind::Read,
+        })
+    }
+
+    /// Reads the file system: call it off the engine loop.
+    pub(crate) fn observe(&self, paths: &PathContext) -> Observation {
+        let resolved =
+            absolute(&self.raw, paths).and_then(|path| resolve(&path, self.change, paths));
+        match resolved {
+            Some(target) => Observation::File(target),
+            None => unresolved(&self.raw),
+        }
+    }
+}
+
+/// What a call of `tool` with `arguments` names on disk. Reads the file system.
+#[cfg(test)]
 pub(crate) fn observe(tool: &str, arguments: &Value, paths: &PathContext) -> Observation {
-    let Some(ToolRule::File { effect, path, .. }) = TOOL_FACTS.rule(paths.runtime, tool) else {
-        return Observation::NotFile;
-    };
-    let hermes = paths.runtime == RuntimeKind::Hermes;
-    if hermes
-        && (hermes_refused_arguments(tool).iter())
-            .any(|name| arguments.get(name).is_some_and(|v| !v.is_null()))
-    {
-        return Observation::Unbound;
-    }
-    let raw = match arguments.get(path) {
-        Some(Value::String(raw)) => raw.as_str(),
-        None | Some(Value::Null) if hermes => match hermes_path_default(tool) {
-            Some(default) => default,
-            None => return unresolved(""),
-        },
-        _ => return unresolved(""),
-    };
-    let change = *effect != EffectKind::Read;
-    match absolute(raw, paths).and_then(|path| resolve(&path, change, paths)) {
-        Some(target) => Observation::File(target),
-        None => unresolved(raw),
-    }
+    Look::of(paths.runtime, tool, arguments).map_or_else(|known| known, |look| look.observe(paths))
+}
+
+/// `read` off the engine loop, if it ends within `wait`.
+pub(crate) async fn within<T: Send + 'static>(
+    wait: std::time::Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let read = tokio::task::spawn_blocking(read);
+    tokio::time::timeout(wait, read).await.ok()?.ok()
 }
 
 /// Whether the change `target` was checked for still finds exactly what it found then: the same

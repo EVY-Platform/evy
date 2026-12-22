@@ -276,9 +276,9 @@ impl fmt::Debug for ProgressSink {
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
-    /// The environment this launch's commands run with: the prefix an allowed command gets
-    /// ([`commands`]). `None` runs no command.
-    pub(crate) commands: Option<policy::CommandEnvironment>,
+    /// What goes before an allowed command of this launch, for the environment it runs with
+    /// ([`commands::prefix`]). `None` runs no command.
+    pub(crate) command_prefix: Option<String>,
     /// What the owner does once so this launch's browser server can attach; `None` without the
     /// browser tools.
     pub(crate) first_step: Option<browser::FirstStep>,

@@ -435,7 +435,7 @@ impl RuntimeAdapter for PiAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            commands: Some(commands),
+            command_prefix: super::commands::prefix(&commands),
             first_step,
         })
     }

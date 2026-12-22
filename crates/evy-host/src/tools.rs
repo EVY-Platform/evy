@@ -17,12 +17,10 @@ use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use self::permissions::{PermissionReceiver, PermissionState};
+use self::permissions::{PermissionReceiver, PermissionState, Stamp};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
-use crate::engine::Clock;
-use crate::engine::facts::PathContext;
 use crate::record::secret;
 use crate::runtime::RuntimeKind;
 use crate::runtime::policy::HookEndpoint;
@@ -105,35 +103,31 @@ pub(crate) struct ToolServer {
     /// What a runtime's MCP client presents. The model can use it, so it opens the MCP route
     /// only.
     tokens: Tokens,
-    /// The launch whose hook may call the permission route. Never one of `tokens`.
-    hooks: HookSlot,
-    active_turn: ActiveGeneration,
+    ingress: IngressSlot,
     _shutdown: oneshot::Sender<()>,
 }
 
-/// Generation of the turn whose prompt is streaming, if any.
-type ActiveGeneration = Arc<Mutex<Option<u64>>>;
-
-/// The one launch whose hook may call the permission route, if any.
-type HookSlot = Arc<Mutex<Hooks>>;
+/// What both routes stamp a request with when it arrives, as the engine published it.
+type IngressSlot = Arc<Mutex<Ingress>>;
 
 #[derive(Default)]
-struct Hooks {
-    issued: u64,
-    current: Option<HookLaunch>,
+struct Ingress {
+    /// The token of the launch whose hook may call the permission route. Never one of the
+    /// MCP credentials.
+    token: Option<String>,
+    stamp: Stamp,
 }
 
-/// One launch's hook: its token and what its checks resolve paths against.
-#[derive(Clone)]
-pub(crate) struct HookLaunch {
-    pub launch: u64,
-    pub runtime: RuntimeKind,
-    /// How many sessions the engine started opening on this launch, as of the request.
-    pub opens: u64,
-    token: String,
-    pub paths: PathContext,
-    /// The engine's clock: a check's deadline is set on it.
-    pub clock: Clock,
+/// The stamp of a hook whose token the `Authorization` header carries, compared without
+/// stopping at the first difference.
+fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, StatusCode> {
+    refuse_browser(headers)?;
+    let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
+    let ingress = ingress.lock().expect("ingress lock");
+    match (candidate, &ingress.token) {
+        (Some(candidate), Some(token)) if same_secret(candidate, token) => Ok(ingress.stamp),
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
 }
 
 /// Only native clients can call either route: a request from a browser page is refused before
@@ -143,18 +137,6 @@ fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
         Err(StatusCode::FORBIDDEN)
     } else {
         Ok(())
-    }
-}
-
-/// The launch whose token the `Authorization` header carries, compared without stopping at the
-/// first difference.
-fn hook_caller(hooks: &HookSlot, headers: &HeaderMap) -> Result<HookLaunch, StatusCode> {
-    refuse_browser(headers)?;
-    let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
-    let hooks = hooks.lock().expect("hook lock");
-    match (candidate, &hooks.current) {
-        (Some(candidate), Some(hook)) if same_secret(candidate, &hook.token) => Ok(hook.clone()),
-        _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -201,24 +183,22 @@ impl ToolServer {
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let tokens = Tokens::fresh();
-        let hooks = HookSlot::default();
+        let ingress = IngressSlot::default();
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let (permission_requests, permission_receiver) =
             mpsc::channel(tools.limits.pending_permissions);
-        let active_turn = ActiveGeneration::default();
         let router = Router::new()
             .route(&MCP.route, post(rpc))
             .with_state(RpcState {
                 tools,
                 tokens: tokens.clone(),
                 requests,
-                active_turn: active_turn.clone(),
+                ingress: ingress.clone(),
             })
             .merge(permissions::router(PermissionState {
                 tools,
-                hooks: hooks.clone(),
+                ingress: ingress.clone(),
                 requests: permission_requests,
-                active_turn: active_turn.clone(),
             }));
         let (shutdown, closed) = oneshot::channel();
         tokio::spawn(async move {
@@ -232,8 +212,7 @@ impl ToolServer {
             Self {
                 local,
                 tokens,
-                hooks,
-                active_turn,
+                ingress,
                 _shutdown: shutdown,
             },
             receiver,
@@ -248,66 +227,44 @@ impl ToolServer {
         }
     }
 
-    /// A fresh token for one launch of `paths.runtime`'s hook. The token of any earlier launch
-    /// stops opening the route at once.
-    pub(crate) fn issue_hook(&self, paths: PathContext, clock: Clock) -> (u64, HookEndpoint) {
-        let mut hooks = self.hooks.lock().expect("hook lock");
-        hooks.issued += 1;
-        let launch = hooks.issued;
+    /// A fresh token for the hook of the launch `launch`, whose requests carry it from now on.
+    /// The token of any earlier launch stops opening the route at once.
+    pub(crate) fn issue_hook(&self, launch: u64) -> HookEndpoint {
+        let mut ingress = self.ingress.lock().expect("ingress lock");
         let token = secret();
-        hooks.current = Some(HookLaunch {
+        ingress.token = Some(token.clone());
+        ingress.stamp = Stamp {
             launch,
-            runtime: paths.runtime,
-            opens: 0,
-            token: token.clone(),
-            paths,
-            clock,
-        });
-        (launch, HookEndpoint::new(permission_url(self.local), token))
+            ..Stamp::default()
+        };
+        HookEndpoint::new(permission_url(self.local), token)
     }
 
     /// The route's URL and the current launch's `Authorization` header, when one holds a token.
     #[cfg(feature = "test-support")]
     pub(crate) fn hook_watch(&self) -> Box<dyn Fn() -> Option<(String, String)> + Send + Sync> {
-        let hooks = self.hooks.clone();
+        let ingress = self.ingress.clone();
         let url = permission_url(self.local).to_string();
         Box::new(move || {
-            let hooks = hooks.lock().expect("hook lock");
-            let hook = hooks.current.as_ref()?;
+            let token = ingress.lock().expect("ingress lock").token.clone()?;
             let scheme = &PREFLIGHT.authorization_scheme;
-            Some((url.clone(), format!("{scheme} {}", hook.token)))
+            Some((url.clone(), format!("{scheme} {token}")))
         })
-    }
-
-    /// The engine starts opening a session on `launch`: its number, which every request
-    /// authenticated from now on carries.
-    pub(crate) fn open_attempt(&self, launch: u64) -> u64 {
-        let mut hooks = self.hooks.lock().expect("hook lock");
-        match hooks.current.as_mut().filter(|hook| hook.launch == launch) {
-            Some(hook) => {
-                hook.opens += 1;
-                hook.opens
-            }
-            None => 0,
-        }
     }
 
     /// `launch`'s token stops opening the route. A later launch's stays.
     pub(crate) fn revoke_hook(&self, launch: u64) {
-        let mut hooks = self.hooks.lock().expect("hook lock");
-        if hooks
-            .current
-            .as_ref()
-            .is_some_and(|hook| hook.launch == launch)
-        {
-            hooks.current = None;
+        let mut ingress = self.ingress.lock().expect("ingress lock");
+        if ingress.stamp.launch == launch {
+            ingress.token = None;
         }
     }
 
-    /// Each request captures the generation that is active when it arrives. The actor compares
-    /// it with the turn it then holds, so a call queued by an ended turn cannot reach the next.
-    pub(crate) fn set_turn(&self, generation: Option<u64>) {
-        *self.active_turn.lock().expect("tool turn lock") = generation;
+    /// Each request is stamped with what the engine publishes here when it arrives. The engine
+    /// compares the stamp with what it holds when it acts, so a call queued by an ended turn or
+    /// before an open started reaches neither.
+    pub(crate) fn publish(&self, change: impl FnOnce(&mut Stamp)) {
+        change(&mut self.ingress.lock().expect("ingress lock").stamp);
     }
 }
 
@@ -353,7 +310,7 @@ struct RpcState {
     tools: ToolSettings,
     tokens: Tokens,
     requests: mpsc::Sender<ToolRequest>,
-    active_turn: ActiveGeneration,
+    ingress: IngressSlot,
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
@@ -364,7 +321,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         Ok(runtime) => runtime,
         Err(status) => return status.into_response(),
     };
-    let active_turn = *state.active_turn.lock().expect("tool turn lock");
+    let active_turn = state.ingress.lock().expect("ingress lock").stamp.turn;
     let limit = state.tools.limits.max_request_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,

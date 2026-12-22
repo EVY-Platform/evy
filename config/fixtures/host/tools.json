@@ -33,6 +33,7 @@
       "current": "fixture-adapter-token",
       "rotated": "rotated-fixture-adapter-token"
     },
+    "launch": 3,
     "generation": 7,
     "short_wait_ms": 200,
     "small_queue": 1,

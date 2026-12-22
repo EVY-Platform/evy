@@ -363,6 +363,39 @@ async fn write_verification_waits_for_the_hash_of_a_reported_write() {
     }
 }
 
+/// A check whose file EVY could not look at within `tools.observe_wait` is refused as
+/// unavailable, and still counts for its call: the same call is not checked twice.
+#[tokio::test]
+async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counted() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let write = call("workspace_write");
+    let path = publish_fake_write(pi, write);
+    let limits: Value = serde_json::from_str(include_str!("../../../config/limits.json")).unwrap();
+    let max = limits["tools"]["max_observed_bytes"].as_u64().unwrap();
+    std::fs::write(&path, vec![0; usize::try_from(max).unwrap()]).unwrap();
+    let opts = Opts {
+        settings: Some(
+            evy_host::config::Settings::defaults_with(|o| {
+                o.timing.tools.observe_wait = FX.approvals.short.look_wait_ms;
+            })
+            .unwrap(),
+        ),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let late = hook.check("late", write).await;
+    assert!(denied(&late, &PREFLIGHT.reasons.unavailable), "{late}");
+    let again = hook.check("late", write).await;
+    assert!(denied(&again, reason("repeated_call")), "{again}");
+    pi.release_reply(&hook.session).unwrap();
+    host.finish(&chat).await;
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn write_verification_keeps_approval_live_without_treating_it_as_completion() {
     let fx = &FX.write_verification;
@@ -704,6 +737,9 @@ struct ShortApprovals {
     page_subject_timeout_ms: Duration,
     #[serde(deserialize_with = "millis")]
     observe_wait_ms: Duration,
+    /// Too short to read and hash a file of `tools.max_observed_bytes`.
+    #[serde(deserialize_with = "millis")]
+    look_wait_ms: Duration,
 }
 
 #[derive(Deserialize)]
