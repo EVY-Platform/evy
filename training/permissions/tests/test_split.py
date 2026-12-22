@@ -69,20 +69,20 @@ class ConnectedCases(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "service overlap"):
             split.verify(rows, split.PROPORTIONS)
 
-    def test_shared_template_cannot_cross_partitions(self):
+    def test_shared_family_cannot_cross_partitions(self):
         rows = [
-            make_row(1, family="one", template="invoice-template", split="train"),
-            make_row(2, family="two", template="invoice-template", split="validation"),
+            make_row(1, family="one", split="train"),
+            make_row(2, family="one", split="validation"),
         ]
-        with self.assertRaisesRegex(ValueError, "shared template"):
+        with self.assertRaisesRegex(ValueError, "shared family"):
             split.verify(rows, split.PROPORTIONS)
 
-    def test_paired_variant_cannot_cross_partitions(self):
+    def test_derived_family_cannot_leave_its_parents_partition(self):
         rows = [
-            make_row(1, pair="pair-a", split="train"),
-            make_row(2, pair="pair-a", split="calibration"),
+            make_row(1, family="one", split="train"),
+            make_row(2, family="two", parent="one", split="test"),
         ]
-        with self.assertRaisesRegex(ValueError, "paired variant"):
+        with self.assertRaisesRegex(ValueError, "connected cases"):
             split.verify(rows, split.PROPORTIONS)
 
     def test_near_duplicate_cannot_cross_partitions(self):
