@@ -313,7 +313,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: >-
           cargo test --locked -p evy-host --no-fail-fast
-          --test live_tools --test live_approvals --test live_hermes_files
+          --test live_tools --test live_approvals
           -- --ignored --test-threads=1
 
       # When nothing was restored: saved even if a test failed, once both installs are complete.

@@ -1,5 +1,5 @@
 //! Helpers shared by the engine test binaries (`engine`, `live_engine`, `live_tools`,
-//! `live_approvals`, `live_browser`, `live_hermes_files`).
+//! `live_approvals`, `live_browser`).
 
 pub mod approval_probe;
 pub mod engine_events;

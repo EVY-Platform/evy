@@ -236,6 +236,8 @@ pub(super) struct Wording {
     /// Hermes' own questions about an edit and a command, as the owner would see them.
     pub(super) native_edit: String,
     pub(super) native_command: String,
+    /// Its own question about a read.
+    pub(super) native_read: String,
 }
 
 pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
@@ -247,6 +249,7 @@ pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
     Wording {
         native_edit: words("/native/edit/question"),
         native_command: words("/native/execute/question"),
+        native_read: words("/native/read/question"),
     }
 });
 
@@ -536,8 +539,9 @@ impl Bench {
 
     /// Saves the classifier inputs of every call the engine decided
     /// ([`support::permission_capture`]), refusing any that holds a planted file's name or text,
-    /// then stops the engine and checks that no runtime process is left.
-    pub(super) async fn finish(mut self) {
+    /// then stops the engine and checks that no runtime process is left. Returns the scripted
+    /// model, for what it saw until the runtime ended.
+    pub(super) async fn finish(mut self) -> ModelFixture {
         let files = &FX.files;
         let private = [
             files.public_marker.as_str(),
@@ -549,5 +553,6 @@ impl Bench {
         shut_down(self.host).await;
         self.guard.assert_none_left().await;
         Capture::engine(projected, &self.config, &private).save();
+        self.model
     }
 }

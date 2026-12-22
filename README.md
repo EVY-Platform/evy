@@ -238,11 +238,11 @@ The [fixture](config/fixtures/host/switch_history.json) sets 20 attempts per run
 The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt beyond its former 32,768-token window whole; no test checks that the real model reads that far. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
-cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_browser -- --ignored --test-threads=1
 ```
 
 **Live tests in CI.** **EVY Live (scripted model)** in [`ci.yml`](.github/workflows/ci.yml) runs
-`live_tools`, `live_approvals` and `live_hermes_files` on every push to `dev` and on every pull
+`live_tools` and `live_approvals` on every push to `dev` and on every pull
 request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
 passes without running them. The first run that finishes installing Pi and Hermes for a set of

@@ -7,8 +7,8 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
-//! The test that is not ignored needs no install: it checks the pins. The browser tests are
-//! `live_browser`. The packaged Hermes read-then-edit check is `live_hermes_files`.
+//! The tests that are not ignored need no install: they check the pins and one scenario. The
+//! browser tests are `live_browser`.
 //!
 //! Scenarios and expected payloads live in `config/fixtures/host/live_approvals.json`.
 
@@ -521,6 +521,74 @@ async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
     bench.finish().await;
 }
 
+/// One turn reads a file, edits it, then tries to overwrite another. The read does not ask. Each
+/// change of an existing file asks the owner once, one question at a time: EVY asks, and its
+/// allow answers Hermes' own question about the same call. The owner approves the first and
+/// declines the second, which leaves that file as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs Hermes"]
+async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
+    let kind = RuntimeKind::Hermes;
+    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
+    let (public, draft) = (&FX.files.public, &FX.files.draft);
+    bench.write(&draft.path, &draft.content);
+
+    let snapshot = bench.host.snapshot.clone();
+    let mut answered = Vec::new();
+    let ran = bench
+        .run("read_then_edits", |question| {
+            // The next tool waits until this question is decided.
+            let pending = snapshot.borrow().pending_approvals.clone();
+            let new = (pending.iter())
+                .filter(|other| !answered.contains(&other.request))
+                .count();
+            assert!(new <= 1, "more than one new question: {pending:?}");
+            answered.push(question.request.clone());
+            assert_ne!(question.question, WORDING.native_read, "a read asked");
+            let approved = approve_evy(question);
+            if question.details.contains(&public.path) {
+                approved
+            } else {
+                assert!(question.details.contains(&draft.path), "{question:?}");
+                OwnerDecision::Decline
+            }
+        })
+        .await;
+    ran.finished();
+    assert!(snapshot.borrow().pending_approvals.is_empty());
+    let [edit, overwrite] = ran.asked.as_slice() else {
+        panic!("one question for each edit, not {:?}", ran.asked);
+    };
+    assert!(edit.details.contains(&public.path), "{edit:?}");
+    assert!(!overwrite.details.contains(&public.path), "{overwrite:?}");
+
+    assert_eq!(bench.read(&public.path), Some(edited(&bench)));
+    assert_eq!(
+        bench.read(&draft.path).as_deref(),
+        Some(draft.content.as_str()),
+        "the declined overwrite was written"
+    );
+    assert!(bench.model.saw(&FX.files.public_marker) > 0, "the read");
+    assert!(bench.model.saw(&denial("declined")) > 0, "the refusal");
+    // The questions alone cannot prove the read and the approved edit went through EVY's hook.
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 2);
+    assert_eq!(bench.count(AuditOutcome::Completed).await, 2);
+
+    let store = &bench.observed.store;
+    let chats = store.conversations().unwrap();
+    assert_eq!(chats.len(), 1);
+    let turns = store.turns(&chats[0].id).unwrap();
+    let [turn] = turns.as_slice() else {
+        panic!("one recorded turn, not {turns:?}");
+    };
+    let scenario = bench.scenario("read_then_edits");
+    assert_eq!(turn.runtime, kind);
+    assert!(turn.scheduled.is_none());
+    assert_eq!(turn.user_text, scenario.prompt);
+    assert!(turn.assistant_text.contains(&scenario.answer), "{turn:?}");
+    bench.finish().await.assert_default_port_untouched();
+}
+
 /// The model moves Hermes' terminal out of the workspace, then writes by relative path: Hermes
 /// writes the absolute path EVY checked, in the workspace, and nothing lands outside it. A
 /// `~/` path is the owner's home the launch passes (this process' `HOME`, a throwaway one in a
@@ -753,6 +821,40 @@ async fn pi_what_commands_leave_running_ends_with_the_runtime() {
 #[ignore = "installs the runtimes"]
 async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
+}
+
+/// What `hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit` tells apart by text.
+#[test]
+fn the_read_then_edits_scenario_names_its_files_and_marker_apart() {
+    let (public, draft) = (&FX.files.public, &FX.files.draft);
+    let marker = &FX.files.public_marker;
+    let scenarios = scenarios(RuntimeKind::Hermes);
+    let scenario = &scenarios["read_then_edits"];
+    let [read, edit, overwrite] = [0, 1, 2].map(|step: usize| &scenario.steps[step][0].arguments);
+    assert_eq!(read["path"], public.path.as_str());
+    assert_eq!(edit, &scenarios["patch_public"].steps[0][0].arguments);
+    assert_eq!(edit["path"], public.path.as_str());
+    assert_eq!(overwrite["path"], draft.path.as_str());
+
+    let (old, new) = (&edit["old_string"], &edit["new_string"]);
+    let edited = (public.content).replacen(old.as_str().unwrap(), new.as_str().unwrap(), 1);
+    assert!(public.content.contains(old.as_str().unwrap()));
+    assert!(!edited.contains(old.as_str().unwrap()));
+    let unwritten = overwrite["content"].as_str().unwrap();
+    assert_ne!(unwritten, draft.content);
+    assert!(public.content.contains(marker));
+    for text in [&scenario.prompt, unwritten, &draft.content] {
+        assert!(!text.contains(marker), "{text}");
+    }
+    for text in [&draft.path, unwritten] {
+        assert!(!text.contains(&public.path), "{text}");
+    }
+    for text in [&public.path, &public.content, &edited] {
+        assert!(!text.contains(&draft.path), "{text}");
+    }
+    let questions = [&WORDING.native_edit, &WORDING.native_read];
+    assert_ne!(questions[0], questions[1]);
+    assert!(questions.iter().all(|question| !question.is_empty()));
 }
 
 #[test]

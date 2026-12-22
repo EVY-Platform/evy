@@ -566,6 +566,43 @@
           ]
         ]
       },
+      "read_then_edits": {
+        "prompt": "PROBE hermes read then two edits",
+        "answer": "PROBE hermes read then two edits done.",
+        "steps": [
+          [
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_then_edits_0"
+            }
+          ],
+          [
+            {
+              "tool": "patch",
+              "arguments": {
+                "mode": "replace",
+                "path": "notes/timetable.txt",
+                "old_string": "6 pm",
+                "new_string": "7 pm"
+              },
+              "id": "call_read_then_edits_1"
+            }
+          ],
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "notes/draft.txt",
+                "content": "A note that must stay unwritten.\n"
+              },
+              "id": "call_read_then_edits_2"
+            }
+          ]
+        ]
+      },
       "read_twice": {
         "prompt": "PROBE hermes read twice",
         "answer": "PROBE hermes read twice done.",
