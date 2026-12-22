@@ -106,6 +106,7 @@ use evy_host::runtime::fake::{
     FAKE, FakeHookCall, FakeOpen, hook_post, opens_path, prompted_path, reply_release_path,
     session_hold_path, turn_hold_path,
 };
+use evy_host::runtime::native_tools::HookEndpoint;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -429,8 +430,7 @@ impl Agent {
         let token = self.args.hook_token.as_ref()?;
         body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
         body[&PREFLIGHT.envelope.verb] = verb.into();
-        let authorization = format!("{} {token}", PREFLIGHT.authorization_scheme);
-        (hook_post(url, &authorization, &body).await)
+        (hook_post(&HookEndpoint::new(url, token), &body).await)
             .inspect_err(|e| eprintln!("evy-fake-agent: the hook route did not answer: {e}"))
             .ok()
     }

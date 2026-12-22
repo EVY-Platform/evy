@@ -37,7 +37,7 @@ use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
 use evy_host::runtime::fake::{FAKE, FakeOpen};
-use evy_host::runtime::native_tools::ToolGroup;
+use evy_host::runtime::native_tools::{HookEndpoint, ToolGroup};
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
@@ -1433,13 +1433,8 @@ impl Host {
     /// its runtime's hook does. Returns the status and the JSON answer (`Null` when there is
     /// none).
     async fn ask_hook(&self, body: &Value) -> (u16, Value) {
-        let (url, authorization) = self
-            .observed
-            .hook
-            .current()
-            .expect("a launch holds a token");
-        (evy_host::runtime::fake::hook_post(&url, &authorization, body).await)
-            .expect("permission route reachable")
+        let hook = (self.observed.hook.current()).expect("a launch holds a token");
+        (evy_host::runtime::fake::hook_post(&hook, body).await).expect("permission route reachable")
     }
 
     fn row(&self, conversation_id: &str, kind: RuntimeKind) -> evy_host::store::RuntimeSession {
@@ -3952,15 +3947,14 @@ fn denied(reply: &Value, why: &str) -> bool {
 
 #[derive(Clone)]
 struct Hook {
-    url: String,
-    authorization: String,
+    endpoint: HookEndpoint,
     session: String,
 }
 
 impl Hook {
     /// The JSON answer; `None` when the route was unreachable or did not answer 200.
     async fn send(&self, body: Value) -> Option<Value> {
-        let sent = evy_host::runtime::fake::hook_post(&self.url, &self.authorization, &body);
+        let sent = evy_host::runtime::fake::hook_post(&self.endpoint, &body);
         let (status, answer) = sent.await.ok()?;
         (status == 200).then_some(answer)
     }
@@ -4038,14 +4032,8 @@ impl Hook {
 
 impl Host {
     fn hook(&self, session: String) -> Hook {
-        let (url, authorization) = self
-            .observed
-            .hook
-            .current()
-            .expect("a launch holds a token");
         Hook {
-            url,
-            authorization,
+            endpoint: (self.observed.hook.current()).expect("a launch holds a token"),
             session,
         }
     }

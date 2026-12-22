@@ -376,15 +376,14 @@ pub struct FakeImport {
     pub ok: bool,
 }
 
-/// One call to the permission route at `url`, as a runtime's hook makes it: the status and the
+/// One call to the permission route at `hook`, as a runtime's hook makes it: the status and the
 /// JSON answer (`Null` when there is none).
 pub async fn hook_post(
-    url: &str,
-    authorization: &str,
+    hook: &HookEndpoint,
     body: &serde_json::Value,
 ) -> reqwest::Result<(u16, serde_json::Value)> {
-    let response = (reqwest::Client::new().post(url))
-        .header(reqwest::header::AUTHORIZATION, authorization)
+    let response = (reqwest::Client::new().post(hook.url()))
+        .header(reqwest::header::AUTHORIZATION, hook.authorization())
         .json(body)
         .send()
         .await?;

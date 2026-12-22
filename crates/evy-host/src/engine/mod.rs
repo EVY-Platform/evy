@@ -99,6 +99,8 @@ use crate::config::{
 use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::Record;
+#[cfg(feature = "test-support")]
+use crate::runtime::native_tools::HookEndpoint;
 use crate::runtime::{
     HermesAdapter, LeftRunning, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind,
     StartedRuntime, profiles,
@@ -327,15 +329,14 @@ impl Observed {
     }
 }
 
-/// The permission route's loopback URL and the `Authorization` header of the launch whose hook
-/// may call it now ([`Observed::hook`]).
+/// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
 #[cfg(feature = "test-support")]
-pub struct HookWatch(Box<dyn Fn() -> Option<(String, String)> + Send + Sync>);
+pub struct HookWatch(Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>);
 
 #[cfg(feature = "test-support")]
 impl HookWatch {
     /// `None` while no launch holds a token.
-    pub fn current(&self) -> Option<(String, String)> {
+    pub fn current(&self) -> Option<HookEndpoint> {
         (self.0)()
     }
 }

@@ -240,15 +240,14 @@ impl ToolServer {
         HookEndpoint::new(permission_url(self.local), token)
     }
 
-    /// The route's URL and the current launch's `Authorization` header, when one holds a token.
+    /// Where the current launch's hook asks, when one holds a token.
     #[cfg(feature = "test-support")]
-    pub(crate) fn hook_watch(&self) -> Box<dyn Fn() -> Option<(String, String)> + Send + Sync> {
+    pub(crate) fn hook_watch(&self) -> Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync> {
         let ingress = self.ingress.clone();
         let url = permission_url(self.local).to_string();
         Box::new(move || {
             let token = ingress.lock().expect("ingress lock").token.clone()?;
-            let scheme = &PREFLIGHT.authorization_scheme;
-            Some((url.clone(), format!("{scheme} {token}")))
+            Some(HookEndpoint::new(url.clone(), token))
         })
     }
 

@@ -45,8 +45,9 @@ impl HookRoute {
         let addr = listener.local_addr().unwrap();
         let token = uuid::Uuid::new_v4().simple().to_string();
         let attached = Arc::default();
+        let endpoint = HookEndpoint::new(permission_url(addr).to_string(), token);
         let state = Arc::new(RouteState {
-            authorization: format!("{} {token}", PREFLIGHT.authorization_scheme),
+            authorization: endpoint.authorization(),
             attached: Arc::clone(&attached),
         });
         let router = axum::Router::new()
@@ -54,7 +55,7 @@ impl HookRoute {
             .with_state(state);
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         HookRoute {
-            endpoint: HookEndpoint::new(permission_url(addr).to_string(), token),
+            endpoint,
             attached,
             task,
         }

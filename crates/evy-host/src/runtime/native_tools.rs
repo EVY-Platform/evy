@@ -310,8 +310,8 @@ impl HookEndpoint {
             .map(|(name, value)| (name.into(), value.into()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn authorization(&self) -> String {
+    /// The `Authorization` header that opens the route.
+    pub fn authorization(&self) -> String {
         format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
     }
 

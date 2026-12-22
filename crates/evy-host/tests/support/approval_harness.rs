@@ -10,7 +10,6 @@ use evy_host::api::{
     RuntimeState, ToolActivity,
 };
 use evy_host::config::HostConfig;
-use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::native_tools::ToolGroup;
@@ -480,12 +479,8 @@ impl Bench {
 
     /// The token of the launch that runs now.
     pub(super) fn token(&self) -> String {
-        let (_, credential) = (self.observed.hook.current()).expect("no launch holds a token");
-        let scheme = format!("{} ", PREFLIGHT.authorization_scheme);
-        credential
-            .strip_prefix(&scheme)
-            .unwrap_or(&credential)
-            .to_owned()
+        let hook = (self.observed.hook.current()).expect("no launch holds a token");
+        hook.token().to_owned()
     }
 
     pub(super) fn offers_any(&self, tools: &[String]) -> bool {
