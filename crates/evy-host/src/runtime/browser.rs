@@ -432,6 +432,56 @@ pub(crate) async fn ensure(
     Ok(())
 }
 
+/// The groups one launch activates, and the browser server when the browser group is among them.
+#[derive(Debug)]
+pub(crate) struct LaunchGroups {
+    pub groups: Vec<ToolGroup>,
+    pub browser: Option<BrowserServer>,
+}
+
+/// What `prepare` resolved, kept for the `start` that follows it, so a launch looks for the
+/// browser once. A `start` with nothing kept (a restart) resolves again.
+#[derive(Debug, Default)]
+pub(crate) struct Prepared(std::sync::Mutex<Option<LaunchGroups>>);
+
+impl Prepared {
+    pub(crate) fn keep(&self, launch: LaunchGroups) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(launch);
+    }
+
+    pub(crate) fn take(&self) -> Option<LaunchGroups> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// [`launch_groups`] on a blocking thread: finding the owner's default browser runs a system
+/// tool.
+pub(crate) async fn resolve(
+    kind: RuntimeKind,
+    groups: &[ToolGroup],
+    installer: &Installer,
+    choice: Option<&BrowserChoice>,
+    log: &LogSink,
+) -> Result<LaunchGroups> {
+    let (groups, installer, choice, log) = (
+        groups.to_vec(),
+        installer.clone(),
+        choice.cloned(),
+        log.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        launch_groups(kind, &groups, &installer, choice.as_ref(), &log)
+    })
+    .await
+    .context("looking for the browser tools")
+}
+
 /// The groups one launch of `kind` activates, and the browser server when `browser` is among
 /// them. When the server cannot be had (browser support not installed, no supported browser),
 /// `browser` is left out and `log` says why; the other groups are unaffected.
@@ -441,9 +491,13 @@ pub(crate) fn launch_groups(
     installer: &Installer,
     choice: Option<&BrowserChoice>,
     log: &LogSink,
-) -> (Vec<ToolGroup>, Option<BrowserServer>) {
+) -> LaunchGroups {
+    let all = |browser| LaunchGroups {
+        groups: groups.to_vec(),
+        browser,
+    };
     if !groups.contains(&ToolGroup::Browser) {
-        return (groups.to_vec(), None);
+        return all(None);
     }
     let resolved = servers_plan()
         .and_then(|plan| installer.locate(plan))
@@ -455,18 +509,18 @@ pub(crate) fn launch_groups(
             server(&choice, &installed)
         });
     match resolved {
-        Ok(server) => (groups.to_vec(), Some(server)),
+        Ok(server) => all(Some(server)),
         Err(error) => {
             log.warn(
                 kind.as_str(),
                 format!("the browser tools are unavailable: {error:#}"),
             );
-            let rest = groups
-                .iter()
-                .copied()
-                .filter(|g| *g != ToolGroup::Browser)
-                .collect();
-            (rest, None)
+            LaunchGroups {
+                groups: (groups.iter().copied())
+                    .filter(|g| *g != ToolGroup::Browser)
+                    .collect(),
+                browser: None,
+            }
         }
     }
 }
@@ -640,22 +694,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let installer = Installer::new(dir.path(), &crate::config::Settings::defaults());
         let groups = [ToolGroup::Files, ToolGroup::Browser];
-        let (kept, server) = launch_groups(
-            RuntimeKind::Pi,
-            &groups,
-            &installer,
-            None,
-            &LogSink::discard(),
-        );
-        assert_eq!(kept, [ToolGroup::Files]);
-        assert!(server.is_none());
-        let (kept, _) = launch_groups(
-            RuntimeKind::Pi,
-            &[ToolGroup::Files],
-            &installer,
-            None,
-            &LogSink::discard(),
-        );
-        assert_eq!(kept, [ToolGroup::Files]);
+        let (log, mut lines) = LogSink::channel();
+        let launch = launch_groups(RuntimeKind::Pi, &groups, &installer, None, &log);
+        assert_eq!(launch.groups, [ToolGroup::Files]);
+        assert!(launch.browser.is_none());
+        assert!(lines.try_recv().is_ok(), "says why the browser is left out");
+        let launch = launch_groups(RuntimeKind::Pi, &[ToolGroup::Files], &installer, None, &log);
+        assert_eq!(launch.groups, [ToolGroup::Files]);
+        assert!(lines.try_recv().is_err());
+    }
+
+    /// A start after a prepare uses what the prepare found, and says why the browser is left
+    /// out once; a start with nothing kept looks again.
+    #[tokio::test]
+    async fn a_launch_looks_for_the_browser_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let installer = Installer::new(dir.path(), &crate::config::Settings::defaults());
+        let groups = [ToolGroup::Files, ToolGroup::Browser];
+        let (log, mut lines) = LogSink::channel();
+        let prepared = Prepared::default();
+        let found = resolve(RuntimeKind::Hermes, &groups, &installer, None, &log)
+            .await
+            .unwrap();
+        prepared.keep(found);
+        let launch = prepared.take().unwrap();
+        assert_eq!(launch.groups, [ToolGroup::Files]);
+        assert!(lines.try_recv().is_ok());
+        assert!(lines.try_recv().is_err(), "said once");
+        assert!(prepared.take().is_none());
     }
 }

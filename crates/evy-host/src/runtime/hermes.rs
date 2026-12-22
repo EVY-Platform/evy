@@ -58,7 +58,7 @@ use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
-use crate::runtime::browser::{self, BrowserChoice, FirstStep};
+use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
@@ -153,6 +153,8 @@ pub struct HermesAdapter {
     groups: Vec<ToolGroup>,
     /// The browser the browser tools attach to, when not the owner's own.
     browser: Option<BrowserChoice>,
+    /// What the last `prepare` resolved, for the `start` that follows it.
+    prepared: Prepared,
     timing: ToolSettings,
     gateway: tokio::sync::Mutex<Option<Gateway>>,
     /// The sink handed to the last `start` or `cleanup`, for `stop` log lines.
@@ -172,6 +174,7 @@ impl HermesAdapter {
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Hermes).to_vec(),
             browser: config.browser.clone(),
+            prepared: Prepared::default(),
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
             log: std::sync::Mutex::new(LogSink::discard()),
@@ -209,11 +212,17 @@ impl HermesAdapter {
             .locate(install::packaged(RuntimeKind::Hermes)?)
     }
 
+    /// The groups this launch activates ([`browser::launch_groups`]).
+    async fn resolve(&self, log: &LogSink) -> Result<LaunchGroups> {
+        let (groups, choice) = (&self.groups, self.browser.as_ref());
+        browser::resolve(RuntimeKind::Hermes, groups, &self.installer, choice, log).await
+    }
+
     fn launch_from(
         &self,
         installed: &Installed,
         hook: &HookEndpoint,
-        log: &LogSink,
+        launch: &LaunchGroups,
     ) -> Result<(HermesLaunchSpecs, CommandEnvironment, Option<FirstStep>)> {
         let commands = CommandEnvironment::owner(
             RuntimeKind::Hermes,
@@ -221,7 +230,7 @@ impl HermesAdapter {
             LAUNCH.env.keys(),
         )
         .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
-        let first_step = self.write_files(log)?;
+        let first_step = self.write_files(launch)?;
         Ok((self.specs(installed, Some(hook))?, commands, first_step))
     }
 
@@ -293,24 +302,16 @@ impl HermesAdapter {
     }
 
     /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
-    /// Overwrites both every time, so EVY's copy and settings always win. The browser group is
-    /// on only when its server resolves (`log` says why not); its first-time step is returned
-    /// then.
-    fn write_files(&self, log: &LogSink) -> Result<Option<FirstStep>> {
+    /// Overwrites both every time, so EVY's copy and settings always win. The groups are
+    /// `launch`'s; the browser's first-time step is returned when its tools are on.
+    fn write_files(&self, launch: &LaunchGroups) -> Result<Option<FirstStep>> {
         for dir in [self.workspace(), self.locks_dir()] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         policy::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
-        let (groups, browser) = browser::launch_groups(
-            RuntimeKind::Hermes,
-            &self.groups,
-            &self.installer,
-            self.browser.as_ref(),
-            log,
-        );
         let native = profiles::NativeTools {
-            groups: &groups,
-            browser: browser.as_ref(),
+            groups: &launch.groups,
+            browser: launch.browser.as_ref(),
         };
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), native, &self.timing)?;
@@ -320,7 +321,10 @@ impl HermesAdapter {
         } else {
             write_atomic(&self.config_path(), config.as_bytes())?;
         }
-        Ok(browser.map(|server| server.first_step))
+        Ok(launch
+            .browser
+            .as_ref()
+            .map(|server| server.first_step.clone()))
     }
 
     /// One readiness attempt: start `hermes -p evy acp` in the gateway's group and require
@@ -613,7 +617,10 @@ impl RuntimeAdapter for HermesAdapter {
         )
         .await;
         progress.report("writing Hermes config…");
-        self.write_files(&self.log()).map(drop)
+        let launch = self.resolve(&self.log()).await?;
+        self.write_files(&launch)?;
+        self.prepared.keep(launch);
+        Ok(())
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -626,9 +633,13 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
+        let launch = match self.prepared.take() {
+            Some(launch) => launch,
+            None => self.resolve(&log).await?,
+        };
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
-        let (specs, commands, first_step) = self.launch_from(&installed, &hook, &log)?;
+        let (specs, commands, first_step) = self.launch_from(&installed, &hook, &launch)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&specs.gateway, &installed)?;
         let group = gateway.group;
@@ -851,6 +862,15 @@ mod tests {
 
     use super::*;
     use evy_test_support::timing::TIMING;
+
+    impl HermesAdapter {
+        /// What `prepare` would resolve for a launch, without logging why.
+        fn launch_now(&self) -> LaunchGroups {
+            let (groups, choice) = (&self.groups, self.browser.as_ref());
+            let log = LogSink::discard();
+            browser::launch_groups(RuntimeKind::Hermes, groups, &self.installer, choice, &log)
+        }
+    }
 
     /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
     #[derive(Deserialize)]
@@ -1126,7 +1146,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let endpoint = ToolEndpoint::fixture();
         let a = adapter(tmp.path()).with_tools(endpoint.clone());
-        a.write_files(&LogSink::discard()).unwrap();
+        a.write_files(&a.launch_now()).unwrap();
         let yaml = std::fs::read_to_string(a.config_path()).unwrap();
         assert_eq!(yaml, rendered(&a, Some(&endpoint)));
         let mode = a.config_path().metadata().unwrap().permissions().mode();
@@ -1134,7 +1154,7 @@ mod tests {
         assert_eq!(mode & 0o777, private);
         let rotated = ToolEndpoint::rotated_fixture();
         let a = adapter(tmp.path()).with_tools(rotated.clone());
-        a.write_files(&LogSink::discard()).unwrap();
+        a.write_files(&a.launch_now()).unwrap();
         let yaml = std::fs::read_to_string(a.config_path()).unwrap();
         assert!(!yaml.contains(&endpoint.authorization()));
         assert!(yaml.contains(&rotated.authorization()));
@@ -1144,14 +1164,13 @@ mod tests {
     fn write_files_creates_folders_and_overwrites_the_config() {
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());
-        let log = LogSink::discard();
         let expected = rendered(&a, None);
-        a.write_files(&log).unwrap();
+        a.write_files(&a.launch_now()).unwrap();
         assert!(tmp.path().join(&FX.workspace_dir).is_dir());
         assert!(tmp.path().join(&FX.launch.locks).is_dir());
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         std::fs::write(a.config_path(), &FX.stale_config).unwrap();
-        a.write_files(&log).unwrap();
+        a.write_files(&a.launch_now()).unwrap();
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         let mut names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
             .unwrap()
@@ -1250,7 +1269,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
             .0;
         let bin = at(&l.bin, &installed);
@@ -1313,7 +1332,7 @@ mod tests {
             let root = tmp.path().join(session_id);
             let a = hosted(&root, crate::config::Settings::defaults(), &[]);
             let installed = seeded(&a, "", script);
-            a.write_files(&LogSink::discard()).unwrap();
+            a.write_files(&a.launch_now()).unwrap();
             let staging = a.import_file(session_id);
             let mut import = Box::pin(a.import_with(&installed, session_id, &turns));
             if *session_id == f.ok_session_id {
@@ -1509,7 +1528,7 @@ mod tests {
         );
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
         let (specs, ..) = crashed
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &crashed.launch_now())
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
@@ -1601,7 +1620,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
             .0;
         let recorded_acp: Vec<String> =
@@ -1635,7 +1654,6 @@ mod tests {
     fn every_launch_runs_the_plain_gateway_with_the_plugin_and_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = HookEndpoint::fixture();
-        let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let settings = crate::config::Settings::defaults()
                 .with_native_tools(RuntimeKind::Hermes, groups)
@@ -1646,7 +1664,7 @@ mod tests {
                 policy::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
             let module = plugin.join(&FX.plugin_module);
             std::fs::write(&module, "").unwrap();
-            let (specs, ..) = a.launch_from(&installed, &hook, &log).unwrap();
+            let (specs, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             let bin = at(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
@@ -1686,7 +1704,7 @@ mod tests {
         std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
         std::fs::write(&plugins, "").unwrap();
         assert!(
-            a.launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            a.launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
                 .is_err()
         );
         assert!(
@@ -1706,7 +1724,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let (specs, commands, _) = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
         assert_eq!(
             commands.set.get(&FX.launch.kept_home),

@@ -47,7 +47,7 @@ use crate::api::LogSink;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
-use crate::runtime::browser::{self, BrowserChoice, FirstStep};
+use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
@@ -92,6 +92,8 @@ pub struct PiAdapter {
     groups: Vec<ToolGroup>,
     /// The browser the browser tools attach to, when not the owner's own.
     browser: Option<BrowserChoice>,
+    /// What the last `prepare` resolved, for the `start` that follows it.
+    prepared: Prepared,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
     /// lines.
     log: Mutex<LogSink>,
@@ -111,6 +113,7 @@ impl PiAdapter {
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
             browser: config.browser.clone(),
+            prepared: Prepared::default(),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
         }
@@ -139,16 +142,22 @@ impl PiAdapter {
         self.installer.locate(install::packaged(RuntimeKind::Pi)?)
     }
 
+    /// The groups this launch activates ([`browser::launch_groups`]).
+    async fn resolve(&self, log: &LogSink) -> Result<LaunchGroups> {
+        let (groups, choice) = (&self.groups, self.browser.as_ref());
+        browser::resolve(RuntimeKind::Pi, groups, &self.installer, choice, log).await
+    }
+
     fn launch_from(
         &self,
         installed: &Installed,
         hook: &HookEndpoint,
-        log: &LogSink,
+        launch: &LaunchGroups,
     ) -> Result<(LaunchSpec, CommandEnvironment, Option<FirstStep>)> {
         let commands =
             CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
                 .marked(self.command_marks().create()?);
-        let first_step = self.write_config(log)?;
+        let first_step = self.write_config(launch)?;
         Ok((self.spec(installed, Some(hook))?, commands, first_step))
     }
 
@@ -253,10 +262,9 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and the profile that loads it, with the tool groups this launch can
-    /// have (the browser's only when its server resolves; `log` says why not). Returns the
-    /// browser's first-time step when its tools are on.
-    fn write_config(&self, log: &LogSink) -> Result<Option<FirstStep>> {
+    /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch`.
+    /// Returns the browser's first-time step when its tools are on.
+    fn write_config(&self, launch: &LaunchGroups) -> Result<Option<FirstStep>> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -267,16 +275,9 @@ impl PiAdapter {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let hook = policy::write_pi_hook(&self.layout)?;
-        let (groups, browser) = browser::launch_groups(
-            RuntimeKind::Pi,
-            &self.groups,
-            &self.installer,
-            self.browser.as_ref(),
-            log,
-        );
         let native = profiles::NativeTools {
-            groups: &groups,
-            browser: browser.as_ref(),
+            groups: &launch.groups,
+            browser: launch.browser.as_ref(),
         };
         let profile = profiles::render_pi(&self.model, self.tools.as_ref(), native, &hook)?;
         write_atomic(
@@ -297,7 +298,10 @@ impl PiAdapter {
             &agent.join(&PI_SESSION.layout.system_prompt),
             profile.system_md.as_bytes(),
         )?;
-        Ok(browser.map(|server| server.first_step))
+        Ok(launch
+            .browser
+            .as_ref()
+            .map(|server| server.first_step.clone()))
     }
 
     async fn end_group(&self) {
@@ -400,7 +404,10 @@ impl RuntimeAdapter for PiAdapter {
         )
         .await;
         progress.report("writing Pi settings…");
-        self.write_config(&self.log()).map(drop)
+        let launch = self.resolve(&self.log()).await?;
+        self.write_config(&launch)?;
+        self.prepared.keep(launch);
+        Ok(())
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -412,8 +419,12 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
+        let launch = match self.prepared.take() {
+            Some(launch) => launch,
+            None => self.resolve(&log).await?,
+        };
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let (spec, commands, first_step) = self.launch_from(&installed, &hook, &log)?;
+        let (spec, commands, first_step) = self.launch_from(&installed, &hook, &launch)?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", spec.describe()),
@@ -536,6 +547,15 @@ mod tests {
     use serde_json::json;
 
     use crate::contracts::fill;
+
+    impl PiAdapter {
+        /// What `prepare` would resolve for a launch, without logging why.
+        fn launch_now(&self) -> LaunchGroups {
+            let (groups, choice) = (&self.groups, self.browser.as_ref());
+            let log = LogSink::discard();
+            browser::launch_groups(RuntimeKind::Pi, groups, &self.installer, choice, &log)
+        }
+    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -705,7 +725,7 @@ mod tests {
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
         let (spec, ..) = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
         let install = installed.dir().to_str().unwrap();
         let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
@@ -768,7 +788,7 @@ mod tests {
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-        a.write_config(&LogSink::discard()).unwrap();
+        a.write_config(&a.launch_now()).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         // No browser server is installed here, so EVY's is the only one.
         let hook = policy::write_pi_hook(&a.layout).unwrap();
@@ -792,8 +812,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.layout;
         let a = adapter_in(tmp.path());
-        let log = LogSink::discard();
-        a.write_config(&log).unwrap();
+        a.write_config(&a.launch_now()).unwrap();
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
@@ -813,7 +832,7 @@ mod tests {
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-        a.write_config(&log).unwrap();
+        a.write_config(&a.launch_now()).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
@@ -936,12 +955,11 @@ mod tests {
                 .unwrap()
         };
         let hook = HookEndpoint::fixture();
-        let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
             let path = policy::write_pi_hook(&a.layout).unwrap();
             std::fs::write(&path, "export default function () {}\n").unwrap();
-            let (spec, ..) = a.launch_from(&installed, &hook, &log).unwrap();
+            let (spec, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
             }
@@ -967,7 +985,7 @@ mod tests {
         let (a, installed) = launching(tmp.path());
         std::fs::write(a.layout.hooks_dir(), "").unwrap();
         let error = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
@@ -986,7 +1004,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (a, installed) = launching(tmp.path());
         let (spec, commands, _) = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
         assert_eq!(
             commands.set.get("HOME").map(String::as_str),
