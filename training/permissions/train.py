@@ -102,7 +102,7 @@ def vet_training_rows(rows, manifest, regression):
     test_families = {info["family"] for info in manifest["rows"].values() if info["split"] == "test"}
     for row in rows:
         if row["id"] in regression.ids or row.get("service") in regression.services:
-            raise ValueError(f"legacy regression case: {row['id']}")
+            raise ValueError(f"hold_out regression case: {row['id']}")
         if _fingerprint(row, regression.services) in regression.fingerprints:
             raise ValueError(f"renamed derivative: {row['id']}")
         if row["family"] in test_families or row.get("split") == "test":

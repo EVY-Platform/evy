@@ -146,9 +146,9 @@ class Rejection(unittest.TestCase):
             train.assert_not_uniform_abstention(["unknown", "unknown"], "access")
         train.assert_not_uniform_abstention(["unknown", "sensitive"], "access")
 
-    def test_legacy_derivative_test_family_and_unreviewed_rows_are_rejected(self):
+    def test_hold_out_derivative_test_family_and_unreviewed_rows_are_rejected(self):
         regression = train.load_regression()
-        legacy = regression.cases[0]
+        hold_out = regression.cases[0]
         base = make_row(1)
         manifest = manifest_for([base])
         manifest["rows"]["held-out-id"] = {
@@ -158,13 +158,13 @@ class Rejection(unittest.TestCase):
             "workflow": "files",
             "origin": "authored",
         }
-        copied = dict(base, id=legacy["id"], scenario="zzzz this copy is a legacy benchmark row")
-        with self.assertRaisesRegex(ValueError, "legacy regression case"):
+        copied = dict(base, id=hold_out["id"], scenario="zzzz this copy is a hold_out benchmark row")
+        with self.assertRaisesRegex(ValueError, "hold_out regression case"):
             train.vet_training_rows([copied], manifest, regression)
 
         derivative = dict(
             base,
-            scenario=legacy["effect"].replace(legacy["service"], "RenamedService"),
+            scenario=hold_out["effect"].replace(hold_out["service"], "RenamedService"),
             service="RenamedService",
         )
         with self.assertRaisesRegex(ValueError, "renamed derivative"):
