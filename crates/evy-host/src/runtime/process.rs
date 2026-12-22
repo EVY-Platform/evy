@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -302,7 +303,7 @@ const MARK_DESCRIPTOR: u8 = 9;
 #[cfg(target_os = "macos")]
 const PROC_PIDFDVNODEINFO: i32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
@@ -311,6 +312,14 @@ pub(crate) struct CommandMark {
     /// file on the descriptor and reads it there, and the command does not run unless the file
     /// holds exactly this launch's value (`read` fails at the end of a file with no newline).
     pub prefix: String,
+}
+
+impl fmt::Debug for CommandMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandMark")
+            .field("variable", &self.variable)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -996,6 +1005,16 @@ mod tests {
             }
         );
         wait_until(|| !alive(child)).await;
+    }
+
+    #[test]
+    fn the_mark_debug_hides_its_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = place(dir.path()).create().unwrap();
+        let debug = format!("{mark:?}");
+        assert!(debug.contains(&mark.variable), "{debug}");
+        assert!(!debug.contains(&mark.value), "{debug}");
+        assert!(!debug.contains("exec "), "{debug}");
     }
 
     #[test]

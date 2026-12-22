@@ -1464,7 +1464,7 @@ fn initialize_request() -> InitializeRequest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
@@ -1679,6 +1679,10 @@ mod tests {
         written: mpsc::UnboundedReceiver<Outgoing>,
         logs: mpsc::UnboundedReceiver<crate::api::LogLine>,
         closed: watch::Sender<Option<String>>,
+    }
+
+    pub(crate) fn unconnected() -> AcpConnection {
+        wire().conn
     }
 
     fn wire() -> Wire {
