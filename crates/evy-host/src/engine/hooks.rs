@@ -135,8 +135,7 @@ impl Launched {
         }
         self.sessions.push(Session {
             id: session.to_owned(),
-            pages: facts::Pages::default(),
-            listing: None,
+            pages: OpenPages::Known(facts::Pages::default()),
         });
         true
     }
@@ -152,23 +151,26 @@ impl Launched {
         (self.calls.iter()).any(|c| c.session == session && c.tool_call_id == tool_call_id)
     }
 
-    /// The pages `session`'s browser has open.
+    /// The pages `session`'s browser has open, when they are known.
     pub(super) fn pages(&self, session: &str) -> Option<&facts::Pages> {
-        Some(&self.session(session)?.pages)
+        match &self.session(session)?.pages {
+            OpenPages::Known(pages) => Some(pages),
+            OpenPages::Awaiting { .. } => None,
+        }
     }
 
     /// The pages `session`'s browser has open, from the report of the listing `key`: believed
     /// only from the session's latest listing. A listing that is missing, cut or not a whole
     /// list leaves no page known.
     fn receive_listing(&mut self, session: &str, key: &str, listing: Option<&str>) {
-        let Some(known) = (self.session_mut(session)).filter(|s| s.listing.as_deref() == Some(key))
+        let Some(session) = self
+            .session_mut(session)
+            .filter(|s| matches!(&s.pages, OpenPages::Awaiting { key: awaited } if awaited == key))
         else {
             return;
         };
-        known.listing = None;
-        known.pages = listing
-            .and_then(facts::Pages::from_listing)
-            .unwrap_or_default();
+        let pages = listing.and_then(facts::Pages::from_listing);
+        session.pages = OpenPages::Known(pages.unwrap_or_default());
     }
 }
 
@@ -182,10 +184,16 @@ struct Opening {
 /// A session loaded in this connection, and the pages its browser has open.
 struct Session {
     id: String,
-    pages: facts::Pages,
-    /// The key of the latest listing allowed in the session, until its report arrives: no page
-    /// is known meanwhile, and only that report says which are open.
-    listing: Option<String>,
+    pages: OpenPages,
+}
+
+enum OpenPages {
+    Known(facts::Pages),
+    /// The listing `key`, the latest allowed in the session, has not been reported: no page is
+    /// known meanwhile, and only its report says which are open.
+    Awaiting {
+        key: String,
+    },
 }
 
 /// One call this launch allowed, until its report.
@@ -451,8 +459,9 @@ impl Core {
             )
         });
         if lists && let Some(session) = launched.session_mut(&call.session) {
-            session.pages = facts::Pages::default();
-            session.listing = Some(call.key.clone());
+            session.pages = OpenPages::Awaiting {
+                key: call.key.clone(),
+            };
         }
         if launched.calls.len() >= launched.limits.max_unreported_calls {
             launched.calls.remove(0);
