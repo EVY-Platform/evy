@@ -43,7 +43,10 @@ CREATE TABLE operations (
     no_effect INTEGER NOT NULL,
     provider_ref TEXT,
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    -- Whether a file operation's checked path is outside the runtime's workspace. Recorded for
+    -- the owner's audit only; no decision reads it.
+    outside INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX operations_by_state ON operations(state);
 CREATE TABLE authorities (
@@ -72,12 +75,8 @@ CREATE TABLE audit (
     -- Which answer required each check (`check_sources` in permission-store.json): the decision
     -- table, the local classifier or both. Empty for events and authorities that concern no
     -- check.
-    check_source TEXT
+    check_source TEXT,
+    -- As in `operations`.
+    outside INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX audit_by_time ON audit(ts_ms);
-
--- version: 2
--- Whether a file operation's checked path is outside the runtime's workspace. Recorded for the
--- owner's audit only; no decision reads it.
-ALTER TABLE operations ADD COLUMN outside INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE audit ADD COLUMN outside INTEGER NOT NULL DEFAULT 0;

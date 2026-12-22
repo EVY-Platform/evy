@@ -199,9 +199,9 @@
   "audit_rows": 2,
   "race_rounds": 24,
   "migration": {
-    "next": "-- version: {version}\nCREATE TABLE later_notes (id INTEGER PRIMARY KEY) STRICT;",
+    "next": "-- version: 2\nCREATE TABLE later_notes (id INTEGER PRIMARY KEY) STRICT;",
     "next_table": "later_notes",
-    "broken": "-- version: {version}\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;",
+    "broken": "-- version: 2\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;",
     "broken_table": "half_done"
   },
   "corrupt": "This file is not a SQLite database. It stands in for a permission store whose bytes were damaged on disk.",

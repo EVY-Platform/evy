@@ -909,9 +909,7 @@ pub(super) mod tests {
         let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
         drop(store);
 
-        // The fixture's sections follow the latest shipped one.
-        let following = |section: &str| section.replace("{version}", &(latest + 1).to_string());
-        let broken = format!("{PERMISSIONS_SQL}\n{}", following(&FX.migration.broken));
+        let broken = format!("{PERMISSIONS_SQL}\n{}", FX.migration.broken);
         let err = PermissionStore::open_with(&path, &settings(), &broken).unwrap_err();
         assert!(err.to_string().contains("unavailable"), "{err}");
         let conn = Connection::open(&path).unwrap();
@@ -927,7 +925,7 @@ pub(super) mod tests {
         assert_eq!(table, None);
         drop(conn);
 
-        let next = format!("{PERMISSIONS_SQL}\n{}", following(&FX.migration.next));
+        let next = format!("{PERMISSIONS_SQL}\n{}", FX.migration.next);
         let store = PermissionStore::open_with(&path, &settings(), &next).unwrap();
         let conn = store.lock();
         assert_eq!(schema_version(&conn).unwrap(), latest + 1);
