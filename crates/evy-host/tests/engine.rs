@@ -4205,6 +4205,8 @@ async fn approval_ordinary_research_asks_nothing() {
     // A tool this launch did not turn on is not run.
     let reply = hook.check("unknown_tool", call("unknown_tool")).await;
     assert!(denied(&reply, reason("not_enabled")), "{reply}");
+    host.wait_logged(&denied_check(&hook, "unknown_tool", "not_enabled"))
+        .await;
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
@@ -4433,6 +4435,37 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(host.stop(&chat).await.cancelled);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
+    host.shutdown().await;
+}
+
+/// A grant I withdraw while another question of the step waits no longer covers it: the store
+/// refuses the commit, and the log says why.
+#[tokio::test]
+async fn approval_a_grant_withdrawn_while_a_question_waits_refuses_the_step() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let form = call("mail_send");
+    let waiting = hook.ask("first", form);
+    let access = host.questions(1).await;
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    host.answer(&action, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(hook.report(&reply).await.is_some());
+    let grants = (host.wait_snap("one saved grant", |s| s.grants.len() == 1))
+        .await
+        .grants;
+
+    let waiting = hook.ask("second", form);
+    let action = host.questions(1).await;
+    assert_eq!(action.kind, ApprovalKind::Action);
+    assert_eq!(host.revoke(&grants[0].id).await, RevokeOutcome::Revoked);
+    host.answer(&action, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(denied(&reply, "grant_revoked"), "{reply}");
+    host.wait_logged(" refused: grant_revoked").await;
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
@@ -5115,6 +5148,8 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(allowed(&permitted));
     let retried = hook.check("write", write).await;
     assert!(denied(&retried, reason("repeated_call")), "{retried}");
+    host.wait_logged(&denied_check(&hook, "write", "repeated_call"))
+        .await;
     let empty = hook.check("", write).await;
     assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
@@ -5146,6 +5181,15 @@ async fn approval_two_questions_share_the_checks_deadline() {
     );
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
+}
+
+/// The line a check denied before an operation was made for it leaves.
+fn denied_check(hook: &Hook, call_id: &str, why: &str) -> String {
+    format!(
+        "check of call {call_id:?} in session {:?} denied: {}",
+        hook.session,
+        reason(why)
+    )
 }
 
 fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
@@ -5843,6 +5887,9 @@ async fn hooks_attaches_are_kept_only_for_open_or_admitted_sessions() {
         "session_id": FX.prompts.greeting,
     });
     assert_eq!(host.ask_hook(&attach).await.0, 403);
+    let session = &FX.prompts.greeting;
+    host.wait_logged(&format!("attach of session {session:?} refused: no_open"))
+        .await;
     let first = host.prompt(None, &FX.prompts.greeting).await;
     assert!(first.turn_id.is_some(), "{first:?}");
     let second = host.prompt(None, &FX.prompts.greeting).await;

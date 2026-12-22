@@ -518,9 +518,18 @@ impl Core {
         session_id: &str,
         reply: oneshot::Sender<AttachReply>,
     ) {
-        let counted = (self.launched_for(stamp))
-            .is_some_and(|launched| launched.attach(session_id, stamp.open));
-        if !counted {
+        let refused = match self.launched_for(stamp) {
+            None => Some("other_launch"),
+            Some(launched) => (!launched.attach(session_id, stamp.open)).then_some("no_open"),
+        };
+        if let Some(why) = refused {
+            self.log.warn(
+                Component::Engine,
+                format!(
+                    "attach of session {:?} refused: {why}",
+                    self.clip_id(session_id)
+                ),
+            );
             let _ = reply.send(AttachReply::Refused);
             return;
         }
