@@ -940,19 +940,9 @@ mod tests {
         assert_eq!(shown.output.unwrap(), json!([diff(checked)]));
     }
 
-    /// The tab list of `config/fixtures/host/tool-facts.json`.
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        open_pages: String,
-    }
-
     #[test]
     fn a_listing_is_read_from_inside_an_envelope_only() {
-        let fixture: Fixture = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/tool-facts.json"
-        ))
-        .unwrap();
-        let list = fixture.open_pages.as_str();
+        let list = facts::fixture::CONTEXT.open_pages.as_str();
         let hermes = crate::contracts::RUNTIMES.streams[&RuntimeKind::Hermes]
             .result_envelope
             .as_ref();

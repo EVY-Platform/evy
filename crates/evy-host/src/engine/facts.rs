@@ -730,11 +730,46 @@ fn inside(path: &str, workspace: &str) -> bool {
 /// Host fixtures' calls, shared by the tests that derive facts from them.
 #[cfg(test)]
 pub(crate) mod fixture {
+    use std::sync::LazyLock;
+
     use serde::Deserialize;
     use serde_json::Value;
 
-    use super::{Observation, PathContext, Version, observe};
+    use super::{Observation, PathContext, Subjects, Version, observe};
+    use crate::engine::policy::TurnContext;
     use crate::runtime::RuntimeKind;
+
+    /// The part of `config/fixtures/host/tool-facts.json` every test that derives facts shares.
+    #[derive(Deserialize)]
+    pub(crate) struct Context {
+        pub(crate) workspace: String,
+        pub(crate) subjects: Subjects,
+        /// The tab list the browser server last printed, for steps on open pages.
+        pub(crate) open_pages: String,
+        pub(crate) turn: TurnContext,
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    pub(crate) struct Case {
+        name: String,
+        pub(crate) runtime: RuntimeKind,
+        pub(crate) request: Value,
+    }
+
+    pub(crate) static CONTEXT: LazyLock<Context> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/tool-facts.json"
+        ))
+        .unwrap()
+    });
+
+    /// The fixture's call `name`.
+    pub(crate) fn request(name: &str) -> &'static Case {
+        (CONTEXT.cases.iter())
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("no call case {name}"))
+    }
 
     /// A call in a host fixture: its tool and arguments, with the digest of the existing file it
     /// changes when there is one (the fixtures' workspace does not exist on disk).
@@ -760,8 +795,10 @@ pub(crate) mod fixture {
         }
     }
 
-    /// A workspace that does not exist on disk, with no home and EVY's folder elsewhere.
-    pub(super) fn fixture_paths(runtime: RuntimeKind, workspace: &str) -> PathContext {
+    /// The fixture's workspace, which does not exist on disk, with no home and EVY's folder
+    /// elsewhere.
+    pub(super) fn fixture_paths(runtime: RuntimeKind) -> PathContext {
+        let workspace = CONTEXT.workspace.as_str();
         PathContext {
             runtime,
             cwd: workspace.into(),
@@ -776,13 +813,12 @@ pub(crate) mod fixture {
     /// What a fixture call derives with `pages` open and `subjects` named.
     pub(crate) fn derived(
         runtime: RuntimeKind,
-        workspace: &str,
         request: &Value,
         pages: &super::Pages,
-        subjects: &super::Subjects,
+        subjects: &Subjects,
     ) -> super::Derived {
         let call = FixtureCall::new(request);
-        let paths = fixture_paths(runtime, workspace);
+        let paths = fixture_paths(runtime);
         let observed = call.observed(&paths);
         super::derive(
             &paths,
@@ -887,7 +923,7 @@ mod tests {
     fn derived(case: &Case) -> Derived {
         let pages = page_list(&TOOL_FACTS.browser.page_list, &FX.open_pages).unwrap();
         let request = &case.request;
-        fixture::derived(case.runtime, &FX.workspace, request, &pages, &FX.subjects)
+        fixture::derived(case.runtime, request, &pages, &FX.subjects)
     }
 
     #[test]
@@ -1030,7 +1066,7 @@ mod tests {
             let mut pages = Pages::default();
             let step_on = |pages: &Pages, page: u64| {
                 browser_step(
-                    &fixture_paths(runtime, &FX.workspace),
+                    &fixture_paths(runtime),
                     "mcp__chrome_devtools__click",
                     &serde_json::json!({"pageId": page, "uid": "1_4"}),
                     pages,
@@ -1093,7 +1129,7 @@ mod tests {
         let (address, title) = listed.page(None).unwrap();
         assert_eq!(title, Some(fx.labelled_title.as_str()));
 
-        let paths = fixture_paths(RuntimeKind::Pi, &FX.workspace);
+        let paths = fixture_paths(RuntimeKind::Pi);
         let step = |subjects: &Subjects| {
             browser_step(
                 &paths,
@@ -1158,7 +1194,7 @@ mod tests {
         for runtime in RuntimeKind::ALL {
             for ruling in &FX.page_rulings {
                 let name = format!("{runtime} {}", ruling.name);
-                let paths = fixture_paths(runtime, &FX.workspace);
+                let paths = fixture_paths(runtime);
                 let derive_on = |arguments: &Value| {
                     let derived =
                         browser_step(&paths, &ruling.tool, arguments, &pages, &FX.subjects);

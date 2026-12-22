@@ -470,7 +470,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::engine::facts::fixture::derived as derived_facts;
+    use crate::engine::facts::fixture::{CONTEXT, derived as derived_facts};
     use crate::engine::facts::{Pages, Subjects};
     use crate::runtime::RuntimeKind;
 
@@ -498,24 +498,9 @@ mod tests {
         request: Value,
     }
 
-    /// The context of `config/fixtures/host/tool-facts.json`: workspace, open pages, subjects.
-    #[derive(Deserialize)]
-    struct FactsContext {
-        workspace: String,
-        subjects: Subjects,
-        open_pages: String,
-    }
-
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!(
             "../../../../../config/fixtures/host/permission-features.json"
-        ))
-        .unwrap()
-    });
-
-    static CONTEXT: LazyLock<FactsContext> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../../../config/fixtures/host/tool-facts.json"
         ))
         .unwrap()
     });
@@ -537,7 +522,7 @@ mod tests {
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
         let hooked = case.call.as_ref()?;
         let (runtime, request) = (hooked.runtime, &hooked.request);
-        Some(derived_facts(runtime, &CONTEXT.workspace, request, &pages(), subjects).facts)
+        Some(derived_facts(runtime, request, &pages(), subjects).facts)
     }
 
     fn missing(field: &str) -> &'static str {

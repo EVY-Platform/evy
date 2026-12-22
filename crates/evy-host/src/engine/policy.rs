@@ -1649,6 +1649,7 @@ pub(crate) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::engine::facts::fixture;
     use crate::engine::intent::{Candidate, Exclusion};
 
     /// `config/fixtures/host/permissions.json`.
@@ -2633,44 +2634,18 @@ pub(crate) mod tests {
     }
 
     fn hook_call(case: &str, path: Option<&str>) -> Operation {
-        #[derive(Deserialize)]
-        struct Calls {
-            workspace: String,
-            turn: TurnContext,
-            cases: Vec<CallCase>,
-        }
-        #[derive(Deserialize)]
-        struct CallCase {
-            name: String,
-            runtime: RuntimeKind,
-            request: serde_json::Value,
-        }
-        let calls: Calls = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/tool-facts.json"
-        ))
-        .unwrap();
-        let case = calls
-            .cases
-            .iter()
-            .find(|item| item.name == case)
-            .unwrap_or_else(|| panic!("no call case {case}"));
-        let mut request = case.request.clone();
+        let call = fixture::request(case);
+        let mut request = call.request.clone();
         if let Some(path) = path {
             request["arguments"]["path"] = path.into();
         }
         let (pages, subjects) = Default::default();
-        let derived = crate::engine::facts::fixture::derived(
-            case.runtime,
-            &calls.workspace,
-            &request,
-            &pages,
-            &subjects,
-        );
+        let derived = fixture::derived(call.runtime, &request, &pages, &subjects);
         Operation::new(
-            case.name.as_str(),
+            case,
             TurnContext {
-                runtime: case.runtime,
-                ..calls.turn
+                runtime: call.runtime,
+                ..fixture::CONTEXT.turn.clone()
             },
             derived.facts,
             request["arguments"].clone(),
