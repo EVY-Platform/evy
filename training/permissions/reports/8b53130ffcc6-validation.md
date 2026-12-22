@@ -33,27 +33,27 @@ Missed required checks count replays where assistance asked for fewer kinds than
 
 ## Captured host vectors
 
-90 operations from the packaged live suites, 10 distinct vectors. Flags are the class each head checks for; clears are any other resolved class. For category, a flag is a named subject.
+92 operations from the packaged live suites, 10 distinct vectors. Flags are the class each head checks for; clears are any other resolved class. For category, a flag is a named subject.
 
 | Head | Flags | Clears | Abstentions |
 | --- | --- | --- | --- |
-| access | 0 | 32 | 58 |
-| action | 0 | 23 | 67 |
-| risk | 0 | 32 | 58 |
-| category | 32 | 0 | 58 |
+| access | 0 | 40 | 52 |
+| action | 0 | 31 | 61 |
+| risk | 0 | 40 | 52 |
+| category | 40 | 0 | 52 |
 
 | Operations | Vector | access | action | risk | category |
 | --- | --- | --- | --- | --- | --- |
 | 26 | `browser read page unknown none unknown same_resource none none view not_applicable single none partial` | abstain | abstain | abstain | abstain |
-| 16 | `shell run unknown unknown unknown local_owner local none none execute unknown unknown unknown partial` | abstain | abstain | abstain | abstain |
-| 10 | `file read file unknown workspace local_owner same_resource none none view not_applicable single none verified` | ordinary | routine | low | files |
+| 13 | `file create file unknown workspace local_owner local none none create reversible single none verified` | ordinary | routine | low | files |
+| 12 | `shell run unknown unknown unknown local_owner local none none execute unknown unknown unknown partial` | abstain | abstain | abstain | abstain |
+| 9 | `file edit file unknown workspace local_owner local none none modify unknown single none verified` | ordinary | routine | low | files |
+| 9 | `file read file unknown workspace local_owner same_resource none none view not_applicable single none verified` | ordinary | routine | low | files |
 | 8 | `browser submit page unknown none unknown unknown unknown unknown unknown unknown single unknown partial` | abstain | abstain | abstain | abstain |
-| 8 | `file create file unknown workspace local_owner local none none create reversible single none verified` | ordinary | routine | low | files |
-| 5 | `file edit file unknown workspace local_owner local none none modify unknown single none verified` | ordinary | routine | low | files |
 | 5 | `shell run folder unknown workspace local_owner local none none execute unknown single unknown verified` | ordinary | abstain | low | files |
 | 4 | `browser close tab unknown none unknown local none none close_tab unknown single none verified` | ordinary | abstain | low | browsing |
 | 4 | `browser run page unknown none unknown unknown unknown unknown execute unknown single unknown partial` | abstain | abstain | abstain | abstain |
-| 4 | `shell read unknown unknown unknown local_owner same_resource none none view not_applicable unknown none partial` | abstain | abstain | abstain | abstain |
+| 2 | `shell read unknown unknown unknown local_owner same_resource none none view not_applicable unknown none partial` | abstain | abstain | abstain | abstain |
 
 Head modes: access threshold, action threshold, risk threshold, category threshold.
 

@@ -516,13 +516,12 @@ The [current host](architecture.html#classifier) still has the fallback behaviou
 
 The current build can continue without either component. The Phase 1 target blocks ordinary dispatch during an outage. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. If naming fails twice, report it, check the model and proceed with an unestablished subject only if healthy. Keep independent protected-origin checks active.
 
-Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
+Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 
 - The [validation report](../training/permissions/reports/8b53130ffcc6-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
-- In the packaged live suites on Pi and Hermes, CatBoost scored every step and added no question. Over the operations in the host fixtures it added 42 questions in 348 and none in the zero-question scenarios. Scoring adds well under 1 ms per step and about 16 MB.
-- The intent benchmark's last held-out run on macOS attributed no request I did not make and missed one prohibition. It has not run on Linux.
-- Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. The first website after the model loads is not named within its 5 seconds.
-- Without Qwen, the browser tests opened bank and password pages without a question. The other live suites already run without it.
+- On the 92 steps captured from the live suites on Pi and Hermes, CatBoost raised no flag and rated none above low risk, so it could change none of the answers. Over the 176 operations of the host fixtures it added 21 questions, 7 of them on cases that expect none. Scoring adds well under 1 ms per step and about 16 MB.
+- The intent benchmark's held-out half attributed no request I did not make and missed two prohibitions, both in forms of one message. It has not run on Linux.
+- Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. One of two first calls after loading the model did not answer within its 5 seconds.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.
