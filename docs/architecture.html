@@ -945,8 +945,8 @@ sequenceDiagram
     participant HB as History worker on B
     A->>B: dial over Iroh QUIC, ALPN evy-sync/0
     Note over B: connections from host IDs not on the allowlist are closed
-    A->>B: Hello with cursors and scheduler support
-    B->>A: Hello with cursors and scheduler support
+    A->>B: Hello with cursors
+    B->>A: Hello with cursors
     Note over SA,EB: from here each side runs a reader and a writer at the same time
     A->>SA: missing records, pages of 200
     A->>B: Record frames, the backlog
@@ -978,7 +978,7 @@ sequenceDiagram
   </ol>
   <p>Open <strong>Debug</strong> (⌘D) and look under <strong>Host rank</strong> for this Mac’s power source, available memory, network, CPU readings and sample time. These readings stay visible while the host is busy. The scheduling row shows its position among eligible hosts in the latest comparison. First place still requires peer agreement before dispatch. Peers receive the rank without the raw memory reading, CPU usage percentage or sample time.</p>
   <h3 id="election">Choosing a host for scheduled prompts</h3>
-  <p>Both peers must advertise scheduler support in <code>Hello</code> or sync stops. Schedule revisions and run events travel as ordinary records. Before sending a live <code>Scheduler</code> offer, the writer sends any missing records, including claims it has already saved. An offer stays valid until replaced or disconnected, even if a peer is slow.</p>
+  <p>Schedule revisions and run events travel as ordinary records. Before sending a live <code>Scheduler</code> offer, the writer sends any missing records, including claims it has already saved. An offer stays valid until replaced or disconnected, even if a peer is slow.</p>
   <ol>
     <li>Each host reports when it opened, its chosen host and an optional rank. To advertise a rank, a host needs an active runtime, a ready model and a free turn. It stays eligible while preparing a scheduled turn, until it claims the run. Shutdown and the drain phase of a switch block new runs.</li>
     <li>With configured peers, the engine waits five seconds at startup and then requires an offer from every connected peer. A host with no configured peers skips that delay.</li>
