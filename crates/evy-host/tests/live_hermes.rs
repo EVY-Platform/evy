@@ -1,5 +1,5 @@
-//! Live Hermes adapter tests (owner: Task 9). Every test is `#[ignore]` (needs Ollama, and
-//! downloads and installs Hermes on first use):
+//! Live Hermes adapter tests. Every test is `#[ignore]` (needs Ollama, and downloads and
+//! installs Hermes on first use):
 //! `cargo test -p evy-host --test live_hermes -- --ignored --test-threads=1 --nocapture`.
 //!
 //! Each test uses its own temp data dir and ends its Hermes processes (also when it panics). The

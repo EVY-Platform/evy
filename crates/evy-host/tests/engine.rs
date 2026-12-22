@@ -1094,6 +1094,10 @@ struct Host {
 
 impl Host {
     fn start(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
+        Host::try_start(dir, fakes, opts).expect("engine start")
+    }
+
+    fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> anyhow::Result<Host> {
         let mut config = HostConfig::new(opts.name, dir);
         if let Some(settings) = opts.settings {
             config = config.with_settings(settings);
@@ -1119,8 +1123,8 @@ impl Host {
         parts.hooks = opts.hooks;
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
-        let (handle, observed) = Engine::start_with_observed(config, parts).expect("engine start");
-        Host {
+        let (handle, observed) = Engine::start_with_observed(config, parts)?;
+        Ok(Host {
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -1132,7 +1136,7 @@ impl Host {
             observed,
             clock: hand,
             done: Some(handle.done),
-        }
+        })
     }
 
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
@@ -2879,6 +2883,58 @@ async fn a_relative_data_dir_is_made_absolute() {
     assert_intact(&absolute);
 }
 
+/// The saved runtime is the one the next start uses. Any value EVY does not write fails the
+/// start, also when a runtime is given at launch, until the setting is put right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_runtime_evy_does_not_write_fails_the_start() {
+    let fixture = HostFixture::new();
+    let key = settings_keys::selected_runtime();
+    let fallback = evy_host::config::Settings::defaults()
+        .host()
+        .runtime_fallback();
+    let saved = fallback.other();
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
+    assert_eq!(host.store.get_setting(key).unwrap(), None);
+    assert_eq!(host.snap().selected_runtime, fallback);
+    host.shutdown().await;
+    drop(host);
+
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
+    let save = |value: &str| {
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )
+        .unwrap()
+    };
+    let word = saved.as_str();
+    for wrong in [
+        String::new(),
+        format!("{word}x"),
+        format!(" {word}"),
+        word.to_uppercase(),
+    ] {
+        save(&wrong);
+        for runtime in [None, Some(saved)] {
+            let opts = Opts {
+                runtime,
+                ..Opts::default()
+            };
+            let error = Host::try_start(&fixture.dir, &fixture.fakes, opts)
+                .err()
+                .unwrap_or_else(|| panic!("started on {wrong:?} with {runtime:?}"));
+            assert!(format!("{error:#}").contains(key), "{error:#}");
+        }
+    }
+
+    save(word);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let snap = host.wait_ready(saved).await;
+    assert_eq!(snap.selected_runtime, saved);
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hermes_with_a_short_served_context_logs_a_warning() {
     struct ShortContext(watch::Sender<ModelStatus>);
@@ -4463,6 +4519,50 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.shutdown().await;
 }
 
+/// A saved grant EVY could not have written makes the store unavailable: a protected step is
+/// neither asked about nor dispatched, and routine work runs without a record.
+#[tokio::test]
+async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let page = call("mail_page");
+    let waiting = hook.ask("first", page);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(allowed(&reply), "{reply}");
+    assert!(hook.report(&reply).await.is_some());
+    let saved = host
+        .wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await
+        .grants;
+
+    let path = DataLayout::new(&fixture.dir).permissions_db();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("UPDATE grants SET kind = '' WHERE id = ?1", [&saved[0].id])
+        .unwrap();
+    let recorded = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = recorded();
+    let protected = hook.check("protected", page).await;
+    assert!(
+        denied(&protected, reason("store_unavailable")),
+        "{protected}"
+    );
+    host.wait_logged("reading the saved permissions for operation ")
+        .await;
+    assert!(host.snap().pending_approvals.is_empty());
+
+    let routine = hook.check("routine", call("workspace_write")).await;
+    assert!(allowed(&routine), "{routine}");
+    assert!(hook.report(&routine).await.is_some());
+    assert_eq!(recorded(), before);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 /// A grant I withdraw while another question of the step waits no longer covers it: the store
 /// refuses the commit, and the log says why.
 #[tokio::test]
@@ -5222,9 +5322,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     // Allowed and never reported: the host dies while it runs.
     let in_flight = hook.check("in-flight", write).await;
     assert!(allowed(&in_flight), "{in_flight}");
-    // The insert fails the commit below; the update fails the next start's recovery.
-    let writes = [Write::Insert, Write::UpdateOf("state")];
-    let fault = WriteFault::on(&db, "operations", &writes);
+    let fault = WriteFault::on(&db, "operations", &[Write::Insert]);
     let failed = hook.check("failed", write).await;
     assert!(denied(&failed, reason("store_unavailable")), "{failed}");
     host.wait_logged(faults::MESSAGE).await;
@@ -5246,10 +5344,28 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let in_flight: String = only_in_flight(&records);
     host.kill().await;
     drop(host);
+    drop(fault);
 
-    // Opening succeeds. Only the recovery transaction fails.
+    // Opening succeeds. Only the recovery transaction fails: it cannot read the operation.
+    let stored = rusqlite::Connection::open(&db).unwrap();
+    let kind: String = stored
+        .query_row(
+            "SELECT kind FROM operations WHERE id = ?1",
+            [&in_flight],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let set_kind = |kind: &str| {
+        stored
+            .execute(
+                "UPDATE operations SET kind = ?2 WHERE id = ?1",
+                [in_flight.as_str(), kind],
+            )
+            .unwrap()
+    };
+    set_kind("");
     let mut host = fixture.ready().await;
-    host.wait_logged(faults::MESSAGE).await;
+    host.wait_logged("recovering permissions failed").await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let protected = hook.check("page", call("mail_page")).await;
     assert!(
@@ -5263,7 +5379,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 
-    drop(fault);
+    set_kind(&kind);
     let records = permission_records(&fixture.dir);
     assert_eq!(only_in_flight(&records), in_flight);
     let state = |id: &str| records.operation_state(id).unwrap();

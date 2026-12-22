@@ -358,30 +358,35 @@ async fn an_interrupted_or_failed_install_is_rebuilt() {
 }
 
 #[tokio::test]
-async fn a_new_identity_replaces_the_old_install() {
+async fn a_new_identity_installs_beside_the_others() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
     let installer = installer(installs.path());
-    let old = server.plan(|_| {});
-    installer
-        .ensure(&old, &ProgressSink::discard())
+    let first = server.plan(|_| {});
+    let sibling = installer
+        .ensure(&first, &ProgressSink::discard())
         .await
         .unwrap();
-    let new = server.plan(|recipe| {
+    std::fs::write(sibling.dir().join(&F.stray), "").unwrap();
+    let second = server.plan(|recipe| {
         recipe["inputs"]["VERSION"] = Value::String(F.changed_version.clone());
     });
-    assert_ne!(old.identity(), new.identity());
-    assert_ne!(old.dir(installs.path()), new.dir(installs.path()));
+    assert_ne!(first.identity(), second.identity());
+    assert_ne!(first.dir(installs.path()), second.dir(installs.path()));
     installer
-        .ensure(&new, &ProgressSink::discard())
+        .ensure(&second, &ProgressSink::discard())
         .await
         .unwrap();
-    assert_eq!(new.versions().unwrap()["tool"], F.changed_version);
-    assert!(
-        !old.dir(installs.path()).exists(),
-        "the old install is gone"
-    );
-    assert!(installer.locate(&old).is_err());
+    assert_eq!(second.versions().unwrap()["tool"], F.changed_version);
+    installer.locate(&second).unwrap();
+    installer.locate(&first).unwrap();
+    let served = server.served();
+    installer
+        .ensure(&first, &ProgressSink::discard())
+        .await
+        .unwrap();
+    assert_eq!(server.served(), served, "the first install is reused");
+    assert!(sibling.dir().join(&F.stray).exists());
 }
 
 #[tokio::test]

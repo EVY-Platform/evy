@@ -17,9 +17,9 @@
 //!
 //! The audit history records each decision, automatic or the owner's, and each observed
 //! outcome by class only: when, which operation and turn (opaque ids), which kind and category,
-//! the policy version, where the decision came from, a reason code and the outcome. Never a
-//! prompt, address, recipient, amount, body, secret or digest. Pruning it never touches the
-//! operation records that prevent a second dispatch.
+//! where the decision came from, a reason code and the outcome. Never a prompt, address,
+//! recipient, amount, body, secret or digest. Pruning it never touches the operation records
+//! that prevent a second dispatch.
 
 use std::collections::BTreeMap;
 
@@ -27,7 +27,9 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::grants::{PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, word};
+use super::grants::{
+    PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, unreadable, word,
+};
 use super::policy::{Category, CheckSource, Kind, Operation, Reason, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
 use crate::contracts::{PERMISSION_STORE, PERMISSIONS, fill};
@@ -228,7 +230,6 @@ pub(super) struct Row<'a> {
     pub generation: Option<i64>,
     pub kind: Option<Kind>,
     pub category: &'a str,
-    pub policy_version: u32,
     pub source: Source,
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
@@ -240,8 +241,8 @@ pub(super) struct Row<'a> {
 pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           policy_version, source, reason, outcome, check_source, outside)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                           source, reason, outcome, check_source, outside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.ts_ms,
             row.operation,
@@ -249,7 +250,6 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
             row.generation,
             row.kind.map(|kind| word(&kind)),
             row.category,
-            row.policy_version,
             word(&row.source),
             row.reason.map(AuditReason::word),
             word(&row.outcome),
@@ -267,7 +267,6 @@ struct Record {
     generation: i64,
     kind: Kind,
     category: String,
-    policy_version: u32,
     state: State,
 }
 
@@ -280,7 +279,6 @@ impl Record {
             generation: Some(self.generation),
             kind: Some(self.kind),
             category: &self.category,
-            policy_version: self.policy_version,
             source,
             reason: None,
             outcome,
@@ -293,7 +291,7 @@ impl Record {
 fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
     let row = conn
         .query_row(
-            "SELECT id, generation, kind, category, policy_version, state, outside
+            "SELECT id, generation, kind, category, state, outside
              FROM operations WHERE id = ?1",
             [id],
             |row| {
@@ -302,24 +300,22 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, u32>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, bool>(6)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, generation, kind, category, policy_version, state, outside)) = row else {
+    let Some((id, generation, kind, category, state, outside)) = row else {
         return Ok(None);
     };
     Ok(Some(Record {
         outside,
         id,
         generation,
-        kind: from_word(&kind)?,
+        kind: from_word("kind", &kind)?,
         category,
-        policy_version,
-        state: from_word(&state)?,
+        state: from_word("state", &state)?,
     }))
 }
 
@@ -334,7 +330,7 @@ fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<(Kind, Sour
     let mut out = Vec::new();
     for row in rows {
         let (kind, source) = row?;
-        out.push((from_word(&kind)?, from_word(&source)?));
+        out.push((from_word("kind", &kind)?, from_word("source", &source)?));
     }
     Ok(out)
 }
@@ -406,13 +402,12 @@ fn insert_in(
         generation: i64::try_from(op.generation()).context("turn generation")?,
         kind: class(op),
         category: category.as_str().to_owned(),
-        policy_version: PERMISSIONS.policy_version,
         state: State::Dispatching,
     };
     tx.execute(
-        "INSERT INTO operations(id, owner, host, generation, kind, category, policy_version,
+        "INSERT INTO operations(id, owner, host, generation, kind, category,
                                 state, created_at_ms, updated_at_ms, outside)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
         params![
             record.id,
             op.owner(),
@@ -420,7 +415,6 @@ fn insert_in(
             record.generation,
             word(&record.kind),
             record.category,
-            record.policy_version,
             word(&record.state),
             now_ms,
             record.outside
@@ -596,7 +590,6 @@ impl PermissionStore {
                     generation: Some(generation),
                     kind: event.kind,
                     category: event.category.as_str(),
-                    policy_version: PERMISSIONS.policy_version,
                     source: event.source,
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
@@ -647,14 +640,20 @@ impl PermissionStore {
         let mut out = Vec::new();
         for row in rows {
             let (ts_ms, kind, category, source, outcome, check) = row?;
-            let kind: Option<Kind> = kind.as_deref().map(from_word).transpose()?;
-            let source: Source = from_word(&source)?;
-            let outcome: AuditOutcome = from_word(&outcome)?;
-            let check: Option<CheckSource> = check.as_deref().map(from_word).transpose()?;
+            let kind: Option<Kind> = kind
+                .as_deref()
+                .map(|kind| from_word("kind", kind))
+                .transpose()?;
+            let source: Source = from_word("source", &source)?;
+            let outcome: AuditOutcome = from_word("outcome", &outcome)?;
+            let check: Option<CheckSource> = check
+                .as_deref()
+                .map(|check| from_word("check_source", check))
+                .transpose()?;
             out.push(AuditView {
                 ts_ms,
                 kind: kind.map(approval_kind),
-                summary: sentence(outcome, source, kind, check, &category),
+                summary: sentence(outcome, source, kind, check, &category)?,
                 category,
                 outcome,
                 added_by_evy: check == Some(CheckSource::Classifier),
@@ -678,7 +677,7 @@ fn sentence(
     kind: Option<Kind>,
     check: Option<CheckSource>,
     category: &str,
-) -> String {
+) -> anyhow::Result<String> {
     let history = &PERMISSION_STORE.history;
     let text = (history.sentences.iter())
         .find(|s| {
@@ -689,14 +688,8 @@ fn sentence(
         })
         .map(|s| s.text.as_str())
         .expect("every outcome has a sentence for any source and kind");
-    let subject = (history.subjects.get(category))
-        .or_else(|| {
-            history
-                .subjects
-                .get(&PERMISSIONS.vocabulary.unknown_category)
-        })
-        .expect("the unknown category has a subject");
-    fill(text, &[("subject", subject)])
+    let subject = (history.subjects.get(category)).ok_or_else(|| unreadable("category"))?;
+    Ok(fill(text, &[("subject", subject)]))
 }
 
 #[cfg(test)]
@@ -766,7 +759,7 @@ mod tests {
         let mut stmt = conn
             .prepare(
                 "SELECT quote(ts_ms) || quote(operation) || quote(grant_id) || quote(generation)
-                     || quote(kind) || quote(category) || quote(policy_version) || quote(source)
+                     || quote(kind) || quote(category) || quote(source)
                      || quote(reason) || quote(outcome) || quote(check_source)
                  FROM audit",
             )
@@ -1279,7 +1272,8 @@ mod tests {
                     let checks = CheckSource::ALL.map(Some);
                     for check in std::iter::once(None).chain(checks) {
                         let category = category(&op("x", "send"));
-                        let text = sentence(*outcome, source, kind, check, category.as_str());
+                        let text =
+                            sentence(*outcome, source, kind, check, category.as_str()).unwrap();
                         assert!(text.contains(subject.as_str()), "{text}");
                     }
                 }
@@ -1289,6 +1283,28 @@ mod tests {
             store.history(usize::MAX).unwrap().len(),
             FX.history.len().min(settings().limits.history_rows)
         );
+    }
+
+    #[test]
+    fn operations_history_names_only_categories_evy_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let id = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+        assert!(store.revoke(&id, FX.now_ms).unwrap());
+        let write = |category: &str| {
+            store
+                .lock()
+                .execute("UPDATE audit SET category = ?1", [category])
+                .unwrap()
+        };
+        let unknown = &PERMISSIONS.vocabulary.unknown_category;
+        write(unknown);
+        let subject = &PERMISSION_STORE.history.subjects[unknown];
+        assert!(store.history(1).unwrap()[0].summary.contains(subject));
+        write("borrowed");
+        let error = store.history(1).unwrap_err().to_string();
+        assert!(error.contains("category"), "{error}");
+        assert!(!error.contains("borrowed"), "{error}");
     }
 
     #[test]

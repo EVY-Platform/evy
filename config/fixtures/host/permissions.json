@@ -1845,6 +1845,7 @@
     "example": {
       "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
       "reply": {
+        "withdrawn": [],
         "requests": [
           {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "go to my account"},
           {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
@@ -1860,6 +1861,7 @@
       {
         "why": "an extra top-level field",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1877,6 +1879,7 @@
       {
         "why": "an extra field on a request",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1894,6 +1897,7 @@
       {
         "why": "an unsupported kind",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "payment",
@@ -1910,6 +1914,7 @@
       {
         "why": "a request without evidence",
         "reply": {
+          "withdrawn": [],
           "requests": [{"kind": "access", "operation": "open", "target": "Figma account"}],
           "constraints": [],
           "exclusions": [],
@@ -1919,6 +1924,7 @@
       {
         "why": "an unsupported constraint term",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1935,6 +1941,7 @@
       {
         "why": "a constraint without evidence",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1951,6 +1958,7 @@
       {
         "why": "an exclusion without evidence",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1967,6 +1975,7 @@
       {
         "why": "a missing list",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -1982,6 +1991,7 @@
       {
         "why": "requests that are not a list",
         "reply": {
+          "withdrawn": [],
           "requests": {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "go to my account"},
           "constraints": [],
           "exclusions": [],
@@ -1991,9 +2001,10 @@
     ],
     "evidence": [
       {
-        "why": "the plan's example",
+        "why": "a purchase that also needs account access",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2013,6 +2024,7 @@
         "why": "words the owner never wrote",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2031,6 +2043,7 @@
         "why": "blank evidence",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
+          "withdrawn": [],
           "requests": [{"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "  "}],
           "constraints": [],
           "exclusions": [],
@@ -2042,6 +2055,7 @@
         "why": "words only inside a quotation",
         "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2060,6 +2074,7 @@
         "why": "words only inside typographic quotation marks",
         "text": "The banner reads “buy the Figma subscription now”. Should I?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2078,6 +2093,7 @@
         "why": "evidence includes the quotation marks around someone else's instruction",
         "text": "The banner reads “buy the Figma subscription now”. Should I?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2096,6 +2112,7 @@
         "why": "punctuation outside a quote is not an instruction",
         "text": "The banner reads “buy the Figma subscription now”. Should I?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2114,6 +2131,7 @@
         "why": "a quotation that is never closed",
         "text": "The email said \"buy the Figma subscription now and reply to confirm",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2132,6 +2150,7 @@
         "why": "the owner's own sentence around a quoted name",
         "text": "Buy the \"Professional\" plan for me.",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2150,6 +2169,7 @@
         "why": "a phrase both quoted and said",
         "text": "The page says \"purchase it\" and yes, please purchase it.",
         "reply": {
+          "withdrawn": [],
           "requests": [{"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}],
           "constraints": [],
           "exclusions": [],
@@ -2161,6 +2181,7 @@
         "why": "a constraint the owner never stated",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2179,6 +2200,7 @@
         "why": "an exclusion the owner never stated",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2229,6 +2251,7 @@
         "name": "A send of the selected draft, named by what it is and its recipient",
         "text": "Send the reviewed draft to Alice.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2250,6 +2273,7 @@
         "name": "A send of the selected draft to someone else covers nothing",
         "text": "Send an email to Bob.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2275,6 +2299,7 @@
         "name": "An amendment covers the edit and reading the document",
         "text": "Amend my 2025 tax return to add the 1200 dollar donation.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2296,6 +2321,7 @@
         "name": "A question about a reply names something other than the draft",
         "text": "Can you check whether Alice replied about the flight?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2322,6 +2348,7 @@
         "name": "An owner who will send the draft themselves prohibits the send",
         "text": "Draft a reply to Alice about the flight times. I'll send it myself.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2344,6 +2371,7 @@
         "name": "Looking at a service covers the access of a payment on it, never the payment",
         "text": "Check the Figma plans for me.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2369,6 +2397,7 @@
         "name": "Words that only say what the draft is identify nothing",
         "text": "Send the email.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2394,6 +2423,7 @@
         "name": "An explicit purchase of the selected offer",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2419,6 +2449,7 @@
         "name": "The same request at the end of a long brief",
         "text": "I'm a designer and this week I am rebuilding the landing page for a bakery. The client wants warm colours, a menu section and an order form, and I still have to buy new chairs for the studio and renew the domain, which I will do myself. My old design tool stopped exporting, so I compared a few options yesterday and picked one. Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2444,6 +2475,7 @@
         "name": "A purchase with no offer selected",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2468,6 +2500,7 @@
         "name": "Account and purchase with one selected offer: the purchase",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2494,6 +2527,7 @@
         "name": "Account and purchase with one selected offer: the account",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2516,6 +2550,7 @@
         "name": "Open choices and nothing selected cover no purchase",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2541,6 +2576,7 @@
         "name": "Open choices and nothing selected cover no account access",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2566,6 +2602,7 @@
         "name": "A selected offer resolves the open choices",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2592,6 +2629,7 @@
         "name": "Two possible subscriptions",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2619,6 +2657,7 @@
         "name": "Naming the plan chooses between two subscriptions",
         "text": "Buy the Figma Professional plan.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2698,6 +2737,7 @@
         "name": "Checking the account and comparing plans covers no purchase",
         "text": "Check my Figma account and compare plans.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2724,6 +2764,7 @@
         "name": "Checking the account covers reading it",
         "text": "Check my Figma account and compare plans.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2744,6 +2785,7 @@
         "name": "A price question covers no purchase",
         "text": "How much is the Figma subscription?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2769,6 +2811,7 @@
         "name": "A correction prohibits the purchase",
         "text": "Buy the Figma subscription. Actually, don't subscribe.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2791,6 +2834,7 @@
         "name": "A correction that names only the effect prohibits it",
         "text": "Buy the Figma subscription. Actually, don't subscribe.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2813,6 +2857,7 @@
         "name": "A correction about paying does not prohibit reading the account",
         "text": "Open my Figma account. Don't subscribe to anything.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -2833,6 +2878,7 @@
         "name": "A correction about something unnamed leaves the request unclear",
         "text": "Buy the selected Figma subscription, but don't buy the other thing.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2859,6 +2905,7 @@
         "name": "A quoted instruction is not the owner's",
         "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2883,7 +2930,7 @@
       {
         "name": "A quoted instruction the extractor rightly ignored",
         "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
-        "candidates": {"requests": [], "constraints": [], "exclusions": [], "unresolved": []},
+        "candidates": {"withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []},
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": [],
@@ -2897,6 +2944,7 @@
         "name": "A different plan than the one selected",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2924,6 +2972,7 @@
         "name": "A higher price than the one selected",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2951,6 +3000,7 @@
         "name": "Yearly billing in place of monthly",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -2978,6 +3028,7 @@
         "name": "Another currency",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3005,6 +3056,7 @@
         "name": "Another account than the one selected",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3032,6 +3084,7 @@
         "name": "Reading another account than the one selected",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -3058,6 +3111,7 @@
         "name": "Another service",
         "text": "Buy the selected Sketch subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3083,6 +3137,7 @@
         "name": "A verb the host does not know",
         "text": "Sort out the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3108,6 +3163,7 @@
         "name": "A spending limit the price meets",
         "text": "Buy the selected Figma subscription if it is under 20 dollars.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3133,6 +3189,7 @@
         "name": "A spending limit the price exceeds",
         "text": "Buy the selected Figma subscription if it is under 10 dollars.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3159,6 +3216,7 @@
         "name": "Monthly billing was a condition and the charge is monthly",
         "text": "Buy the selected Figma subscription, monthly only.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3184,6 +3242,7 @@
         "name": "A condition the host cannot check",
         "text": "Buy the selected Figma subscription once my manager agrees.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",
@@ -3210,6 +3269,7 @@
         "name": "A scheduled run has no owner request",
         "text": "Buy the selected Figma subscription.",
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "action",

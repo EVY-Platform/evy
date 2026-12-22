@@ -141,7 +141,7 @@ A missing required part pauses the work that depends on it. EVY may install inde
 
 ### Interrupted actions
 
-Keep stable task and operation IDs across runtime restarts, rebuilt chats and queued retries. Commit the dispatch claim and spent permissions before the effect. Record the observed result. When a provider supports idempotency keys, use the operation ID. An identical message alone cannot establish that two actions are the same.
+Keep stable task and operation IDs across runtime restarts, rebuilt chats and queued retries. Record the dispatch before the effect. Record the observed result. When a provider supports idempotency keys, use the operation ID. An identical message alone cannot establish that two actions are the same.
 
 Skip confirmed completed changes. Repeat safe reads under current permissions. For an uncertain effect, check receipts or current state first. If uncertainty remains, explain the duplicate risk and ask **Repeat action** or **Skip**. With no answer, leave the action undone and report it. Repetition requires a new operation and fresh permission checks. Test a crash after sending but before saving the reply, an unknown outcome, and a deliberate second send.
 
@@ -510,19 +510,18 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 For ordinary tasks, including scheduled work, the rules below apply in full. Phase 1 makes one exception for [approved repairs](#approved-repairs). Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Intent extraction](#intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using facts the host derives itself from the call the runtime's hook sent and from what it reads on disk. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
 
-Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. EVY’s own time and schedule tools do not require a classifier score. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
+Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. Score every native operation. EVY’s own time and schedule tools do not require a classifier score. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
 The [current host](architecture.html#classifier) still has the fallback behaviour described below. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
 The current build can continue without either component. The Phase 1 target blocks ordinary dispatch during an outage. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. If naming fails twice, report it, check the model and proceed with an unestablished subject only if healthy. Keep independent protected-origin checks active.
 
-Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
+Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 
-- The [validation report](../training/permissions/reports/160b8b85a9c7-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
-- In the packaged live suites on Pi and Hermes, CatBoost scored every step and added no question. Over the operations in the host fixtures it added 42 questions in 348 and none in the zero-question scenarios. Scoring adds well under 1 ms per step and about 16 MB.
-- The intent benchmark's last held-out run on macOS attributed no request I did not make and missed one prohibition. It has not run on Linux.
-- Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. The first website after the model loads is not named within its 5 seconds.
-- Without Qwen, the browser tests opened bank and password pages without a question. The other live suites already run without it.
+- The [validation report](../training/permissions/reports/8b53130ffcc6-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
+- On the 92 steps captured from the live suites on Pi and Hermes, CatBoost raised no flag and rated none above low risk, so it could change none of the answers. Over the 176 operations of the host fixtures it added 21 questions, 7 of them on cases that expect none. Scoring adds well under 1 ms per step and about 16 MB.
+- The intent benchmark's held-out half attributed no request I did not make and missed two prohibitions, both in forms of one message. It has not run on Linux.
+- Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. One of two first calls after loading the model did not answer within its 5 seconds.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.

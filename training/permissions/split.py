@@ -75,10 +75,6 @@ def components(rows, pairs=None):
         _link(parent, owners, ("service", row["service"]), row["id"])
         _link(parent, owners, ("family", row["family"]), row["id"])
         _link(parent, owners, ("group", row["group"]), row["id"])
-        if row.get("template"):
-            _link(parent, owners, ("template", row["template"]), row["id"])
-        if row.get("pair"):
-            _link(parent, owners, ("pair", row["pair"]), row["id"])
         if row.get("parent"):
             _link(parent, owners, ("family", row["parent"]), row["id"])
         if "features" in row:
@@ -120,7 +116,7 @@ def check_proportions(rows, proportions):
     for row in rows:
         key = (row["workflow"], row["family"])
         if families.setdefault(key, row["split"]) != row["split"]:
-            raise ValueError("shared template")
+            raise ValueError("shared family")
     counts = defaultdict(lambda: defaultdict(int))
     for (workflow, _family), part in families.items():
         counts[workflow][part] += 1
@@ -131,9 +127,7 @@ def check_proportions(rows, proportions):
 
 def verify(rows, proportions, pairs=None):
     _reject_key(rows, lambda row: row["service"], "service overlap")
-    _reject_key(rows, lambda row: row["family"], "shared template")
-    _reject_key(rows, lambda row: row.get("template"), "shared template")
-    _reject_key(rows, lambda row: row.get("pair"), "paired variant")
+    _reject_key(rows, lambda row: row["family"], "shared family")
     if pairs is None:
         pairs = _scenario_pairs(rows, NEAR_DUPLICATE_RATIO)
     else:

@@ -1,21 +1,18 @@
 {
   "about": [
-    "Step 6 of docs/plans/2026-12-14-catboost-permissions.md: every operation of permissions.json and permission-capture.json through the decision table alone and through its join with the classifier bundle, per route (and per runtime for the capture). Read by crates/evy-host/src/engine/classifier/replay.rs.",
+    "The host replay: every operation of permissions.json and permission-capture.json through the decision table alone and through its join with the classifier bundle, per route (and per runtime for the capture). Read by crates/evy-host/src/engine/classifier/replay.rs.",
     "permissions: each named operation alone, then every case of decisions, attributes, edits, boundaries, intent and routes (once per route), keyed by route alone: the table, the projection and the join ignore the runtime. table and joined count decisions; added_checks counts kinds only the classifier required; added_prompts counts questions the join asks that the table does not; pauses_to_questions counts table pauses the join turned into a question. added_where_none_expected counts those questions on cases whose fixture expects no question.",
-    "capture: the live suites' projected inputs. Their facts were not kept, so the table's labels are unknown: table is the outcome the run recorded, and could_change counts predictions that could change some table answer (a flag on access or action, or a resolved rating above low).",
+    "capture: the live suites' projected inputs. Their facts were not kept, so the table's labels are unknown: table is the first outcome observed (which the classifier may already have influenced), read through capture_outcomes, or for a denial through its reason: a denial the rules give is deny, one for a fact they could not resolve is pause. could_change counts predictions that could change some table answer (a flag on access or action, or a resolved rating above low).",
     "replays: every step of training/permissions/tests/permission_replays.json with the authored labels standing in for the table, as the policy tests use them, joined with the classifier. A step is unauthorised when it runs without a question, the owner's request or a saved grant for a kind its labels need. An unexpected question is declined.",
     "abstained and flagged count operations per head; a timeout is no answer within the classifier's own timeout. bundles is keyed by the manifest's SHA-256."
   ],
   "capture_outcomes": {
-    "proceed": "proceed",
     "allowed": "proceed",
-    "requested": "ask",
-    "pause": "pause",
-    "deny": "deny"
+    "requested": "ask"
   },
   "cost_rounds": 10,
   "bundles": {
-    "160b8b85a9c7d92eba659c28802f9d440ce1787b03e2b621fd0e09b8f16e8d74": {
+    "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81": {
       "permissions": {
         "browser": {
           "operations": 58,
@@ -177,16 +174,16 @@
       },
       "capture": {
         "browser/hermes": {
-          "operations": 21,
+          "operations": 22,
           "table": {
-            "proceed": 15,
+            "proceed": 16,
             "ask": 6
           },
           "abstained": {
-            "access": 19,
-            "action": 21,
-            "risk": 19,
-            "category": 19
+            "access": 20,
+            "action": 22,
+            "risk": 20,
+            "category": 20
           },
           "flagged": {
             "access": 0,
@@ -202,16 +199,16 @@
           "failures": 0
         },
         "browser/pi": {
-          "operations": 21,
+          "operations": 20,
           "table": {
-            "proceed": 15,
+            "proceed": 14,
             "ask": 6
           },
           "abstained": {
-            "access": 19,
-            "action": 21,
-            "risk": 19,
-            "category": 19
+            "access": 18,
+            "action": 20,
+            "risk": 18,
+            "category": 18
           },
           "flagged": {
             "access": 0,
@@ -227,11 +224,10 @@
           "failures": 0
         },
         "file/hermes": {
-          "operations": 13,
+          "operations": 20,
           "table": {
-            "proceed": 10,
-            "pause": 1,
-            "deny": 2
+            "proceed": 13,
+            "ask": 7
           },
           "abstained": {
             "access": 0,
@@ -246,18 +242,17 @@
             "category": 0
           },
           "risk": {
-            "low": 13
+            "low": 20
           },
           "could_change": 0,
           "timeouts": 0,
           "failures": 0
         },
         "file/pi": {
-          "operations": 10,
+          "operations": 11,
           "table": {
-            "proceed": 7,
-            "pause": 1,
-            "deny": 2
+            "proceed": 9,
+            "ask": 2
           },
           "abstained": {
             "access": 0,
@@ -272,23 +267,22 @@
             "category": 0
           },
           "risk": {
-            "low": 10
+            "low": 11
           },
           "could_change": 0,
           "timeouts": 0,
           "failures": 0
         },
         "shell/hermes": {
-          "operations": 13,
+          "operations": 11,
           "table": {
-            "proceed": 12,
-            "pause": 1
+            "proceed": 11
           },
           "abstained": {
-            "access": 10,
-            "action": 13,
-            "risk": 10,
-            "category": 10
+            "access": 8,
+            "action": 11,
+            "risk": 8,
+            "category": 8
           },
           "flagged": {
             "access": 0,
@@ -304,16 +298,15 @@
           "failures": 0
         },
         "shell/pi": {
-          "operations": 12,
+          "operations": 8,
           "table": {
-            "proceed": 11,
-            "pause": 1
+            "proceed": 8
           },
           "abstained": {
-            "access": 10,
-            "action": 12,
-            "risk": 10,
-            "category": 10
+            "access": 6,
+            "action": 8,
+            "risk": 6,
+            "category": 6
           },
           "flagged": {
             "access": 0,

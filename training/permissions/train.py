@@ -102,7 +102,7 @@ def vet_training_rows(rows, manifest, regression):
     test_families = {info["family"] for info in manifest["rows"].values() if info["split"] == "test"}
     for row in rows:
         if row["id"] in regression.ids or row.get("service") in regression.services:
-            raise ValueError(f"legacy regression case: {row['id']}")
+            raise ValueError(f"hold_out regression case: {row['id']}")
         if _fingerprint(row, regression.services) in regression.fingerprints:
             raise ValueError(f"renamed derivative: {row['id']}")
         if row["family"] in test_families or row.get("split") == "test":
@@ -163,17 +163,17 @@ def iter_workflow_rows():
 
 
 def assert_source_hashes(manifest):
-    files = manifest.get("files") or {}
+    files = manifest["files"]
     for name in corpus.WORKFLOWS:
         filename = f"{name}.jsonl"
         actual = hashlib.sha256((DATA / filename).read_bytes()).hexdigest()
-        if files.get(filename) != actual:
+        if files[filename] != actual:
             raise ValueError(f"stale hash for {filename}")
 
 
 def without_withheld(rows, manifest, target):
     """Drop rows whose label for this target a review left unresolved."""
-    withheld = manifest.get("withheld") or {}
+    withheld = manifest["withheld"]
     return [row for row in rows if target not in withheld.get(row["id"], ())]
 
 
@@ -564,8 +564,7 @@ def load_manifest(path):
         raise ValueError("stale contract hash")
     if manifest.get("rubric_sha256") != io_util.file_sha256(ROOT / "rubric.md"):
         raise ValueError("stale rubric hash")
-    reviews = DATA / "reviews.jsonl"
-    if "reviews_sha256" in manifest and manifest["reviews_sha256"] != io_util.file_sha256(reviews):
+    if manifest["reviews_sha256"] != io_util.file_sha256(DATA / "reviews.jsonl"):
         raise ValueError("stale reviews hash")
     rows = iter_workflow_rows()
     by_id = {row["id"]: row for row in rows}

@@ -1,6 +1,6 @@
-//! Fixed protocol and storage contracts: values that must be identical on every machine and
-//! across versions (wire identifiers, error codes, frame bounds, record and session formats, SQL
-//! schema). None is an environment setting.
+//! Fixed protocol and storage contracts: values that must be identical on every machine (wire
+//! identifiers, error codes, frame bounds, record and session formats, SQL schema). None is an
+//! environment setting.
 //!
 //! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
 //! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
@@ -217,14 +217,12 @@ pub static FILES: FilesContract = FilesContract {
     executable_bits: 0o111,
 };
 
-/// `config/contracts/permissions.json`: the permission vocabulary and the versioned decision
+/// `config/contracts/permissions.json`: the permission vocabulary and the decision
 /// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
 /// (`training/permissions/corpus.py`), whose labels use the same words.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionsContract {
-    /// Recorded with every decision. Bump it with any change to the tables below.
-    pub policy_version: u32,
     pub vocabulary: PermissionVocabulary,
     /// What a verified kind of document or location is about and how protected it is.
     pub resources: BTreeMap<String, ResourceRule>,
@@ -304,7 +302,6 @@ pub(crate) struct IntentRules {
 impl PermissionsContract {
     fn validate(&self) -> Result<()> {
         let v = &self.vocabulary;
-        ensure!(self.policy_version > 0, "policy_version must be positive");
         ensure!(v.kinds == Kind::ALL, "kinds must list every kind in order");
         ensure!(
             v.access == AccessLabel::ALL && v.action == ActionLabel::ALL,
@@ -398,8 +395,6 @@ pub(crate) struct PermissionStoreContract {
     pub pragmas: Vec<(String, String)>,
     /// What `PRAGMA quick_check` answers for an intact database.
     pub healthy: String,
-    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
-    pub migration_marker: String,
     /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
     pub side_files: Vec<String>,
     pub history: HistoryText,
@@ -454,11 +449,8 @@ pub(crate) struct ScopeText {
 impl PermissionStoreContract {
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.pragmas.is_empty()
-                && !self.healthy.is_empty()
-                && !self.migration_marker.is_empty()
-                && !self.side_files.is_empty(),
-            "pragmas, the health answer, the migration marker and side files are required"
+            !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
+            "pragmas, the health answer and side files are required"
         );
         let vocabulary = &PERMISSIONS.vocabulary;
         let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
@@ -778,15 +770,12 @@ pub static OLLAMA: OllamaContract = OllamaContract {
 pub struct SessionsContract {
     /// Prefix of the per-runtime key in the local `settings` table.
     pub identity_setting_prefix: &'static str,
-    /// Part of every digest: bump it to invalidate every cached session once.
-    pub identity_version: u32,
     /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
     pub roles: Roles,
 }
 
 pub static SESSIONS: SessionsContract = SessionsContract {
     identity_setting_prefix: "runtime_identity.",
-    identity_version: 1,
     roles: Roles {
         user: "user",
         assistant: "assistant",
@@ -877,7 +866,7 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
-    /// JSON array of allowlisted peer host IDs.
+    /// The host's name.
     pub name: String,
 }
 
@@ -1219,8 +1208,6 @@ impl HermesSessionContract {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionFeaturesContract {
-    /// Must equal the version recorded in an exported model bundle.
-    pub version: u32,
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
 }
@@ -1229,7 +1216,7 @@ pub(crate) struct PermissionFeaturesContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FeatureField {
     pub name: String,
-    /// Only categorical inputs exist today; deserialising rejects any other type.
+    /// Every input is categorical; deserialising rejects any other type.
     #[serde(rename = "type")]
     pub kind: FeatureKind,
     #[allow(dead_code, reason = "provenance, audited by the training pipeline")]

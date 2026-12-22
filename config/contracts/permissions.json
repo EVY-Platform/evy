@@ -1,5 +1,4 @@
 {
-  "policy_version": 3,
   "vocabulary": {
     "kinds": ["access", "action"],
     "access": ["ordinary", "sensitive", "unknown"],

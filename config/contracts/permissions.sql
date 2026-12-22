@@ -2,15 +2,10 @@
 -- with the authority each relies on, and audit events. Kept apart from the chat store, sync,
 -- exports and every runtime mount.
 --
--- Each `-- version: N` section takes the schema from N-1 to N in one transaction and records N
--- in `user_version`. A shipped section is never edited: add the next one instead. A database
--- whose version is above the last section here is refused, never reset.
---
 -- The words stored in `kind`, `category`, `state`, `source`, `reason` and `outcome` are the wire
 -- names in permissions.json and permission-store.json. Audit rows hold no content: no prompts,
 -- addresses, recipients, amounts, bodies, secrets or parameter digests.
 
--- version: 1
 CREATE TABLE grants (
     id TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
@@ -21,12 +16,11 @@ CREATE TABLE grants (
     kind TEXT NOT NULL,
     selector TEXT,
     operation TEXT,
-    policy_version INTEGER NOT NULL,
     issued_at_ms INTEGER NOT NULL,
     revoked_at_ms INTEGER,
     disconnected_at_ms INTEGER,
     -- Set once at issue.
-    expires_at_ms INTEGER
+    expires_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX grants_by_subject ON grants(owner, host);
 CREATE INDEX grants_by_account ON grants(account);
@@ -37,7 +31,6 @@ CREATE TABLE operations (
     generation INTEGER NOT NULL,
     kind TEXT NOT NULL,
     category TEXT NOT NULL,
-    policy_version INTEGER NOT NULL,
     state TEXT NOT NULL,
     provider_ref TEXT,
     created_at_ms INTEGER NOT NULL,
@@ -63,7 +56,6 @@ CREATE TABLE audit (
     generation INTEGER,
     kind TEXT,
     category TEXT NOT NULL,
-    policy_version INTEGER NOT NULL,
     source TEXT NOT NULL,
     reason TEXT,
     outcome TEXT NOT NULL,

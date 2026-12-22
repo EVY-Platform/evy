@@ -325,7 +325,9 @@ async fn live_intent_benchmark() {
         .filter(|c| only_split.as_ref().is_none_or(|split| &c.split == split))
         .collect();
     assert!(!cases.is_empty(), "no cases in split {only_split:?}");
-    let empty = json!({"requests": [], "constraints": [], "exclusions": [], "unresolved": []});
+    let empty = json!({
+        "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []
+    });
     let mut lines = Vec::new();
     let mut warm = Vec::new();
     let mut results: BTreeMap<String, Vec<(Op, bench::Verified, Scored)>> = BTreeMap::new();

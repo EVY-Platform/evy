@@ -5,7 +5,6 @@
     ["foreign_keys", "ON"]
   ],
   "healthy": "ok",
-  "migration_marker": "-- version:",
   "side_files": ["-wal", "-shm", "-journal"],
   "history": {
     "subjects": {

@@ -1,4 +1,4 @@
-//! Host-to-host sync over Iroh (owner: Task 4).
+//! Host-to-host sync over Iroh.
 //!
 //! - ALPN `contracts::SYNC.alpn`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
@@ -624,7 +624,6 @@ impl Shared {
                 host: self.me.to_string(),
                 name: self.name.clone(),
                 cursors,
-                scheduler: true,
             };
             write_frame(&mut send, &hello).await?;
             let theirs = read_frame(&mut recv)
@@ -646,16 +645,12 @@ impl Shared {
             host,
             name,
             cursors,
-            scheduler,
         } = hello
         else {
             bail!("the peer did not start with a hello");
         };
         if host != peer.to_string() {
             bail!("hello claims host {host}, but the connection is from {peer}");
-        }
-        if !scheduler {
-            bail!("this peer must upgrade EVY before syncing the schedule-enabled history");
         }
         *established = true;
         self.update(peer, epoch, |s| {
@@ -908,15 +903,13 @@ pub struct SchedulerOffer {
     pub seen: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Frame {
     Hello {
         host: String,
         name: String,
         cursors: BTreeMap<String, u64>,
-        #[serde(default)]
-        scheduler: bool,
     },
     Record(Record),
     Scheduler(SchedulerOffer),
@@ -1104,39 +1097,54 @@ mod tests {
     }
 
     use super::*;
-    use data_encoding::HEXLOWER;
+    use crate::host_rank::{Compute, Connectivity};
+    use crate::record::{ConversationBody, RecordBody, RecordKind};
 
-    fn golden() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/sync.json"
-        ))
-        .unwrap()
-    }
-
-    /// Every frame type encodes to the recorded wire bytes
-    /// (`config/fixtures/host/compat/sync.json`).
-    #[test]
-    fn frames_match_the_recorded_wire_bytes() {
-        let golden = golden();
-        for frame in golden["frames"].as_array().unwrap() {
-            let name = &frame["name"];
-            let decoded: Frame = serde_json::from_str(frame["json"].as_str().unwrap()).unwrap();
-            let bytes = encode_frame(&decoded).unwrap();
-            assert_eq!(HEXLOWER.encode(&bytes), frame["hex"], "{name}");
+    fn offer() -> SchedulerOffer {
+        SchedulerOffer {
+            open_since_ms: now_ms(),
+            rank: Some(HostRank {
+                plugged_in: true,
+                enough_memory: false,
+                connectivity: Connectivity::Ethernet,
+                compute: Compute::default(),
+            }),
+            selected_host: Some("host-a".to_owned()),
+            generation: "generation-1".to_owned(),
+            seen: BTreeMap::from([("host-b".to_owned(), "generation-2".to_owned())]),
         }
     }
 
     #[test]
-    fn protocol_identity_matches_the_recorded_values() {
-        let golden = golden();
-        assert_eq!(SYNC.alpn, golden["alpn"]);
-        assert_eq!(HEXLOWER.encode(SYNC.alpn()), golden["alpn_hex"]);
-        assert_eq!(SYNC.max_frame_bytes, golden["max_frame"]);
-        let codes = &golden["close_codes"];
-        assert_eq!(SYNC.close.normal.code, codes["normal"]);
-        assert_eq!(SYNC.close.refused.code, codes["refused"]);
-        assert_eq!(SYNC.close.error.code, codes["error"]);
-        assert_eq!(SYNC.close.refused.reason, golden["refused_reason"]);
+    fn every_frame_decodes_to_what_was_encoded() {
+        let record = RecordBody::Conversation(ConversationBody {
+            id: "conversation-1".to_owned(),
+            title: "Quiz".to_owned(),
+            created_at_ms: now_ms(),
+        });
+        let frames = [
+            Frame::Hello {
+                host: "host-a".to_owned(),
+                name: "Laptop".to_owned(),
+                cursors: BTreeMap::from([("host-a".to_owned(), 3), ("host-b".to_owned(), 7)]),
+            },
+            Frame::Record(Record {
+                id: record.id().to_owned(),
+                origin: "host-a".to_owned(),
+                seq: 1,
+                kind: RecordKind::Conversation,
+                body: record.to_value(),
+            }),
+            Frame::Scheduler(SchedulerOffer::default()),
+            Frame::Scheduler(offer()),
+        ];
+        for frame in frames {
+            let bytes = encode_frame(&frame).unwrap();
+            let (prefix, payload) = bytes.split_at(SYNC.length_prefix_bytes);
+            let length = u32::from_be_bytes(prefix.try_into().unwrap());
+            assert_eq!(length as usize, payload.len());
+            assert_eq!(serde_json::from_slice::<Frame>(payload).unwrap(), frame);
+        }
     }
 
     #[test]
@@ -1145,7 +1153,6 @@ mod tests {
             host: "x".repeat(SYNC.max_frame_bytes),
             name: String::new(),
             cursors: BTreeMap::new(),
-            scheduler: false,
         };
         let err = encode_frame(&frame).unwrap_err().to_string();
         assert!(err.contains("frame too large"), "{err}");

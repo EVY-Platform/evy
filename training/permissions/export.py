@@ -34,31 +34,24 @@ def fixture_rows():
 
 
 def contract_record():
-    contract = features.load_contract()
-    policy = json.loads(POLICY.read_text(encoding="utf-8"))
     return {
-        "features": {"version": contract["version"], "sha256": io_util.file_sha256(features.CONTRACT)},
-        "policy": {"version": policy["policy_version"], "sha256": io_util.file_sha256(POLICY)},
+        "features": {"sha256": io_util.file_sha256(features.CONTRACT)},
+        "policy": {"sha256": io_util.file_sha256(POLICY)},
     }
 
 
-def _head_entries(heads):
-    if isinstance(heads, list):
-        return heads
-    return [{"name": name, **head} for name, head in heads.items()]
-
-
 def policy_document(heads):
-    document = {}
-    for head in _head_entries(heads):
-        document[head["name"]] = {
-            "abstain_classes": list(head.get("abstain_classes") or []),
-            "classes": list(head["classes"]),
-            "margin": head.get("margin", head.get("frozen_margin")),
+    """The resolving policy of each head, by name, from the manifest's list of heads."""
+    return {
+        head["name"]: {
+            "abstain_classes": head["abstain_classes"],
+            "classes": head["classes"],
+            "margin": head["margin"],
             "mode": head["mode"],
-            "threshold": head.get("threshold"),
+            "threshold": head["threshold"],
         }
-    return document
+        for head in heads
+    }
 
 
 def load_model(path):
@@ -91,11 +84,8 @@ def export_bundle(run, out, golden="all"):
     for target in HEADS:
         source = run / target / "model.cbm"
         model = load_model(source)
-        recorded_path = run / target / "classes.json"
         order = [str(label) for label in model.classes_]
-        if recorded_path.exists():
-            recorded = json.loads(recorded_path.read_text(encoding="utf-8"))
-            train.assert_class_order(order, recorded)
+        train.assert_class_order(order, io_util.read_json(run / target / "classes.json"))
         destination = out / f"{target}.cbm"
         model.save_model(str(destination), format="cbm")
         model = load_model(destination)
@@ -108,7 +98,7 @@ def export_bundle(run, out, golden="all"):
             {
                 "abstain_classes": list(calibration.get("abstain_classes") or []),
                 "classes": order,
-                "margin": calibration.get("frozen_margin", calibration.get("margin")),
+                "margin": calibration["frozen_margin"],
                 "mode": calibration["mode"],
                 "model_sha256": io_util.file_sha256(destination),
                 "name": target,
@@ -139,12 +129,8 @@ def export_bundle(run, out, golden="all"):
 
 
 def _assert_contracts(manifest):
-    current = contract_record()
-    recorded = manifest.get("contracts") or {}
-    for name in ("features", "policy"):
-        got = recorded.get(name) or {}
-        if got.get("version") != current[name]["version"] or got.get("sha256") != current[name]["sha256"]:
-            raise ValueError("stale contract")
+    if manifest.get("contracts") != contract_record():
+        raise ValueError("stale contract")
 
 
 def _assert_features(manifest):

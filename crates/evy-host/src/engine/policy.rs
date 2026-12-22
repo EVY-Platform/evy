@@ -8,7 +8,7 @@
 //! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
 //!   expose sensitive information ([`AccessLabel`]), is its effect consequential
 //!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
-//!   ([`Category`]). It reads the versioned table in `config/contracts/permissions.json` and
+//!   ([`Category`]). It reads the table in `config/contracts/permissions.json` and
 //!   never the route or the runtime, so the same effect through a browser, an API, a file or a
 //!   command is assessed the same. Evidence that is missing gives an unknown label and no risk.
 //! - **Authority.** [`Coverage`] says which kinds the owner's current instruction covers for
@@ -1783,9 +1783,9 @@ pub(crate) mod tests {
         remember: bool,
     }
 
-    /// Equivalent effects through different routes. Nothing in a command's text names a sensitive
-    /// file today, so a shell operation with sensitive facts comes from these fixture facts, not
-    /// from a real command; a later step lets a classifier add such checks to real commands.
+    /// Equivalent effects through different routes. The facts EVY derives from a command never
+    /// name a sensitive file, so a shell operation with sensitive facts comes from these fixture
+    /// facts, not from a real command.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct Routes {

@@ -17,7 +17,6 @@
 //! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
 //! | verify | the install checks, then the checks |
 //! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
-//! | tidy | older folders of the same runtime are removed |
 //!
 //! Commands run with an environment built from the toolchain's allow-list plus the recipe's own
 //! variables, never the host process's whole environment.
@@ -428,10 +427,6 @@ impl Plan {
         installs.join(format!("{}-{short}", self.name))
     }
 
-    fn prefix(&self) -> String {
-        format!("{}-", self.name)
-    }
-
     fn values(&self, root: &Path) -> Result<Values> {
         let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
         known.insert("root".to_owned(), path_text(root)?.to_owned());
@@ -750,37 +745,17 @@ impl Installer {
             ..self.clone()
         };
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        let installed = if let Ok(installed) = this.locate(plan) {
-            installed
-        } else {
-            let dir = plan.dir(&this.installs);
-            remove_path(&dir)?;
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            if let Err(error) = this.build(plan, &dir, progress).await {
-                let _ = remove_path(&dir);
-                return Err(error.context(format!("installing {}", plan.label)));
-            }
-            this.locate(plan)?
-        };
-        this.tidy(plan, installed.dir())?;
-        Ok(installed)
-    }
-
-    fn tidy(&self, plan: &Plan, keep: &Path) -> Result<()> {
-        let prefix = plan.prefix();
-        for entry in std::fs::read_dir(&self.installs)
-            .with_context(|| format!("reading {}", self.installs.display()))?
-        {
-            let path = entry?.path();
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            if path != keep && name.starts_with(&prefix) {
-                remove_path(&path)?;
-            }
+        if let Ok(installed) = this.locate(plan) {
+            return Ok(installed);
         }
-        Ok(())
+        let dir = plan.dir(&this.installs);
+        remove_path(&dir)?;
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        if let Err(error) = this.build(plan, &dir, progress).await {
+            let _ = remove_path(&dir);
+            return Err(error.context(format!("installing {}", plan.label)));
+        }
+        this.locate(plan)
     }
 
     async fn build(&self, plan: &Plan, dir: &Path, progress: &ProgressSink) -> Result<()> {

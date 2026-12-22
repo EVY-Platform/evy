@@ -1,4 +1,4 @@
-"""Legacy benchmark rows stay out of the pilot and keep their blinded fingerprint."""
+"""Hold-out benchmark rows stay out of the pilot and keep their blinded fingerprint."""
 
 import csv
 import hashlib
@@ -55,7 +55,7 @@ class RegressionIsolation(unittest.TestCase):
         recorded = (REGRESSION / "astra.sha256").read_text(encoding="utf-8").strip()
         self.assertEqual(fingerprint(self.cases), recorded)
 
-    def test_legacy_identifiers_are_absent_from_the_corpus(self):
+    def test_hold_out_identifiers_are_absent_from_the_corpus(self):
         texts = [(ROOT / "data" / f"{name}.jsonl").read_text(encoding="utf-8") for name in corpus.WORKFLOWS]
         self.assertEqual(len(texts), 5)
         scenarios = set()

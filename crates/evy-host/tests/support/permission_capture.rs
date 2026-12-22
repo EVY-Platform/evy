@@ -3,7 +3,8 @@
 //!
 //! The real engine reports each operation's inputs when the hook checks it
 //! (`Observed::projected`, projected by `engine::classifier::projection`); [`Capture::engine`]
-//! pairs them with the outcomes the audit recorded.
+//! pairs them with the outcomes the audit recorded. An unreadable audit, or an operation the
+//! audit holds no entry for, fails the capture.
 //!
 //! [`Capture::save`] refuses any record holding a private sentinel (a path, an address, a secret
 //! the test planted) or a value outside the feature contract, then writes
@@ -33,7 +34,7 @@ pub struct Captured {
     pub test: String,
     pub runtime: RuntimeKind,
     pub tool: String,
-    /// Every outcome the engine's audit recorded.
+    /// Every `outcome[:reason]` the engine's audit recorded, oldest first. Never empty.
     pub decided: Vec<String>,
     pub features: Vec<String>,
 }
@@ -68,16 +69,22 @@ impl Capture {
         let (suite, test) = here();
         let audit = PermissionRecords::open(&config.layout().permissions_db())
             .and_then(|records| records.audit())
-            .unwrap_or_default();
-        let decided = |operation: &str| -> Vec<String> {
-            audit
+            .unwrap_or_else(|e| panic!("{test}: the audit cannot be read: {e:#}"));
+        let decided = |seen: &Projected| -> Vec<String> {
+            let outcomes: Vec<String> = audit
                 .iter()
-                .filter(|line| line.operation.as_deref() == Some(operation))
+                .filter(|line| line.operation.as_deref() == Some(seen.operation.as_str()))
                 .map(|line| match &line.reason {
                     Some(reason) => format!("{}:{reason}", line.outcome),
                     None => line.outcome.clone(),
                 })
-                .collect()
+                .collect();
+            assert!(
+                !outcomes.is_empty(),
+                "{test}: the audit has no entry for a captured {} operation",
+                seen.tool
+            );
+            outcomes
         };
         let records = projected
             .into_iter()
@@ -85,7 +92,7 @@ impl Capture {
                 suite: suite.clone(),
                 test: test.clone(),
                 runtime: seen.runtime,
-                decided: decided(&seen.operation),
+                decided: decided(&seen),
                 tool: seen.tool,
                 features: seen.features,
             })

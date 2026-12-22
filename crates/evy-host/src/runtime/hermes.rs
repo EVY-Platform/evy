@@ -952,6 +952,7 @@ mod tests {
         bin: String,
         source: String,
         gateway_args: Vec<String>,
+        acp_args: Vec<String>,
     }
 
     /// A fake `hermes`: the gateway waits for SIGTERM (and exits 1, as Hermes does); anything
@@ -1182,6 +1183,17 @@ mod tests {
     }
 
     #[test]
+    fn an_import_asks_the_gateway_for_a_session_that_does_not_exist_yet() {
+        let f = &FX.import_spec;
+        let spec = import_spec(&f.session_id, &f.cwd, &f.turns);
+        let call = &spec["import"];
+        assert_eq!(call["method"], HERMES_SESSION.import.method);
+        assert_eq!(call["operation"], HERMES_SESSION.import.operation);
+        assert_eq!(call["imported_ids"], HERMES_SESSION.import.imported_ids);
+        assert_eq!(call["expected_revision"], 0);
+    }
+
+    #[test]
     fn tool_calls_stay_out_of_the_assistant_message() {
         let f = crate::runtime::tests::tool_history();
         let turns = [HistoryTurn::from(f.turn.clone())];
@@ -1245,7 +1257,7 @@ mod tests {
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.args, l.gateway_args);
         assert_eq!(specs.acp.program, bin.join(&LAUNCH.executable));
-        assert_eq!(specs.acp.args, acp_args());
+        assert_eq!(specs.acp.args, l.acp_args);
         for spec in [&specs.gateway, &specs.acp] {
             assert_eq!(spec.cwd, tmp.path().join(&FX.workspace_dir));
             let value = |name: &str| spec.env_value(name).map(PathBuf::from);
@@ -1543,76 +1555,6 @@ mod tests {
         let too_long = ids.filler.repeat(max + 1);
         for bad in ids.invalid.iter().chain([&too_long]) {
             assert!(!valid_session_id(bad, max), "{bad:?}");
-        }
-    }
-
-    fn golden() -> Value {
-        serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/compat/hermes_session.json"
-        ))
-        .unwrap()
-    }
-
-    /// The history Hermes imports and the uids it keys messages by, as recorded in
-    /// `config/fixtures/host/compat/hermes_session.json`. The gateway call
-    /// travels in the import file under `import`, and the cwd is the caller's (the workspace);
-    /// every other field equals the recording.
-    #[test]
-    fn import_matches_the_recorded_payload() {
-        let golden = golden();
-        let inputs = &golden["inputs"];
-        let turns: Vec<HistoryTurn> = serde_json::from_value(inputs["turns"].clone()).unwrap();
-        let cwd = golden["import_spec"]["cwd"].as_str().unwrap();
-        let mut spec = import_spec(inputs["session_id"].as_str().unwrap(), cwd, &turns);
-        let call = spec.as_object_mut().unwrap().remove("import").unwrap();
-        assert_eq!(spec, golden["import_spec"]);
-        let recorded = &golden["import_script"]["gateway_call"];
-        assert_eq!(call["method"], recorded["verb"]);
-        assert_eq!(call["operation"], recorded["operation"]);
-        assert_eq!(call["expected_revision"], recorded["expected_revision"]);
-        for case in golden["message_uid"]["cases"].as_array().unwrap() {
-            let uid = message_uid(
-                case["turn_id"].as_str().unwrap(),
-                case["role"].as_str().unwrap(),
-            );
-            assert_eq!(uid, case["output"]);
-        }
-    }
-
-    /// The commands are the recorded ones, run from the install: the same
-    /// ACP arguments, the same import interpreter, script argument and environment names; the
-    /// import file is the script's argument.
-    #[test]
-    fn launches_match_the_recorded_commands() {
-        let golden = golden();
-        let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
-        let installed = seeded(&a, "", "");
-        let specs = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
-            .unwrap()
-            .specs;
-        let recorded_acp: Vec<String> =
-            serde_json::from_value(golden["acp_exec_spec"]["argv"].clone()).unwrap();
-        assert_eq!(
-            specs.acp.program.file_name().unwrap().to_str(),
-            Some(recorded_acp[0].as_str())
-        );
-        assert_eq!(specs.acp.args, recorded_acp[1..]);
-
-        let recorded = &golden["import_exec_spec"];
-        let session_id = golden["inputs"]["session_id"].as_str().unwrap();
-        let file = a.import_file(session_id);
-        let import = a.import_launch(&installed, &file).unwrap();
-        let argv: Vec<String> = serde_json::from_value(recorded["argv"].clone()).unwrap();
-        assert_eq!(Path::new(&argv[0]).file_name(), import.program.file_name());
-        assert_eq!(import.args[0], argv[1]);
-        assert_eq!(
-            Path::new(&import.args[1]).file_name(),
-            Path::new(recorded["env"][2][1].as_str().unwrap()).file_name()
-        );
-        for name in [&recorded["env"][0][0], &recorded["env"][1][0]] {
-            assert!(import.env_value(name.as_str().unwrap()).is_some(), "{name}");
         }
     }
 

@@ -31,8 +31,6 @@ use crate::engine::policy::{
 struct Projection {
     #[serde(rename = "about")]
     _about: Vec<String>,
-    /// The version of the feature contract its words belong to.
-    features_version: u32,
     /// Each decision-table resource as the document it is or the place it is; neither for one
     /// that is not established.
     natures: BTreeMap<String, Nature>,
@@ -170,11 +168,6 @@ fn keys<T: DeserializeOwned, V>(map: &BTreeMap<String, V>, overrides: bool) -> R
 
 impl Projection {
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.features_version == PERMISSION_FEATURES.version,
-            "written for feature contract {}",
-            self.features_version
-        );
         let table: BTreeSet<&String> = PERMISSIONS.resources.keys().collect();
         let described: BTreeSet<&String> = self.natures.keys().collect();
         ensure!(
@@ -700,7 +693,6 @@ mod tests {
         for (what, change) in broken {
             assert!(validated(change).is_err(), "{what} was accepted");
         }
-        assert!(validated(|v| v["features_version"] = 0.into()).is_err());
         assert!(validated(|v| v["surprise"] = true.into()).is_err());
     }
 

@@ -17,24 +17,24 @@
   "depth_search": [4, 5, 6],
   "probability_parity_tolerance": 1e-6,
   "latency_budget": {
-    "measured_on": "2026-12-15",
+    "measured_on": "2026-12-23",
     "platform": "macos-aarch64",
-    "path": "libcatboostmodel 1.2.8 C API, four heads scored one operation at a time, as the host worker calls them",
-    "bundle_manifest_sha256": "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe",
-    "measured_ms_per_operation": { "p50": 0.025, "p95": 0.044, "max": 0.344, "calls": 2230, "runs": 3 },
-    "measured_load_ms": 7.0,
+    "path": "libcatboostmodel 1.2.8 through the host's own worker, queue and reply included, four heads scored one operation at a time, release build",
+    "bundle_manifest_sha256": "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81",
+    "measured_ms_per_operation": { "p50": 0.028, "p95": 0.034, "max": 0.101, "calls": 2680, "runs": 3 },
+    "measured_load_ms": 31.6,
     "budget_ms_per_operation": { "p95": 1, "max": 10 },
     "budget_load_ms": 100,
-    "basis": "The worst of three runs over the 133 golden and 90 captured vectors, ten rounds each. The budget leaves twenty times headroom at p95 and stays far inside the host's 1000 ms classifier timeout."
+    "basis": "The worst of three runs of the host replay's cost measurement (classifier_cost) over the inputs of 176 permission cases and 92 captured operations, ten rounds each. The load is the host's whole start: verify the bundle, load the library and the models, and check parity. The budget stays far inside the host's 1000 ms classifier timeout."
   },
   "memory_budget": {
-    "measured_on": "2026-12-15",
+    "measured_on": "2026-12-23",
     "platform": "macos-aarch64",
-    "measured_resident_kib": { "library": 2224, "models": 11472, "after_scoring": 3584 },
-    "measured_bundle_bytes": 2258269,
+    "measured_resident_kib": { "after_start": 15760, "after_scoring": 15840 },
+    "measured_bundle_bytes": 2258142,
     "budget_resident_mib": 32,
     "budget_bundle_bytes": 2500000,
-    "basis": "Resident set growth of one process loading the pinned library, then the four models, then scoring every vector, worst of three runs. The models dominate; category.cbm alone is 1.5 MB on disk."
+    "basis": "Resident set growth of the measuring process since before the start, once the library and the four models are loaded and again after every call, worst of three runs. category.cbm alone is 1.5 MB on disk."
   },
   "intent_latency": {
     "measured_on": "2026-12-15",
