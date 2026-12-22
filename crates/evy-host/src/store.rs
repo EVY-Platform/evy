@@ -518,10 +518,10 @@ impl Store {
         put_session_in(&self.lock(), s)
     }
 
-    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When it
-    /// differs from the recorded one, or none is recorded, every session of that runtime is
-    /// marked dirty in the same transaction, so none is reused for another model. Local only:
-    /// settings never sync.
+    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When the
+    /// recorded one differs or is absent (the owner changed the model, or edited the setting),
+    /// every session of that runtime is marked dirty in the same transaction, so none is reused
+    /// for another model. Local only: settings never sync.
     /// Returns whether any cached session was invalidated.
     pub fn reconcile_runtime_identity(
         &self,

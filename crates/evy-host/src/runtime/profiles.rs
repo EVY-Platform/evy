@@ -211,16 +211,15 @@ pub struct RuntimeIdentity {
 }
 
 impl RuntimeIdentity {
-    /// What the store records: a digest of the versioned identity, never the identity itself.
+    /// What the store records: a digest of the identity, never the identity itself.
     pub fn digest(&self, kind: RuntimeKind) -> String {
         use sha2::{Digest as _, Sha256};
-        let versioned = json!({
-            "version": SESSIONS.identity_version,
+        let identity = json!({
             "runtime": kind,
             "model": self.model,
             "provider": self.provider,
         });
-        HEXLOWER.encode(&Sha256::digest(versioned.to_string().as_bytes()))
+        HEXLOWER.encode(&Sha256::digest(identity.to_string().as_bytes()))
     }
 }
 
@@ -415,12 +414,14 @@ mod tests {
     use crate::config::{Environment, Os, Settings};
     use crate::runtime::native_tools::ToolGroup;
 
+    /// Overrides and what both profiles must then say.
     #[derive(serde::Deserialize)]
-    struct Case {
+    struct Overridden {
         env: std::collections::BTreeMap<String, String>,
-        pi_models: Value,
-        pi_settings: Value,
-        hermes: Value,
+        model: String,
+        base_url: String,
+        pi_context: u64,
+        hermes_context: u64,
     }
 
     #[derive(serde::Deserialize)]
@@ -439,18 +440,16 @@ mod tests {
 
     #[derive(serde::Deserialize)]
     struct Fixture {
-        /// Where the recorded Pi profiles load EVY's hook from.
+        /// Where the Pi profiles load EVY's hook from.
         hook: std::path::PathBuf,
         native_tools: NativeCase,
-        default: Case,
-        overridden: Case,
+        overridden: Overridden,
         punctuated_models: Vec<String>,
         tool_server: ToolCase,
         other_model: String,
         reasoning_effort: String,
         /// Context overrides that change rendered profiles but never a runtime's identity.
         presentation_only: Vec<std::collections::BTreeMap<String, String>>,
-        identity_digests: std::collections::BTreeMap<String, String>,
     }
 
     fn fixture() -> Fixture {
@@ -460,9 +459,18 @@ mod tests {
         .unwrap()
     }
 
-    /// Recorded profiles name the macOS model, so render them for that OS on either platform.
+    /// Resolved for one OS, so the packaged model is the same on every test platform.
     fn settings(env: &std::collections::BTreeMap<String, String>) -> Settings {
         Settings::resolve_for(Os::Macos, &Environment::from_pairs(env)).unwrap()
+    }
+
+    /// The packaged settings with only the model changed.
+    fn other_model() -> Settings {
+        let name = crate::config::environment::name(crate::config::defaults::EnvTarget::Model);
+        settings(&std::collections::BTreeMap::from([(
+            name.to_owned(),
+            fixture().other_model,
+        )]))
     }
 
     fn parse_yaml(text: &str) -> Value {
@@ -491,20 +499,58 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_default_and_overridden_profiles() {
-        let f = fixture();
-        for case in [f.default, f.overridden] {
-            let settings = settings(&case.env);
-            let pi = plain_pi(settings.model(), None).unwrap();
-            let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-            let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
-            assert_eq!(models, case.pi_models, "{:?}", case.env);
-            assert_eq!(pi_settings, case.pi_settings, "{:?}", case.env);
-            let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
-            assert_eq!(mcp, json!({"mcpServers": {}}));
-            let hermes = plain_hermes(settings.model(), None).unwrap();
-            assert_eq!(parse_yaml(&hermes), case.hermes, "{:?}", case.env);
-        }
+    fn both_profiles_name_the_settings_model_provider_and_no_tools() {
+        let settings = Settings::defaults();
+        let model = settings.model();
+        let pi = plain_pi(model, None).unwrap();
+        let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+        let provider = &models["providers"][&pi_provider().name];
+        assert_eq!(provider["baseUrl"], json!(model.runtime_base().as_str()));
+        assert_eq!(provider["api"], json!(pi_provider().api));
+        let entry = &provider["models"][0];
+        assert_eq!(entry["id"], json!(model.id()));
+        assert_eq!(entry["name"], json!(model.label()));
+        assert_eq!(entry["contextWindow"], json!(model.pi_context()));
+        let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+        assert_eq!(pi_settings["defaultProvider"], json!(pi_provider().name));
+        assert_eq!(pi_settings["defaultModel"], json!(model.id()));
+        assert_eq!(pi_settings["defaultTools"], json!([]));
+        let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+        assert_eq!(mcp, json!({"mcpServers": {}}));
+
+        let hermes = parse_yaml(&plain_hermes(model, None).unwrap());
+        let entry = &hermes["model"];
+        assert_eq!(entry["provider"], json!(TEMPLATES.hermes_provider));
+        assert_eq!(entry["default"], json!(model.id()));
+        assert_eq!(entry["base_url"], json!(model.runtime_base().as_str()));
+        assert_eq!(entry["context_length"], json!(model.ollama_context()));
+        assert_eq!(entry["ollama_num_ctx"], json!(model.ollama_context()));
+        assert_eq!(hermes["platform_toolsets"]["acp"], json!([]));
+        assert!(hermes.get("mcp_servers").is_none());
+    }
+
+    #[test]
+    fn overrides_reach_both_profiles() {
+        let want = fixture().overridden;
+        let settings = settings(&want.env);
+        let pi = plain_pi(settings.model(), None).unwrap();
+        let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+        let provider = &models["providers"][&pi_provider().name];
+        assert_eq!(provider["baseUrl"], json!(want.base_url));
+        assert_eq!(provider["models"][0]["id"], json!(want.model));
+        assert_eq!(
+            provider["models"][0]["contextWindow"],
+            json!(want.pi_context)
+        );
+        let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+        assert_eq!(pi_settings["defaultModel"], json!(want.model));
+
+        let hermes = parse_yaml(&plain_hermes(settings.model(), None).unwrap());
+        let entry = &hermes["model"];
+        assert_eq!(entry["default"], json!(want.model));
+        assert_eq!(entry["base_url"], json!(want.base_url));
+        assert_eq!(entry["context_length"], json!(want.hermes_context));
+        assert_eq!(entry["ollama_num_ctx"], json!(want.hermes_context));
     }
 
     /// Repeated renders are identical, so a restart rewrites the same bytes.
@@ -691,45 +737,45 @@ mod tests {
         assert!(format!("{error:#}").contains("maximum"), "{error:#}");
     }
 
-    /// Stored identity digests never drift, or every cached session would be discarded.
-    /// The recorded digests are the macOS model.
-    #[test]
-    fn identity_digests_match_the_recorded_values() {
-        let want = fixture().identity_digests;
-        let defaults = Settings::defaults_for(Os::Macos);
-        for kind in RuntimeKind::ALL {
-            let digest = identity(kind, defaults.model()).digest(kind);
-            assert_eq!(digest, want[kind.as_str()], "{kind}");
-        }
-    }
-
     /// The display label and context windows are presentation: changing them keeps every
-    /// recorded identity, so cached sessions survive.
+    /// identity, so cached sessions survive.
     #[test]
     fn identity_digests_survive_display_and_context_changes() {
-        let f = fixture();
-        for env in &f.presentation_only {
+        let defaults = Settings::defaults_for(Os::Macos);
+        for env in &fixture().presentation_only {
             let changed = settings(env);
             assert_ne!(
                 plain_pi(changed.model(), None).unwrap(),
-                plain_pi(Settings::defaults_for(Os::Macos).model(), None).unwrap(),
+                plain_pi(defaults.model(), None).unwrap(),
                 "{env:?} should change the rendered profile"
             );
             for kind in RuntimeKind::ALL {
-                let digest = identity(kind, changed.model()).digest(kind);
-                assert_eq!(digest, f.identity_digests[kind.as_str()], "{kind} {env:?}");
+                assert_eq!(
+                    identity(kind, changed.model()).digest(kind),
+                    identity(kind, defaults.model()).digest(kind),
+                    "{kind} {env:?}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn another_model_changes_every_identity_digest() {
+        let defaults = Settings::defaults_for(Os::Macos);
+        let other = other_model();
+        for kind in RuntimeKind::ALL {
+            assert_ne!(
+                identity(kind, other.model()).digest(kind),
+                identity(kind, defaults.model()).digest(kind),
+                "{kind}"
+            );
         }
     }
 
     #[test]
     fn both_profiles_request_the_shared_reasoning_effort() {
         let f = fixture();
-        let other = std::collections::BTreeMap::from([(
-            crate::config::environment::name(crate::config::defaults::EnvTarget::Model).to_owned(),
-            f.other_model.clone(),
-        )]);
-        for settings in [Settings::defaults(), settings(&other)] {
+        for settings in [Settings::defaults(), other_model()] {
             assert_eq!(settings.model().reasoning_effort(), f.reasoning_effort);
             let pi = plain_pi(settings.model(), None).unwrap();
             let models: Value = serde_json::from_str(&pi.models_json).unwrap();

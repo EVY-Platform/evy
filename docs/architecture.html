@@ -548,7 +548,7 @@ sequenceDiagram
   </figure>
 
   <h3>Which session the runtime uses</h3>
-  <p>At startup the engine compares a versioned digest of the runtime, model ID and provider with the value in the store. A change marks that runtime’s cached sessions dirty. So does a store with no digest yet. A change to the display label or context length alone preserves cached sessions.</p>
+  <p>At startup the engine compares a digest of the runtime, model ID and provider with the value in the store. A change marks that runtime’s cached sessions dirty. So does a missing digest. A change to the display label or context length alone preserves cached sessions.</p>
   <p>For each prompt, the engine compares <code>seen_hash</code> with the SHA-256 hash of the chat’s ordered visible turn IDs. A session loaded in the current ACP connection can be reused immediately if the row is clean and the hashes match.</p>
   <figure>
     <div class="scroll">

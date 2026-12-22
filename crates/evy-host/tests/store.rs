@@ -928,7 +928,7 @@ fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
             .unwrap()
     };
 
-    // Nothing recorded yet: the cached session is for an unknown model.
+    // The setting is missing: the cached session is for an unknown model.
     assert!(reconcile(previous));
     assert!(dirty(RuntimeKind::Pi));
     assert!(!dirty(RuntimeKind::Hermes));

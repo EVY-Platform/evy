@@ -773,15 +773,12 @@ pub static OLLAMA: OllamaContract = OllamaContract {
 pub struct SessionsContract {
     /// Prefix of the per-runtime key in the local `settings` table.
     pub identity_setting_prefix: &'static str,
-    /// Part of every digest: bump it to invalidate every cached session once.
-    pub identity_version: u32,
     /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
     pub roles: Roles,
 }
 
 pub static SESSIONS: SessionsContract = SessionsContract {
     identity_setting_prefix: "runtime_identity.",
-    identity_version: 1,
     roles: Roles {
         user: "user",
         assistant: "assistant",
