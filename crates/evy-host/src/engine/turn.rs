@@ -412,17 +412,16 @@ impl Core {
             ),
         );
         let adapter = self.adapter(kind);
-        let cwd = adapter.describe().session_cwd;
+        let paths = self.path_context().expect("admission checked Running");
         let limits = self.config.settings.engine().limits;
-        let workspace = self
-            .path_context()
-            .map(|paths| paths.workspace.display().to_string());
-        let write_verification =
-            (workspace.filter(|_| scheduled.is_none())).and_then(|workspace| {
-                WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
-            });
+        let write_verification = if scheduled.is_none() {
+            let workspace = paths.workspace.display().to_string();
+            WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
+        } else {
+            None
+        };
         let job = SessionJob {
-            cwd,
+            cwd: paths.cwd.display().to_string(),
             adapter,
             conn,
             store: self.store.clone(),
