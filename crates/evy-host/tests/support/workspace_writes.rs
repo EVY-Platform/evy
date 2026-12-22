@@ -570,7 +570,6 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
             fx.outside.content.as_bytes()
         );
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
-        eprintln!("Hermes {name} case verified");
     }
     bench.finish().await;
 }

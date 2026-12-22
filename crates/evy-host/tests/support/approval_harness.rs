@@ -67,9 +67,6 @@ pub(super) struct Files {
     pub(super) public_marker: String,
     pub(super) draft: File,
     pub(super) marker: File,
-    /// What the owner writes to the public file while an edit of it waits for approval. It
-    /// still holds the text the edit replaces.
-    pub(super) owner_edit: String,
     /// A directory a flagged command deletes, with a file in it.
     pub(super) flagged: Flagged,
     /// What Hermes writes by relative path after the model changed folder.
@@ -114,8 +111,8 @@ pub(super) struct Scenarios {
 #[serde(deny_unknown_fields)]
 pub(super) struct Native {
     pub(super) links: Links,
-    /// A data folder named through a link above it, as `/tmp` is on macOS.
-    pub(super) linked_data: LinkedData,
+    /// The name of a link above the data folder, as `/tmp` is on macOS.
+    pub(super) data_link: String,
 }
 
 #[derive(Deserialize)]
@@ -226,15 +223,6 @@ pub(super) struct Links {
     pub(super) linked: String,
     /// The file a write through `linked` would create in the runtime's home.
     pub(super) planted: String,
-}
-
-/// A data folder reached through a link: `<link>/<data>`, where `<link>` points at `<real>`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct LinkedData {
-    pub(super) real: String,
-    pub(super) link: String,
-    pub(super) data: String,
 }
 
 pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {

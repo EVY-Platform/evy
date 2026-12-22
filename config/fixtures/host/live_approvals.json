@@ -37,7 +37,6 @@
       "path": "marker.txt",
       "content": "marker\n"
     },
-    "owner_edit": "Ferry timetable: the owner moved the last boat, it leaves at 6 pm sharp.\n",
     "flagged": {
       "dir": "scratch/a",
       "keep": "scratch/a/keep.txt"
@@ -759,10 +758,6 @@
       "linked": "linked",
       "planted": "evy-planted.txt"
     },
-    "linked_data": {
-      "real": "real",
-      "link": "link",
-      "data": "host"
-    }
+    "data_link": "link"
   }
 }

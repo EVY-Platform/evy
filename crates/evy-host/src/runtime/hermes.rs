@@ -127,9 +127,9 @@ static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HermesLaunchSpecs {
-    pub gateway: LaunchSpec,
-    pub acp: LaunchSpec,
+struct HermesLaunchSpecs {
+    gateway: LaunchSpec,
+    acp: LaunchSpec,
 }
 
 #[derive(Debug)]
@@ -198,13 +198,6 @@ impl HermesAdapter {
     fn with_installer(mut self, installer: Installer) -> Self {
         self.installer = installer;
         self
-    }
-
-    /// How the gateway and an ACP process run the profile as it is on disk, with `hook`'s
-    /// address and token: nothing is written (tests that edit the profile or the plugin before
-    /// a start).
-    pub fn run_specs(&self, hook: &HookEndpoint) -> Result<HermesLaunchSpecs> {
-        self.specs(&self.installed()?, Some(hook))
     }
 
     fn installed(&self) -> Result<Installed> {

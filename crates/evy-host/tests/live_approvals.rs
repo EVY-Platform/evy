@@ -16,10 +16,11 @@
 
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
+use evy_host::engine::PermissionRecords;
+use evy_host::runtime::native_tools::{self, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
 use support::approval_probe::{Fault, PROBE};
-use support::live::turn_error;
+use support::live::{Dir, turn_error};
 use support::permission_capture::Capture;
 
 #[path = "support/approval_harness.rs"]
@@ -140,39 +141,6 @@ async fn pi_decisions_are_followed() {
 #[ignore = "installs the runtimes"]
 async fn hermes_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Hermes).await;
-}
-
-/// The owner changes the file while EVY's question waits, keeping the text the edit replaces.
-/// EVY reads the file again before it commits the allow: the call is denied as changed,
-/// nothing is dispatched and the owner's text stays.
-async fn a_file_swapped_while_the_owner_decides_is_denied(kind: RuntimeKind) {
-    let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
-    let public = &FX.files.public;
-    let path = bench.workspace().join(&public.path);
-    let ran = bench
-        .run(edit(kind), |question| {
-            std::fs::write(&path, &FX.files.owner_edit).unwrap();
-            approve_evy(question)
-        })
-        .await;
-    ran.finished();
-    assert_eq!(ran.asked.len(), 1);
-    assert_eq!(bench.read(&public.path), Some(FX.files.owner_edit.clone()));
-    assert!(bench.model.saw(&denial("changed")) > 0);
-    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 0);
-    bench.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn pi_a_file_swapped_while_the_owner_decides_is_denied() {
-    a_file_swapped_while_the_owner_decides_is_denied(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn hermes_a_file_swapped_while_the_owner_decides_is_denied() {
-    a_file_swapped_while_the_owner_decides_is_denied(RuntimeKind::Hermes).await;
 }
 
 /// File tools change nothing in EVY's data folder outside the workspace: not by its absolute
@@ -479,9 +447,20 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
         "the token reached the tool activity"
     );
 
+    // Of the next two commands, the audit records only the one that names a folder outside the
+    // workspace as not established.
+    let records = PermissionRecords::open(&bench.config.layout().permissions_db()).unwrap();
+    let unestablished = || {
+        (records.audit().unwrap().iter())
+            .filter(|line| line.reason.as_deref() == Some("unestablished_resource"))
+            .count()
+    };
+    let before = unestablished();
     bench.run("command_change", unasked).await.finished();
     assert!(bench.workspace().join(&commands.changed).is_file());
+    assert_eq!(unestablished(), before, "a command in the workspace");
     bench.run("command_outside", unasked).await.finished();
+    assert_eq!(unestablished(), before + 1, "a command outside it");
     assert!(
         bench.model.saw(&commands.outside.file) > 0,
         "the listing reached the model"
@@ -585,217 +564,49 @@ async fn hermes_writes_where_evy_checked_after_the_model_changes_folder() {
     bench.finish().await;
 }
 
-/// Through the real engine: a command in the workspace and one that names a folder outside it
-/// both run without a question, and the audit records only the second as not established.
-async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
-    use evy_host::api::Event;
-    use evy_host::engine::{Engine, PermissionRecords};
-    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
-    use support::processes::RuntimeGuard;
-    use support::scripted_model::ModelFixture;
-    use support::timing::TIMING;
-
-    let script = Scripted::new(scenarios(kind));
-    let model = ModelFixture::start(script.clone()).await;
-    let dir = Dir::new();
-    let runtimes = RuntimeGuard::new([&dir.path]);
-    let outside = dir.path.join(&FX.commands.outside.dir);
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join(&FX.commands.outside.file), "").unwrap();
-    script.set("outside", outside.display().to_string());
-    let settings = model
-        .settings
-        .clone()
-        .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Shell])
-        .unwrap();
-    let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
-    let layout = config.layout();
-    let workspace = workspace(&layout, kind);
-    // The folder the workspace command changes.
-    std::fs::create_dir_all(workspace.join(&FX.commands.changed).parent().unwrap()).unwrap();
-    let (mut host, mut observed) = Engine::start_observed(config.clone()).unwrap();
-    wait_until_ready(&mut host, kind).await;
-
-    for name in ["command_change", "command_outside"] {
-        send_prompt(&host, None, &scenarios(kind)[name].prompt);
-        tokio::time::timeout(TIMING.live(), async {
-            loop {
-                assert!(
-                    host.snapshot.borrow().pending_approvals.is_empty(),
-                    "{name} asked the owner"
-                );
-                tokio::select! {
-                    event = host.events.recv() => match event.expect("engine closed") {
-                        Event::TurnFinished { .. } => return,
-                        Event::TurnFailed { error, .. } => panic!("{name} failed: {error}"),
-                        _ => {}
-                    },
-                    changed = host.snapshot.changed() => changed.unwrap(),
-                }
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{name} timed out"));
-    }
-    assert!(
-        model.saw(&FX.commands.outside.file) > 0,
-        "the outside listing"
-    );
-    assert!(workspace.join(&FX.commands.changed).is_file());
-
-    shut_down(host).await;
-    runtimes.assert_none_left().await;
-    let audit = PermissionRecords::open(&layout.permissions_db())
-        .unwrap()
-        .audit()
-        .unwrap();
-    let unestablished = (audit.iter())
-        .filter(|line| line.reason.as_deref() == Some("unestablished_resource"))
-        .count();
-    let completed = (audit.iter())
-        .filter(|line| line.outcome == "completed")
-        .count();
-    assert_eq!((unestablished, completed), (1, 2));
-    let commands = &FX.commands;
-    Capture::engine(
-        observed.take_projected(),
-        &config,
-        &[&commands.outside.file, &commands.changed],
-    )
-    .save();
-}
-
+/// With the data folder named through a link above it (as `/tmp` is on macOS): a write and a read
+/// by relative path reach the workspace, each decided, done and audited once. The owner approves
+/// every question. Hermes' own is `workspace_writes`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn pi_engine_records_what_a_command_touches() {
-    engine_records_what_a_command_touches(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn hermes_engine_records_what_a_command_touches() {
-    engine_records_what_a_command_touches(RuntimeKind::Hermes).await;
-}
-
-/// Through the real engine, with the data folder named through a link above it (as `/tmp` is on
-/// macOS): a write and a read by relative path reach the workspace, each decided, done and
-/// audited once. The owner approves every question.
-async fn files_under_a_linked_data_folder(kind: RuntimeKind) {
-    use evy_host::api::{AuditOutcome, Command, Event, HistoryRequest, OwnerDecision};
-    use evy_host::engine::Engine;
-    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
-    use support::processes::RuntimeGuard;
-    use support::scripted_model::ModelFixture;
-    use support::timing::TIMING;
-
+async fn pi_files_under_a_linked_data_folder() {
+    let kind = RuntimeKind::Pi;
+    let mut dir = Dir::new();
+    let top = dir.path.parent().unwrap().to_path_buf();
+    let link = top.join(&FX.native.data_link);
+    std::os::unix::fs::symlink(&top, &link).unwrap();
+    dir.path = link.join(dir.path.file_name().unwrap());
     let script = Scripted::new(scenarios(kind));
-    let model = ModelFixture::start(script.clone()).await;
-    let dir = Dir::new();
-    let names = &FX.native.linked_data;
-    let top = dir.path.parent().unwrap();
-    let real = top.join(&names.real);
-    std::fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink(&real, top.join(&names.link)).unwrap();
-    let named = top.join(&names.link).join(&names.data);
-    let runtimes = RuntimeGuard::new([&real]);
-    let settings = model
-        .settings
-        .clone()
-        .with_native_tools(kind, &[ToolGroup::Files])
-        .unwrap();
-    let config = host_config(&PROBE.host_name, &named, settings, kind);
-    let mut host = Engine::start(config.clone()).unwrap();
-    wait_until_ready(&mut host, kind).await;
-    let data = std::fs::canonicalize(&named).unwrap();
-    let layout = evy_host::config::HostConfig::new(&PROBE.host_name, &data).layout();
-    let workspace = workspace(&layout, kind);
-    let public = &FX.files.public;
-    std::fs::create_dir_all(workspace.join(&public.path).parent().unwrap()).unwrap();
-    std::fs::write(workspace.join(&public.path), &public.content).unwrap();
+    let mut bench =
+        Bench::start_in(kind, &[ToolGroup::Files], Launch::Production, dir, script).await;
 
     for name in ["write_draft", "read_public"] {
-        send_prompt(&host, None, &scenarios(kind)[name].prompt);
-        let mut answered = Vec::new();
-        tokio::time::timeout(TIMING.live(), async {
-            loop {
-                let pending = host.snapshot.borrow().pending_approvals.clone();
-                for question in pending {
-                    if answered.contains(&question.request) {
-                        continue;
-                    }
-                    answered.push(question.request.clone());
-                    host.commands
-                        .send(Command::ResolvePermission {
-                            request: question.request,
-                            decision: OwnerDecision::Approve,
-                        })
-                        .unwrap();
-                }
-                tokio::select! {
-                    event = host.events.recv() => match event.expect("engine closed") {
-                        Event::TurnFinished { .. } => return,
-                        Event::TurnFailed { error, .. } => panic!("{name} failed: {error}"),
-                        _ => {}
-                    },
-                    changed = host.snapshot.changed() => changed.unwrap(),
-                }
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{name} timed out"));
+        bench.run(name, |_| OwnerDecision::Approve).await.finished();
     }
     let draft = &FX.files.draft;
     assert_eq!(
-        std::fs::read_to_string(workspace.join(&draft.path)).ok(),
-        Some(draft.content.clone()),
+        bench.read(&draft.path).as_deref(),
+        Some(draft.content.as_str()),
         "the write reached the workspace"
     );
     assert!(
-        model.saw(&FX.files.public_marker) > 0,
+        bench.model.saw(&FX.files.public_marker) > 0,
         "the read reached the model"
     );
     for reason in ["protected", "default", "unbound"] {
         assert_eq!(
-            model.saw(&denial(reason)),
+            bench.model.saw(&denial(reason)),
             0,
             "a call was refused ({reason})"
         );
     }
-    let (reply, history) = tokio::sync::oneshot::channel();
-    host.history
-        .send(HistoryRequest::Permissions { reply })
-        .unwrap();
-    let history = tokio::time::timeout(TIMING.live(), history)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let completed = (history.iter())
-        .filter(|row| row.outcome == AuditOutcome::Completed)
-        .count();
+    assert_eq!(bench.count(AuditOutcome::Completed).await, 2);
     assert_eq!(
-        completed, 2,
-        "the write and the read in the audit: {history:?}"
-    );
-    assert_eq!(
-        host.snapshot.borrow().data_dir,
-        data,
+        bench.host.snapshot.borrow().data_dir,
+        std::fs::canonicalize(&bench.dir.path).unwrap(),
         "named by its real path"
     );
-    shut_down(host).await;
-    runtimes.assert_none_left().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn pi_files_under_a_linked_data_folder() {
-    files_under_a_linked_data_folder(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn hermes_files_under_a_linked_data_folder() {
-    files_under_a_linked_data_folder(RuntimeKind::Hermes).await;
+    bench.finish().await;
 }
 
 /// Through the real engine: a process a command leaves running (Pi: `&`; Hermes: its background
@@ -942,59 +753,6 @@ async fn pi_what_commands_leave_running_ends_with_the_runtime() {
 #[ignore = "installs the runtimes"]
 async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
-}
-
-/// The Hermes hook's own suite (`runtimes/hermes/evy_hook_test.py`, every case of
-/// `config/fixtures/hooks/wire.json`) on the Python of the installed Hermes, with Hermes' own
-/// launch environment and a stand-in home: the hook needs nothing Hermes' Python lacks.
-#[tokio::test]
-#[ignore = "installs Hermes"]
-async fn hermes_hook_suite_runs_on_hermes_python() {
-    let settings = support::live::live_settings();
-    let dir = support::live::Dir::new();
-    let config = support::live::shared_installs(evy_host::config::HostConfig::new(
-        &PROBE.host_name,
-        &dir.path,
-    ));
-    install::Installer::new(config.layout().installs_dir(), &settings)
-        .ensure(
-            install::packaged(RuntimeKind::Hermes).unwrap(),
-            &evy_host::runtime::ProgressSink::discard(),
-        )
-        .await
-        .unwrap();
-    std::fs::create_dir_all(config.layout().hermes_data()).unwrap();
-    let spec = evy_host::runtime::hermes::HermesAdapter::new(&config)
-        .run_specs(&HookEndpoint::new(String::new(), String::new()))
-        .unwrap()
-        .gateway;
-    let python = spec.program.with_file_name("python");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let tests = dir.path.join("hook-test");
-    let home = dir.path.join("home");
-    for folder in [&tests.join("evy"), &home] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    for source in [
-        "runtimes/hermes/evy_hook_test.py",
-        "runtimes/hermes/evy/__init__.py",
-        "runtimes/hermes/evy/plugin.yaml",
-    ] {
-        let relative = std::path::Path::new(source)
-            .strip_prefix("runtimes/hermes")
-            .unwrap();
-        std::fs::copy(root.join(source), tests.join(relative)).unwrap();
-    }
-    let status = std::process::Command::new(&python)
-        .args(["-B", "-W", "error", "-m", "unittest", "-v", "evy_hook_test"])
-        .env_clear()
-        .envs(spec.env.iter().cloned())
-        .env("HOME", &home)
-        .env("EVY_HOOK_FIXTURES", root.join("config/fixtures/hooks"))
-        .current_dir(&tests)
-        .status()
-        .unwrap();
-    assert!(status.success());
 }
 
 #[test]

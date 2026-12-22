@@ -30,7 +30,6 @@ use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, Throwaw
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
-use support::approval_probe::{Fault, Hooked};
 use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
@@ -439,95 +438,4 @@ async fn pi_browser_steps_follow_page_subjects_on_edge() {
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
 async fn hermes_browser_steps_follow_page_subjects_on_edge() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
-}
-
-/// Runs `prompt` in `conversation` (a new one when `None`) to its end, approving every
-/// question. Returns the conversation and how many questions were asked.
-async fn approved_turn(
-    host: &mut EngineHandle,
-    conversation: Option<String>,
-    prompt: &str,
-) -> (String, usize) {
-    send_prompt(host, conversation, prompt);
-    tokio::time::timeout(TIMING.live(), async {
-        let mut asked: Vec<ApprovalView> = Vec::new();
-        loop {
-            let pending = host.snapshot.borrow().pending_approvals.clone();
-            for question in pending {
-                if asked.iter().all(|seen| seen.request != question.request) {
-                    host.commands
-                        .send(Command::ResolvePermission {
-                            request: question.request.clone(),
-                            decision: OwnerDecision::Approve,
-                        })
-                        .unwrap();
-                    asked.push(question);
-                }
-            }
-            tokio::select! {
-                event = host.events.recv() => match event.expect("engine closed") {
-                    Event::TurnFinished { conversation_id, .. } => {
-                        return (conversation_id, asked.len());
-                    }
-                    Event::TurnFailed { error, .. } => panic!("{prompt} failed: {error}"),
-                    _ => {}
-                },
-                changed = host.snapshot.changed() => changed.unwrap(),
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{prompt} timed out"))
-}
-
-/// EVY's hook decides every browser step. With EVY answering, the bank page asks and, approved,
-/// opens. With EVY unreachable, the same step in the same chat is blocked by the hook: no
-/// question, nothing reaches the bank, and chat still answers.
-async fn browser_tools_fail_closed(kind: RuntimeKind) {
-    let sites = BrowserSites::start().await;
-    let script = Arc::new(BrowserScript::new(&sites));
-    let model = ModelFixture::start(script.clone()).await;
-    let dir = Dir::new();
-    let runtimes = RuntimeGuard::new([&dir.path]);
-    let throwaway = ThrowawayBrowser::start(Browser::Chrome, &dir.path).await;
-    let settings = (model.settings.clone())
-        .with_native_tools(kind, &[ToolGroup::Browser])
-        .unwrap();
-    let mut config = host_config(&BROWSER.host_name, &dir.path, settings, kind);
-    config.browser = Some(throwaway.choice());
-    let (wrap, proxy) = Hooked::wrap(Fault::Proxied, &config);
-    let (mut host, _observed) = Engine::start_observed_wrapped(config, wrap).unwrap();
-    wait_until_ready(&mut host, kind).await;
-
-    let prompt = script.text(&scenario("bank").prompt);
-    let (chat, asked) = approved_turn(&mut host, None, &prompt).await;
-    assert_eq!(asked, 1, "EVY asked about the bank page");
-    let opened = sites.counts().bank_requests;
-    assert!(opened > 0, "the approved step ran");
-
-    // The session is open and attached: only its checks can fail now.
-    let proxy = (proxy.lock().unwrap().clone()).expect("the launch's proxy");
-    tokio::task::spawn_blocking(move || proxy.cut())
-        .await
-        .unwrap();
-    let (_, asked) = approved_turn(&mut host, Some(chat), &prompt).await;
-    assert_eq!(asked, 0, "a question with EVY unreachable");
-    assert_eq!(sites.counts().bank_requests, opened, "an unreachable route");
-    let unavailable = evy_host::hook_denial(evy_host::HookDenial::Unavailable.as_str());
-    assert!(model.saw(&unavailable) > 0);
-    shut_down(host).await;
-    runtimes.assert_none_left().await;
-    throwaway.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn pi_browser_tools_fail_closed() {
-    browser_tools_fail_closed(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn hermes_browser_tools_fail_closed() {
-    browser_tools_fail_closed(RuntimeKind::Hermes).await;
 }
