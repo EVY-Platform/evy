@@ -2,7 +2,7 @@
 //!
 //! Verification needs no native code, so it runs (and is tested) in every build. A bundle is
 //! accepted only when everything it records agrees with what this host was compiled with: the
-//! feature and policy contract versions and digests, the feature names and order, each head's
+//! feature and policy contract digests, the feature names and order, each head's
 //! classes (the recorded order is the order the model scores in), its calibrated policy, and each
 //! model file's digest. Any disagreement is a specific [`LoadError`] and blocks activation. The
 //! host verifies the bundle compiled into it ([`embedded`]), whose manifest must also be the
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
 use crate::config::Os;
-use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS};
+use crate::contracts::{FeatureKind, PERMISSION_FEATURES};
 
 pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
     let name = "config/contracts/permission-classifier.json";
@@ -277,7 +277,6 @@ struct ContractRecords {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContractRecord {
-    version: u32,
     sha256: String,
 }
 
@@ -394,14 +393,10 @@ pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle,
     }
 
     let records = &manifest.contracts;
-    if records.features.version != PERMISSION_FEATURES.version
-        || records.features.sha256 != *FEATURES_SHA256
-    {
+    if records.features.sha256 != *FEATURES_SHA256 {
         return Err(LoadError::StaleContract(Contract::Features));
     }
-    if records.policy.version != PERMISSIONS.policy_version
-        || records.policy.sha256 != *POLICY_SHA256
-    {
+    if records.policy.sha256 != *POLICY_SHA256 {
         return Err(LoadError::StaleContract(Contract::Policy));
     }
 
@@ -594,8 +589,8 @@ pub(super) mod tests {
     pub(in super::super) fn synthetic(edit: impl FnOnce(&mut Value)) -> Files<Vec<u8>> {
         let mut manifest = FX.manifest.clone();
         manifest["contracts"] = serde_json::json!({
-            "features": {"version": PERMISSION_FEATURES.version, "sha256": *FEATURES_SHA256},
-            "policy": {"version": PERMISSIONS.policy_version, "sha256": *POLICY_SHA256},
+            "features": {"sha256": *FEATURES_SHA256},
+            "policy": {"sha256": *POLICY_SHA256},
         });
         // As export.py records them: name and type of each contract field, in order.
         let contract: Value = serde_json::from_str(include_str!(

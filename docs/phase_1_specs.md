@@ -518,7 +518,7 @@ The current build can continue without either component. The Phase 1 target bloc
 
 Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
 
-- The [validation report](../training/permissions/reports/160b8b85a9c7-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
+- The [validation report](../training/permissions/reports/8b53130ffcc6-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
 - In the packaged live suites on Pi and Hermes, CatBoost scored every step and added no question. Over the operations in the host fixtures it added 42 questions in 348 and none in the zero-question scenarios. Scoring adds well under 1 ms per step and about 16 MB.
 - The intent benchmark's last held-out run on macOS attributed no request I did not make and missed one prohibition. It has not run on Linux.
 - Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. The first website after the model loads is not named within its 5 seconds.

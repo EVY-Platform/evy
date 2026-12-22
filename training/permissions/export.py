@@ -34,11 +34,9 @@ def fixture_rows():
 
 
 def contract_record():
-    contract = features.load_contract()
-    policy = json.loads(POLICY.read_text(encoding="utf-8"))
     return {
-        "features": {"version": contract["version"], "sha256": io_util.file_sha256(features.CONTRACT)},
-        "policy": {"version": policy["policy_version"], "sha256": io_util.file_sha256(POLICY)},
+        "features": {"sha256": io_util.file_sha256(features.CONTRACT)},
+        "policy": {"sha256": io_util.file_sha256(POLICY)},
     }
 
 
@@ -131,12 +129,8 @@ def export_bundle(run, out, golden="all"):
 
 
 def _assert_contracts(manifest):
-    current = contract_record()
-    recorded = manifest.get("contracts") or {}
-    for name in ("features", "policy"):
-        got = recorded.get(name) or {}
-        if got.get("version") != current[name]["version"] or got.get("sha256") != current[name]["sha256"]:
-            raise ValueError("stale contract")
+    if manifest.get("contracts") != contract_record():
+        raise ValueError("stale contract")
 
 
 def _assert_features(manifest):

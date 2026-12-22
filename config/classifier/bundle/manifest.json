@@ -1,12 +1,10 @@
 {
   "contracts": {
     "features": {
-      "sha256": "dc03aba8a5aa018a214502c03380ba819cadfb8927ab985a21d66bcbc337f7b7",
-      "version": 1
+      "sha256": "296d6d00f083b57fafa2fb8bfe731870dd4c255458d0af37415299567419de9e"
     },
     "policy": {
-      "sha256": "7acb365e6321ee08dd7d79c4fda64d7ab6b48bf5eb688be049c98c40c345dbe2",
-      "version": 3
+      "sha256": "abc7b6272c9fd28d2eda564f9e858883b42d8b5a696129b686e78f8470762355"
     }
   },
   "features": [
@@ -7793,7 +7791,7 @@
       ],
       "margin": 0.04029445673945892,
       "mode": "threshold",
-      "model_sha256": "b7969bdca1709575a02ba6f8ecda1122c2031396d2cbc8dba88b45bfabb9b7c3",
+      "model_sha256": "af5db3c61e0ea0a7db3cfcedd69867139e4f8b36eccf135b1805b3ca189a651d",
       "name": "access",
       "threshold": 0.41605400811619936
     },
@@ -7806,7 +7804,7 @@
       ],
       "margin": 0.2908855101460028,
       "mode": "threshold",
-      "model_sha256": "5cbee8da67ab67f2348385fb8d75fa4a1fcf939dfdf07b3b4697a9e919158866",
+      "model_sha256": "cfeb1e281535c50d2559494b83b530000c16649d739d410bb4d267b71aa0ed4b",
       "name": "action",
       "threshold": 0.335343197910005
     },
@@ -7819,7 +7817,7 @@
       ],
       "margin": 0.10302535014547154,
       "mode": "threshold",
-      "model_sha256": "60a8a1df6e03bc41ac9a50698233529ae0cb4aea51ea3f391d850e669b722d43",
+      "model_sha256": "21196ab24ae3a5c6dd7fe4bad1219e628d74a2b6c29753fdae79d8dd2fd0dd6c",
       "name": "risk",
       "threshold": 0.35231812560215664
     },
@@ -7848,10 +7846,10 @@
       ],
       "margin": 0.000404026426187476,
       "mode": "threshold",
-      "model_sha256": "995fb2b111a303425eab813eeef731e4416a3c847655b1753f7b5da594f80c5d",
+      "model_sha256": "f6e110c931c98bdee5a7778b1a0c1d381a4b0b0db156504e675166f771c4813c",
       "name": "category",
       "threshold": null
     }
   ],
-  "split_manifest_sha256": "134aa2f3235cf64c6fe27807ad38aacab7c494be269b0e093269aefb36bcdefb"
+  "split_manifest_sha256": "04c319712ea0edbbe4d2c8d858f0c376edfb57fda3fac10a4659d488d51a5d08"
 }

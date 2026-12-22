@@ -295,13 +295,13 @@
       ]
     },
     {
-      "why": "an older feature contract",
+      "why": "a changed feature contract",
       "error": "stale_features",
       "edits": [
         {
           "op": "set",
-          "path": "/contracts/features/version",
-          "value": 0
+          "path": "/contracts/features/sha256",
+          "value": "abababababababababababababababababababababababababababababababab"
         }
       ]
     },

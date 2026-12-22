@@ -1,6 +1,6 @@
 # Host replay 398f778d2dba
 
-Step 6 of the always-on permission plan, measured on 15 December 2026 at `f59521d3` with my uncommitted measurement changes. Bundle `398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe`, beside its [validation report](160b8b85a9c7-validation.md).
+Step 6 of the always-on permission plan, measured on 15 December 2026 at `f59521d3` with my uncommitted measurement changes. Bundle `398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe`, beside its [validation report](8b53130ffcc6-validation.md).
 
 This report measures. It does not decide whether either part stays: that is my decision, against the plan's criteria below. Nothing was changed to improve a number. **The sealed test split is still sealed**: `evaluate.py` was never run with `--unseal`.
 
@@ -142,7 +142,7 @@ Through the host's own worker (`Score::score`: queue, worker thread and reply), 
 | Warm p95 within 1 ms, max within 10 ms | macOS p95 0.056 ms at most, max 0.86 ms; Linux p95 0.079 ms at most, max 2.7 ms | Met |
 | Load within 100 ms | macOS 257 to 282 ms on a new library file, 61 to 91 ms after; Linux 17 to 28 ms | Not met on macOS for a new library file; met otherwise |
 | Memory within 32 MiB | macOS about 16 MB; Linux 13.5 MiB | Met |
-| Validation | 13 missed checks and 109 unnecessary prompts in 837 replays outside shell ([validation report](160b8b85a9c7-validation.md)) | No threshold in the plan |
+| Validation | 13 missed checks and 109 unnecessary prompts in 837 replays outside shell ([validation report](8b53130ffcc6-validation.md)) | No threshold in the plan |
 | Sealed test split, run once on the frozen candidate | Not run | Not run (still sealed) |
 
 ## The local model

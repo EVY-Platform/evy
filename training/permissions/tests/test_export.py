@@ -161,19 +161,26 @@ class BundleRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum"):
             export.verify(self.bundle)
 
-    def test_stale_contract_version_fails(self):
-        manifest = _manifest(self.bundle)
-        manifest["contracts"]["features"]["version"] = 99
-        _save_manifest(self.bundle, manifest)
-        with self.assertRaisesRegex(ValueError, "stale contract"):
-            export.verify(self.bundle)
+    def test_stale_contract_digest_fails(self):
+        for name in ("features", "policy"):
+            manifest = _manifest(self.__class__.bundle)
+            manifest["contracts"][name]["sha256"] = "0" * 64
+            _save_manifest(self.bundle, manifest)
+            with self.subTest(contract=name), self.assertRaisesRegex(ValueError, "stale contract"):
+                export.verify(self.bundle)
 
-    def test_stale_contract_hash_fails(self):
-        manifest = _manifest(self.bundle)
-        manifest["contracts"]["policy"]["sha256"] = "0" * 64
-        _save_manifest(self.bundle, manifest)
-        with self.assertRaisesRegex(ValueError, "stale contract"):
-            export.verify(self.bundle)
+    def test_contract_records_hold_only_the_two_digests(self):
+        digest = "0" * 64
+        for change in (
+            lambda contracts: contracts.update(rubric={"sha256": digest}),
+            lambda contracts: contracts["policy"].update(note="extra"),
+            lambda contracts: contracts.pop("policy"),
+        ):
+            manifest = _manifest(self.__class__.bundle)
+            change(manifest["contracts"])
+            _save_manifest(self.bundle, manifest)
+            with self.subTest(contracts=manifest["contracts"]), self.assertRaisesRegex(ValueError, "stale contract"):
+                export.verify(self.bundle)
 
     def test_feature_dimension_mismatch_fails(self):
         manifest = _manifest(self.bundle)

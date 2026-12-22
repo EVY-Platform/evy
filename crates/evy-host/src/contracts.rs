@@ -217,14 +217,12 @@ pub static FILES: FilesContract = FilesContract {
     executable_bits: 0o111,
 };
 
-/// `config/contracts/permissions.json`: the permission vocabulary and the versioned decision
+/// `config/contracts/permissions.json`: the permission vocabulary and the decision
 /// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
 /// (`training/permissions/corpus.py`), whose labels use the same words.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionsContract {
-    /// Recorded with every decision. Bump it with any change to the tables below.
-    pub policy_version: u32,
     pub vocabulary: PermissionVocabulary,
     /// What a verified kind of document or location is about and how protected it is.
     pub resources: BTreeMap<String, ResourceRule>,
@@ -304,7 +302,6 @@ pub(crate) struct IntentRules {
 impl PermissionsContract {
     fn validate(&self) -> Result<()> {
         let v = &self.vocabulary;
-        ensure!(self.policy_version > 0, "policy_version must be positive");
         ensure!(v.kinds == Kind::ALL, "kinds must list every kind in order");
         ensure!(
             v.access == AccessLabel::ALL && v.action == ActionLabel::ALL,
@@ -1211,8 +1208,6 @@ impl HermesSessionContract {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionFeaturesContract {
-    /// Must equal the version recorded in an exported model bundle.
-    pub version: u32,
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
 }
