@@ -74,7 +74,7 @@ pub struct FakeResource {
 pub struct FakeHook {
     /// The call `checked_call` checks, by runtime.
     pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
-    /// The command `checked_question` checks, by runtime.
+    /// The command `checked_question_other` checks, by runtime.
     pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
     /// An argument of a started command that repeats the command as sent: not the command, so
     /// what EVY put before it stays.
@@ -228,9 +228,7 @@ pub struct FakeKeywords {
     /// a call whose end it hides).
     pub unchecked_open: String,
     /// The hook checks the runtime's command of `hook.commands`; once it is allowed, the runtime
-    /// asks its own question about the command EVY sent, then reports it.
-    pub checked_question: String,
-    /// The same, but the question shows another command.
+    /// asks its own question about another command, then reports the call.
     pub checked_question_other: String,
     /// The hook steps of `hook.steps` the rest of the prompt names, in order, then an echo.
     pub hook_steps: String,

@@ -9,7 +9,6 @@
     "plugins"
   ],
   "plugins_dir": "plugins",
-  "plugin_module": "__init__.py",
   "workspace_dir": "runtimes/hermes/workspace",
   "stale_config": "model: {}\n",
   "private_mode": "600",

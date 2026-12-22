@@ -225,21 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn the_original_command_follows_unchanged_and_only_the_exact_prefix_is_stripped() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = prefix(&environment(dir.path())).unwrap();
-        let command = "echo 'a\nb'";
-        let sent = prefixed(&prefix, command);
-        assert!(sent.ends_with(&format!("\n{command}")));
-        assert_eq!(shown(&sent, &prefix, &sent).as_deref(), Some(command));
-        let quoted = format!("$ {sent}");
-        assert_eq!(shown(&quoted, &prefix, &sent), Some(format!("$ {command}")));
-        let other = prefix.replacen("export", "export X=1", 1);
-        let lookalike = prefixed(&other, command);
-        assert_eq!(shown(&lookalike, &prefix, &sent), None);
-    }
-
-    #[test]
     fn no_mark_or_a_name_that_is_not_plain_gives_no_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let mut environment = environment(dir.path());

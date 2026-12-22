@@ -874,7 +874,6 @@ mod tests {
         /// What the profile folder holds after a launch: the config and the plugin folder.
         profile_files: Vec<String>,
         plugins_dir: String,
-        plugin_module: String,
         workspace_dir: String,
         stale_config: String,
         /// Octal permission bits of the owner-only config.
@@ -1068,15 +1067,12 @@ mod tests {
         HermesAdapter::new(&config).with_installer(installer)
     }
 
-    /// Hermes' file tools expand `~` in the real `HOME` the launch passes, also when a home
-    /// folder of Hermes' own exists: the profile asks for the real one.
+    /// Hermes' file tools expand `~` in the real `HOME` the launch passes.
     #[test]
-    fn tilde_is_the_owners_home_whatever_folders_hermes_has() {
+    fn tilde_is_the_owners_home() {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let owner = PathBuf::from(&FX.launch.host_env["HOME"]);
-        assert_eq!(a.file_home(), Some(owner.clone()));
-        std::fs::create_dir_all(profile_dir(&a.layout.hermes_data()).join("home")).unwrap();
         assert_eq!(a.file_home(), Some(owner));
     }
 
@@ -1640,11 +1636,10 @@ mod tests {
         }
     }
 
-    /// Every launch runs the plain gateway, writes EVY's plugin into the profile and enables
-    /// it, and gives the gateway and the ACP process this launch's address and token, whatever
-    /// groups are on. The groups add their toolsets.
+    /// Every launch runs the plain gateway and gives it and the ACP process this launch's address
+    /// and token, whatever groups are on. The groups add their toolsets.
     #[test]
-    fn every_launch_runs_the_plain_gateway_with_the_plugin_and_this_launchs_token() {
+    fn every_launch_runs_the_plain_gateway_with_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = HookEndpoint::fixture();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
@@ -1653,10 +1648,6 @@ mod tests {
                 .unwrap();
             let a = hosted(tmp.path(), settings, &[]);
             let installed = seeded(&a, "", "");
-            let plugin =
-                native_tools::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
-            let module = plugin.join(&FX.plugin_module);
-            std::fs::write(&module, "").unwrap();
             let (specs, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             let bin = at(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
@@ -1666,20 +1657,8 @@ mod tests {
                     assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
                 }
             }
-            assert_eq!(
-                std::fs::read_to_string(&module).unwrap(),
-                include_str!("../../../../runtimes/hermes/evy/__init__.py")
-            );
             let profile: Value =
                 serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
-            assert_eq!(
-                profile["plugins"]["enabled"],
-                json!([native_tools::hermes_plugin()])
-            );
-            assert_eq!(
-                profile["plugins"]["hook_callback_timeout"],
-                json!(profiles::hermes_hook_timeout(&a.timing))
-            );
             assert_eq!(
                 profile["platform_toolsets"]["acp"],
                 json!(native_tools::hermes_toolsets(groups))

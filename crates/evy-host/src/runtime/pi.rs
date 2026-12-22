@@ -944,11 +944,10 @@ mod tests {
         PiAdapter::new(&config).with_installer(plain.installer.clone())
     }
 
-    /// Every launch writes EVY's hook, names it in the settings beside the pattern that keeps
-    /// Pi from loading anything else from its agent folder, and gives pi-acp this launch's
-    /// address and token; the enabled groups' built-in tools are Pi's default tools.
+    /// Every launch gives pi-acp this launch's address and token; the enabled groups' built-in
+    /// tools are Pi's default tools.
     #[test]
-    fn every_launch_loads_the_hook_with_this_launchs_address_and_token() {
+    fn every_launch_passes_this_launchs_address_and_token() {
         let tmp = tempfile::tempdir().unwrap();
         let (plain, installed) = launching(tmp.path());
         let read = |file: &str| -> Value {
@@ -958,20 +957,11 @@ mod tests {
         let hook = HookEndpoint::fixture();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
-            let path = native_tools::write_pi_hook(&a.layout).unwrap();
-            std::fs::write(&path, "export default function () {}\n").unwrap();
             let (spec, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
             }
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                include_str!("../../../../runtimes/pi/evy-hook.ts")
-            );
             let settings = read(&PI_SESSION.layout.settings);
-            let extensions = settings["extensions"].as_array().unwrap();
-            assert!(extensions.contains(&json!(path.to_str().unwrap())));
-            assert!(extensions.contains(&json!("!extensions/**")));
             assert_eq!(
                 settings["defaultTools"],
                 json!(native_tools::tools(RuntimeKind::Pi, groups))

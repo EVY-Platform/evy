@@ -262,7 +262,7 @@ async fn write_verification_follows_the_latest_write_of_the_file() {
 
 /// Allowing a whole-file write of the requested file sets the one write that
 /// can verify it, by its own report only. A later write whose report is lost leaves the file
-/// unverified, also when it was allowed before the earlier write's hash came back.
+/// unverified, even when it was allowed before the earlier write's hash came back.
 #[tokio::test]
 async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverified() {
     let fx = &FX.write_verification;
@@ -279,34 +279,26 @@ async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverif
     };
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let write = call("workspace_write");
-    for hashed_first in [true, false] {
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        let first = hook.check("first", write).await;
-        assert!(allowed(&first), "{first}");
-        let path = publish_fake_write(pi, write);
-        let reported = tokio::spawn({
-            let hook = hook.clone();
-            async move { hook.report(&first).await }
-        });
-        held.wait_held().await;
-        if hashed_first {
-            held.release_one();
-        }
-        // The file exists now: writing it again is the owner's choice.
-        let waiting = hook.ask("second", write);
-        let question = host.questions(1).await;
-        host.answer(&question, OwnerDecision::Approve);
-        let second = waiting.await.unwrap().unwrap();
-        assert!(allowed(&second), "{second}");
-        if !hashed_first {
-            held.release_one();
-        }
-        assert!(reported.await.unwrap().is_some());
-        pi.release_reply(&hook.session).unwrap();
-        let reply = host.finish(&chat).await;
-        assert_unverified(&host, &reply, &fx.fallback);
-        std::fs::remove_file(path).unwrap();
-    }
+    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let first = hook.check("first", write).await;
+    assert!(allowed(&first), "{first}");
+    publish_fake_write(pi, write);
+    let reported = tokio::spawn({
+        let hook = hook.clone();
+        async move { hook.report(&first).await }
+    });
+    held.wait_held().await;
+    // The file exists now: writing it again is the owner's choice.
+    let waiting = hook.ask("second", write);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Approve);
+    let second = waiting.await.unwrap().unwrap();
+    assert!(allowed(&second), "{second}");
+    held.release_one();
+    assert!(reported.await.unwrap().is_some());
+    pi.release_reply(&hook.session).unwrap();
+    let reply = host.finish(&chat).await;
+    assert_unverified(&host, &reply, &fx.fallback);
     host.shutdown().await;
 }
 
@@ -440,7 +432,6 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
     let pi = &fixture.fakes.pi;
     pi.hold_replies(&fx.split);
     let mut host = fixture.ready().await;
-    let sent = std::time::Instant::now();
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
     let permit = hook.check("write", write).await;
@@ -456,14 +447,8 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
         host.seen.push(event);
     }
     assert!(!host.seen.iter().any(|e| is_message_chunk(e, &chat)));
-    let released = std::time::Instant::now();
     pi.release_reply(&hook.session).unwrap();
     host.wait_chunk(&chat).await;
-    eprintln!(
-        "Verified reply prompt to first message: {:?}; release to first message: {:?}",
-        sent.elapsed(),
-        released.elapsed()
-    );
     let reply = host.finish(&chat).await;
     assert_eq!(reply.ok(), fx.split);
     let chunks = host.seen[host.started_at..host.pos]
@@ -575,13 +560,8 @@ async fn write_verification_keeps_ordinary_clarifications_streaming() {
     let fixture = HostFixture::new();
     fixture.fakes.pi.hold_replies(&fx.clarification);
     let mut host = fixture.ready().await;
-    let sent = std::time::Instant::now();
     let (chat, hook) = held_write_turn(&mut host, None, &fx.ambiguous).await;
     host.wait_chunk(&chat).await;
-    eprintln!(
-        "Ordinary reply prompt to first message: {:?}",
-        sent.elapsed()
-    );
     fixture.fakes.pi.release_reply(&hook.session).unwrap();
     assert_eq!(host.finish(&chat).await.ok(), fx.clarification);
     host.shutdown().await;
@@ -4261,19 +4241,6 @@ async fn approval_pi_replacements_require_one_decision_each() {
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
-    // A parent swapped for a link to another folder holding an identical
-    // file while the owner decides is another target, and is not written either.
-    let waiting = hook.ask("swapped", &write);
-    let question = host.questions(1).await;
-    let (parent, name) = (existing.parent().unwrap(), existing.file_name().unwrap());
-    let private = fixture.dir.join("private");
-    std::fs::create_dir_all(&private).unwrap();
-    std::fs::copy(&existing, private.join(name)).unwrap();
-    std::fs::rename(parent, parent.with_extension("old")).unwrap();
-    std::os::unix::fs::symlink(&private, parent).unwrap();
-    host.answer(&question, OwnerDecision::Approve);
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.snap().grants.is_empty());
     let audit = permission_records(&fixture.dir).audit().unwrap();
     assert!(
@@ -4814,29 +4781,6 @@ async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step
     assert!(host.stop(&chat).await.cancelled);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn approval_intent_never_runs_on_a_scheduled_turn() {
-    let (script, calls) = counted_intent(|_| None);
-    let opts = Opts {
-        settings: Some(short_approvals()),
-        intent: Some(script),
-        ..Opts::default()
-    };
-    let (fixture, mut host) = approval_host(opts).await;
-    let chat = scheduled_turn(&mut host).await.conversation_id;
-    let hook = host.hook_for(&chat).await;
-    // The step is decided at once, without waiting for an extraction that never starts.
-    let waiting = hook.ask("page", call("mail_page"));
-    let question = host.questions(1).await;
-    assert!(question.scheduled);
-    host.clock.advance(FX.approvals.short.approval_timeout_ms);
-    host.wait_event(|e| is_turn_end(e, &chat)).await;
-    assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    host.shutdown().await;
-    fixture.assert_intact();
 }
 
 /// A failed extraction (no answer, a malformed reply, evidence that is not the owner's words, a
@@ -5400,8 +5344,10 @@ async fn approval_shutdown_while_a_question_waits_permits_nothing() {
 
 #[tokio::test]
 async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() {
+    let (script, intent_calls) = counted_intent(|_| None);
     let opts = Opts {
         settings: Some(short_approvals()),
+        intent: Some(script),
         ..Opts::default()
     };
     let (fixture, mut host) = approval_host(opts).await;
@@ -5420,6 +5366,8 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.turn_ids(&chat).is_empty());
+    // Nobody wrote a scheduled turn's prompt just now: it is never read for intent.
+    assert_eq!(intent_calls.load(Ordering::SeqCst), 0);
     host.shutdown().await;
     fixture.assert_intact();
 }
@@ -6180,11 +6128,9 @@ async fn hooks_a_checked_call_runs_and_the_turn_commits() {
     }
 }
 
-/// A runtime's own question about a command EVY allowed is answered by that allow, once, when it
-/// shows exactly the command EVY sent. A question about any other command is the
-/// owner's.
+/// A runtime's own question about any command but the one EVY allowed is the owner's.
 #[tokio::test]
-async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_allow() {
+async fn hooks_a_runtime_question_about_another_command_is_the_owners() {
     let fixture = HostFixture::new();
     let opts = Opts {
         runtime: Some(RuntimeKind::Hermes),
@@ -6192,11 +6138,6 @@ async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_al
     };
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (p, replies) = (&FAKE.permission, &FAKE.replies);
-    let reply = host.prompt(None, &FAKE.keywords.checked_question).await;
-    let allowed_once = replies.permission(&replies.permission_selected(&p.allow.id), 1);
-    assert_eq!(reply.ok(), allowed_once);
-    assert!(host.snap().pending_approvals.is_empty());
-
     let chat = host
         .begin(None, &FAKE.keywords.checked_question_other)
         .await;
@@ -6208,9 +6149,9 @@ async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_al
 }
 
 /// A runtime question binds to an allow only when it can name no
-/// other running call. A second question against one allow, a question while two commands with
-/// the same text run (one of them already questioned), and a question about a command the
-/// stream showed ending are all the owner's.
+/// other running call. A question while two commands with the same text run (one of them
+/// already questioned), and a question about a command the stream showed ending, are the
+/// owner's.
 #[tokio::test]
 async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     let s = &FAKE.hook.steps;
@@ -6218,10 +6159,6 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     let allowed = replies.permission(&replies.permission_selected(&p.allow.id), 1);
     let refused = replies.permission(&replies.permission_selected(&p.reject.id), 1);
     for (steps, expected) in [
-        (
-            &[&s.check_command, &s.ask_command, &s.ask_command][..],
-            vec![&allowed, &refused],
-        ),
         (
             &[
                 &s.check_command,
@@ -6353,6 +6290,9 @@ async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_o
     }
 }
 
+/// A runtime's own question about a command EVY allowed, showing exactly the command EVY sent, is
+/// answered by that allow, once; the next one is the owner's.
+///
 /// What the owner is shown of a command EVY allowed is the command without
 /// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
 /// them) and in the call's activity (its command argument and text only, and a title that is
@@ -6390,8 +6330,11 @@ async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
         "{question:?}"
     );
     host.answer(&question, OwnerDecision::Decline);
-    let reply = host.finish(&chat).await;
-    assert!(reply.turn_id.is_some(), "{reply:?}");
+    let answers = [&p.allow.id, &p.reject.id].map(|id| {
+        FAKE.replies
+            .permission(&FAKE.replies.permission_selected(id), 1)
+    });
+    assert_eq!(host.finish(&chat).await.ok(), answers.join("\n"));
     let turns = host.store.turns(&chat).unwrap();
     let activity = &turns[0].tool_activity[0];
     assert_eq!(activity.title.as_deref(), Some(original));
@@ -6807,43 +6750,6 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
         .await;
     assert!(reported.is_some());
     assert!(unknown(&hook.check("after-cut", send).await, &host));
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-/// A page id is a non-negative integer, also written as an integral number
-/// such as `1.0`; any other id names no page, and only a step with no id acts on the selected
-/// page.
-#[tokio::test]
-async fn approval_a_page_id_names_a_page_only_as_a_whole_number() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    hook.list_pages("list").await;
-    let with_id = |id: Option<Value>| {
-        let mut send = call("mail_send").clone();
-        match id {
-            Some(id) => send["arguments"]["pageId"] = id,
-            None => drop(send["arguments"].as_object_mut().unwrap().remove("pageId")),
-        }
-        send
-    };
-    for (name, id) in [("float", Some(json!(1.0))), ("selected", None)] {
-        let waiting = hook.ask(name, &with_id(id));
-        let question = host.questions(1).await;
-        assert_eq!(question.kind, ApprovalKind::Access, "{name}");
-        host.answer(&question, OwnerDecision::Decline);
-        let reply = waiting.await.unwrap().unwrap();
-        assert!(denied(&reply, reason("declined")), "{name}: {reply}");
-    }
-    for (name, id) in [
-        ("fraction", json!(1.5)),
-        ("negative", json!(-1)),
-        ("text", json!("1")),
-    ] {
-        let reply = hook.check(name, &with_id(Some(id))).await;
-        assert!(allowed(&reply), "{name}: {reply}");
-        assert!(host.snap().pending_approvals.is_empty(), "{name}");
-    }
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

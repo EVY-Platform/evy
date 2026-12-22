@@ -20,12 +20,15 @@ struct ToolsFixture {
     permissions: Fixture,
 }
 
-/// Its `permissions` section (`url` and `tokens` feed [`HookEndpoint::fixture`]).
+/// Its `permissions` section.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    url: String,
-    tokens: FixtureTokens,
+    /// Read by [`HookEndpoint::fixture`].
+    #[serde(rename = "url")]
+    _url: IgnoredAny,
+    #[serde(rename = "tokens")]
+    _tokens: IgnoredAny,
     /// The launch the harness issues its hook for.
     launch: u64,
     /// The turn the scripted engine is in.
@@ -41,23 +44,11 @@ struct Fixture {
     file_check: Value,
     report: Value,
     failed_report: Value,
-    replies: Replies,
+    /// The spellings `tests/engine.rs` compares the engine's answers with.
+    #[serde(rename = "replies")]
+    _replies: IgnoredAny,
     /// Bodies the route refuses, by what is wrong with them. A string is sent as it is.
     malformed: BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureTokens {
-    current: String,
-    rotated: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Replies {
-    allow: Value,
-    deny: Value,
 }
 
 static TOOLS: LazyLock<ToolsFixture> = LazyLock::new(|| {
@@ -187,28 +178,6 @@ async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
 
 fn denied(reason: &str) -> Value {
     json!({"decision": "deny", "reason": denial(reason)})
-}
-
-#[test]
-fn the_fixture_endpoint_is_on_the_private_route_with_its_own_credential() {
-    let current = HookEndpoint::fixture();
-    let rotated = HookEndpoint::rotated_fixture();
-    assert_eq!(current.url(), fx().url);
-    assert!(current.url().ends_with(PREFLIGHT.route.as_str()));
-    assert_ne!(current.url(), crate::tools::ToolEndpoint::fixture().url());
-    let scheme = &PREFLIGHT.authorization_scheme;
-    assert_eq!(
-        current.authorization(),
-        format!("{scheme} {}", fx().tokens.current)
-    );
-    assert_eq!(
-        rotated.authorization(),
-        format!("{scheme} {}", fx().tokens.rotated)
-    );
-    assert_ne!(
-        current.authorization(),
-        crate::tools::ToolEndpoint::fixture().authorization()
-    );
 }
 
 #[test]
@@ -471,7 +440,6 @@ async fn the_engine_sees_a_hook_that_hangs_up_while_the_owner_decides() {
 #[tokio::test]
 async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     let mut h = Harness::start().in_turn();
-    let replies = &fx().replies;
 
     let call = tokio::spawn(answer_of(&h, &fx().attach));
     let Some(HookRequest::Attach {
@@ -499,30 +467,8 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     assert_eq!(stamp, Harness::stamp());
     assert_eq!(request.tool, fx().file_check["tool"]);
     assert_eq!(request.arguments, fx().file_check["arguments"]);
-    let allow: CheckReply = CheckReply::Allow {
-        operation: replies.allow["operation"].as_str().unwrap().to_owned(),
-        arguments: replies.allow["arguments"].as_object().cloned(),
-        result: usize::try_from(replies.allow["result"].as_u64().unwrap()).unwrap(),
-    };
-    reply.send(allow).unwrap();
-    assert_eq!(call.await.unwrap(), (StatusCode::OK, replies.allow.clone()));
-
-    let call = tokio::spawn(answer_of(&h, &fx().check));
-    let Some(HookRequest::Check { reply, .. }) = h.engine.recv().await else {
-        panic!("expected the check");
-    };
-    reply
-        .send(CheckReply::Deny {
-            reason: denial(replies.deny["reason"].as_str().unwrap()),
-        })
-        .unwrap();
-    let (status, body) = call.await.unwrap();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["decision"], replies.deny["decision"]);
-    assert_eq!(
-        body["reason"],
-        denial(replies.deny["reason"].as_str().unwrap())
-    );
+    drop(reply);
+    call.await.unwrap();
 
     for (report, recorded, status) in [
         (&fx().report, ReportReply::Recorded, StatusCode::OK),

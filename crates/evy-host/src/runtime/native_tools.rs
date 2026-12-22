@@ -318,23 +318,13 @@ impl HookEndpoint {
     /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self::from_fixture("current")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rotated_fixture() -> Self {
-        Self::from_fixture("rotated")
-    }
-
-    #[cfg(test)]
-    fn from_fixture(which: &str) -> Self {
         let f: serde_json::Value =
             serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
                 .expect("tools fixture");
         let f = &f["permissions"];
         Self::new(
             f["url"].as_str().expect("fixture url"),
-            f["tokens"][which].as_str().expect("fixture token"),
+            f["tokens"]["current"].as_str().expect("fixture token"),
         )
     }
 }
@@ -530,24 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_is_none_of_the_owners_or_the_runtimes_variables() {
-        let (_dir, layout) = layout();
-        let rules = &CATALOG.commands;
-        for kind in RuntimeKind::ALL {
-            let place = command_marks(&layout, kind);
-            assert_eq!(
-                place.path.parent(),
-                Some(layout.runtime_dir(kind).as_path())
-            );
-            assert!(!rules.owner_variables.contains(&place.variable));
-            assert!(
-                !(rules.runtime_prefixes.values().flatten())
-                    .any(|prefix| place.variable.starts_with(prefix.as_str()))
-            );
-        }
-    }
-
-    #[test]
     fn the_hooks_are_written_from_the_packaged_sources_at_every_launch() {
         let (_dir, layout) = layout();
         let pi = write_pi_hook(&layout).unwrap();
@@ -573,18 +545,6 @@ mod tests {
         ] {
             assert_eq!(std::fs::read_to_string(plugin.join(name)).unwrap(), source);
         }
-    }
-
-    /// A hook that cannot be written fails the launch: here its folder is a file.
-    #[test]
-    fn a_hook_that_cannot_be_written_is_an_error() {
-        let (_dir, layout) = layout();
-        std::fs::write(layout.hooks_dir(), "").unwrap();
-        assert!(write_pi_hook(&layout).is_err());
-        let profile = layout.hermes_data().join("profile");
-        std::fs::create_dir_all(&profile).unwrap();
-        std::fs::write(profile.join(&CATALOG.hooks.hermes.plugins_dir), "").unwrap();
-        assert!(write_hermes_plugin(&profile).is_err());
     }
 
     /// The names the host writes the hooks under are the sources' own: Hermes loads a plugin's

@@ -30,8 +30,7 @@
   "permissions": {
     "url": "http://127.0.0.1:4321/permissions",
     "tokens": {
-      "current": "fixture-adapter-token",
-      "rotated": "rotated-fixture-adapter-token"
+      "current": "fixture-adapter-token"
     },
     "launch": 3,
     "generation": 7,
@@ -78,12 +77,7 @@
     },
     "replies": {
       "allow": {
-        "decision": "allow",
-        "operation": "operation-1",
-        "arguments": {
-          "path": "/workspace/notes.txt"
-        },
-        "result": 65536
+        "decision": "allow"
       },
       "deny": {
         "decision": "deny",

@@ -564,6 +564,85 @@
       }
     },
     {
+      "name": "a page id written as an integral float names that page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": 1.0,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "consequential",
+        "risk": "high",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a page id that is a fraction names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": 1.5,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "a negative page id names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": -1,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "a page id written as text names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": "1",
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
       "name": "a click on a page with no known address",
       "runtime": "pi",
       "request": {

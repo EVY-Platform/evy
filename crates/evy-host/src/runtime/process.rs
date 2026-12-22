@@ -952,31 +952,13 @@ mod tests {
         let mark = place.create().unwrap();
         let (shell, dropped) = run_command(dir.path(), &F.drops_mark, Some(&mark)).await;
         let _leftovers = Leftovers(vec![shell, dropped]);
-        let ending = place.end(grace(), poll()).await.unwrap();
-        assert_eq!(
-            ending,
-            Ending {
-                ended: 1,
-                left: vec![dropped]
-            }
-        );
-        // Ended, though this test may not have collected it yet.
-        wait_until(|| !alive(shell)).await;
-        assert!(alive(dropped));
-    }
-
-    /// A stop that leaves a command's process running succeeds and returns its id.
-    #[tokio::test]
-    async fn a_stop_returns_the_processes_it_left_running() {
-        let dir = tempfile::tempdir().unwrap();
-        let place = place(dir.path());
-        let mark = place.create().unwrap();
-        let (shell, dropped) = run_command(dir.path(), &F.drops_mark, Some(&mark)).await;
-        let _leftovers = Leftovers(vec![shell, dropped]);
         let left = (place.end_logged(grace(), poll(), &LogSink::discard(), "test"))
             .await
             .unwrap();
         assert_eq!(left, super::super::LeftRunning(vec![dropped]));
+        // Ended, though this test may not have collected it yet.
+        wait_until(|| !alive(shell)).await;
+        assert!(alive(dropped));
     }
 
     /// Not a check of its own: the marked child [`the_variable_alone_marks_a_process`] starts.

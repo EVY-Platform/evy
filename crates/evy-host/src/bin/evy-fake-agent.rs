@@ -535,22 +535,17 @@ impl Agent {
         fill(&FAKE.replies.checked, &[("decision", &decision)])
     }
 
-    /// Checks the runtime's command; once allowed, asks a question about it as Hermes does for a
-    /// command it finds dangerous (showing the command EVY sent, or `permission.command` when
-    /// `other`), then reports the call.
-    async fn checked_question(&self, session_id: &str, other: bool) -> String {
-        let p = &FAKE.permission;
-        let call =
-            &FAKE.hook.commands[&self.args.runtime.expect("checked-question needs --runtime")];
+    /// Checks the runtime's command; once allowed, asks a question as Hermes does for a command
+    /// it finds dangerous, showing `permission.command` instead, then reports the call.
+    async fn checked_question_other(&self, session_id: &str) -> String {
+        let runtime = (self.args.runtime).expect("checked-question-other needs --runtime");
+        let call = &FAKE.hook.commands[&runtime];
         let answer = self.check(session_id, &call.tool_call_id, call).await;
         let Some(operation) = answer["operation"].as_str() else {
             let decision = answer["decision"].as_str().unwrap_or_default();
             return fill(&FAKE.replies.checked, &[("decision", decision)]);
         };
-        let sent = (answer["arguments"]["command"].as_str())
-            .or_else(|| call.arguments["command"].as_str())
-            .unwrap_or_default();
-        let shown = if other { p.command.as_str() } else { sent };
+        let shown = &FAKE.permission.command;
         let reply = (self.command_question(session_id, &call.tool_call_id, shown)).await;
         self.report(operation, None).await;
         reply
@@ -875,9 +870,8 @@ impl Agent {
             reply
         } else if keyword == keywords.checked_call {
             self.checked_call(&session_id).await
-        } else if keyword == keywords.checked_question || keyword == keywords.checked_question_other
-        {
-            (self.checked_question(&session_id, keyword == keywords.checked_question_other)).await
+        } else if keyword == keywords.checked_question_other {
+            self.checked_question_other(&session_id).await
         } else if keyword == keywords.unchecked_call || keyword == keywords.unchecked_open {
             Self::unchecked_call(&session_id, keyword == keywords.unchecked_open);
             replies.echo(trimmed)
