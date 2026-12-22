@@ -125,7 +125,6 @@ pub struct EngineSettings {
 pub struct ApprovalSettings {
     /// How long one question waits, from its receipt, before it expires unanswered.
     pub timeout: Duration,
-    pub reply_margin: Duration,
     pub attach_wait: Duration,
     pub limits: ApprovalLimits,
 }
@@ -302,7 +301,6 @@ impl Operational {
                 },
                 approvals: ApprovalSettings {
                     timeout: t.approvals.timeout,
-                    reply_margin: t.approvals.reply_margin,
                     attach_wait: t.approvals.attach_wait,
                     limits: l.approvals,
                 },
@@ -495,10 +493,10 @@ mod tests {
     #[test]
     fn the_check_wait_is_the_approval_timeout_plus_its_margin() {
         let s = Settings::defaults();
-        let approvals = &s.engine().approvals;
+        let tools = s.tools();
         assert_eq!(
-            s.tools().check_wait,
-            approvals.timeout + approvals.reply_margin
+            tools.check_wait,
+            s.engine().approvals.timeout + tools.reply_margin
         );
     }
 

@@ -513,9 +513,7 @@ impl Core {
         request: CheckRequest,
         reply: oneshot::Sender<CheckReply>,
     ) {
-        let tools = self.config.settings.tools();
-        let margin = self.config.settings.engine().approvals.reply_margin;
-        let deadline = self.clock.now() + tools.check_wait - margin;
+        let deadline = self.clock.now() + self.approval_timeout();
         let deny = |reply: oneshot::Sender<CheckReply>, reason: Denial| {
             let _ = reply.send(CheckReply::denied(reason));
         };
@@ -556,12 +554,13 @@ impl Core {
             Ok(look) => look,
             Err(known) => return self.checked(generation, request, &known, deadline, reply),
         };
+        let wait = self.config.settings.tools().observe_wait;
         let key = new_id();
         let looked = key.clone();
         let failed = key.clone();
         let task = self.spawn_task(
             async move {
-                let observed = facts::within(tools.observe_wait, move || look.observe(&paths));
+                let observed = facts::within(wait, move || look.observe(&paths));
                 super::TaskMsg::Observed {
                     generation,
                     key: looked,
