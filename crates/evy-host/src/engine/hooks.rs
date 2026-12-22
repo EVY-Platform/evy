@@ -742,8 +742,8 @@ impl Core {
         };
         ToolActivity {
             title: (shaped.title).map(|title| crate::acp::clip(&title, limits.clip_bytes)),
-            input: crate::acp::tool_payload(shaped.input.as_ref(), limits.tool_payload_bytes),
-            output: crate::acp::tool_payload(shaped.output.as_ref(), limits.tool_payload_bytes),
+            input: crate::acp::tool_payload(shaped.input, limits.tool_payload_bytes),
+            output: crate::acp::tool_payload(shaped.output, limits.tool_payload_bytes),
             ..shaped
         }
     }

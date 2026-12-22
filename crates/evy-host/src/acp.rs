@@ -1256,13 +1256,13 @@ impl Dispatcher {
             state.replay_dropped += 1;
             return;
         }
-        let event = self.classify(kind, &params, &mut state);
         let stream = state.pending.values().find_map(|p| match p {
             Pending::Prompt {
                 session_id: s, tx, ..
             } if s == session_id => Some(tx),
             _ => None,
         });
+        let event = self.classify(kind, &params, &state.inbound);
         match (stream, event) {
             (Some(tx), Some(event)) => {
                 let _ = tx.send(event);
@@ -1275,15 +1275,19 @@ impl Dispatcher {
         }
     }
 
-    fn classify(&self, kind: &str, params: &Value, state: &mut State) -> Option<TurnEvent> {
+    fn classify(
+        &self,
+        kind: &str,
+        params: &Value,
+        inbound: &permission::Inbound,
+    ) -> Option<TurnEvent> {
         let update = &params["update"];
         let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
                 let session_id = params.get("sessionId").and_then(Value::as_str);
-                if kind == "tool_call_update"
-                    && state.inbound.mirrors(session_id.unwrap_or_default(), id)
+                if kind == "tool_call_update" && inbound.mirrors(session_id.unwrap_or_default(), id)
                 {
                     // A card for the question itself, not progress of a tool: the question is
                     // already on the stream, and the tool has not been allowed to run. A start
@@ -1418,13 +1422,29 @@ fn prompt_outcome(result: &Value) -> TurnOutcome {
     }
 }
 
-pub(crate) fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
+pub(crate) fn tool_payload(value: Option<Value>, max_bytes: usize) -> Option<Value> {
     let value = value.filter(|value| !value.is_null())?;
-    Some(if value.to_string().len() <= max_bytes {
-        value.clone()
+    Some(if fits(&value, max_bytes) {
+        value
     } else {
         Value::String("Tool payload exceeds the history size limit.".into())
     })
+}
+
+/// Whether `value` as JSON is at most `max_bytes`, without writing past the limit.
+fn fits(value: &Value, max_bytes: usize) -> bool {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = (self.0.checked_sub(bytes.len()))
+                .ok_or_else(|| std::io::Error::other("over the limit"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
 #[expect(
@@ -1640,6 +1660,20 @@ mod tests {
         assert!(c.ends_with('…'));
         assert_eq!(c.chars().count(), case.kept_chars);
         assert_eq!(clip(&case.short, case.limit), case.short);
+    }
+
+    #[test]
+    fn a_tool_payload_is_kept_up_to_its_limit_and_replaced_past_it() {
+        let payload = json!({ "text": FX.clip.short, "lines": [FX.clip.char] });
+        let size = payload.to_string().len();
+        assert_eq!(
+            tool_payload(Some(payload.clone()), size),
+            Some(payload.clone())
+        );
+        let replaced = tool_payload(Some(payload), size - 1).unwrap();
+        assert!(replaced.is_string(), "{replaced}");
+        assert_eq!(tool_payload(Some(Value::Null), size), None);
+        assert_eq!(tool_payload(None, size), None);
     }
 
     /// A connection without an agent: the test feeds the dispatcher the agent's lines in the
