@@ -155,6 +155,12 @@ pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// A fresh, unpredictable secret (a token, an operation's key, a mark's value). Not
+/// [`new_id`], which is ordered by time.
+pub(crate) fn secret() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

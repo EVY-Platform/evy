@@ -11,8 +11,8 @@
 //!
 //! A change reads the target's existence and SHA-256, bounded; a target that is not a regular
 //! file, has more than one hard link, is too large or cannot be read is unresolved. A change
-//! inside EVY's data folder but not inside the runtime's own workspace is protected (step 0
-//! showed a write into Pi's extensions folder runs as code in the next session). Before a change
+//! inside EVY's data folder but not inside the runtime's own workspace is protected (a write
+//! into Pi's extensions folder runs as code in the next session). Before a change
 //! is committed, and before a reported write counts, the checked path is resolved again and must
 //! give the same target.
 
@@ -428,7 +428,7 @@ mod tests {
         ));
     }
 
-    /// Review finding 2: paths are judged by the workspace the launch pinned. A workspace root
+    /// Paths are judged by the workspace the launch pinned. A workspace root
     /// replaced by a link into EVY's folder afterwards, or a link already when the launch
     /// starts, resolves nothing, so that folder never passes for the workspace.
     #[test]
@@ -491,7 +491,7 @@ mod tests {
         }
     }
 
-    /// Review finding 1: a change is committed, and a reported write counts, only while the
+    /// A change is committed, and a reported write counts, only while the
     /// checked path still finds the same target. Swapping a parent for a link into EVY's folder
     /// with an identical file, or a missing leaf, is a different target.
     #[test]

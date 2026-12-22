@@ -678,7 +678,7 @@ sequenceDiagram
     T->>E: attach. The session can now get a prompt
     K->>T: check with the call as the model wrote it
     T->>T: for a file tool, resolve the path and read whether the target exists and its hash
-    T->>E: ExecutorRequest with the turn generation and the launch
+    T->>E: HookRequest with the turn generation and the launch
     E->>E: build one Operation from the facts, assign the four labels
     E->>P: look up saved grants
     alt Deny or pause

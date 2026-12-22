@@ -123,7 +123,7 @@ mod tests {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// Review finding 11: a setup step that fails, or a mark file that holds anything but this
+    /// A setup step that fails, or a mark file that holds anything but this
     /// launch's value, ends the command before it runs.
     #[test]
     fn a_failed_step_or_another_mark_ends_the_command_before_it_runs() {

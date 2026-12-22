@@ -261,7 +261,7 @@ async fn each_launch_has_its_own_hook_token_and_the_previous_one_stops_at_once()
     // Revoking an older launch leaves the newer one; revoking the newer one ends it.
     h.server.revoke_hook(h.launch);
     let call = tokio::spawn(answer(h.post(&next.authorization(), &fx().attach)));
-    let Some(ExecutorRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
         panic!("expected the attach");
     };
     assert_eq!(caller.launch, launch);
@@ -379,7 +379,7 @@ async fn outside_a_turn_a_check_is_denied_and_attach_and_report_still_reach_the_
     assert!(h.engine.try_recv().is_err());
 
     let call = tokio::spawn(answer_of(&h, &fx().report));
-    let Some(ExecutorRequest::Report { reply, request, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Report { reply, request, .. }) = h.engine.recv().await else {
         panic!("expected the report");
     };
     assert_eq!(request.outcome, Outcome::Completed);
@@ -423,7 +423,7 @@ async fn a_full_queue_or_a_stopped_engine_is_a_refusal() {
     );
 }
 
-/// Review finding 8: a check whose file EVY could not look at in time still reaches the engine,
+/// A check whose file EVY could not look at in time still reaches the engine,
 /// which counts it for the call before refusing it.
 #[tokio::test]
 async fn a_check_whose_file_could_not_be_read_in_time_still_reaches_the_engine() {
@@ -431,7 +431,7 @@ async fn a_check_whose_file_could_not_be_read_in_time_still_reaches_the_engine()
     let max = Settings::defaults().tools().limits.max_observed_bytes;
     std::fs::write(h.workspace.path().join("notes.txt"), vec![0; max]).unwrap();
     let call = tokio::spawn(answer_of(&h, &fx().file_check));
-    let Some(ExecutorRequest::Check {
+    let Some(HookRequest::Check {
         request,
         observed,
         reply,
@@ -454,7 +454,7 @@ async fn a_check_whose_file_could_not_be_read_in_time_still_reaches_the_engine()
 async fn no_answer_in_time_is_a_denial_and_the_engine_sees_the_hook_leave() {
     let mut h = Harness::with(|tools| tools.check_wait = fx().short_wait).in_turn();
     let call = tokio::spawn(answer_of(&h, &fx().check));
-    let Some(ExecutorRequest::Check { mut reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Check { mut reply, .. }) = h.engine.recv().await else {
         panic!("expected the check");
     };
     assert_eq!(
@@ -469,7 +469,7 @@ async fn no_answer_in_time_is_a_denial_and_the_engine_sees_the_hook_leave() {
 async fn the_engine_sees_a_hook_that_hangs_up_while_the_owner_decides() {
     let mut h = Harness::start().in_turn();
     let call = tokio::spawn(answer_of(&h, &fx().check));
-    let Some(ExecutorRequest::Check { mut reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Check { mut reply, .. }) = h.engine.recv().await else {
         panic!("expected the check");
     };
     assert!(!reply.is_closed());
@@ -487,7 +487,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     std::fs::write(h.workspace.path().join("notes.txt"), "old\n").unwrap();
 
     let call = tokio::spawn(answer_of(&h, &fx().attach));
-    let Some(ExecutorRequest::Attach {
+    let Some(HookRequest::Attach {
         caller,
         session_id,
         reply,
@@ -501,7 +501,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     assert_eq!(call.await.unwrap(), (StatusCode::OK, json!({})));
 
     let call = tokio::spawn(answer_of(&h, &fx().file_check));
-    let Some(ExecutorRequest::Check {
+    let Some(HookRequest::Check {
         caller,
         generation,
         request,
@@ -531,7 +531,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
     assert_eq!(call.await.unwrap(), (StatusCode::OK, replies.allow.clone()));
 
     let call = tokio::spawn(answer_of(&h, &fx().check));
-    let Some(ExecutorRequest::Check {
+    let Some(HookRequest::Check {
         observed, reply, ..
     }) = h.engine.recv().await
     else {
@@ -558,7 +558,7 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         ),
     ] {
         let call = tokio::spawn(answer_of(&h, report));
-        let Some(ExecutorRequest::Report { request, reply, .. }) = h.engine.recv().await else {
+        let Some(HookRequest::Report { request, reply, .. }) = h.engine.recv().await else {
             panic!("expected the report");
         };
         assert_eq!(
@@ -569,10 +569,10 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         assert_eq!(call.await.unwrap(), (status, json!({})));
     }
 
-    // Review finding 8: a request carries the open attempts of its launch as authenticated.
+    // A request carries the open attempts of its launch as authenticated.
     assert_eq!(h.server.open_attempt(h.launch), 1);
     let call = tokio::spawn(answer_of(&h, &fx().attach));
-    let Some(ExecutorRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
+    let Some(HookRequest::Attach { caller, reply, .. }) = h.engine.recv().await else {
         panic!("expected the attach");
     };
     assert_eq!(caller.opens, 1);
@@ -597,7 +597,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
             let call = tokio::spawn(answer_of(&h, request));
             let verb = request[&PREFLIGHT.envelope.verb].as_str().unwrap();
             let expected = match h.engine.recv().await.unwrap() {
-                ExecutorRequest::Attach {
+                HookRequest::Attach {
                     session_id, reply, ..
                 } => {
                     assert_eq!(verb, Verb::Attach.as_str(), "{name}");
@@ -616,7 +616,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
                         (StatusCode::FORBIDDEN, json!({}))
                     })
                 }
-                ExecutorRequest::Check {
+                HookRequest::Check {
                     request: check,
                     reply,
                     ..
@@ -631,7 +631,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
                     reply.send(sent).unwrap();
                     answer.map(|_| (StatusCode::OK, body.clone()))
                 }
-                ExecutorRequest::Report {
+                HookRequest::Report {
                     request: report,
                     reply,
                     ..

@@ -119,9 +119,12 @@ def post_tool_call(session_id, tool_call_id, status, result, **_):
     operation, wanted = allowed
     body = {"verb": "report", "operation": operation, "outcome": outcome}
     if wanted:
-        data = str(result).encode()
+        text = str(result)
+        # A character is at least one byte, so the first `wanted` characters hold the first
+        # `wanted` bytes.
+        data = text[:wanted].encode()
         body["result"] = data[:wanted].decode(errors="ignore")
-        if len(data) > wanted:
+        if len(text) > wanted or len(data) > wanted:
             body["truncated"] = True
     _tell(body)
 

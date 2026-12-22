@@ -2655,8 +2655,14 @@ pub(crate) mod tests {
         if let Some(path) = path {
             request["arguments"]["path"] = path.into();
         }
-        let derived =
-            crate::engine::facts::fixture::derived(case.runtime, &calls.workspace, &request);
+        let (pages, subjects) = Default::default();
+        let derived = crate::engine::facts::fixture::derived(
+            case.runtime,
+            &calls.workspace,
+            &request,
+            &pages,
+            &subjects,
+        );
         Operation::new(
             case.name.as_str(),
             TurnContext {

@@ -684,7 +684,7 @@ mod tests {
         );
     }
 
-    /// Review finding 11: Hermes waits for the hook's answer through the body read, EVY's first
+    /// Hermes waits for the hook's answer through the body read, EVY's first
     /// look at the file and the decision, plus the reply margin.
     #[test]
     fn hermes_timeouts_outlast_the_check_wait() {

@@ -221,7 +221,7 @@ async fn write_verification_requires_a_completed_whole_file_write_at_the_request
     host.shutdown().await;
 }
 
-/// Review finding 10: the latest whole-file write of the requested file decides, so a later
+/// The latest whole-file write of the requested file decides, so a later
 /// write that did not write its content, or failed, undoes an earlier verified one.
 #[tokio::test]
 async fn write_verification_follows_the_latest_write_of_the_file() {
@@ -258,7 +258,7 @@ async fn write_verification_follows_the_latest_write_of_the_file() {
     host.shutdown().await;
 }
 
-/// Review finding 5: allowing a whole-file write of the requested file sets the one write that
+/// Allowing a whole-file write of the requested file sets the one write that
 /// can verify it, by its own report only. A later write whose report is lost leaves the file
 /// unverified, also when it was allowed before the earlier write's hash came back.
 #[tokio::test]
@@ -308,7 +308,7 @@ async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverif
     host.shutdown().await;
 }
 
-/// Review finding 10: a turn the runtime ended waits for the hash of a write it reported. A
+/// A turn the runtime ended waits for the hash of a write it reported. A
 /// hash that cannot finish within `tools.observe_wait` answers the report and leaves the write
 /// unverified; one that finishes lets the turn commit.
 #[tokio::test]
@@ -1421,21 +1421,8 @@ impl Host {
             .hook
             .current()
             .expect("a launch holds a token");
-        let response = reqwest::Client::new()
-            .post(url)
-            .header(reqwest::header::AUTHORIZATION, authorization)
-            .json(body)
-            .send()
-            .await
-            .expect("permission route reachable");
-        let status = response.status().as_u16();
-        let text = response.text().await.expect("permission answer");
-        let answer = if text.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text).expect("permission answers are JSON")
-        };
-        (status, answer)
+        (evy_host::runtime::fake::hook_post(&url, &authorization, body).await)
+            .expect("permission route reachable")
     }
 
     fn row(&self, conversation_id: &str, kind: RuntimeKind) -> evy_host::store::RuntimeSession {
@@ -3959,17 +3946,9 @@ struct Hook {
 impl Hook {
     /// The JSON answer; `None` when the route was unreachable or did not answer 200.
     async fn send(&self, body: Value) -> Option<Value> {
-        let response = reqwest::Client::new()
-            .post(&self.url)
-            .header(reqwest::header::AUTHORIZATION, &self.authorization)
-            .json(&body)
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        response.json().await.ok()
+        let sent = evy_host::runtime::fake::hook_post(&self.url, &self.authorization, &body);
+        let (status, answer) = sent.await.ok()?;
+        (status == 200).then_some(answer)
     }
 
     fn check_body(&self, call_id: &str, call: &Value) -> Value {
@@ -4248,7 +4227,7 @@ async fn approval_pi_replacements_require_one_decision_each() {
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
-    // Review finding 1: a parent swapped for a link to another folder holding an identical
+    // A parent swapped for a link to another folder holding an identical
     // file while the owner decides is another target, and is not written either.
     let waiting = hook.ask("swapped", &write);
     let question = host.questions(1).await;
@@ -5282,7 +5261,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     }
 }
 
-/// Review finding 16: EVY waits for a bounded number of reports at once. Past the limit the
+/// EVY waits for a bounded number of reports at once. Past the limit the
 /// oldest allowed call is forgotten: its report is not recorded, the newer one's is.
 #[tokio::test]
 async fn approval_only_the_newest_unreported_calls_are_remembered() {
@@ -5903,7 +5882,7 @@ async fn hooks_a_stopped_open_leaves_nothing_and_the_chat_opens_again() {
     host.shutdown().await;
 }
 
-/// Review finding 8: attaches are kept only for sessions being opened or admitted on this
+/// Attaches are kept only for sessions being opened or admitted on this
 /// launch. One outside any open is refused and kept nowhere, and a full launch makes room by
 /// dropping the oldest attach instead of refusing the next session (the dropped session is
 /// loaded, and attached, again when its chat is next used).
@@ -6040,7 +6019,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
     host.shutdown().await;
 }
 
-/// Review finding 9: a stop EVY makes itself is not reported failed until it ended, a restart
+/// A stop EVY makes itself is not reported failed until it ended, a restart
 /// asked for meanwhile waits for it, a stop whose end was not seen says so, the owner is told
 /// what the runtime's commands left running (while any other stop only logs it and carries on),
 /// and a launch that failed to start leaves no token behind.
@@ -6167,7 +6146,7 @@ async fn hooks_a_checked_call_runs_and_the_turn_commits() {
 }
 
 /// A runtime's own question about a command EVY allowed is answered by that allow, once, when it
-/// shows exactly the command EVY sent (audit 5). A question about any other command is the
+/// shows exactly the command EVY sent. A question about any other command is the
 /// owner's.
 #[tokio::test]
 async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_allow() {
@@ -6193,7 +6172,7 @@ async fn hooks_a_runtime_question_about_an_allowed_command_is_answered_by_the_al
     host.shutdown().await;
 }
 
-/// Review findings 7 and 15: a runtime question binds to an allow only when it can name no
+/// A runtime question binds to an allow only when it can name no
 /// other running call. A second question against one allow, a question while two commands with
 /// the same text run (one of them already questioned), and a question about a command the
 /// stream showed ending are all the owner's.
@@ -6341,7 +6320,7 @@ async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_o
     }
 }
 
-/// Review finding 12: what the owner is shown of a command EVY allowed is the command without
+/// What the owner is shown of a command EVY allowed is the command without
 /// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
 /// them) and in the call's activity (its command argument and text only, and a title that is
 /// the command even where the runtime titles it with its own rendering of the prefixed one).
@@ -6408,7 +6387,7 @@ async fn hooks_file_tools_cannot_change_evys_own_folder() {
     write["arguments"]["path"] = json!(inside.display().to_string());
     let reply = hook.check("protected", &write).await;
     assert!(denied(&reply, reason("protected")), "{reply}");
-    // Review finding 13: the refusal is in the audit, outside the workspace.
+    // The refusal is in the audit, outside the workspace.
     let audit = permission_records(&fixture.dir).audit().unwrap();
     let [refused] = audit.as_slice() else {
         panic!("one refusal, not {audit:?}");
@@ -6677,7 +6656,7 @@ async fn history_senders_dropped_while_running_leave_prompts_working() {
     fixture.assert_intact();
 }
 
-/// Review finding 6: pages are learned from listings in the order their calls were allowed. A
+/// Pages are learned from listings in the order their calls were allowed. A
 /// listing of an earlier call that arrives late does not replace what a later one taught, even
 /// when the later one taught that no page is known.
 #[tokio::test]
@@ -6707,7 +6686,7 @@ async fn approval_a_late_listing_does_not_replace_a_newer_one() {
     host.shutdown().await;
 }
 
-/// Review finding 1: each allowed call has one record until its report, kept per session. A call
+/// Each allowed call has one record until its report, kept per session. A call
 /// id whose record still waits is refused in any later turn of its session, while another chat
 /// may use the same id; reports are recorded whatever order and turn they come in.
 #[tokio::test]
@@ -6751,7 +6730,7 @@ async fn approval_a_call_waiting_for_its_report_holds_its_id_in_its_session_only
     assert!(in_state(&records, "dispatching").is_empty());
 }
 
-/// Review finding 3: only a listing's own report says which pages are open. Allowing a listing
+/// Only a listing's own report says which pages are open. Allowing a listing
 /// (a navigation lists the pages too) leaves no page known until its report; another call's
 /// report teaches nothing, and a listing whose report is lost or cut leaves no page known.
 #[tokio::test]
@@ -6799,7 +6778,7 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
     host.shutdown().await;
 }
 
-/// Review finding 4: a page id is a non-negative integer, also written as an integral number
+/// A page id is a non-negative integer, also written as an integral number
 /// such as `1.0`; any other id names no page, and only a step with no id acts on the selected
 /// page.
 #[tokio::test]

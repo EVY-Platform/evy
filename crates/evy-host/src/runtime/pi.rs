@@ -135,19 +135,6 @@ impl PiAdapter {
         self
     }
 
-    /// Writes the hook and the profile and returns how the next start runs pi-acp from the
-    /// verified install, with `hook`'s address and token.
-    pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<LaunchSpec> {
-        let (spec, ..) = self.launch_from(&self.installed()?, hook, log)?;
-        Ok(spec)
-    }
-
-    /// How pi-acp runs the profile as it is on disk, with `hook`'s address and token: nothing
-    /// is written (tests that edit the profile or the hook before a start).
-    pub fn run_spec(&self, hook: &HookEndpoint) -> Result<LaunchSpec> {
-        self.spec(&self.installed()?, Some(hook))
-    }
-
     fn installed(&self) -> Result<Installed> {
         self.installer.locate(install::packaged(RuntimeKind::Pi)?)
     }

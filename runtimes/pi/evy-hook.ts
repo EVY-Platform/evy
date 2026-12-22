@@ -40,13 +40,17 @@ function ruling(status: number, text: string): Ruling | undefined {
 	return undefined;
 }
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
 /** At most `limit` bytes of `text`, cut at a character's start. */
 function cut(text: string, limit: number): { result: string; truncated?: true } {
-	const bytes = new TextEncoder().encode(text);
-	if (bytes.length <= limit) return { result: text };
+	// A UTF-16 code unit is at least one byte, so the first `limit` units hold the first `limit` bytes.
+	const bytes = encoder.encode(text.slice(0, limit));
+	if (text.length <= limit && bytes.length <= limit) return { result: text };
 	let end = limit;
 	while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-	return { result: new TextDecoder().decode(bytes.subarray(0, end)), truncated: true };
+	return { result: decoder.decode(bytes.subarray(0, end)), truncated: true };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -119,12 +123,12 @@ export default function (pi: ExtensionAPI) {
 		const call = allowed.get(called);
 		if (!call) return;
 		allowed.delete(called);
-		const text = event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		const text = () => event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 		await tell({
 			verb: "report",
 			operation: call.operation,
 			outcome: event.isError ? "failed" : "completed",
-			...(call.result > 0 ? cut(text, call.result) : {}),
+			...(call.result > 0 ? cut(text(), call.result) : {}),
 		});
 	});
 }

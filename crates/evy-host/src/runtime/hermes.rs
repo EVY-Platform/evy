@@ -197,13 +197,6 @@ impl HermesAdapter {
         self
     }
 
-    /// Writes the plugin and the profile and returns how the next start runs the gateway and an
-    /// ACP process from the verified install, with `hook`'s address and token.
-    pub fn launch(&self, hook: &HookEndpoint, log: &LogSink) -> Result<HermesLaunchSpecs> {
-        let (specs, ..) = self.launch_from(&self.installed()?, hook, log)?;
-        Ok(specs)
-    }
-
     /// How the gateway and an ACP process run the profile as it is on disk, with `hook`'s
     /// address and token: nothing is written (tests that edit the profile or the plugin before
     /// a start).

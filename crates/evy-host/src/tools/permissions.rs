@@ -23,7 +23,7 @@
 //!   engine compares it with the launch it holds when it acts on the call, so a request
 //!   authenticated under an older launch reaches nothing. A `check` also captures the
 //!   generation of the streaming turn when it arrives and is refused here outside a turn.
-//! - **Fail closed.** The engine receives each call as an [`ExecutorRequest`] on a bounded queue
+//! - **Fail closed.** The engine receives each call as an [`HookRequest`] on a bounded queue
 //!   and answers through its one-shot reply with a typed answer. A full queue, a stopped engine
 //!   or no answer in time is a denial (`check`), a refusal (`attach`) or "not recorded"
 //!   (`report`). Nothing here ever allows by default.
@@ -52,7 +52,7 @@ use crate::engine::facts::{Observation, observe};
 use crate::runtime::RuntimeKind;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
-pub(crate) type PermissionReceiver = mpsc::Receiver<ExecutorRequest>;
+pub(crate) type PermissionReceiver = mpsc::Receiver<HookRequest>;
 
 /// Whose hook made a call: the runtime and the launch its token was issued for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,7 +64,7 @@ pub(crate) struct Caller {
 }
 
 /// One call from a runtime's hook. The engine owns the decision and every effect of it.
-pub(crate) enum ExecutorRequest {
+pub(crate) enum HookRequest {
     Attach {
         caller: Caller,
         session_id: String,
@@ -280,7 +280,7 @@ pub(super) struct PermissionState {
     pub tools: ToolSettings,
     /// The launch whose hook may call. Never the MCP credentials.
     pub hooks: HookSlot,
-    pub requests: mpsc::Sender<ExecutorRequest>,
+    pub requests: mpsc::Sender<HookRequest>,
     pub active_turn: ActiveGeneration,
 }
 
@@ -290,26 +290,25 @@ pub(super) fn router(state: PermissionState) -> Router {
         .with_state(state)
 }
 
-enum Call {
+enum Body {
     Attach(AttachRequest),
     Check(CheckRequest),
     Report(ReportRequest),
 }
 
-impl Call {
+impl Body {
     /// `None` for anything but one request of this protocol version, exactly as declared.
-    fn parse(body: &[u8]) -> Option<Call> {
+    fn parse(body: &[u8]) -> Option<Body> {
         let mut fields: Map<String, Value> = serde_json::from_slice(body).ok()?;
         let envelope = &PREFLIGHT.envelope;
         if fields.remove(&envelope.version)? != PREFLIGHT.version {
             return None;
         }
-        let verb: Verb = serde_json::from_value(fields.remove(&envelope.verb)?).ok()?;
-        let request = Value::Object(fields);
+        let verb = Verb::deserialize(fields.remove(&envelope.verb)?).ok()?;
         Some(match verb {
-            Verb::Attach => Call::Attach(serde_json::from_value(request).ok()?),
-            Verb::Check => Call::Check(serde_json::from_value(request).ok()?),
-            Verb::Report => Call::Report(serde_json::from_value(request).ok()?),
+            Verb::Attach => Body::Attach(AttachRequest::deserialize(fields).ok()?),
+            Verb::Check => Body::Check(CheckRequest::deserialize(fields).ok()?),
+            Verb::Report => Body::Report(ReportRequest::deserialize(fields).ok()?),
         })
     }
 }
@@ -330,13 +329,13 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
-    let Some(call) = Call::parse(&body) else {
+    let Some(call) = Body::parse(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     match call {
-        Call::Attach(AttachRequest { session_id }) => {
+        Body::Attach(AttachRequest { session_id }) => {
             let attached = state
-                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Attach {
+                .ask(state.tools.tool_wait, |reply| HookRequest::Attach {
                     caller,
                     session_id,
                     reply,
@@ -349,7 +348,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                 }
             }
         }
-        Call::Check(request) => {
+        Body::Check(request) => {
             let Some(generation) = generation else {
                 return Json(CheckReply::denied(&PREFLIGHT.reasons.no_active_turn)).into_response();
             };
@@ -364,7 +363,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
             .and_then(Result::ok);
             let deadline = hook.clock.now() + state.tools.check_wait;
             let answer = state
-                .ask(state.tools.check_wait, |reply| ExecutorRequest::Check {
+                .ask(state.tools.check_wait, |reply| HookRequest::Check {
                     caller,
                     generation,
                     deadline,
@@ -376,9 +375,9 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                 .unwrap_or_else(|reason| CheckReply::denied(&reason));
             Json(answer).into_response()
         }
-        Call::Report(request) => {
+        Body::Report(request) => {
             let recorded = state
-                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Report {
+                .ask(state.tools.tool_wait, |reply| HookRequest::Report {
                     caller,
                     request,
                     reply,
@@ -400,7 +399,7 @@ impl PermissionState {
     async fn ask<T>(
         &self,
         wait: Duration,
-        call: impl FnOnce(oneshot::Sender<T>) -> ExecutorRequest,
+        call: impl FnOnce(oneshot::Sender<T>) -> HookRequest,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
         if self.requests.try_send(call(reply)).is_err() {

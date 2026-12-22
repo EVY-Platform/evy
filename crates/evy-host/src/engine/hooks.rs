@@ -3,7 +3,7 @@
 //!
 //! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]).
 //!   A call is acted on only when it carries this launch ([`Core::hook_is`]); the token of an
-//!   earlier launch stopped opening the route when this one was issued (audit 1, review 7).
+//!   earlier launch stopped opening the route when this one was issued.
 //! - **Attach.** A session is loaded in this connection, and prompted, only once its hook
 //!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
 //!   counts for the open in flight when the route authenticated it after that open started.
@@ -23,8 +23,7 @@
 //!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
 //!   call completed. Pi hides the end of a call with an empty id, so one still open when the
 //!   turn ends that was never checked counts too. EVY revokes the token, cancels the turn,
-//!   stops the connection and the adapter, and tells the owner how the stop went (audit 2,
-//!   reviews 5 and 8).
+//!   stops the connection and the adapter, and tells the owner how the stop went.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,7 +34,7 @@ use tokio::sync::oneshot;
 use super::approval::{runtime_stops, turn_errors};
 use super::facts::{self, TOOL_FACTS, ToolRule};
 use super::grants::NewGrant;
-use super::operations::Outcome as Observed;
+use super::operations;
 use super::policy::Operation;
 use super::turn::{TurnEnd, TurnPhase};
 use super::{Core, Runtime, TaskMsg};
@@ -463,10 +462,10 @@ impl Core {
         let completed = request.outcome == Outcome::Completed;
         if allowed.recorded {
             let outcome = if completed {
-                Observed::Completed { provider_ref: None }
+                operations::Outcome::Completed { provider_ref: None }
             } else {
                 // A failure the hook reports may still have had an effect.
-                Observed::Failed { no_effect: false }
+                operations::Outcome::Failed { no_effect: false }
             };
             let recorded = match self.permissions.as_ref() {
                 Some(store) => store
@@ -520,7 +519,7 @@ impl Core {
 
     /// The pages `session`'s browser has open, from the report of the listing `key`: believed
     /// only from the session's latest listing. A listing that is missing, cut or not a whole
-    /// list leaves no page known (audit 9, review 11).
+    /// list leaves no page known.
     fn receive_listing(&mut self, session: &str, key: &str, listing: Option<&str>) {
         let Some(known) = (self.hook.as_mut())
             .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == session))
@@ -867,7 +866,7 @@ mod tests {
         json!({"type": "content", "content": {"type": "text", "text": text}})
     }
 
-    /// Review finding 9: only a leading prefix is removed from the command, and a text loses it
+    /// Only a leading prefix is removed from the command, and a text loses it
     /// only where it quotes the exact command sent: output that merely contains the prefix is
     /// shown as it is.
     #[test]
@@ -895,7 +894,7 @@ mod tests {
         assert_eq!(untouched.output, Some(json!([text(&literal)])));
     }
 
-    /// Review finding 9: a file tool is shown acting on the path EVY checked, not the model's
+    /// A file tool is shown acting on the path EVY checked, not the model's
     /// spelling of it, and with no change for another path.
     #[test]
     fn a_file_tool_is_shown_with_the_path_evy_checked() {

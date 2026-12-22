@@ -64,7 +64,7 @@ use crate::config::Component;
 use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::{Caller, CheckReply, CheckRequest, ExecutorRequest};
+use crate::tools::permissions::{Caller, CheckReply, CheckRequest, HookRequest};
 
 mod view;
 
@@ -521,14 +521,14 @@ impl Core {
         true
     }
 
-    pub(super) fn on_permission(&mut self, request: ExecutorRequest) {
+    pub(super) fn on_permission(&mut self, request: HookRequest) {
         match request {
-            ExecutorRequest::Attach {
+            HookRequest::Attach {
                 caller,
                 session_id,
                 reply,
             } => self.on_attach(caller, &session_id, reply),
-            ExecutorRequest::Check {
+            HookRequest::Check {
                 caller,
                 generation,
                 deadline,
@@ -543,7 +543,7 @@ impl Core {
                 observed.as_ref(),
                 reply,
             ),
-            ExecutorRequest::Report {
+            HookRequest::Report {
                 caller,
                 request,
                 reply,
@@ -618,7 +618,7 @@ impl Core {
             };
             return deny(reply, reason);
         };
-        // Each call id is checked once in a turn, whatever was answered (review 2), and not
+        // Each call id is checked once in a turn, whatever was answered, and not
         // again in its session while an allowed call under it waits for its report.
         let unreported = self.unreported(&request.session_id, &request.tool_call_id);
         let Some(turn) = self.turn.as_mut() else {
@@ -1038,7 +1038,7 @@ impl Core {
 
     /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
     /// off the loop and within `tools.observe_wait`: unless it finds the same target in that
-    /// time, nothing is dispatched (review 4).
+    /// time, nothing is dispatched.
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         let committing = (self.turn.as_ref().and_then(|t| t.approvals.op(id)))
             .is_some_and(|entry| matches!(entry.state, OpState::Committing { .. }));
@@ -1185,7 +1185,7 @@ impl Core {
     /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
     /// call's record until its report. Without a `permit` the operation is known in memory only.
     fn dispatch(&mut self, id: &str, permit: Option<&DispatchPermit>) {
-        let key = uuid::Uuid::new_v4().simple().to_string();
+        let key = crate::record::secret();
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -1259,7 +1259,7 @@ impl Core {
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
     /// The call is remembered, so the stream does not take it for an unchecked one.
     fn allow_own(&mut self, request: &CheckRequest, reply: oneshot::Sender<CheckReply>) {
-        let key = uuid::Uuid::new_v4().simple().to_string();
+        let key = crate::record::secret();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1388,7 +1388,7 @@ impl Core {
     }
 
     /// Whether this runtime question is about a call EVY allowed exactly in this session and
-    /// turn, still running, that no question used yet (audit 5, reviews 4 and 9): its allow then
+    /// turn, still running, that no question used yet: its allow then
     /// answers it, once. Every call still running counts, questioned or not, so the question
     /// binds only when it can name no other: a command must be the only command running and
     /// read exactly as EVY sent it; an edit must be the only running call with the checked tool,

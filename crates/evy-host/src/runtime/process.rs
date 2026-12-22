@@ -346,7 +346,7 @@ impl MarkPlace {
     /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how a
     /// command carries it. The value is unique to this data folder and this launch.
     pub(crate) fn create(&self) -> Result<CommandMark> {
-        let value = uuid::Uuid::new_v4().simple().to_string();
+        let value = crate::record::secret();
         let path = path_text(&self.path)?;
         write_atomic(&self.path, value.as_bytes())?;
         Ok(CommandMark {

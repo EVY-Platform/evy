@@ -809,28 +809,31 @@ pub(crate) mod fixture {
         }
     }
 
-    /// What a fixture call derives: no pages, no subjects.
+    /// What a fixture call derives with `pages` open and `subjects` named.
     pub(crate) fn derived(
         runtime: RuntimeKind,
         workspace: &str,
         request: &Value,
+        pages: &super::Pages,
+        subjects: &super::Subjects,
     ) -> super::Derived {
         let call = FixtureCall::new(request);
         let paths = fixture_paths(runtime, workspace);
+        let observed = call.observed(&paths);
         super::derive(
             &paths,
             &call.tool,
             &call.arguments,
-            &call.observed(&paths),
-            &super::Pages::default(),
-            &super::Subjects::default(),
+            &observed,
+            pages,
+            subjects,
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fixture::{FixtureCall, fixture_paths};
+    use super::fixture::{self, fixture_paths};
     use super::*;
     use crate::engine::policy::{AccessLabel, ActionLabel, Operation, Risk, TurnContext, assess};
 
@@ -918,18 +921,9 @@ mod tests {
     });
 
     fn derived(case: &Case) -> Derived {
-        let table = &*TOOL_FACTS;
-        let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
-        let call = FixtureCall::new(&case.request);
-        let paths = fixture_paths(case.runtime, &FX.workspace);
-        derive(
-            &paths,
-            &call.tool,
-            &call.arguments,
-            &call.observed(&paths),
-            &pages,
-            &FX.subjects,
-        )
+        let pages = page_list(&TOOL_FACTS.browser.page_list, &FX.open_pages).unwrap();
+        let request = &case.request;
+        fixture::derived(case.runtime, &FX.workspace, request, &pages, &FX.subjects)
     }
 
     #[test]
@@ -1067,7 +1061,7 @@ mod tests {
         }
     }
 
-    /// Review finding 6: a listing is believed only when it is one whole, unambiguous listing.
+    /// A listing is believed only when it is one whole, unambiguous listing.
     #[test]
     fn tool_facts_a_listing_is_believed_only_when_whole() {
         assert!(Pages::from_listing(&FX.pages.labelled).is_some());

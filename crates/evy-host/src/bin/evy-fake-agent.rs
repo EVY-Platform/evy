@@ -103,8 +103,8 @@ use clap::Parser;
 use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::fake::{
-    FAKE, FakeOpen, opens_path, prompted_path, reply_release_path, session_hold_path,
-    turn_hold_path,
+    FAKE, FakeHookCall, FakeOpen, hook_post, opens_path, prompted_path, reply_release_path,
+    session_hold_path, turn_hold_path,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,34 @@ fn notify_update(session_id: &str, update: SessionUpdate) {
     send(
         &json!({"jsonrpc": RPC.jsonrpc, "method": ACP.methods.session_update, "params": to_value(&params)}),
     );
+}
+
+/// A status-only update of the tool call `id`.
+fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
+    notify_update(
+        session_id,
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id.to_owned(),
+            ToolCallUpdateFields::new().status(status),
+        )),
+    );
+}
+
+/// Allow once under `allow` and reject once under `reject`, named as the runtime names them.
+fn once_options(allow: &str, reject: &str) -> Vec<PermissionOption> {
+    let p = &FAKE.permission;
+    vec![
+        PermissionOption::new(
+            allow.to_owned(),
+            p.allow.name.as_str(),
+            PermissionOptionKind::AllowOnce,
+        ),
+        PermissionOption::new(
+            reject.to_owned(),
+            p.reject.name.as_str(),
+            PermissionOptionKind::RejectOnce,
+        ),
+    ]
 }
 
 fn send_permission(id: &Value, request: &RequestPermissionRequest) {
@@ -401,25 +429,33 @@ impl Agent {
         let token = self.args.hook_token.as_ref()?;
         body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
         body[&PREFLIGHT.envelope.verb] = verb.into();
-        let response = reqwest::Client::new()
-            .post(url)
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("{} {token}", PREFLIGHT.authorization_scheme),
-            )
-            .json(&body)
-            .send()
-            .await;
-        match response {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                Some((status, response.json().await.unwrap_or(Value::Null)))
-            }
-            Err(e) => {
-                eprintln!("evy-fake-agent: the hook route did not answer: {e}");
-                None
-            }
+        let authorization = format!("{} {token}", PREFLIGHT.authorization_scheme);
+        (hook_post(url, &authorization, &body).await)
+            .inspect_err(|e| eprintln!("evy-fake-agent: the hook route did not answer: {e}"))
+            .ok()
+    }
+
+    /// Checks `call` under `tool_call_id`: the hook's answer (`Null` when there is none).
+    async fn check(&self, session_id: &str, tool_call_id: &str, call: &FakeHookCall) -> Value {
+        let [_, check, _] = PREFLIGHT.verbs();
+        let asked = json!({
+            "session_id": session_id,
+            "tool_call_id": tool_call_id,
+            "tool": call.tool,
+            "arguments": call.arguments,
+        });
+        (self.hook(check, asked).await).map_or(Value::Null, |(_, answer)| answer)
+    }
+
+    /// Reports the allowed `operation` completed, with `result` when the allow asked for one.
+    async fn report(&self, operation: &str, result: Option<&str>) {
+        let [_, _, report] = PREFLIGHT.verbs();
+        let [completed, _] = PREFLIGHT.outcomes();
+        let mut reported = json!({"operation": operation, "outcome": completed});
+        if let Some(result) = result {
+            reported["result"] = result.into();
         }
+        let _ = self.hook(report, reported).await;
     }
 
     /// How the test scripted this open to end (`FakeAdapter::script_opens`), taken off the
@@ -472,19 +508,8 @@ impl Agent {
 
     /// Checks the runtime's call; an allowed one starts, completes and is reported.
     async fn checked_call(&self, session_id: &str) -> String {
-        let [_, check, report] = PREFLIGHT.verbs();
-        let [completed, _] = PREFLIGHT.outcomes();
         let call = &FAKE.hook.calls[&self.args.runtime.expect("checked-call needs --runtime")];
-        let asked = json!({
-            "session_id": session_id,
-            "tool_call_id": call.tool_call_id,
-            "tool": call.tool,
-            "arguments": call.arguments,
-        });
-        let answer = match self.hook(check, asked).await {
-            Some((_, answer)) => answer,
-            None => Value::Null,
-        };
+        let answer = self.check(session_id, &call.tool_call_id, call).await;
         let decision = answer["decision"].as_str().unwrap_or_default().to_owned();
         let Some(operation) = answer["operation"].as_str() else {
             return fill(&FAKE.replies.checked, &[("decision", &decision)]);
@@ -503,18 +528,10 @@ impl Agent {
                     .raw_input(arguments),
             ),
         );
-        notify_update(
-            session_id,
-            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                call.tool_call_id.as_str(),
-                ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
-            )),
-        );
-        let mut reported = json!({"operation": operation, "outcome": completed});
-        if answer["result"].as_u64().is_some_and(|wanted| wanted > 0) {
-            reported["result"] = FAKE.replies.hook_result.as_str().into();
-        }
-        let _ = self.hook(report, reported).await;
+        tool_status(session_id, &call.tool_call_id, ToolCallStatus::Completed);
+        let wanted = answer["result"].as_u64().is_some_and(|wanted| wanted > 0);
+        let result = wanted.then_some(FAKE.replies.hook_result.as_str());
+        self.report(operation, result).await;
         fill(&FAKE.replies.checked, &[("decision", &decision)])
     }
 
@@ -522,21 +539,10 @@ impl Agent {
     /// command it finds dangerous (showing the command EVY sent, or `permission.command` when
     /// `other`), then reports the call.
     async fn checked_question(&self, session_id: &str, other: bool) -> String {
-        let [_, check, report] = PREFLIGHT.verbs();
-        let [completed, _] = PREFLIGHT.outcomes();
         let p = &FAKE.permission;
         let call =
             &FAKE.hook.commands[&self.args.runtime.expect("checked-question needs --runtime")];
-        let asked = json!({
-            "session_id": session_id,
-            "tool_call_id": call.tool_call_id,
-            "tool": call.tool,
-            "arguments": call.arguments,
-        });
-        let answer = match self.hook(check, asked).await {
-            Some((_, answer)) => answer,
-            None => Value::Null,
-        };
+        let answer = self.check(session_id, &call.tool_call_id, call).await;
         let Some(operation) = answer["operation"].as_str() else {
             let decision = answer["decision"].as_str().unwrap_or_default();
             return fill(&FAKE.replies.checked, &[("decision", decision)]);
@@ -546,11 +552,7 @@ impl Agent {
             .unwrap_or_default();
         let shown = if other { p.command.as_str() } else { sent };
         let reply = (self.command_question(session_id, &call.tool_call_id, shown)).await;
-        let _ = (self.hook(
-            report,
-            json!({"operation": operation, "outcome": completed}),
-        ))
-        .await;
+        self.report(operation, None).await;
         reply
     }
 
@@ -562,8 +564,6 @@ impl Agent {
         words: &[&str],
         cancel: &AtomicBool,
     ) -> Vec<String> {
-        let [_, check, report] = PREFLIGHT.verbs();
-        let [completed, _] = PREFLIGHT.outcomes();
         let steps = &FAKE.hook.steps;
         let runtime = self.args.runtime.expect("hook-steps needs --runtime");
         let call = &FAKE.hook.calls[&runtime];
@@ -578,15 +578,8 @@ impl Agent {
             if *word == steps.check_command {
                 commands += 1;
                 let id = format!("{}-{commands}", command.tool_call_id);
-                let asked = json!({
-                    "session_id": session_id,
-                    "tool_call_id": id,
-                    "tool": command.tool,
-                    "arguments": command.arguments,
-                });
-                if let Some((_, answer)) = self.hook(check, asked).await
-                    && let Some(operation) = answer["operation"].as_str()
-                {
+                let answer = self.check(session_id, &id, command).await;
+                if let Some(operation) = answer["operation"].as_str() {
                     allowed.push_back(operation.to_owned());
                     (answer["arguments"]["command"].as_str())
                         .unwrap_or_default()
@@ -614,13 +607,7 @@ impl Agent {
                 continue;
             }
             if *word == steps.end_command {
-                notify_update(
-                    session_id,
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        command_id.clone(),
-                        ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
-                    )),
-                );
+                tool_status(session_id, &command_id, ToolCallStatus::Completed);
                 continue;
             }
             let id = if *word == steps.check_empty || *word == steps.start_empty {
@@ -628,25 +615,9 @@ impl Agent {
             } else {
                 call.tool_call_id.as_str()
             };
-            let update = |status| {
-                notify_update(
-                    session_id,
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        id,
-                        ToolCallUpdateFields::new().status(status),
-                    )),
-                );
-            };
             if *word == steps.check || *word == steps.check_empty {
-                let asked = json!({
-                    "session_id": session_id,
-                    "tool_call_id": id,
-                    "tool": call.tool,
-                    "arguments": call.arguments,
-                });
-                if let Some((_, answer)) = self.hook(check, asked).await
-                    && let Some(operation) = answer["operation"].as_str()
-                {
+                let answer = self.check(session_id, id, call).await;
+                if let Some(operation) = answer["operation"].as_str() {
                     allowed.push_back(operation.to_owned());
                 }
             } else if *word == steps.start || *word == steps.start_empty {
@@ -657,15 +628,14 @@ impl Agent {
                     ),
                 );
             } else if *word == steps.complete {
-                update(ToolCallStatus::Completed);
+                tool_status(session_id, id, ToolCallStatus::Completed);
             } else if *word == steps.fail {
-                update(ToolCallStatus::Failed);
+                tool_status(session_id, id, ToolCallStatus::Failed);
             } else if *word == steps.report {
                 let operation = allowed
                     .pop_front()
                     .expect("report follows an allowed check");
-                let reported = json!({"operation": operation, "outcome": completed});
-                let _ = self.hook(report, reported).await;
+                self.report(&operation, None).await;
             } else if *word == steps.wait_cancel {
                 notify_update(
                     session_id,
@@ -698,18 +668,7 @@ impl Agent {
                         &p.description_field: p.description,
                     })),
             ),
-            vec![
-                PermissionOption::new(
-                    p.allow.id.as_str(),
-                    p.allow.name.as_str(),
-                    PermissionOptionKind::AllowOnce,
-                ),
-                PermissionOption::new(
-                    p.reject.id.as_str(),
-                    p.reject.name.as_str(),
-                    PermissionOptionKind::RejectOnce,
-                ),
-            ],
+            once_options(&p.allow.id, &p.reject.id),
         );
         self.settle(self.ask(self.permission_id(false), &request))
             .await
@@ -731,13 +690,7 @@ impl Agent {
             ),
         );
         if !open {
-            notify_update(
-                session_id,
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    id,
-                    ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
-                )),
-            );
+            tool_status(session_id, id, ToolCallStatus::Completed);
         }
     }
 
@@ -1084,18 +1037,7 @@ impl Agent {
                         .kind(ToolKind::Execute)
                         .raw_input(json!({"command": p.command})),
                 ),
-                vec![
-                    PermissionOption::new(
-                        allow.to_owned(),
-                        p.allow.name.as_str(),
-                        PermissionOptionKind::AllowOnce,
-                    ),
-                    PermissionOption::new(
-                        reject.to_owned(),
-                        p.reject.name.as_str(),
-                        PermissionOptionKind::RejectOnce,
-                    ),
-                ],
+                once_options(allow, reject),
             )
         };
         let usual = |tool_call: &str| approval(tool_call, &p.allow.id, &p.reject.id);

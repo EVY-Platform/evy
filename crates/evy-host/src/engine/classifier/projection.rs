@@ -470,8 +470,8 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::engine::facts::fixture::{FixtureCall, fixture_paths};
-    use crate::engine::facts::{Pages, Subjects, derive};
+    use crate::engine::facts::fixture::derived as derived_facts;
+    use crate::engine::facts::{Pages, Subjects};
     use crate::runtime::RuntimeKind;
 
     /// The `projections` of `config/fixtures/host/permission-features.json`, also read by the
@@ -536,18 +536,8 @@ mod tests {
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
         let hooked = case.call.as_ref()?;
-        let call = FixtureCall::new(&hooked.request);
-        let paths = fixture_paths(hooked.runtime, &CONTEXT.workspace);
-        let observed = call.observed(&paths);
-        let derived = derive(
-            &paths,
-            &call.tool,
-            &call.arguments,
-            &observed,
-            &pages(),
-            subjects,
-        );
-        Some(derived.facts)
+        let (runtime, request) = (hooked.runtime, &hooked.request);
+        Some(derived_facts(runtime, &CONTEXT.workspace, request, &pages(), subjects).facts)
     }
 
     fn missing(field: &str) -> &'static str {

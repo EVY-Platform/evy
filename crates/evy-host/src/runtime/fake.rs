@@ -379,6 +379,23 @@ pub struct FakeImport {
 }
 
 /// The fake process consumes this file to release a held prompt.
+/// One call to the permission route at `url`, as a runtime's hook makes it: the status and the
+/// JSON answer (`Null` when there is none).
+pub async fn hook_post(
+    url: &str,
+    authorization: &str,
+    body: &serde_json::Value,
+) -> reqwest::Result<(u16, serde_json::Value)> {
+    let response = (reqwest::Client::new().post(url))
+        .header(reqwest::header::AUTHORIZATION, authorization)
+        .json(body)
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let text = response.text().await?;
+    Ok((status, serde_json::from_str(&text).unwrap_or_default()))
+}
+
 pub fn reply_release_path(state_dir: &std::path::Path, session_id: &str) -> PathBuf {
     state_dir.join(format!(
         "{session_id}.{}",

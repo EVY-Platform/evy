@@ -104,7 +104,7 @@ use crate::runtime::{
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
-use crate::tools::permissions::{self as tools_permissions, ExecutorRequest, PermissionReceiver};
+use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 
 /// The embedded resources of the engine's private modules, for `contracts::force_all`.
@@ -728,7 +728,7 @@ enum Input {
     Command(Option<Command>),
     Task(TaskMsg),
     Tool(ToolRequest),
-    Permission(ExecutorRequest),
+    Permission(HookRequest),
     CheckLeft,
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
@@ -808,7 +808,6 @@ pub(crate) struct Core {
     /// continues and every protected step pauses.
     permissions: Option<PermissionStore>,
     intent: Arc<dyn IntentExtractor>,
-    /// Operations dispatched without a store record (ordinary work while the store is down).
     /// The hook of the launch that is running or starting.
     hook: Option<hooks::HookState>,
     page_namer: Arc<dyn PageNamer>,
@@ -1690,12 +1689,6 @@ fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
 }
 
-/// Creates the data folder and its folders, and names it in `config` by its real path from then
-/// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should
-/// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
-/// each workspace two names: the one EVY decides on, and the real one the runtimes work in and
-/// every open file reports, which EVY would then take for outside it.
-/// The folder may not exist before this, so it is created first.
 impl Core {
     /// What `runtime`'s file tools resolve paths against on this launch: its session folder,
     /// judged by the workspace the launch pinned.
@@ -1718,6 +1711,12 @@ impl Core {
     }
 }
 
+/// Creates the data folder and its folders, and names it in `config` by its real path from then
+/// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should
+/// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
+/// each workspace two names: the one EVY decides on, and the real one the runtimes work in and
+/// every open file reports, which EVY would then take for outside it.
+/// The folder may not exist before this, so it is created first.
 fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
     config.data_dir = std::path::absolute(&config.data_dir)
         .with_context(|| format!("resolving {}", config.data_dir.display()))?;

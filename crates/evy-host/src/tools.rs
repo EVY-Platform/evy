@@ -16,7 +16,6 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
 
 use self::permissions::{PermissionEndpoint, PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
@@ -24,6 +23,7 @@ use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
 use crate::engine::Clock;
 use crate::engine::facts::PathContext;
+use crate::record::secret;
 use crate::runtime::RuntimeKind;
 use crate::schedule::ScheduleStatus;
 
@@ -135,12 +135,20 @@ pub(crate) struct HookLaunch {
     pub clock: Clock,
 }
 
-/// The launch whose token the `Authorization` header carries, compared without stopping at the
-/// first difference. Only native clients may call: a browser origin is refused first.
-fn hook_caller(hooks: &HookSlot, headers: &HeaderMap) -> Result<HookLaunch, StatusCode> {
+/// Only native clients can call either route: a request from a browser page is refused before
+/// its credential is looked at.
+fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
     if headers.contains_key(header::ORIGIN) {
-        return Err(StatusCode::FORBIDDEN);
+        Err(StatusCode::FORBIDDEN)
+    } else {
+        Ok(())
     }
+}
+
+/// The launch whose token the `Authorization` header carries, compared without stopping at the
+/// first difference.
+fn hook_caller(hooks: &HookSlot, headers: &HeaderMap) -> Result<HookLaunch, StatusCode> {
+    refuse_browser(headers)?;
     let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
     let hooks = hooks.lock().expect("hook lock");
     match (candidate, &hooks.current) {
@@ -245,7 +253,7 @@ impl ToolServer {
         let mut hooks = self.hooks.lock().expect("hook lock");
         hooks.issued += 1;
         let launch = hooks.issued;
-        let token = Uuid::new_v4().simple().to_string();
+        let token = secret();
         hooks.current = Some(HookLaunch {
             launch,
             runtime: paths.runtime,
@@ -273,7 +281,6 @@ impl ToolServer {
         })
     }
 
-    /// `launch`'s token stops opening the route. A later launch's stays.
     /// The engine starts opening a session on `launch`: its number, which every request
     /// authenticated from now on carries.
     pub(crate) fn open_attempt(&self, launch: u64) -> u64 {
@@ -287,6 +294,7 @@ impl ToolServer {
         }
     }
 
+    /// `launch`'s token stops opening the route. A later launch's stays.
     pub(crate) fn revoke_hook(&self, launch: u64) {
         let mut hooks = self.hooks.lock().expect("hook lock");
         if hooks
@@ -314,8 +322,8 @@ struct Tokens {
 impl Tokens {
     fn fresh() -> Tokens {
         Tokens {
-            pi: Uuid::new_v4().simple().to_string(),
-            hermes: Uuid::new_v4().simple().to_string(),
+            pi: secret(),
+            hermes: secret(),
         }
     }
 
@@ -329,23 +337,14 @@ impl Tokens {
     /// The runtime whose credential the `Authorization` header carries under `scheme`, compared
     /// without stopping at the first difference.
     fn authenticate(&self, headers: &HeaderMap, scheme: &str) -> Option<RuntimeKind> {
-        let candidate = headers
-            .get(header::AUTHORIZATION)?
-            .to_str()
-            .ok()?
-            .strip_prefix(scheme)?
-            .strip_prefix(' ')?;
+        let candidate = bearer(headers, scheme)?;
         RuntimeKind::ALL
             .into_iter()
             .find(|kind| same_secret(candidate, self.get(*kind)))
     }
 
-    /// Only native clients can call either route. Reject browser origins before checking
-    /// the credential against this route's own token set.
     fn native_caller(&self, headers: &HeaderMap, scheme: &str) -> Result<RuntimeKind, StatusCode> {
-        if headers.contains_key(header::ORIGIN) {
-            return Err(StatusCode::FORBIDDEN);
-        }
+        refuse_browser(headers)?;
         self.authenticate(headers, scheme)
             .ok_or(StatusCode::UNAUTHORIZED)
     }
