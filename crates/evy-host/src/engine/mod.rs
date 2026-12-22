@@ -1435,10 +1435,9 @@ impl Core {
             self.schedule_restart(reason);
         }
         if self.turn.is_some() {
-            self.finish_turn(turn::TurnEnd::Failed {
-                error: format!("EVY stopped unexpectedly while answering ({reason})."),
-                cancelled: false,
-            });
+            self.fail_turn(format!(
+                "EVY stopped unexpectedly while answering ({reason})."
+            ));
         }
     }
 

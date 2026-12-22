@@ -523,10 +523,10 @@ impl Core {
             Err(OpenFailed { error: e, .. }) => {
                 self.log
                     .warn(Component::Engine, format!("turn not started: {e:#}"));
-                return self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't open this chat in {}: {e:#}", self.kind),
-                    cancelled: false,
-                });
+                return self.fail_turn(format!(
+                    "EVY couldn't open this chat in {}: {e:#}",
+                    self.kind
+                ));
             }
         };
         if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
@@ -596,10 +596,7 @@ impl Core {
 
     fn prompt_session(&mut self, session_id: String) {
         let Some(conn) = self.conn().cloned() else {
-            self.finish_turn(TurnEnd::Failed {
-                error: "EVY stopped before answering.".to_owned(),
-                cancelled: false,
-            });
+            self.fail_turn("EVY stopped before answering.".to_owned());
             return;
         };
         let turn = self.turn.as_ref().expect("a turn waits for its session");
@@ -615,10 +612,7 @@ impl Core {
                     return;
                 }
                 Err(error) => {
-                    self.finish_turn(TurnEnd::Failed {
-                        error: format!("EVY couldn't record this scheduled run: {error:#}"),
-                        cancelled: false,
-                    });
+                    self.fail_turn(format!("EVY couldn't record this scheduled run: {error:#}"));
                     return;
                 }
             }
@@ -643,10 +637,7 @@ impl Core {
                 Component::Engine,
                 format!("marking the session dirty: {e:#}"),
             );
-            self.finish_turn(TurnEnd::Failed {
-                error: format!("EVY couldn't save this chat: {e:#}"),
-                cancelled: false,
-            });
+            self.fail_turn(format!("EVY couldn't save this chat: {e:#}"));
             return;
         }
         self.snap.runtime.session_id = Some(session_id.clone());
@@ -726,22 +717,19 @@ impl Core {
                 self.finish_turn(end);
             }
             Some(TurnEvent::Done(TurnOutcome::Failed(reason))) => {
-                let end = match turn.approvals.end_error.take() {
-                    Some(error) => TurnEnd::Failed {
-                        error,
-                        cancelled: false,
-                    },
-                    None => TurnEnd::Failed {
+                if let Some(error) = turn.approvals.end_error.take() {
+                    self.fail_turn(error);
+                } else {
+                    let cancelled = turn.cancelling;
+                    self.finish_turn(TurnEnd::Failed {
                         error: format!("EVY couldn't finish this reply: {reason}"),
-                        cancelled: turn.cancelling,
-                    },
-                };
-                self.finish_turn(end);
+                        cancelled,
+                    });
+                }
             }
-            None => self.finish_turn(TurnEnd::Failed {
-                error: "EVY couldn't finish this reply: the reply stream ended early.".to_owned(),
-                cancelled: false,
-            }),
+            None => self.fail_turn(
+                "EVY couldn't finish this reply: the reply stream ended early.".to_owned(),
+            ),
         }
         None
     }
@@ -757,10 +745,7 @@ impl Core {
             let end = stopped(turn.approvals.end_error.take());
             self.finish_turn(end);
         } else if let Some(error) = turn.write_reply_error() {
-            self.finish_turn(TurnEnd::Failed {
-                error,
-                cancelled: false,
-            });
+            self.fail_turn(error);
         } else {
             self.commit();
         }
@@ -853,10 +838,7 @@ impl Core {
             Err(e) => {
                 self.log
                     .error(Component::Engine, format!("committing the turn: {e:#}"));
-                self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't save this reply: {e:#}"),
-                    cancelled: false,
-                });
+                self.fail_turn(format!("EVY couldn't save this reply: {e:#}"));
             }
         }
     }
@@ -897,6 +879,14 @@ impl Core {
             }
             _ => {}
         }
+    }
+
+    /// Ends the turn as failed with `error`, not stopped by the owner.
+    pub(super) fn fail_turn(&mut self, error: String) {
+        self.finish_turn(TurnEnd::Failed {
+            error,
+            cancelled: false,
+        });
     }
 
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.

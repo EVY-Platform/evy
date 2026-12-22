@@ -38,7 +38,6 @@ use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
 use super::policy::Operation;
-use super::turn::TurnEnd;
 use super::{AfterStop, Core, TaskMsg};
 use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
@@ -790,10 +789,7 @@ impl Core {
             turn.approvals.end_error = Some(error.clone());
         }
         self.cancel_turn();
-        self.finish_turn(TurnEnd::Failed {
-            error,
-            cancelled: false,
-        });
+        self.fail_turn(error);
         let conn = self.take_conn();
         let why = why.runtime.clone();
         self.stop(conn, kind, AfterStop::Fail { why });
