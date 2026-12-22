@@ -21,13 +21,12 @@ use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use data_encoding::HEXLOWER;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 use super::{TOOL_FACTS, ToolRule};
 use crate::engine::policy::EffectKind;
 use crate::runtime::RuntimeKind;
+use crate::runtime::install::sha256_hex_read;
 use crate::runtime::policy::{hermes_path_default, hermes_refused_arguments};
 
 /// What one launch's file tools resolve paths against.
@@ -241,8 +240,7 @@ fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     if text.trim() != text || rewritten(paths.runtime, text) {
         return None;
     }
-    let exists = fs::symlink_metadata(&canonical).is_ok();
-    if !change && !exists && respelled(paths.runtime, text) {
+    if !change && fs::symlink_metadata(&canonical).is_err() && respelled(paths.runtime, text) {
         return None;
     }
     let version = if change {
@@ -302,13 +300,9 @@ fn version(path: &Path, max_bytes: u64) -> Option<Version> {
     if !meta.is_file() || meta.nlink() > 1 || meta.len() > max_bytes {
         return None;
     }
-    let mut bytes = Vec::new();
-    (fs::File::open(path).ok()?)
-        .take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let within = u64::try_from(bytes.len()).is_ok_and(|n| n <= max_bytes);
-    within.then(|| Version::Sha256(HEXLOWER.encode(&Sha256::digest(&bytes))))
+    let file = fs::File::open(path).ok()?;
+    let (sha, read) = sha256_hex_read(file.take(max_bytes.saturating_add(1))).ok()?;
+    (read <= max_bytes).then_some(Version::Sha256(sha))
 }
 
 #[cfg(test)]
@@ -430,9 +424,9 @@ mod tests {
             );
             let version = expect.version.as_deref().map(|version| match version {
                 "missing" => Version::Missing,
-                file => {
-                    Version::Sha256(HEXLOWER.encode(&Sha256::digest(fx.files[file].as_bytes())))
-                }
+                file => Version::Sha256(crate::runtime::install::sha256_hex(
+                    fx.files[file].as_bytes(),
+                )),
             });
             let path = path.to_string_lossy();
             let expected = Target {

@@ -166,7 +166,7 @@ pub struct ToolTiming {
     #[serde(rename = "tool_wait_ms", with = "ms")]
     pub tool_wait: Duration,
     /// How long EVY may read a file for a hook's call: the first look at a check's target, the
-    /// second look before an allowed change commits, and the hash of a reported write. Shorter than `tool_wait_ms`, so a report is answered.
+    /// second look before an allowed change commits, and the hash of a reported write.
     #[serde(rename = "observe_wait_ms", with = "ms")]
     pub observe_wait: Duration,
 }
@@ -320,9 +320,6 @@ impl Timing {
             if poll > wait {
                 bail!("timing {what}");
             }
-        }
-        if self.tools.observe_wait >= self.tools.tool_wait {
-            bail!("timing tools.observe_wait_ms must be shorter than tools.tool_wait_ms");
         }
         // A question must not expire while the request it is about is still being read.
         for (timeout, what) in [

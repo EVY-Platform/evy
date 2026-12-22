@@ -75,10 +75,13 @@ impl WriteVerification {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Expected {
     None,
-    /// Allowed under `key`; `hashing` while EVY hashes the file its report says it wrote.
+    /// Allowed under `key`.
     Allowed {
         key: String,
-        hashing: bool,
+    },
+    /// Reported under `key`: EVY hashes the file the report says it wrote.
+    Hashing {
+        key: String,
     },
     /// Reported, and the file holds the content it was allowed with.
     Verified,
@@ -87,34 +90,33 @@ pub(super) enum Expected {
 impl Expected {
     /// Starts hashing the file for the report of `key`: only the expected write's counts.
     pub fn hash(&mut self, key: &str) -> bool {
-        match self {
-            Expected::Allowed {
-                key: expected,
-                hashing,
-            } if expected == key => {
-                *hashing = true;
-                true
-            }
-            _ => false,
+        let Expected::Allowed { key: expected } = self else {
+            return false;
+        };
+        if expected != key {
+            return false;
         }
+        *self = Expected::Hashing {
+            key: std::mem::take(expected),
+        };
+        true
     }
 
     /// The hash for the report of `key` is known, or ran out of time.
     pub fn hashed(&mut self, key: &str, verified: bool) {
-        if matches!(self, Expected::Allowed { key: expected, hashing: true } if expected == key) {
+        if matches!(self, Expected::Hashing { key: expected } if expected == key) {
             *self = if verified {
                 Expected::Verified
             } else {
                 Expected::Allowed {
                     key: key.to_owned(),
-                    hashing: false,
                 }
             };
         }
     }
 
     pub fn hashing(&self) -> bool {
-        matches!(self, Expected::Allowed { hashing: true, .. })
+        matches!(self, Expected::Hashing { .. })
     }
 }
 

@@ -18,8 +18,8 @@
 //!   whether the browser server could not reach the browser (the owner is then shown the one
 //!   step that fixes it, once in a turn), the open pages from the session's latest listing, and
 //!   whether the turn's latest write of the requested file holds its content, which EVY hashes
-//!   itself off the loop. The report of that write is answered once the hash is known, so the
-//!   runtime cannot end the turn before EVY saw what was written.
+//!   itself off the loop. The report is answered at once; the turn does not end before the hash
+//!   is known.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
 //!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
 //!   call completed. Pi hides the end of a call with an empty id, so one still open when the
@@ -553,14 +553,10 @@ impl Core {
             .filter(|turn| turn.generation == call.generation)
             .and_then(|turn| turn.write_verification.as_mut())
             .is_some_and(|write| completed && write.write.hash(&call.key));
+        let _ = reply.send(ReportReply::Recorded);
         let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
-        match written {
-            Some((target, sha)) if expected => {
-                self.hash_write((call.generation, call.key), (target, sha), reply);
-            }
-            _ => {
-                let _ = reply.send(ReportReply::Recorded);
-            }
+        if let Some(written) = written.filter(|_| expected) {
+            self.hash_write((call.generation, call.key), written);
         }
     }
 
@@ -664,16 +660,13 @@ impl Core {
     }
 
     /// EVY hashes the file of the turn's expected write itself, off the loop, within
-    /// `tools.observe_wait` (a file it cannot read in that time is not verified), then answers
-    /// the write's report, so the runtime cannot end the turn before EVY saw what was written.
+    /// `tools.observe_wait`: a file it cannot read in that time is not verified.
     fn hash_write(
         &mut self,
         (generation, key): (u64, String),
         (target, sha): (facts::Target, String),
-        reply: oneshot::Sender<ReportReply>,
     ) {
         let Some(paths) = self.path_context() else {
-            let _ = reply.send(ReportReply::Recorded);
             return self.on_write_hashed(generation, &key, false);
         };
         let wait = self.config.settings.tools().observe_wait;
@@ -688,7 +681,6 @@ impl Core {
                     facts::written_digest(&target, &paths)
                 });
                 let found = found.await.flatten();
-                let _ = reply.send(ReportReply::Recorded);
                 TaskMsg::WriteHashed {
                     generation,
                     key,

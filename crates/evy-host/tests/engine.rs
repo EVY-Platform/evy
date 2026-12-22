@@ -308,8 +308,8 @@ async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverif
     host.shutdown().await;
 }
 
-/// A turn the runtime ended waits for the hash of a write it reported. A
-/// hash that cannot finish within `tools.observe_wait` answers the report and leaves the write
+/// A write's report is answered at once, and a turn the runtime ended waits for the hash of
+/// the write. A hash that cannot finish within `tools.observe_wait` leaves the write
 /// unverified; one that finishes lets the turn commit.
 #[tokio::test]
 async fn write_verification_waits_for_the_hash_of_a_reported_write() {
@@ -345,10 +345,10 @@ async fn write_verification_waits_for_the_hash_of_a_reported_write() {
             async move { hook.report(&allow).await }
         });
         held.wait_held().await;
+        assert!(report.await.unwrap().is_some(), "the report was answered");
         pi.release_reply(&hook.session).unwrap();
         if released {
             held.release.send(()).unwrap();
-            assert!(report.await.unwrap().is_some());
             assert_eq!(host.finish(&chat).await.ok(), fx.split);
         } else {
             let reply = host.finish(&chat).await;
@@ -357,7 +357,6 @@ async fn write_verification_waits_for_the_hash_of_a_reported_write() {
                 "the turn ended before the hash ran out"
             );
             assert_unverified(&host, &reply, &fx.fallback);
-            assert!(report.await.unwrap().is_some(), "the report was answered");
         }
         host.shutdown().await;
     }
