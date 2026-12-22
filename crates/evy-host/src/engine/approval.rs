@@ -671,7 +671,7 @@ impl Core {
                     Component::Engine,
                     format!("{} from {runtime} refused: {e:#}", request.tool),
                 );
-                return deny(reply, Denial::UnknownOperation);
+                return deny(reply, Denial::Unavailable);
             }
         };
         let assessment = policy::assess(&op);
@@ -1907,7 +1907,7 @@ impl Core {
                 .map(|g| g.assessment.category.clone());
             self.close_operation(
                 &id,
-                Denial::Withdrawn,
+                Denial::Cancelled,
                 category.map(|category| {
                     Audit::decided(
                         category,

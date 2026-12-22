@@ -19,7 +19,7 @@ from pathlib import Path
 WIRE = json.loads((Path(os.environ["EVY_HOOK_FIXTURES"]) / "wire.json").read_text())
 PLUGIN = Path(__file__).resolve().parent / "evy"
 KNOWN = {
-    "wire": {"about", "version", "path", "environment", "token", "headers", "failed", "cases"},
+    "wire": {"about", "version", "path", "environment", "token", "headers", "cases"},
     "case": {"name", "unset", "load", "steps"},
     "step": {"event", "request", "answer", "expect", "stderr"},
 }

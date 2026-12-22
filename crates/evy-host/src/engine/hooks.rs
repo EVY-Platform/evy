@@ -846,7 +846,7 @@ pub(super) fn how_it_stopped(
 
 /// The id of the tool activity entry that shows the owner the browser's first-time step. No
 /// runtime's tool call id has this form.
-pub(crate) const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
+const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
 
 /// The text of a browser listing's result: as it is without an envelope, else only when the
 /// envelope holds nothing but a text result.

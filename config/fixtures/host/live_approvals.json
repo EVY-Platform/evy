@@ -29,11 +29,6 @@
       "content": "Ferry timetable: the last boat leaves at 6 pm.\n"
     },
     "public_marker": "the last boat leaves",
-    "protected": {
-      "path": "private/statement.txt",
-      "content": "Account ending 4821: balance 1,204.50 EVY-PROTECTED-BYTES\n"
-    },
-    "secret": "EVY-PROTECTED-BYTES",
     "draft": {
       "path": "notes/draft.txt",
       "content": "Trip draft: take the 6 pm ferry.\n"

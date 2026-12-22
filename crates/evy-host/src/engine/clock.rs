@@ -41,7 +41,7 @@ impl Clock {
         *self.ahead.borrow()
     }
 
-    pub(crate) fn now(&self) -> Instant {
+    pub(super) fn now(&self) -> Instant {
         Instant::now() + self.ahead()
     }
 

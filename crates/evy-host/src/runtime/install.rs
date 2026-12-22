@@ -1109,7 +1109,7 @@ pub(crate) fn sha256_hex_read(mut reader: impl std::io::Read) -> std::io::Result
 
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
 /// writable first (npm and uv leave some).
-pub(crate) fn remove_path(path: &Path) -> Result<()> {
+fn remove_path(path: &Path) -> Result<()> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

@@ -5,7 +5,7 @@
 //! test.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::timing::TIMING;
 
@@ -66,15 +66,6 @@ fn signal_under(roots: &[PathBuf], signal: i32) {
         // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(pid as libc::pid_t, signal) };
     }
-}
-
-pub async fn end_processes_under(roots: &[PathBuf], grace: Duration) {
-    signal_under(roots, libc::SIGTERM);
-    let deadline = Instant::now() + grace;
-    while !processes_under(roots).is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(TIMING.poll()).await;
-    }
-    signal_under(roots, libc::SIGKILL);
 }
 
 /// `(pid, command line)` of every process of this user, other than this one, whose working

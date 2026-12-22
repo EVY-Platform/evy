@@ -1306,7 +1306,6 @@ impl Core {
         };
 
         let target = self.adapter(kind);
-        self.forget_hook();
         let hook = self.issue_hook(kind);
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();

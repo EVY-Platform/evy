@@ -372,6 +372,7 @@ impl FirstStep {
     }
 
     /// The step of the browser tried first when the owner's default is none of them.
+    #[cfg(feature = "test-support")]
     pub(crate) fn preferred() -> FirstStep {
         FirstStep::of(CATALOG.preference[0])
     }

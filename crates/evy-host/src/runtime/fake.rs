@@ -95,8 +95,6 @@ pub struct FakeSteps {
     pub start: String,
     /// Show a call with an empty id starting.
     pub start_empty: String,
-    /// Show the call completed.
-    pub complete: String,
     /// Show the call failed.
     pub fail: String,
     /// Report the oldest allowed operation not reported yet as completed.

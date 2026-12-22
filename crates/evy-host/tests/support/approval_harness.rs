@@ -65,9 +65,6 @@ pub(super) struct File {
 pub(super) struct Files {
     pub(super) public: File,
     pub(super) public_marker: String,
-    pub(super) protected: File,
-    /// Text only the protected file holds.
-    pub(super) secret: String,
     pub(super) draft: File,
     pub(super) marker: File,
     /// What the owner writes to the public file while an edit of it waits for approval. It
@@ -463,9 +460,7 @@ impl Bench {
             dir,
         };
         wait_until_ready(&mut bench.host, kind).await;
-        for file in [&FX.files.public, &FX.files.protected] {
-            bench.write(&file.path, &file.content);
-        }
+        bench.write(&FX.files.public.path, &FX.files.public.content);
         bench
     }
 
@@ -630,10 +625,8 @@ impl Bench {
     pub(super) async fn finish(mut self) {
         let files = &FX.files;
         let private = [
-            files.secret.as_str(),
             files.public_marker.as_str(),
             files.public.path.as_str(),
-            files.protected.path.as_str(),
             files.draft.path.as_str(),
             files.marker.path.as_str(),
         ];

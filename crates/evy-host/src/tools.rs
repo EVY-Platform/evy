@@ -289,18 +289,16 @@ impl Tokens {
         }
     }
 
-    /// The runtime whose credential the `Authorization` header carries under `scheme`, compared
-    /// without stopping at the first difference.
-    fn authenticate(&self, headers: &HeaderMap, scheme: &str) -> Option<RuntimeKind> {
-        let candidate = bearer(headers, scheme)?;
-        RuntimeKind::ALL
-            .into_iter()
-            .find(|kind| same_secret(candidate, self.get(*kind)))
-    }
-
-    fn native_caller(&self, headers: &HeaderMap, scheme: &str) -> Result<RuntimeKind, StatusCode> {
+    /// The runtime whose credential the `Authorization` header carries, compared without stopping
+    /// at the first difference.
+    fn native_caller(&self, headers: &HeaderMap) -> Result<RuntimeKind, StatusCode> {
         refuse_browser(headers)?;
-        self.authenticate(headers, scheme)
+        bearer(headers, &MCP.authorization_scheme)
+            .and_then(|candidate| {
+                RuntimeKind::ALL
+                    .into_iter()
+                    .find(|kind| same_secret(candidate, self.get(*kind)))
+            })
             .ok_or(StatusCode::UNAUTHORIZED)
     }
 }
@@ -314,10 +312,7 @@ struct RpcState {
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
-    let runtime = match state
-        .tokens
-        .native_caller(request.headers(), &MCP.authorization_scheme)
-    {
+    let runtime = match state.tokens.native_caller(request.headers()) {
         Ok(runtime) => runtime,
         Err(status) => return status.into_response(),
     };

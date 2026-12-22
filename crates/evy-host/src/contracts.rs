@@ -704,11 +704,13 @@ pub struct PreflightEnvelope {
 
 impl PreflightContract {
     /// What a hook may ask, in order: when a session opens, before a tool runs and after it.
+    #[cfg(feature = "test-support")]
     pub fn verbs(&self) -> [&'static str; 3] {
         crate::tools::permissions::Verb::ALL.map(crate::tools::permissions::Verb::as_str)
     }
 
     /// How a report says an allowed call ended: completed, failed.
+    #[cfg(feature = "test-support")]
     pub fn outcomes(&self) -> [&'static str; 2] {
         crate::tools::permissions::Outcome::ALL.map(crate::tools::permissions::Outcome::as_str)
     }

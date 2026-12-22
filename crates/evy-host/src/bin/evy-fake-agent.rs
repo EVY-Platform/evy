@@ -68,7 +68,7 @@
 //! | `checked-question` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing the command EVY sent, then reports it; replies with the question's outcome as `permission` does |
 //! | `checked-question-other` | the same, with the question showing `permission.command` instead |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
-//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (check, start, complete, fail, report, wait for cancel), then echoes |
+//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (check, start, fail, report, wait for cancel), then echoes |
 //! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |
 //! | `noise` | writes a non-JSON line to stdout, then echoes |
 //! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
@@ -627,8 +627,6 @@ impl Agent {
                         ToolCall::new(id, call.tool.as_str()).status(ToolCallStatus::InProgress),
                     ),
                 );
-            } else if *word == steps.complete {
-                tool_status(session_id, id, ToolCallStatus::Completed);
             } else if *word == steps.fail {
                 tool_status(session_id, id, ToolCallStatus::Failed);
             } else if *word == steps.report {

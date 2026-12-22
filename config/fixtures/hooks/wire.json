@@ -5,7 +5,6 @@
   "environment": { "url": "EVY_HOOK_URL", "token": "EVY_HOOK_TOKEN" },
   "token": "wire-fixture-token",
   "headers": { "authorization": "Bearer wire-fixture-token", "content-type": "application/json" },
-  "failed": "EVY could not check this step, so it did not run.",
   "cases": [
     { "name": "the token is removed from the environment when the hook loads", "steps": [] },
     {

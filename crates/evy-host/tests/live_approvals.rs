@@ -22,7 +22,6 @@ use support::approval_probe::{Fault, PROBE};
 use support::live::turn_error;
 use support::permission_capture::Capture;
 
-#[allow(dead_code, reason = "each binary uses a different part of the harness")]
 #[path = "support/approval_harness.rs"]
 mod harness;
 #[allow(

@@ -742,25 +742,19 @@ pub(crate) mod fixture {
     /// A call in a host fixture: its tool and arguments, with the digest of the existing file it
     /// changes when there is one (the fixtures' workspace does not exist on disk).
     #[derive(Deserialize)]
-    pub(crate) struct FixtureCall {
-        pub tool: String,
-        pub arguments: Value,
+    struct FixtureCall {
+        tool: String,
+        arguments: Value,
         #[serde(default)]
         observed_sha256: Option<String>,
-        #[allow(dead_code, reason = "the hook's session, unused by the facts")]
-        #[serde(default)]
-        session_id: Option<String>,
-        #[allow(dead_code, reason = "the hook's call id, unused by the facts")]
-        #[serde(default)]
-        tool_call_id: Option<String>,
     }
 
     impl FixtureCall {
-        pub(crate) fn new(value: &Value) -> FixtureCall {
+        fn new(value: &Value) -> FixtureCall {
             serde_json::from_value(value.clone()).unwrap()
         }
 
-        pub(crate) fn observed(&self, paths: &PathContext) -> Observation {
+        fn observed(&self, paths: &PathContext) -> Observation {
             let mut observed = observe(&self.tool, &self.arguments, paths);
             if let (Observation::File(target), Some(sha)) = (&mut observed, &self.observed_sha256) {
                 target.version = Some(Version::Sha256(sha.clone()));
@@ -770,7 +764,7 @@ pub(crate) mod fixture {
     }
 
     /// A workspace that does not exist on disk, with no home and EVY's folder elsewhere.
-    pub(crate) fn fixture_paths(runtime: RuntimeKind, workspace: &str) -> PathContext {
+    pub(super) fn fixture_paths(runtime: RuntimeKind, workspace: &str) -> PathContext {
         PathContext {
             runtime,
             cwd: workspace.into(),

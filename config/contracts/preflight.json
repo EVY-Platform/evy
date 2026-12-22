@@ -16,7 +16,6 @@
     "declined": "The owner declined this step.",
     "expired": "Nobody answered in time, so this step did not run.",
     "cancelled": "The turn stopped, so this step did not run.",
-    "withdrawn": "The turn stopped, so this step did not run.",
     "too_many_questions": "Too many questions were waiting, so this step did not run.",
     "no_active_turn": "No turn is running, so this step did not run.",
     "unavailable": "EVY could not check this step, so it did not run.",
@@ -27,7 +26,6 @@
     "changed": "The file changed after EVY checked it, so nothing was written.",
     "protected": "EVY keeps its own folder out of reach of file tools, so this did not run.",
     "unbound": "EVY cannot check what this step would change, so it did not run.",
-    "store_unavailable": "EVY could not record this step, so it did not run.",
-    "unknown_operation": "EVY could not check this step, so it did not run."
+    "store_unavailable": "EVY could not record this step, so it did not run."
   }
 }

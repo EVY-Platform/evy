@@ -12,7 +12,7 @@ assert.ok(process.env.EVY_HOOK_FIXTURES, "EVY_HOOK_FIXTURES names config/fixture
 const wire = JSON.parse(fs.readFileSync(join(process.env.EVY_HOOK_FIXTURES, "wire.json"), "utf8"));
 
 const KNOWN = {
-	wire: ["about", "version", "path", "environment", "token", "headers", "failed", "cases"],
+	wire: ["about", "version", "path", "environment", "token", "headers", "cases"],
 	case: ["name", "unset", "load", "steps"],
 	step: ["event", "request", "answer", "expect", "stderr"],
 };

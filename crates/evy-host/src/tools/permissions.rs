@@ -194,7 +194,6 @@ crate::contracts::wire_enum! {
         Declined => "declined",
         Expired => "expired",
         Cancelled => "cancelled",
-        Withdrawn => "withdrawn",
         TooManyQuestions => "too_many_questions",
         /// No turn is streaming, so the call belongs to nothing the owner asked for.
         NoActiveTurn => "no_active_turn",
@@ -215,7 +214,6 @@ crate::contracts::wire_enum! {
         /// An argument no checked path binds.
         Unbound => "unbound",
         StoreUnavailable => "store_unavailable",
-        UnknownOperation => "unknown_operation",
     }
 }
 

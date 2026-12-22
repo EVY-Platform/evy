@@ -126,7 +126,6 @@
       "check_empty": "check-empty",
       "start": "start",
       "start_empty": "start-empty",
-      "complete": "complete",
       "fail": "fail",
       "report": "report",
       "wait_cancel": "wait-cancel",
