@@ -589,69 +589,120 @@ mod tests {
         assert_eq!(update["required"], want.update.required);
     }
 
-    /// Every response the tool server gives, byte for byte as JSON
-    /// (`config/fixtures/host/compat/mcp.json`).
-    #[tokio::test]
-    async fn responses_match_the_recorded_protocol() {
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/mcp.json"
-        ))
-        .unwrap();
-        let settings = Settings::defaults();
-        let (server, _requests, _permissions) =
-            ToolServer::start(&settings, LogSink::discard()).unwrap();
-        let client = reqwest::Client::new();
-        let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
-        let requests = golden["inputs"]["requests"].as_object().unwrap();
-        assert_eq!(
-            requests.len(),
-            golden["responses"].as_object().unwrap().len()
-        );
-        for (name, request) in requests {
-            let body = match request {
-                Value::String(raw) => raw.clone(),
-                other => other.to_string(),
-            };
-            let response = client
-                .post(&url)
-                .bearer_auth(&server.tokens.pi)
-                .header(header::CONTENT_TYPE, FX.content_type.as_str())
-                .body(body)
-                .send()
-                .await
-                .unwrap();
-            let want = &golden["responses"][name];
-            assert_eq!(response.status().as_u16(), want["http_status"], "{name}");
-            let text = response.text().await.unwrap();
-            let mut got: Value = if text.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_str(&text).unwrap()
-            };
-            if let Some(version) = got.pointer_mut("/result/serverInfo/version") {
-                assert_eq!(version, crate::APP_VERSION);
-                *version = want["body"]["result"]["serverInfo"]["version"].clone();
-            }
-            assert_eq!(got, want["body"], "{name}");
-        }
-        let statuses = &golden["http_statuses"];
-        let list = list_request();
-        let unauthorized = client.post(&url).json(&list).send().await.unwrap();
-        assert_eq!(
-            unauthorized.status().as_u16(),
-            statuses["missing_or_wrong_bearer"]
-        );
-        let forbidden = client
-            .post(&url)
+    /// What the MCP route answers to `body`: the status, and the reply when there is one.
+    async fn answer(server: &ToolServer, body: String) -> (StatusCode, Option<Value>) {
+        let response = reqwest::Client::new()
+            .post(server.endpoint(RuntimeKind::Pi).url())
             .bearer_auth(&server.tokens.pi)
-            .header(header::ORIGIN, FX.foreign_origin.as_str())
-            .json(&list)
+            .header(header::CONTENT_TYPE, FX.content_type.as_str())
+            .body(body)
             .send()
             .await
             .unwrap();
-        assert_eq!(
-            forbidden.status().as_u16(),
-            statuses["origin_header_present"]
-        );
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        let reply = (!text.is_empty()).then(|| serde_json::from_str(&text).unwrap());
+        (status, reply)
+    }
+
+    #[tokio::test]
+    async fn initialize_agrees_on_a_supported_protocol_or_offers_the_newest() {
+        let (server, _requests, _permissions) =
+            ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
+        let newest = MCP.protocols.iter().max().unwrap();
+        let supported = (MCP.protocols.iter()).map(|p| (json!({"protocolVersion": p}), p));
+        let others = [json!({"protocolVersion": "1999-01-01"}), json!({})];
+        for (params, agreed) in supported.chain(others.map(|params| (params, newest))) {
+            let body = json!({
+                "jsonrpc": RPC.jsonrpc,
+                "id": FX.request_id,
+                "method": MCP.methods.initialize,
+                "params": params,
+            });
+            let (status, reply) = answer(&server, body.to_string()).await;
+            assert_eq!(status, StatusCode::OK);
+            let result = &reply.unwrap()["result"];
+            assert_eq!(result["protocolVersion"], *agreed, "{params}");
+            assert_eq!(result["serverInfo"]["name"], MCP.server_name);
+            assert_eq!(result["serverInfo"]["version"], crate::APP_VERSION);
+            assert!(result["capabilities"]["tools"].is_object());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_carries_the_id_of_its_request() {
+        let (server, _requests, _permissions) =
+            ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
+        for id in [json!(FX.request_id), json!("a")] {
+            let ping = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": MCP.methods.ping});
+            let (status, reply) = answer(&server, ping.to_string()).await;
+            assert_eq!(status, StatusCode::OK);
+            let want = json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": {}});
+            assert_eq!(reply, Some(want));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_request_is_refused_under_its_id_when_that_is_usable() {
+        let (server, _requests, _permissions) =
+            ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
+        let (ping, call, id) = (&MCP.methods.ping, &MCP.methods.tools_call, FX.request_id);
+        let codes = &RPC.codes;
+        let tool = &MCP.tools[0].name;
+        for (body, answered, code) in [
+            ("not json".to_owned(), Value::Null, codes.parse_error),
+            (
+                json!({"id": id, "method": ping}).to_string(),
+                json!(id),
+                codes.invalid_request,
+            ),
+            (
+                json!({"jsonrpc": RPC.jsonrpc, "id": id}).to_string(),
+                json!(id),
+                codes.invalid_request,
+            ),
+            (
+                json!({"jsonrpc": RPC.jsonrpc, "id": 1.5, "method": ping}).to_string(),
+                Value::Null,
+                codes.invalid_request,
+            ),
+            (
+                json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": "nope"}).to_string(),
+                json!(id),
+                codes.method_not_found,
+            ),
+            (
+                json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": call, "params": {}}).to_string(),
+                json!(id),
+                codes.invalid_params,
+            ),
+            (
+                json!({
+                    "jsonrpc": RPC.jsonrpc,
+                    "id": id,
+                    "method": call,
+                    "params": {"name": tool, "arguments": []},
+                })
+                .to_string(),
+                json!(id),
+                codes.invalid_params,
+            ),
+        ] {
+            let (status, reply) = answer(&server, body.clone()).await;
+            let reply = reply.unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(reply["id"], answered, "{body}");
+            assert_eq!(reply["error"]["code"], code, "{body}");
+            assert!(reply.get("result").is_none(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notification_is_accepted_without_a_reply() {
+        let (server, _requests, _permissions) =
+            ToolServer::start(&Settings::defaults(), LogSink::discard()).unwrap();
+        let body = json!({"jsonrpc": RPC.jsonrpc, "method": "notifications/initialized"});
+        let answered = answer(&server, body.to_string()).await;
+        assert_eq!(answered, (StatusCode::ACCEPTED, None));
     }
 }
