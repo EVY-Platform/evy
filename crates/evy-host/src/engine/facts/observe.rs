@@ -147,13 +147,16 @@ pub(crate) fn observe(tool: &str, arguments: &Value, paths: &PathContext) -> Obs
     Look::of(rule, arguments).map_or_else(|known| known, |look| look.observe(paths))
 }
 
-/// `read` off the engine loop, if it ends within `wait`.
+/// `read` off the engine loop, if it ends within `wait`. Panics when `read` does.
 pub(crate) async fn within<T: Send + 'static>(
     wait: std::time::Duration,
     read: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let read = tokio::task::spawn_blocking(read);
-    tokio::time::timeout(wait, read).await.ok()?.ok()
+    match tokio::time::timeout(wait, read).await.ok()? {
+        Ok(found) => Some(found),
+        Err(e) => (e.try_into_panic()).map_or(None, |panic| std::panic::resume_unwind(panic)),
+    }
 }
 
 /// Whether the change `target` was checked for still finds exactly what it found then: the same
@@ -362,6 +365,14 @@ mod tests {
                 .collect(),
             other => other.clone(),
         }
+    }
+
+    /// Whoever waits for the read can log why it failed.
+    #[tokio::test]
+    #[should_panic(expected = "the read broke")]
+    async fn a_read_that_panics_keeps_its_text() {
+        let wait = crate::config::Settings::defaults().tools().observe_wait;
+        let _: Option<()> = within(wait, || panic!("the read broke")).await;
     }
 
     #[test]

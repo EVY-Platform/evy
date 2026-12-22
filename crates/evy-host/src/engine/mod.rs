@@ -1347,6 +1347,28 @@ impl Core {
         })
     }
 
+    /// `read` files off the loop, within `tools.observe_wait`, and send the loop `message` of
+    /// what it found: `None` when it did not end in that time or panicked.
+    fn spawn_read<T: Send + 'static>(
+        &mut self,
+        read: impl FnOnce() -> T + Send + 'static,
+        message: impl FnOnce(Option<T>) -> TaskMsg + Clone + Send + 'static,
+    ) -> tokio::task::AbortHandle {
+        let wait = self.config.settings.tools().observe_wait;
+        let log = self.log.clone();
+        let failed = message.clone();
+        self.spawn_task(
+            async move { message(facts::within(wait, read).await) },
+            move |panic| {
+                log.error(
+                    Component::Engine,
+                    format!("reading a file panicked: {panic}"),
+                );
+                failed(None)
+            },
+        )
+    }
+
     fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
         let why = match &self.runtime {
             Runtime::Starting {

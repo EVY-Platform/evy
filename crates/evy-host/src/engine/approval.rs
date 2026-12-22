@@ -571,23 +571,14 @@ impl Core {
             Ok(look) => look,
             Err(known) => return self.checked(generation, request, rule, &known, deadline, reply),
         };
-        let wait = self.config.settings.tools().observe_wait;
         let key = new_id();
         let looked = key.clone();
-        let failed = key.clone();
-        let task = self.spawn_task(
-            async move {
-                let observed = facts::within(wait, move || look.observe(&paths));
-                super::TaskMsg::Observed {
-                    generation,
-                    key: looked,
-                    observed: observed.await,
-                }
-            },
-            move |_| super::TaskMsg::Observed {
+        let task = self.spawn_read(
+            move || look.observe(&paths),
+            move |observed| super::TaskMsg::Observed {
                 generation,
-                key: failed,
-                observed: None,
+                key: looked,
+                observed,
             },
         );
         if let Some(turn) = self.turn.as_mut() {
@@ -1026,22 +1017,12 @@ impl Core {
         };
         self.drop_questions_of(id);
         let operation = id.to_owned();
-        let failed = operation.clone();
-        let wait = self.config.settings.tools().observe_wait;
-        self.spawn_task(
-            async move {
-                let read = facts::within(wait, move || facts::reobserve(&target, &paths));
-                let unchanged = read.await == Some(true);
-                super::TaskMsg::Reobserved {
-                    generation,
-                    operation,
-                    unchanged,
-                }
-            },
-            move |_| super::TaskMsg::Reobserved {
+        self.spawn_read(
+            move || facts::reobserve(&target, &paths),
+            move |unchanged| super::TaskMsg::Reobserved {
                 generation,
-                operation: failed,
-                unchanged: false,
+                operation,
+                unchanged: unchanged == Some(true),
             },
         );
     }

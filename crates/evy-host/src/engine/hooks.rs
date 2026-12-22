@@ -658,28 +658,18 @@ impl Core {
         let Some(paths) = self.path_context() else {
             return self.on_write_hashed(generation, &key, false);
         };
-        let wait = self.config.settings.tools().observe_wait;
         let gate = self.hooks.write_hash_gate.clone();
-        let failed = key.clone();
-        self.spawn_task(
-            async move {
-                let found = facts::within(wait, move || {
-                    if let Some(gate) = gate {
-                        gate.pass();
-                    }
-                    facts::written_digest(&target, &paths)
-                });
-                let found = found.await.flatten();
-                TaskMsg::WriteHashed {
-                    generation,
-                    key,
-                    verified: found.is_some_and(|found| found == sha),
+        self.spawn_read(
+            move || {
+                if let Some(gate) = gate {
+                    gate.pass();
                 }
+                facts::written_digest(&target, &paths)
             },
-            move |_| TaskMsg::WriteHashed {
+            move |found| TaskMsg::WriteHashed {
                 generation,
-                key: failed,
-                verified: false,
+                key,
+                verified: found.flatten().is_some_and(|found| found == sha),
             },
         );
     }
