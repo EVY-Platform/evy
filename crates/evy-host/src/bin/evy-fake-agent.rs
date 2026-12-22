@@ -507,11 +507,7 @@ impl Agent {
             return;
         }
         let [attach, ..] = PREFLIGHT.verbs();
-        if let Some((status, _)) = self.hook(attach, json!({"session_id": session_id})).await
-            && status != 200
-        {
-            eprintln!("evy-fake-agent: attach of {session_id} answered {status}");
-        }
+        self.hook(attach, json!({"session_id": session_id})).await;
     }
 
     /// Checks the runtime's call; an allowed one starts, completes and is reported.

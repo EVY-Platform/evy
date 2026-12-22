@@ -1530,10 +1530,6 @@ impl Core {
         self.snap.runtime.restart_count = 0;
         if let Runtime::Stopping { then, .. } = &mut self.runtime {
             *then = restart;
-            self.log.info(
-                Component::Engine,
-                format!("restarting {kind} once its stop ended"),
-            );
             return;
         }
         self.log

@@ -483,17 +483,7 @@ impl Bench {
         prompt: &str,
         decide: impl FnMut(&ApprovalView) -> OwnerDecision,
     ) -> Ran {
-        let ran = run_turn(&mut self.host, prompt, decide).await;
-        eprintln!(
-            "[{}] {prompt}: asked={} failed={:?} tools={:?}",
-            self.kind,
-            ran.asked.len(),
-            ran.failed,
-            (ran.activity.values())
-                .map(|a| (a.title.clone(), a.status.clone()))
-                .collect::<Vec<_>>()
-        );
-        ran
+        run_turn(&mut self.host, prompt, decide).await
     }
 
     pub(super) async fn count(&self, outcome: AuditOutcome) -> usize {

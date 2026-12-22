@@ -561,13 +561,13 @@ impl Core {
         };
         let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
         if !fresh || launched.unreported(&request.session_id, &request.tool_call_id) {
-            return self.deny_logged(&request, reply, Denial::RepeatedCall);
+            return deny(reply, Denial::RepeatedCall);
         }
         if facts::OWN_TOOLS.contains(&request.tool) {
             return self.allow_own(&request, reply);
         }
         if !launched.enabled.contains(&request.tool) {
-            return self.deny_logged(&request, reply, Denial::NotEnabled);
+            return deny(reply, Denial::NotEnabled);
         }
         let paths = launched.paths.clone();
         let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
@@ -595,20 +595,6 @@ impl Core {
                 _look: AbortOnDrop(task),
             });
         }
-    }
-
-    /// Denies a check no operation was made for, so no audit row records it.
-    fn deny_logged(&self, request: &CheckRequest, reply: oneshot::Sender<CheckReply>, why: Denial) {
-        self.log.warn(
-            Component::Engine,
-            format!(
-                "check of call {:?} in session {:?} denied: {}",
-                self.clip_id(&request.tool_call_id),
-                self.clip_id(&request.session_id),
-                why.as_str()
-            ),
-        );
-        deny(reply, why);
     }
 
     /// The look `key` of turn `generation` ended: what the file system showed, or `None` when
@@ -1205,14 +1191,9 @@ impl Core {
         };
         self.drop_questions_of(id);
         self.remember_call(call);
-        if entry.reply.send(allow).is_err() {
-            // The hook left after the dispatch was recorded: the call may still run, so it
-            // stays dispatched and ends unknown if no report comes.
-            self.log.info(
-                Component::Engine,
-                format!("operation {id} was allowed after its hook stopped waiting"),
-            );
-        }
+        // A hook that left after the dispatch was recorded may still run the call, so it stays
+        // dispatched and ends unknown if no report comes.
+        let _ = entry.reply.send(allow);
     }
 
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.

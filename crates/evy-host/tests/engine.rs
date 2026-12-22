@@ -4234,8 +4234,6 @@ async fn approval_ordinary_research_asks_nothing() {
     // A tool this launch did not turn on is not run.
     let reply = hook.check("unknown_tool", call("unknown_tool")).await;
     assert!(denied(&reply, reason("not_enabled")), "{reply}");
-    host.wait_logged(&denied_check(&hook, "unknown_tool", "not_enabled"))
-        .await;
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
@@ -5177,8 +5175,6 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(allowed(&permitted));
     let retried = hook.check("write", write).await;
     assert!(denied(&retried, reason("repeated_call")), "{retried}");
-    host.wait_logged(&denied_check(&hook, "write", "repeated_call"))
-        .await;
     let empty = hook.check("", write).await;
     assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
@@ -5210,15 +5206,6 @@ async fn approval_two_questions_share_the_checks_deadline() {
     );
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
-}
-
-/// The line a check denied before an operation was made for it leaves.
-fn denied_check(hook: &Hook, call_id: &str, why: &str) -> String {
-    format!(
-        "check of call {call_id:?} in session {:?} denied: {}",
-        hook.session,
-        reason(why)
-    )
 }
 
 fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
