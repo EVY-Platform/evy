@@ -5,6 +5,7 @@ use axum::http::header;
 use serde::de::IgnoredAny;
 
 use super::*;
+use crate::api::LogLine;
 use crate::config::Settings;
 use crate::config::operational::millis;
 use crate::contracts::{MCP, RPC};
@@ -110,6 +111,7 @@ struct Harness {
     engine: PermissionReceiver,
     client: reqwest::Client,
     hook: HookEndpoint,
+    logs: mpsc::UnboundedReceiver<LogLine>,
 }
 
 impl Harness {
@@ -121,8 +123,9 @@ impl Harness {
         let settings = Settings::defaults();
         let mut tools = settings.tools();
         adjust(&mut tools);
+        let (log, logs) = LogSink::channel();
         let (server, tool_requests, engine) =
-            ToolServer::bind(settings.host().tool_bind(), tools).unwrap();
+            ToolServer::bind(settings.host().tool_bind(), tools, log).unwrap();
         let hook = server.issue_hook(fx().launch);
         Harness {
             server,
@@ -130,7 +133,15 @@ impl Harness {
             engine,
             client: reqwest::Client::new(),
             hook,
+            logs,
         }
+    }
+
+    /// What the route logged since the last call.
+    fn logged(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.logs.try_recv().ok())
+            .map(|line| line.message)
+            .collect()
     }
 
     fn in_turn(self) -> Harness {
@@ -162,6 +173,14 @@ impl Harness {
     async fn send(&self, body: &Value) -> (StatusCode, Value) {
         answer(self.post(&self.hook.authorization(), body)).await
     }
+}
+
+/// The one line a refusal with `status` for `why` leaves in a launch.
+fn refusal(status: StatusCode, why: &str) -> String {
+    format!(
+        "the permission route refused a hook's call: {} {why} (logged once per launch)",
+        status.as_u16()
+    )
 }
 
 async fn answer(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
@@ -246,6 +265,16 @@ async fn only_a_hook_with_its_launch_token_is_heard() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(h.engine.try_recv().is_err());
+
+    // Three wrong tokens left one line; another launch starts over.
+    let wrong = refusal(StatusCode::UNAUTHORIZED, "wrong_token");
+    let foreign = refusal(StatusCode::FORBIDDEN, "browser_origin");
+    assert_eq!(h.logged(), [wrong.clone(), foreign]);
+    h.server.issue_hook(fx().launch + 1);
+    for _ in 0..2 {
+        assert_eq!(h.send(&fx().attach).await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(h.logged(), [wrong]);
 }
 
 #[tokio::test]
@@ -309,6 +338,7 @@ async fn an_oversized_body_is_refused() {
     body["arguments"]["content"] = "x".repeat(limit).into();
     let (status, _) = h.send(&body).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(h.logged(), [refusal(status, "oversized")]);
     assert!(h.engine.try_recv().is_err());
 }
 
@@ -321,6 +351,16 @@ async fn a_malformed_request_or_another_version_is_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}");
         assert_eq!(answer, Value::Null, "{what}");
     }
+    let status = StatusCode::BAD_REQUEST;
+    let mut logged = h.logged();
+    logged.sort();
+    assert_eq!(
+        logged,
+        [
+            refusal(status, "malformed"),
+            refusal(status, "other_version")
+        ]
+    );
     assert!(h.engine.try_recv().is_err());
 }
 
@@ -401,6 +441,8 @@ async fn a_full_queue_holds_a_call_and_a_stopped_engine_is_a_refusal() {
         (StatusCode::OK, denied(Denial::Unavailable.as_str()))
     );
     assert_eq!(h.send(&fx().attach).await.0, StatusCode::FORBIDDEN);
+    let unavailable = Denial::Unavailable.as_str();
+    assert_eq!(h.logged(), [refusal(StatusCode::FORBIDDEN, unavailable)]);
     assert_eq!(
         h.send(&fx().report).await.0,
         StatusCode::SERVICE_UNAVAILABLE

@@ -4,6 +4,7 @@
 
 pub(crate) mod permissions;
 
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use self::permissions::{PermissionReceiver, PermissionState, Stamp};
+use crate::api::LogSink;
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
@@ -116,6 +118,8 @@ struct Ingress {
     /// MCP credentials.
     token: Option<String>,
     stamp: Stamp,
+    /// The reasons the permission route logged a refusal for since that launch started.
+    refused: HashSet<&'static str>,
 }
 
 /// The stamp of a hook whose token the `Authorization` header carries, compared without
@@ -165,13 +169,15 @@ impl ToolServer {
     /// current launch's hook ([`Self::issue_hook`]).
     pub(crate) fn start(
         settings: &Settings,
+        log: LogSink,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
-        Self::bind(settings.host().tool_bind(), settings.tools())
+        Self::bind(settings.host().tool_bind(), settings.tools(), log)
     }
 
     fn bind(
         bind: SocketAddr,
         tools: ToolSettings,
+        log: LogSink,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
         anyhow::ensure!(
             bind.ip().is_loopback(),
@@ -199,6 +205,7 @@ impl ToolServer {
                 tools,
                 ingress: ingress.clone(),
                 requests: permission_requests,
+                log,
             }));
         let (shutdown, closed) = oneshot::channel();
         tokio::spawn(async move {
@@ -237,6 +244,7 @@ impl ToolServer {
             launch,
             ..Stamp::default()
         };
+        ingress.refused.clear();
         HookEndpoint::new(permission_url(self.local), token)
     }
 
@@ -524,7 +532,8 @@ mod tests {
     #[tokio::test]
     async fn lists_tools_only_for_an_authenticated_native_client() {
         let settings = Settings::defaults();
-        let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
+        let (server, _requests, _permissions) =
+            ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
         let list = list_request();
@@ -570,7 +579,8 @@ mod tests {
         ))
         .unwrap();
         let settings = Settings::defaults();
-        let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
+        let (server, _requests, _permissions) =
+            ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
         let requests = golden["inputs"]["requests"].as_object().unwrap();

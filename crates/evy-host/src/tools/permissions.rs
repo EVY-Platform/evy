@@ -30,6 +30,9 @@
 //! - **Withdrawal.** When the hook hangs up or the wait runs out, the reply's receiving end is
 //!   dropped: the engine sees `reply.is_closed()` and withdraws the check.
 //!
+//! A refused call is logged with its status and a reason word (`PermissionState::refuse`), each
+//! reason once per launch, so a hook that keeps asking does not fill the log.
+//!
 //! The requests and replies keep their payloads out of `Debug`: arguments and results never
 //! reach a log through them.
 
@@ -45,7 +48,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{IngressSlot, read_body};
-use crate::config::ToolSettings;
+use crate::api::LogSink;
+use crate::config::{Component, ToolSettings};
 use crate::contracts::PREFLIGHT;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
@@ -289,6 +293,7 @@ pub(super) struct PermissionState {
     pub tools: ToolSettings,
     pub ingress: IngressSlot,
     pub requests: mpsc::Sender<HookRequest>,
+    pub log: LogSink,
 }
 
 pub(super) fn router(state: PermissionState) -> Router {
@@ -304,13 +309,22 @@ enum Body {
 }
 
 impl Body {
-    /// `None` for anything but one request of this protocol version, exactly as declared.
-    fn parse(body: &[u8]) -> Option<Body> {
-        let mut fields: Map<String, Value> = serde_json::from_slice(body).ok()?;
-        let envelope = &PREFLIGHT.envelope;
-        if fields.remove(&envelope.version)? != PREFLIGHT.version {
-            return None;
+    /// Only one request of this protocol version, exactly as declared. `Err` is the reason word
+    /// for anything else.
+    fn parse(body: &[u8]) -> Result<Body, &'static str> {
+        let malformed = Err("malformed");
+        let Ok(mut fields) = serde_json::from_slice::<Map<String, Value>>(body) else {
+            return malformed;
+        };
+        let version = fields.remove(&PREFLIGHT.envelope.version);
+        if version.is_none_or(|version| version != PREFLIGHT.version) {
+            return Err("other_version");
         }
+        Body::of(fields).map_or(malformed, Ok)
+    }
+
+    fn of(mut fields: Map<String, Value>) -> Option<Body> {
+        let envelope = &PREFLIGHT.envelope;
         let verb = Verb::deserialize(fields.remove(&envelope.verb)?).ok()?;
         Some(match verb {
             Verb::Attach => Body::Attach(AttachRequest::deserialize(fields).ok()?),
@@ -323,15 +337,16 @@ impl Body {
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
     let stamp = match super::hook_caller(&state.ingress, request.headers()) {
         Ok(stamp) => stamp,
-        Err(status) => return status.into_response(),
+        Err(status) => return state.refuse(status, reason_word(status)),
     };
     let limit = state.tools.limits.max_permission_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,
-        Err(status) => return status.into_response(),
+        Err(status) => return state.refuse(status, reason_word(status)),
     };
-    let Some(call) = Body::parse(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let call = match Body::parse(&body) {
+        Ok(call) => call,
+        Err(why) => return state.refuse(StatusCode::BAD_REQUEST, why),
     };
     match call {
         Body::Attach(AttachRequest { session_id }) => {
@@ -344,7 +359,10 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                 .await;
             match attached {
                 Ok(AttachReply::Attached) => Json(json!({})).into_response(),
-                Ok(AttachReply::Refused) | Err(_) => {
+                refused => {
+                    if let Err(why) = refused {
+                        state.log_refusal(StatusCode::FORBIDDEN, why.as_str());
+                    }
                     (StatusCode::FORBIDDEN, Json(json!({}))).into_response()
                 }
             }
@@ -378,7 +396,36 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
     }
 }
 
+/// Why [`super::hook_caller`] or [`read_body`] refused a call with `status`.
+fn reason_word(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::FORBIDDEN => "browser_origin",
+        StatusCode::PAYLOAD_TOO_LARGE => "oversized",
+        StatusCode::REQUEST_TIMEOUT => "slow_body",
+        _ => "wrong_token",
+    }
+}
+
 impl PermissionState {
+    /// Refuses a call the engine never sees.
+    fn refuse(&self, status: StatusCode, why: &'static str) -> Response {
+        self.log_refusal(status, why);
+        status.into_response()
+    }
+
+    fn log_refusal(&self, status: StatusCode, why: &'static str) {
+        let first = (self.ingress.lock().expect("ingress lock").refused).insert(why);
+        if first {
+            self.log.warn(
+                Component::Engine,
+                format!(
+                    "the permission route refused a hook's call: {} {why} (logged once per launch)",
+                    status.as_u16()
+                ),
+            );
+        }
+    }
+
     /// Hand one call to the engine, once the queue has room, and wait for its answer, all
     /// within `wait`. `Err` is why there is none: the caller turns it into a refusal, never
     /// into an answer the engine did not give.

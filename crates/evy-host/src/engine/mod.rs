@@ -453,8 +453,10 @@ fn start_inner<T>(
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
+    let (log, log_rx) = LogSink::channel();
     let (tool_server, tool_requests, permission_requests) =
-        ToolServer::start(&config.settings).context("starting the host tool server")?;
+        ToolServer::start(&config.settings, log.clone())
+            .context("starting the host tool server")?;
     let (parts, extra) = make_parts(&config, &tool_server, &store);
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
@@ -470,7 +472,6 @@ fn start_inner<T>(
         .or(saved)
         .unwrap_or(config.settings.host().runtime_fallback());
 
-    let (log, log_rx) = LogSink::channel();
     for kind in RuntimeKind::ALL {
         let current = profiles::identity(kind, config.settings.model());
         let invalidated = store
