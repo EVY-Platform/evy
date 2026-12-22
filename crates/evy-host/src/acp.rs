@@ -1282,7 +1282,6 @@ impl Dispatcher {
         inbound: &permission::Inbound,
     ) -> Option<TurnEvent> {
         let update = &params["update"];
-        let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
@@ -1309,7 +1308,7 @@ impl Dispatcher {
                     status: update
                         .get("status")
                         .and_then(Value::as_str)
-                        .map(|t| clip(t, clip_bytes)),
+                        .map(str::to_owned),
                     input: present("rawInput").cloned(),
                     output: present("rawOutput").or_else(|| present("content")).cloned(),
                 };

@@ -727,11 +727,13 @@ impl Core {
             Some((.., detail)) => detail.shown(activity),
             None => activity,
         };
+        let clip = |text: String| crate::acp::clip(&text, limits.clip_bytes);
         ToolActivity {
-            title: (shaped.title).map(|title| crate::acp::clip(&title, limits.clip_bytes)),
+            id: shaped.id,
+            title: shaped.title.map(clip),
+            status: shaped.status.map(clip),
             input: crate::acp::tool_payload(shaped.input, limits.tool_payload_bytes),
             output: crate::acp::tool_payload(shaped.output, limits.tool_payload_bytes),
-            ..shaped
         }
     }
 
