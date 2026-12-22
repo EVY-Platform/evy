@@ -122,15 +122,28 @@ struct Ingress {
     refused: HashSet<&'static str>,
 }
 
+/// A request refused before anything acts on it.
+struct Refused {
+    status: StatusCode,
+    /// The reason word the permission route logs.
+    why: &'static str,
+}
+
 /// The stamp of a hook whose token the `Authorization` header carries, compared without
 /// stopping at the first difference.
-fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, StatusCode> {
-    refuse_browser(headers)?;
+fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, Refused> {
+    refuse_browser(headers).map_err(|status| Refused {
+        status,
+        why: "browser_origin",
+    })?;
     let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
     let ingress = ingress.lock().expect("ingress lock");
     match (candidate, &ingress.token) {
         (Some(candidate), Some(token)) if same_secret(candidate, token) => Ok(ingress.stamp),
-        _ => Err(StatusCode::UNAUTHORIZED),
+        _ => Err(Refused {
+            status: StatusCode::UNAUTHORIZED,
+            why: "wrong_token",
+        }),
     }
 }
 
@@ -327,7 +340,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     let limit = state.tools.limits.max_request_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,
-        Err(status) => return status.into_response(),
+        Err(refused) => return refused.status.into_response(),
     };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return rpc_error(&Value::Null, RPC.codes.parse_error, "Invalid JSON");
@@ -396,12 +409,18 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
 }
 
-/// The whole request body, within `limit` bytes and `wait`. `Err` is the status that refuses it.
-async fn read_body(request: Request, limit: usize, wait: Duration) -> Result<Bytes, StatusCode> {
+/// The whole request body, within `limit` bytes and `wait`.
+async fn read_body(request: Request, limit: usize, wait: Duration) -> Result<Bytes, Refused> {
     match tokio::time::timeout(wait, to_bytes(request.into_body(), limit)).await {
         Ok(Ok(body)) => Ok(body),
-        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE),
-        Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
+        Ok(Err(_)) => Err(Refused {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            why: "oversized",
+        }),
+        Err(_) => Err(Refused {
+            status: StatusCode::REQUEST_TIMEOUT,
+            why: "slow_body",
+        }),
     }
 }
 

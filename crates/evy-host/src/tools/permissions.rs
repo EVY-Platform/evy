@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{IngressSlot, read_body};
+use super::{IngressSlot, Refused, read_body};
 use crate::api::LogSink;
 use crate::config::{Component, ToolSettings};
 use crate::contracts::PREFLIGHT;
@@ -337,16 +337,21 @@ impl Body {
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
     let stamp = match super::hook_caller(&state.ingress, request.headers()) {
         Ok(stamp) => stamp,
-        Err(status) => return state.refuse(status, reason_word(status)),
+        Err(refused) => return state.refuse(&refused),
     };
     let limit = state.tools.limits.max_permission_bytes;
     let body = match read_body(request, limit, state.tools.body_wait).await {
         Ok(body) => body,
-        Err(status) => return state.refuse(status, reason_word(status)),
+        Err(refused) => return state.refuse(&refused),
     };
     let call = match Body::parse(&body) {
         Ok(call) => call,
-        Err(why) => return state.refuse(StatusCode::BAD_REQUEST, why),
+        Err(why) => {
+            return state.refuse(&Refused {
+                status: StatusCode::BAD_REQUEST,
+                why,
+            });
+        }
     };
     match call {
         Body::Attach(AttachRequest { session_id }) => {
@@ -396,21 +401,11 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
     }
 }
 
-/// Why [`super::hook_caller`] or [`read_body`] refused a call with `status`.
-fn reason_word(status: StatusCode) -> &'static str {
-    match status {
-        StatusCode::FORBIDDEN => "browser_origin",
-        StatusCode::PAYLOAD_TOO_LARGE => "oversized",
-        StatusCode::REQUEST_TIMEOUT => "slow_body",
-        _ => "wrong_token",
-    }
-}
-
 impl PermissionState {
     /// Refuses a call the engine never sees.
-    fn refuse(&self, status: StatusCode, why: &'static str) -> Response {
-        self.log_refusal(status, why);
-        status.into_response()
+    fn refuse(&self, refused: &Refused) -> Response {
+        self.log_refusal(refused.status, refused.why);
+        refused.status.into_response()
     }
 
     fn log_refusal(&self, status: StatusCode, why: &'static str) {

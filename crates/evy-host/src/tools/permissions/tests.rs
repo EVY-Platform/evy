@@ -343,6 +343,18 @@ async fn an_oversized_body_is_refused() {
 }
 
 #[tokio::test]
+async fn a_body_that_does_not_arrive_in_time_is_refused() {
+    let mut h = Harness::with(|tools| tools.body_wait = fx().short_wait).in_turn();
+    let stalled = futures::stream::pending::<std::io::Result<Vec<u8>>>();
+    let request =
+        (h.post(&h.hook.authorization(), &Value::Null)).body(reqwest::Body::wrap_stream(stalled));
+    let (status, _) = answer(request).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(h.logged(), [refusal(status, "slow_body")]);
+    assert!(h.engine.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_malformed_request_or_another_version_is_refused() {
     let mut h = Harness::start().in_turn();
     assert!(!fx().malformed.is_empty());
