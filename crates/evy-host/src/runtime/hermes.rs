@@ -1556,7 +1556,7 @@ mod tests {
     /// The history Hermes imports and the uids it keys messages by, as recorded in
     /// `config/fixtures/host/compat/hermes_session.json`. The gateway call
     /// travels in the import file under `import`, and the cwd is the caller's (the workspace);
-    /// everything else is unchanged.
+    /// every other field equals the recording.
     #[test]
     fn import_matches_the_recorded_payload() {
         let golden = golden();
@@ -1581,7 +1581,7 @@ mod tests {
 
     /// The commands are the recorded ones, run from the install: the same
     /// ACP arguments, the same import interpreter, script argument and environment names; the
-    /// import file is now the script's argument.
+    /// import file is the script's argument.
     #[test]
     fn launches_match_the_recorded_commands() {
         let golden = golden();
@@ -1616,10 +1616,10 @@ mod tests {
         }
     }
 
-    /// Every launch runs the plain gateway and gives it and the ACP process this launch's address
+    /// Every launch runs the gateway and gives it and the ACP process this launch's address
     /// and token, whatever groups are on. The groups add their toolsets.
     #[test]
-    fn every_launch_runs_the_plain_gateway_with_this_launchs_token() {
+    fn every_launch_runs_the_gateway_with_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = HookEndpoint::fixture();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {

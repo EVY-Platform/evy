@@ -342,8 +342,6 @@ fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
     pub name: String,
-    /// How both runtimes name the server's tools: this prefix and the tool's own name.
-    pub tools_prefix: String,
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
@@ -402,7 +400,6 @@ pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<Br
     }));
     Ok(BrowserServer {
         name: entry.server.clone(),
-        tools_prefix: rules.tools_prefix.clone(),
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
@@ -585,7 +582,6 @@ mod tests {
         leading_args: Vec<String>,
         trailing_args: Vec<String>,
         env: BTreeMap<String, String>,
-        tools_prefix: String,
     }
 
     #[derive(Deserialize)]
@@ -706,7 +702,6 @@ mod tests {
             );
             assert!(server.command.starts_with(dir.path().to_str().unwrap()));
             assert_eq!(server.env, f.server.env);
-            assert_eq!(server.tools_prefix, f.server.tools_prefix);
             assert_eq!(
                 server.first_step.text,
                 CATALOG.browsers[&case.browser].first_step

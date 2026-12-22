@@ -65,8 +65,7 @@
 //! | `permission-clarify` | a question whose options are all answers (none refuses), then waits |
 //! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id, a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
 //! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
-//! | `checked-question` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing the command EVY sent, then reports it; replies with the question's outcome as `permission` does |
-//! | `checked-question-other` | the same, with the question showing `permission.command` instead |
+//! | `checked-question-other` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing `permission.command` instead, then reports the call; replies with the question's outcome as `permission` does |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
 //! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (check, start, fail, report, wait for cancel), then echoes |
 //! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |

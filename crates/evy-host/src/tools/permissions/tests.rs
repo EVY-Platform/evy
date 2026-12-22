@@ -28,8 +28,8 @@ struct Fixture {
     /// Read by [`HookEndpoint::fixture`].
     #[serde(rename = "url")]
     _url: IgnoredAny,
-    #[serde(rename = "tokens")]
-    _tokens: IgnoredAny,
+    #[serde(rename = "token")]
+    _token: IgnoredAny,
     /// The launch the harness issues its hook for.
     launch: u64,
     /// The turn the scripted engine is in.

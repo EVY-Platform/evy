@@ -2,8 +2,8 @@
 
 It tells EVY when a session opens, asks EVY before every tool call and obeys the answer, and reports
 how an allowed call ended. Hermes runs the tools itself. The hook knows no tool names, paths or
-rules, and does not confine, stage or rewrite anything: EVY decides, and sends any replacement
-arguments. The hooks fire in the gateway; each ``hermes acp`` process imports the plugin too, unused.
+rules: EVY decides, and sends any replacement arguments. The hooks fire in the gateway; each
+``hermes acp`` process imports the plugin too, unused.
 Standard library only, as it runs in Hermes' own environment.
 """
 

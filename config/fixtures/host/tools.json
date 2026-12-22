@@ -29,9 +29,7 @@
   },
   "permissions": {
     "url": "http://127.0.0.1:4321/permissions",
-    "tokens": {
-      "current": "fixture-adapter-token"
-    },
+    "token": "fixture-adapter-token",
     "launch": 3,
     "generation": 7,
     "short_wait_ms": 200,
@@ -104,13 +102,13 @@
         "tool": "read",
         "arguments": {}
       },
-      "a_check_with_a_folder": {
+      "unknown_field_in_a_check": {
         "verb": "check",
         "session_id": "session-1",
         "tool_call_id": "call-1",
         "tool": "read",
         "arguments": {},
-        "cwd": "/workspace"
+        "grant": true
       },
       "unknown_outcome": {
         "verb": "report",

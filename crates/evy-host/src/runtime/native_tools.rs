@@ -7,8 +7,7 @@
 //! work; the hook only asks and obeys. The sources are compiled into the host and written again
 //! at every launch: Pi's to `<data>/hooks/`, named in its settings; Hermes' into its profile's
 //! plugin folder, enabled in its config. A hook that cannot be written fails the launch, and a
-//! hook that does not load never attaches, so the engine sends it no prompt. Nothing is sealed
-//! or compared by digest: what is on disk at launch is EVY's copy.
+//! hook that does not load never attaches, so the engine sends it no prompt.
 //!
 //! **Credential.** The route's address and a token for this launch alone travel in the launch
 //! environment (`EVY_HOOK_URL`, `EVY_HOOK_TOKEN`, from `config/contracts/preflight.json`). The
@@ -325,7 +324,7 @@ impl HookEndpoint {
         let f = &f["permissions"];
         Self::new(
             f["url"].as_str().expect("fixture url"),
-            f["tokens"]["current"].as_str().expect("fixture token"),
+            f["token"].as_str().expect("fixture token"),
         )
     }
 }

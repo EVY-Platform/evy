@@ -417,10 +417,10 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
     let mut host = fixture.ready().await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = hook.check("write", write).await;
-    assert!(allowed(&permit), "{permit}");
+    let allow = hook.check("write", write).await;
+    assert!(allowed(&allow), "{allow}");
     let path = publish_fake_write(pi, write);
-    assert!(hook.report(&permit).await.is_some());
+    assert!(hook.report(&allow).await.is_some());
     host.wait_snap("the held agent has sent all chunks", |s| {
         s.runtime.context_used.is_some()
     })
@@ -450,7 +450,7 @@ async fn write_verification_releases_once_then_rebuilds_after_unverified_reply()
     // A prior completed operation (including a duplicate report on a reused session) is stale.
     let (_, cached) = held_write_turn(&mut host, Some(&chat), &fx.prompt).await;
     assert_eq!(cached.session, hook.session);
-    assert!(cached.report(&permit).await.is_none());
+    assert!(cached.report(&allow).await.is_none());
     pi.release_reply(&cached.session).unwrap();
     let reply = host.finish(&chat).await;
     assert_unverified(&host, &reply, &fx.fallback);
@@ -479,8 +479,8 @@ async fn write_verification_stop_and_switch_do_not_share_late_effects() {
     let mut host = fixture.ready().await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = hook.check("delayed", write).await;
-    assert!(allowed(&permit), "{permit}");
+    let allow = hook.check("delayed", write).await;
+    assert!(allowed(&allow), "{allow}");
     host.wait_snap("the held agent has sent all chunks", |s| {
         s.runtime.context_used.is_some()
     })
@@ -500,7 +500,7 @@ async fn write_verification_stop_and_switch_do_not_share_late_effects() {
 
     // The report comes under a launch that is gone: nothing hears it.
     let path = publish_fake_write(pi, write);
-    assert!(hook.report(&permit).await.is_none());
+    assert!(hook.report(&allow).await.is_none());
     let future = host.prompt(Some(&chat), &fx.prompt).await;
     assert_eq!(future.runtime, RuntimeKind::Hermes);
     assert_unverified(&host, &future, &fx.fallback);
@@ -525,10 +525,10 @@ async fn write_verification_isolates_hosts_and_accepts_a_memory_only_claim() {
         held_write_turn(&mut skipped, None, &fx.prompt),
     );
     let write = call("workspace_write");
-    let permit = hook.check("write", write).await;
-    assert!(allowed(&permit), "{permit}");
+    let allow = hook.check("write", write).await;
+    assert!(allowed(&allow), "{allow}");
     publish_fake_write(&first.fakes.pi, write);
-    assert!(hook.report(&permit).await.is_some());
+    assert!(hook.report(&allow).await.is_some());
     first.fakes.pi.release_reply(&hook.session).unwrap();
     second.fakes.pi.release_reply(&other.session).unwrap();
     let (good, bad) = tokio::join!(verified.finish(&a), skipped.finish(&b));
@@ -562,10 +562,10 @@ async fn write_verification_bounds_the_message_buffer() {
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
-    let permit = hook.check("write", write).await;
-    assert!(allowed(&permit), "{permit}");
+    let allow = hook.check("write", write).await;
+    assert!(allowed(&allow), "{allow}");
     publish_fake_write(pi, write);
-    assert!(hook.report(&permit).await.is_some());
+    assert!(hook.report(&allow).await.is_some());
     pi.release_reply(&hook.session).unwrap();
     let reply = host.finish(&chat).await;
     assert_unverified(
@@ -5635,8 +5635,8 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
         .await;
     let session = snap.runtime.session_id.expect("a native session");
     let hook = host.hook(session);
-    let prepared = hook.check("during-overflow", call("mail_page")).await;
-    assert!(denied(&prepared, reason("no_active_turn")), "{prepared}");
+    let reply = hook.check("during-overflow", call("mail_page")).await;
+    assert!(denied(&reply, reason("no_active_turn")), "{reply}");
     let bogus = json!({"operation": chat});
     assert!(hook.report(&bogus).await.is_none());
     let failed = host.finish(&chat).await;

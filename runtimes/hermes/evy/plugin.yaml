@@ -1,5 +1,4 @@
 name: evy
-version: "2"
 description: "Asks EVY before every tool call and reports how each allowed call ended."
 author: "EVY"
 provides_hooks:

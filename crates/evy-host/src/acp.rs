@@ -1835,8 +1835,7 @@ pub(crate) mod tests {
             let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
             permission::Inbound::default().next_key(ACP.first_connection_id, id)
         };
-        // Keeping what the request asks about for the matching of allowed calls changes
-        // nothing for one over the size limit: it is refused as before.
+        // A request over the size limit is refused.
         let over = limits.permission_request_bytes + 1;
         assert!(matches!(
             permission::validate(key(), &p.request, over, &limits),
