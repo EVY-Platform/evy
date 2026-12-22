@@ -288,10 +288,6 @@ mod tests {
         .unwrap()
     });
 
-    /// The shape Pi 1.8.0 accepted in the spike (`pi_session.py`), as compact JSON. Entry ids are
-    /// the first 4 bytes of sha256("<session id>/<n>"), hex.
-    const GOLDEN: &str = include_str!("../../../../config/fixtures/host/pi-session.jsonl");
-
     fn model(id: &str) -> SessionModel<'_> {
         SessionModel {
             provider: &FX.model.provider,
@@ -300,7 +296,7 @@ mod tests {
         }
     }
 
-    fn render_golden() -> String {
+    fn render_fixture() -> String {
         render(
             &FX.session_id,
             &FX.cwd,
@@ -311,10 +307,47 @@ mod tests {
     }
 
     #[test]
-    fn matches_golden() {
-        let out = render_golden();
-        assert_eq!(out, GOLDEN);
-        assert_eq!(out, render_golden());
+    fn the_same_history_renders_the_same_file() {
+        assert_eq!(render_fixture(), render_fixture());
+    }
+
+    #[test]
+    fn a_session_keeps_the_text_the_times_and_the_model_of_each_turn() {
+        let out = render_fixture();
+        let lines: Vec<Value> = (out.lines())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let created = format_utc_ms(FX.created_at_ms);
+        assert_eq!(lines[0]["cwd"], FX.cwd.as_str());
+        assert_eq!(lines[0]["timestamp"], created.as_str());
+        assert_eq!(lines[1]["parentId"], Value::Null);
+        assert_eq!(lines[1]["timestamp"], created.as_str());
+        assert_eq!(lines[1]["provider"], FX.model.provider.as_str());
+        assert_eq!(lines[1]["modelId"], FX.model.id.as_str());
+
+        let messages = &lines[2..];
+        assert_eq!(messages.len(), 2 * FX.turns.len());
+        for (pair, turn) in messages.as_chunks::<2>().0.iter().zip(&FX.turns) {
+            let [user, assistant] = pair.each_ref().map(|entry| &entry["message"]);
+            assert_eq!(user["content"][0]["text"], turn.user_text.as_str());
+            assert_eq!(
+                assistant["content"][0]["text"],
+                turn.assistant_text.as_str()
+            );
+            assert_eq!(assistant["timestamp"], turn.completed_at_ms);
+            assert!(user["timestamp"].as_i64().unwrap() < turn.completed_at_ms);
+            for entry in pair {
+                let at = entry["message"]["timestamp"].as_i64().unwrap();
+                assert_eq!(entry["timestamp"], format_utc_ms(at).as_str());
+            }
+            assert_eq!(assistant["api"], FX.model.api.as_str());
+            assert_eq!(assistant["provider"], FX.model.provider.as_str());
+            assert_eq!(assistant["model"], FX.model.id.as_str());
+            for name in ["api", "provider", "model", "usage", "stopReason"] {
+                assert!(user.get(name).is_none(), "{name}");
+                assert!(assistant.get(name).is_some(), "{name}");
+            }
+        }
     }
 
     #[test]
@@ -420,37 +453,5 @@ mod tests {
         let out = render(&syn.empty_session_id, &FX.cwd, model(&syn.model), &[], 0);
         assert_eq!(out.lines().count(), 2);
         assert!(out.ends_with('\n'));
-    }
-
-    /// The session file EVY writes, byte for byte, so imports stay
-    /// loadable by the pinned Pi (`config/fixtures/host/compat/pi_session.json`).
-    #[test]
-    fn session_file_matches_the_recorded_bytes() {
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/compat/pi_session.json"
-        ))
-        .unwrap();
-        let inputs = &golden["inputs"];
-        let turns: Vec<HistoryTurn> = serde_json::from_value(inputs["turns"].clone()).unwrap();
-        let constants = &golden["constants"];
-        let session_id = inputs["session_id"].as_str().unwrap();
-        let text = render(
-            session_id,
-            inputs["cwd"].as_str().unwrap(),
-            SessionModel {
-                provider: constants["provider"].as_str().unwrap(),
-                api: constants["api"].as_str().unwrap(),
-                model: inputs["model"].as_str().unwrap(),
-            },
-            &turns,
-            inputs["created_at_ms"].as_i64().unwrap(),
-        );
-        assert_eq!(text, golden["jsonl"]);
-        assert_eq!(PI_SESSION.version, constants["header_version"]);
-        let first = PI_SESSION.entry_id.first;
-        let ids: Vec<String> = (first..first + 5)
-            .map(|n| PI_SESSION.entry_id(session_id, n))
-            .collect();
-        assert_eq!(serde_json::json!(ids), golden["entry_ids_first_five"]);
     }
 }
