@@ -67,8 +67,7 @@ pub(super) struct Launched {
     /// `tools.max_unreported_calls`.
     calls: Vec<Call>,
     limits: ToolLimits,
-    /// What goes before a command of this launch, once the runtime started. Without it no
-    /// command runs.
+    /// What goes before a command of this launch. `None` until the runtime started.
     pub command_prefix: Option<String>,
     /// What the owner does once so this launch's browser server can attach.
     pub first_step: Option<FirstStep>,

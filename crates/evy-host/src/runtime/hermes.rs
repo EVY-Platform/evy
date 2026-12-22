@@ -135,7 +135,7 @@ struct HermesLaunchSpecs {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     specs: HermesLaunchSpecs,
-    command_prefix: Option<String>,
+    command_prefix: String,
     first_step: Option<FirstStep>,
 }
 
@@ -212,11 +212,13 @@ impl HermesAdapter {
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
-        let commands = self.command_environment()?;
+        let command_prefix = (self.command_environment())
+            .and_then(|commands| super::commands::prefix(&commands))
+            .context("preparing EVY's command prefix")?;
         self.write_files(groups)?;
         Ok(Launch {
             specs: self.specs(installed, Some(hook))?,
-            command_prefix: super::commands::prefix(&commands),
+            command_prefix,
             first_step: groups.first_step(),
         })
     }
@@ -225,7 +227,12 @@ impl HermesAdapter {
     fn command_environment(&self) -> Result<CommandEnvironment> {
         let host = self.installer.host();
         let mark = native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?;
-        Ok(CommandEnvironment::owner(RuntimeKind::Hermes, host, LAUNCH.env.keys()).marked(mark))
+        Ok(CommandEnvironment::owner(
+            RuntimeKind::Hermes,
+            host,
+            LAUNCH.env.keys(),
+            mark,
+        ))
     }
 
     /// `hermes gateway run` and `hermes -p evy acp`, both with `hook`'s address and token (`None`
@@ -1661,6 +1668,26 @@ mod tests {
         assert!(!a.record_path().exists());
     }
 
+    /// A launch whose command prefix cannot be prepared (no mark can be written) starts nothing.
+    #[tokio::test]
+    async fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
+        seeded(&a, &FX.fake_bin.gateway, "");
+        let dir = a.layout.runtime_dir(RuntimeKind::Hermes);
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // Nothing to read or remove there, so only writing the mark fails.
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
+        let error = (a.start(LogSink::discard(), HookEndpoint::fixture()).await)
+            .err()
+            .unwrap();
+        assert!(
+            format!("{error:#}").contains("preparing EVY's command prefix"),
+            "{error:#}"
+        );
+        assert!(a.gateway.lock().await.is_none());
+    }
+
     /// A command's prefix sets the owner's `HOME` and `PATH`, removes Hermes' own variables and
     /// the hook's, and marks it with this launch's mark.
     #[test]
@@ -1671,7 +1698,6 @@ mod tests {
         let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
-        assert!(launch.command_prefix.is_some());
         let commands = a.command_environment().unwrap();
         assert_eq!(
             commands.set.get(&FX.launch.kept_home),
@@ -1696,7 +1722,7 @@ mod tests {
             (commands.unset_prefixes.iter())
                 .any(|p| FX.launch.home_variable.starts_with(p.as_str()))
         );
-        let mark = commands.mark.as_ref().unwrap();
+        let mark = &commands.mark;
         assert_eq!(
             mark.variable,
             native_tools::command_marks(&a.layout, RuntimeKind::Hermes).variable

@@ -276,8 +276,8 @@ pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
     /// What goes before an allowed command of this launch, for the environment it runs with
-    /// ([`commands::prefix`]). `None` runs no command.
-    pub(crate) command_prefix: Option<String>,
+    /// ([`commands::prefix`]).
+    pub(crate) command_prefix: String,
     /// What the owner does once so this launch's browser server can attach; `None` without the
     /// browser tools.
     pub(crate) first_step: Option<browser::FirstStep>,
@@ -486,7 +486,7 @@ mod tests {
                 protocol_version: 0,
                 capabilities: serde_json::Value::Null,
             },
-            command_prefix: Some(mark.prefix.clone()),
+            command_prefix: mark.prefix.clone(),
             first_step: None,
         };
         let debug = format!("{started:?}");

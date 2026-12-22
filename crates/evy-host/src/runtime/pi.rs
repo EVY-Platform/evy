@@ -77,7 +77,7 @@ struct PiLaunch {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     spec: LaunchSpec,
-    command_prefix: Option<String>,
+    command_prefix: String,
     first_step: Option<FirstStep>,
 }
 
@@ -150,11 +150,13 @@ impl PiAdapter {
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
-        let commands = self.command_environment()?;
+        let command_prefix = (self.command_environment())
+            .and_then(|commands| super::commands::prefix(&commands))
+            .context("preparing EVY's command prefix")?;
         self.write_config(groups)?;
         Ok(Launch {
             spec: self.spec(installed, Some(hook))?,
-            command_prefix: super::commands::prefix(&commands),
+            command_prefix,
             first_step: groups.first_step(),
         })
     }
@@ -163,7 +165,12 @@ impl PiAdapter {
     fn command_environment(&self) -> Result<CommandEnvironment> {
         let host = self.installer.host();
         let mark = self.command_marks().create()?;
-        Ok(CommandEnvironment::owner(RuntimeKind::Pi, host, LAUNCH.env.keys()).marked(mark))
+        Ok(CommandEnvironment::owner(
+            RuntimeKind::Pi,
+            host,
+            LAUNCH.env.keys(),
+            mark,
+        ))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -962,6 +969,23 @@ mod tests {
         assert!(a.group.lock().unwrap().is_none());
     }
 
+    /// A launch whose command prefix cannot be prepared (no mark can be written) fails.
+    #[test]
+    fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, installed) = launching(tmp.path());
+        let dir = a.layout.runtime_dir(RuntimeKind::Pi);
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // Nothing to read or remove there, so only writing the mark fails.
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
+        let hook = HookEndpoint::fixture();
+        let error = (a.launch_from(&installed, &hook, &a.launch_now()).err()).unwrap();
+        assert!(
+            format!("{error:#}").contains("preparing EVY's command prefix"),
+            "{error:#}"
+        );
+    }
+
     /// A command's prefix sets the owner's `HOME` and `PATH`, removes what the launch set for
     /// Pi and the hook's variables, and marks it with this launch's mark.
     #[test]
@@ -971,7 +995,6 @@ mod tests {
         let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
-        assert!(launch.command_prefix.is_some());
         let commands = a.command_environment().unwrap();
         assert_eq!(
             commands.set.get("HOME").map(String::as_str),
@@ -988,7 +1011,7 @@ mod tests {
         assert!(commands.unset.iter().any(|u| u == "PI_CODING_AGENT_DIR"));
         assert!(commands.unset.iter().any(|u| u == "PI_OFFLINE"));
         assert!(!commands.unset_prefixes.is_empty());
-        let mark = commands.mark.as_ref().unwrap();
+        let mark = &commands.mark;
         assert_eq!(mark.variable, a.command_marks().variable);
     }
 }

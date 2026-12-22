@@ -729,6 +729,10 @@ impl RuntimeAdapter for FakeAdapter {
         if take(&mut self.knobs().fail_start) {
             bail!("scripted start failure");
         }
+        let mark = super::native_tools::command_marks_in(&self.state_dir).create()?;
+        let host = super::install::HostEnvironment::from_vars([]);
+        let commands = super::native_tools::CommandEnvironment::owner(self.kind, &host, [], mark);
+        let command_prefix = super::commands::prefix(&commands)?;
         let mut cmd = tokio::process::Command::new(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
@@ -752,13 +756,10 @@ impl RuntimeAdapter for FakeAdapter {
             }
         }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
-        let mark = super::native_tools::command_marks_in(&self.state_dir).create()?;
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: super::commands::prefix(
-                &super::native_tools::CommandEnvironment::default().marked(mark),
-            ),
+            command_prefix,
             // As a launch with the browser tools on.
             first_step: Some(super::browser::FirstStep::preferred()),
         })

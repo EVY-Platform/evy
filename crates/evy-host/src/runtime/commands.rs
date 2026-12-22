@@ -10,23 +10,25 @@
 //! values may span lines. So a prefix to unset makes the shell having to be bash or zsh a step of
 //! its own: Hermes runs a background command in the owner's login shell, zsh by default on macOS.
 //! Each shell's form is behind `eval`, so the other shell never parses it. A variable name that
-//! is not a plain name, or a launch with no mark, gives no prefix: the command is denied rather
-//! than run unmarked. The original command follows the prefix unchanged after a newline. The
-//! facts, the digest, the audit and what the owner is shown are the original command's;
-//! [`shown`] strips exactly the prefix issued for a call and nothing that only looks like it.
+//! is not a plain name gives no prefix, and a launch without one does not start. The original
+//! command follows the prefix unchanged after a newline. The facts, the digest, the audit and
+//! what the owner is shown are the original command's; [`shown`] strips exactly the prefix issued
+//! for a call and nothing that only looks like it.
+
+use anyhow::{Result, ensure};
 
 use super::native_tools::CommandEnvironment;
 use super::process::shell_word;
 
 /// What goes before a command under `environment`, ending with a newline.
-pub(crate) fn prefix(environment: &CommandEnvironment) -> Option<String> {
-    let mark = environment.mark.as_ref()?;
+pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
+    let mark = &environment.mark;
     let names = (environment.unset.iter())
         .chain(environment.unset_prefixes.iter())
         .chain(environment.set.keys())
         .chain([&mark.variable]);
-    if !names.into_iter().all(|name| plain_name(name)) {
-        return None;
+    for name in names {
+        ensure!(plain_name(name), "{name:?} is not a plain variable name");
     }
     let mut steps = Vec::new();
     if !environment.unset.is_empty() {
@@ -49,7 +51,7 @@ pub(crate) fn prefix(environment: &CommandEnvironment) -> Option<String> {
     let lines: Vec<String> = (steps.iter())
         .map(|step| format!("{step} || exit 126\n"))
         .collect();
-    Some(format!("{}{}", lines.concat(), mark.prefix))
+    Ok(format!("{}{}", lines.concat(), mark.prefix))
 }
 
 /// `command` as the runtime runs it after `prefix`.
@@ -110,7 +112,7 @@ mod tests {
             ]),
             unset: vec!["EVY_HOOK_TOKEN".to_owned()],
             unset_prefixes: vec!["PI_".to_owned()],
-            mark: Some(mark),
+            mark,
         }
     }
 
@@ -198,7 +200,7 @@ mod tests {
         let command = "printf '%s|' \"$HOME\" \"$PATH\" \"${PI_SECRET-}\" \"${PI_OTHER-}\" \
                        \"${EVY_HOOK_TOKEN-}\" \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
                        test -e /dev/fd/9 && printf marked";
-        let mark = environment.mark.as_ref().unwrap();
+        let mark = &environment.mark;
         let output = shell_in(program, &prefixed(&prefix, command));
         assert!(output.status.success(), "{program}: {output:?}");
         assert_eq!(
@@ -225,16 +227,12 @@ mod tests {
     }
 
     #[test]
-    fn no_mark_or_a_name_that_is_not_plain_gives_no_prefix() {
+    fn a_name_that_is_not_plain_gives_no_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let mut environment = environment(dir.path());
-        environment.unset.push("A;rm -rf /".to_owned());
-        assert!(prefix(&environment).is_none());
-        let mut unmarked = CommandEnvironment {
-            mark: None,
-            ..environment
-        };
-        unmarked.unset.pop();
-        assert!(prefix(&unmarked).is_none());
+        let name = "A;rm -rf /";
+        environment.unset.push(name.to_owned());
+        let error = prefix(&environment).unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
     }
 }

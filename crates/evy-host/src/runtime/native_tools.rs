@@ -374,7 +374,7 @@ pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
 
 /// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
 /// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
@@ -384,21 +384,18 @@ pub(crate) struct CommandEnvironment {
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
-    pub mark: Option<CommandMark>,
+    pub mark: CommandMark,
 }
 
 impl CommandEnvironment {
-    pub fn marked(mut self, mark: CommandMark) -> CommandEnvironment {
-        self.mark = Some(mark);
-        self
-    }
-
     /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
-    /// variables) or the hook's. Where the host has no value of its own, the runtime's stays.
+    /// variables) or the hook's, carrying `mark`. Where the host has no value of its own, the
+    /// runtime's stays.
     pub fn owner<'a>(
         kind: RuntimeKind,
         host: &HostEnvironment,
         launched: impl IntoIterator<Item = &'a String>,
+        mark: CommandMark,
     ) -> CommandEnvironment {
         let set: BTreeMap<String, String> = CATALOG
             .commands
@@ -422,7 +419,7 @@ impl CommandEnvironment {
                 .get(&kind)
                 .cloned()
                 .unwrap_or_default(),
-            mark: None,
+            mark,
         }
     }
 }
@@ -486,7 +483,9 @@ mod tests {
                 .map(|(k, v)| (k.into(), v.into())),
         );
         let launched = ["HOME".to_owned(), "RUNTIME_DIR".to_owned()];
-        let commands = CommandEnvironment::owner(RuntimeKind::Pi, &host, &launched);
+        let dir = tempfile::tempdir().unwrap();
+        let mark = command_marks_in(dir.path()).create().unwrap();
+        let commands = CommandEnvironment::owner(RuntimeKind::Pi, &host, &launched, mark.clone());
         let owner = &CATALOG.commands.owner_variables;
         assert_eq!(
             commands.set.keys().collect::<Vec<_>>(),
@@ -507,12 +506,13 @@ mod tests {
             RuntimeKind::Hermes,
             &HostEnvironment::from_vars([]),
             &launched,
+            mark.clone(),
         );
         assert!(bare.set.is_empty());
         assert!(!bare.unset.contains(&launched[0]));
         for kind in RuntimeKind::ALL {
             assert!(
-                !CommandEnvironment::owner(kind, &host, &launched)
+                !CommandEnvironment::owner(kind, &host, &launched, mark.clone())
                     .unset_prefixes
                     .is_empty(),
                 "{kind}"

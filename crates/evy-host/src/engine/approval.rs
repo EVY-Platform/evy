@@ -702,7 +702,6 @@ impl Core {
             return deny(reply, reason);
         }
         let Some(sent) = sent else {
-            // A command that cannot carry the owner's environment and the mark does not run.
             return deny(reply, Denial::Unavailable);
         };
         let id = op.id().to_owned();
@@ -736,7 +735,8 @@ impl Core {
     }
 
     /// What an allow sends in place of the model's arguments: the checked absolute path, the
-    /// command after this launch's prefix. `None` when a command cannot carry the prefix.
+    /// command after this launch's prefix. `None` for a command call whose arguments hold no
+    /// command text.
     fn sent(
         &self,
         rule: Option<&ToolRule>,

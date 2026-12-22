@@ -1421,7 +1421,7 @@ impl Core {
             first_step,
         } = started;
         if let Some(launched) = self.launched.as_mut() {
-            launched.command_prefix = command_prefix;
+            launched.command_prefix = Some(command_prefix);
             launched.first_step = first_step;
         }
         self.log.info(

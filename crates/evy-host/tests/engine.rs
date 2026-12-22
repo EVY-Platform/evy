@@ -37,7 +37,7 @@ use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
 use evy_host::runtime::fake::{FAKE, FakeOpen};
-use evy_host::runtime::native_tools::{HookEndpoint, ToolGroup};
+use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
@@ -2242,6 +2242,35 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert_eq!(fakes.hermes.starts(), 0);
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// EVY cannot prepare this launch's command prefix (its mark file cannot be written): the start
+/// fails and says so, rather than leaving a runtime whose every command is denied.
+#[tokio::test]
+async fn a_launch_that_cannot_prepare_commands_fails_the_start() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let place = native_tools::command_marks(&DataLayout::new(&fixture.dir), RuntimeKind::Pi);
+    let blocked = Path::new(&pi.describe().session_cwd).join(place.path.file_name().unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let snap = host
+        .wait_snap("the start failed", |s| {
+            matches!(s.runtime.state, RuntimeState::Failed { .. })
+        })
+        .await;
+    let RuntimeState::Failed { error } = snap.runtime.state else {
+        unreachable!()
+    };
+    assert!(error.contains("starting Pi"), "{error}");
+    assert!(error.contains(blocked.to_str().unwrap()), "{error}");
+    host.wait_logged(&error).await;
+    assert_eq!(pi.agent_pid(), None, "nothing was started");
+
+    std::fs::remove_dir(&blocked).unwrap();
+    host.send(Command::RestartRuntime);
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
