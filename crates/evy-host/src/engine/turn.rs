@@ -710,8 +710,7 @@ impl Core {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
-                // A check Pi withdrew when the turn was cancelled may never have arrived.
-                if !turn.cancelling && self.unchecked_at_end() {
+                if self.unchecked_at_end() {
                     return None;
                 }
                 let turn = self.turn.as_mut()?;

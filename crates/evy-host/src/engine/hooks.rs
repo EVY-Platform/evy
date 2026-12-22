@@ -753,11 +753,12 @@ impl Core {
     }
 
     /// A turn that ends normally with a call still open that was never checked, on a stream
-    /// that hides the end of a call with an empty id.
+    /// that hides the end of a call with an empty id. Not one being cancelled: the runtime
+    /// withdraws its checks, so one may never have arrived.
     pub(super) fn unchecked_at_end(&mut self) -> bool {
         let hides =
             (self.launched.as_ref()).is_some_and(|launched| launched.stream.hides_empty_id_ends);
-        let turn = self.turn.as_ref().filter(|_| hides);
+        let turn = (self.turn.as_ref()).filter(|turn| hides && !turn.cancelling);
         let Some(id) = turn.and_then(|turn| turn.calls.open_unchecked().map(str::to_owned)) else {
             return false;
         };
