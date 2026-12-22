@@ -4463,6 +4463,50 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.shutdown().await;
 }
 
+/// A saved grant EVY could not have written makes the store unavailable: a protected step is
+/// neither asked about nor dispatched, and routine work runs without a record.
+#[tokio::test]
+async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let page = call("mail_page");
+    let waiting = hook.ask("first", page);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(allowed(&reply), "{reply}");
+    assert!(hook.report(&reply).await.is_some());
+    let saved = host
+        .wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await
+        .grants;
+
+    let path = DataLayout::new(&fixture.dir).permissions_db();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("UPDATE grants SET kind = '' WHERE id = ?1", [&saved[0].id])
+        .unwrap();
+    let recorded = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = recorded();
+    let protected = hook.check("protected", page).await;
+    assert!(
+        denied(&protected, reason("store_unavailable")),
+        "{protected}"
+    );
+    host.wait_logged("reading the saved permissions for operation ")
+        .await;
+    assert!(host.snap().pending_approvals.is_empty());
+
+    let routine = hook.check("routine", call("workspace_write")).await;
+    assert!(allowed(&routine), "{routine}");
+    assert!(hook.report(&routine).await.is_some());
+    assert_eq!(recorded(), before);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 /// A grant I withdraw while another question of the step waits no longer covers it: the store
 /// refuses the commit, and the log says why.
 #[tokio::test]

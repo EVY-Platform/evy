@@ -316,10 +316,10 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
         outside,
         id,
         generation,
-        kind: from_word(&kind)?,
+        kind: from_word("kind", &kind)?,
         category,
         policy_version,
-        state: from_word(&state)?,
+        state: from_word("state", &state)?,
     }))
 }
 
@@ -334,7 +334,7 @@ fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<(Kind, Sour
     let mut out = Vec::new();
     for row in rows {
         let (kind, source) = row?;
-        out.push((from_word(&kind)?, from_word(&source)?));
+        out.push((from_word("kind", &kind)?, from_word("source", &source)?));
     }
     Ok(out)
 }
@@ -647,10 +647,16 @@ impl PermissionStore {
         let mut out = Vec::new();
         for row in rows {
             let (ts_ms, kind, category, source, outcome, check) = row?;
-            let kind: Option<Kind> = kind.as_deref().map(from_word).transpose()?;
-            let source: Source = from_word(&source)?;
-            let outcome: AuditOutcome = from_word(&outcome)?;
-            let check: Option<CheckSource> = check.as_deref().map(from_word).transpose()?;
+            let kind: Option<Kind> = kind
+                .as_deref()
+                .map(|kind| from_word("kind", kind))
+                .transpose()?;
+            let source: Source = from_word("source", &source)?;
+            let outcome: AuditOutcome = from_word("outcome", &outcome)?;
+            let check: Option<CheckSource> = check
+                .as_deref()
+                .map(|check| from_word("check_source", check))
+                .transpose()?;
             out.push(AuditView {
                 ts_ms,
                 kind: kind.map(approval_kind),

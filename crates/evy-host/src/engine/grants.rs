@@ -89,6 +89,21 @@ pub(crate) struct NewGrant {
     pub risk: Risk,
 }
 
+impl NewGrant {
+    fn grant(&self) -> Grant {
+        Grant {
+            owner: self.owner.clone(),
+            host: self.host.clone(),
+            account: self.account.clone(),
+            category: self.category.clone(),
+            kind: self.kind,
+            selector: self.selector.clone(),
+            operation: self.operation,
+            revoked: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedGrant {
     pub id: GrantId,
@@ -200,7 +215,7 @@ impl PermissionStore {
             if grant.risk >= Risk::High {
                 return Err(Refusal::Refused(Code::HighRisk));
             }
-            if !valid(grant) {
+            if malformed(&grant.grant()).is_some() {
                 return Err(Refusal::Refused(Code::InvalidGrant));
             }
         }
@@ -236,12 +251,8 @@ impl PermissionStore {
         let mut out = Vec::new();
         for row in rows {
             let stored = row?;
-            // A grant whose words the current vocabulary no longer has covers nothing.
-            if stored.issued_at_ms <= now_ms
-                && now_ms < stored.expires_at_ms
-                && let Some(saved) = stored.decode()
-            {
-                out.push(saved);
+            if stored.issued_at_ms <= now_ms && now_ms < stored.expires_at_ms {
+                out.push(stored.decode()?);
             }
         }
         Ok(out)
@@ -288,7 +299,7 @@ impl PermissionStore {
             )?;
             let ended = Ended {
                 id: id.as_str(),
-                kind: from_word(&kind)?,
+                kind: from_word("kind", &kind)?,
                 category: &category,
                 code: Code::GrantRevoked,
             };
@@ -319,7 +330,7 @@ impl PermissionStore {
             for (id, kind, category) in &grants {
                 let ended = Ended {
                     id,
-                    kind: from_word(kind)?,
+                    kind: from_word("kind", kind)?,
                     category,
                     code: Code::AccountDisconnected,
                 };
@@ -349,16 +360,8 @@ pub(super) fn grant_in(
         Some((_, _, true)) => Err(Code::AccountDisconnected),
         Some((stored, ..)) if now_ms >= stored.expires_at_ms => Err(Code::AuthorityExpired),
         Some((_, true, _)) => Err(Code::GrantRevoked),
-        Some((stored, ..)) => {
-            if now_ms < stored.issued_at_ms {
-                Err(Code::AuthorityExpired)
-            } else {
-                stored
-                    .decode()
-                    .map(|saved| saved.grant)
-                    .ok_or(Code::GrantMismatch)
-            }
-        }
+        Some((stored, ..)) if now_ms < stored.issued_at_ms => Err(Code::AuthorityExpired),
+        Some((stored, ..)) => Ok(stored.decode()?.grant),
     })
 }
 
@@ -455,19 +458,28 @@ fn insert_grant(
     Ok(id)
 }
 
-fn valid(new: &NewGrant) -> bool {
+/// The column of the first value no grant may hold.
+fn malformed(grant: &Grant) -> Option<&'static str> {
     let named = |text: &str| !text.trim().is_empty();
-    named(&new.owner)
-        && named(&new.host)
-        && new.account.as_deref().is_none_or(named)
-        && new.category.is_known()
-        && new.operation != Some(EffectKind::Unknown)
-        && new.selector.as_ref().is_none_or(|selector| match selector {
-            Selector::Document(target) | Selector::Folder(target) | Selector::Domain(target) => {
-                named(target)
-            }
-            Selector::Category(category) => *category == new.category,
-        })
+    let selector_fits = |selector: &Selector| match selector {
+        Selector::Document(target) | Selector::Folder(target) | Selector::Domain(target) => {
+            named(target)
+        }
+        Selector::Category(category) => *category == grant.category,
+    };
+    [
+        ("owner", named(&grant.owner)),
+        ("host", named(&grant.host)),
+        ("account", grant.account.as_deref().is_none_or(named)),
+        ("category", grant.category.is_known()),
+        ("operation", grant.operation != Some(EffectKind::Unknown)),
+        (
+            "selector",
+            grant.selector.as_ref().is_none_or(selector_fits),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(column, fits)| (!fits).then_some(column))
 }
 
 struct StoredGrant {
@@ -503,27 +515,29 @@ impl StoredGrant {
         })
     }
 
-    fn decode(self) -> Option<SavedGrant> {
-        let selector = match &self.selector {
-            Some(json) => Some(serde_json::from_str(json).ok()?),
-            None => None,
+    fn decode(self) -> anyhow::Result<SavedGrant> {
+        let selector = (self.selector.as_deref())
+            .map(|json| serde_json::from_str(json).map_err(|_error| unreadable("selector")))
+            .transpose()?;
+        let operation = (self.operation.as_deref())
+            .map(|stored| from_word("operation", stored))
+            .transpose()?;
+        let grant = Grant {
+            owner: self.owner,
+            host: self.host,
+            account: self.account,
+            category: from_word("category", &self.category)?,
+            kind: from_word("kind", &self.kind)?,
+            selector,
+            operation,
+            revoked: false,
         };
-        let operation = match &self.operation {
-            Some(word) => Some(from_word(word).ok()?),
-            None => None,
-        };
-        Some(SavedGrant {
+        if let Some(column) = malformed(&grant) {
+            return Err(unreadable(column));
+        }
+        Ok(SavedGrant {
             id: GrantId(self.id),
-            grant: Grant {
-                owner: self.owner,
-                host: self.host,
-                account: self.account,
-                category: Category::try_from(self.category).ok()?,
-                kind: from_word(&self.kind).ok()?,
-                selector,
-                operation,
-                revoked: false,
-            },
+            grant,
             account_label: self.account_label,
             issued_at_ms: self.issued_at_ms,
             expires_at_ms: self.expires_at_ms,
@@ -579,10 +593,15 @@ pub(super) fn word<T: Serialize>(value: &T) -> String {
     wire_name(value)
 }
 
-/// The unit variant a stored word names.
-pub(super) fn from_word<T: DeserializeOwned>(word: &str) -> anyhow::Result<T> {
+/// What the word stored in `column` names.
+pub(super) fn from_word<T: DeserializeOwned>(column: &str, word: &str) -> anyhow::Result<T> {
     serde_json::from_value(serde_json::Value::String(word.to_owned()))
-        .with_context(|| format!("{word:?} is not a stored permission word"))
+        .map_err(|_error| unreadable(column))
+}
+
+/// The stored value itself is left out: it may be anything, and errors are logged.
+fn unreadable(column: &str) -> anyhow::Error {
+    anyhow!("the permission store holds a {column} EVY does not write")
 }
 
 type SchemaObject = (String, String, Option<String>);
@@ -1139,6 +1158,63 @@ pub(super) mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn grants_a_saved_grant_evy_could_not_have_written_is_an_error() {
+        let documents = r#"{"category":"documents"}"#;
+        for (column, stored) in [
+            ("owner", " "),
+            ("host", ""),
+            ("account", ""),
+            ("kind", "borrowed"),
+            ("category", "borrowed"),
+            ("category", Category::unknown().as_str()),
+            ("operation", "borrowed"),
+            ("operation", &wire_name(&EffectKind::Unknown)),
+            ("selector", "borrowed"),
+            ("selector", r#"{"folder":" "}"#),
+            ("selector", documents),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = open(tmp.path());
+            store
+                .grant(&new_grant("documents_edit"), FX.now_ms)
+                .unwrap();
+            let bad = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+            store
+                .lock()
+                .execute(
+                    &format!("UPDATE grants SET {column} = ?2 WHERE id = ?1"),
+                    params![bad.as_str(), stored],
+                )
+                .unwrap();
+
+            let (mut owner, mut host) = (FX.turn.owner.as_str(), FX.turn.host.as_str());
+            match column {
+                "owner" => owner = stored,
+                "host" => host = stored,
+                _ => {}
+            }
+            let errors = [
+                store.list(owner, host, FX.now_ms).unwrap_err().to_string(),
+                store.views(owner, host, FX.now_ms).unwrap_err().to_string(),
+                format!(
+                    "{:#}",
+                    grant_in(&store.lock(), bad.as_str(), FX.now_ms).unwrap_err()
+                ),
+            ];
+            for error in errors {
+                assert!(error.contains(column), "{column} {stored:?}: {error}");
+                assert!(!error.contains("borrowed"), "{error}");
+            }
+            // A grant that no longer counts is refused for that, whatever it holds.
+            let life = store.grant_lifetime_ms();
+            assert_eq!(
+                grant_in(&store.lock(), bad.as_str(), FX.now_ms + life).unwrap(),
+                Err(Code::AuthorityExpired)
+            );
+        }
     }
 
     #[test]

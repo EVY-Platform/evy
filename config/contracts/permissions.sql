@@ -21,7 +21,7 @@ CREATE TABLE grants (
     revoked_at_ms INTEGER,
     disconnected_at_ms INTEGER,
     -- Set once at issue.
-    expires_at_ms INTEGER
+    expires_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX grants_by_subject ON grants(owner, host);
 CREATE INDEX grants_by_account ON grants(account);
