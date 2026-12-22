@@ -8,24 +8,25 @@
 //! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: browser support is not downloaded, the group is unavailable and the launch logs why |
 //! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
 //! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and `CrUX` lookups; `env` turns off its update check |
-//! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The gate adds it to a browser tool's reply that carries one of the server's `unreachable` texts, so the agent can pass it on |
+//! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The engine shows it to the owner once in a turn when a browser step's reported failure carries one of the server's `unreachable` texts (`FirstStep`) |
 //!
 //! Tests choose a throwaway browser profile with [`BrowserChoice`] in
 //! [`crate::config::HostConfig::browser`]; nothing here starts or stops a browser.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::LogSink;
-use crate::config::Os;
+use crate::config::{HostConfig, Os};
+use crate::contracts::load;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
-use crate::runtime::policy::ToolGroup;
-use crate::runtime::{ProgressSink, RuntimeKind};
+use crate::runtime::native_tools::{self, ToolGroup};
+use crate::runtime::{ProgressSink, RuntimeKind, path_text};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
@@ -41,7 +42,6 @@ pub enum Browser {
 #[serde(deny_unknown_fields)]
 struct Catalog {
     install: InstallNames,
-    home_variable: String,
     placeholders: Placeholders,
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
@@ -140,12 +140,10 @@ struct ServerLaunch {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let catalog: Catalog = serde_json::from_str(BROWSER_JSON)
-        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e}"));
-    catalog
-        .validate()
-        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e:#}"));
-    catalog
+    load(
+        ("config/runtimes/browser.json", BROWSER_JSON),
+        Catalog::validate,
+    )
 });
 
 static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
@@ -334,26 +332,50 @@ fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
 
 fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     let os = Os::current()?;
-    let home = host
-        .get(&CATALOG.home_variable)
-        .context("the owner's home folder is not known")?;
-    let default = probe_default(os, &home, host);
-    choose(os, &home, default.as_deref(), Path::exists)
+    let home = native_tools::owner_home(host).context("the owner's home folder is not known")?;
+    let home = path_text(&home)?;
+    let default = probe_default(os, home, host);
+    choose(os, home, default.as_deref(), Path::exists)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
     pub name: String,
-    /// How both runtimes name the server's tools: this prefix and the tool's own name.
-    pub tools_prefix: String,
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// What the owner does once when the server cannot attach.
-    pub first_step: String,
-    /// Texts of the server's replies that mean it could not attach.
+    pub first_step: FirstStep,
+}
+
+/// What the owner does once when the browser server cannot attach, and the texts of the
+/// server's replies that mean it could not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FirstStep {
+    pub text: String,
     pub unreachable: Vec<String>,
+}
+
+impl FirstStep {
+    /// `browser`'s step, through the server that drives it.
+    pub(crate) fn of(browser: Browser) -> FirstStep {
+        let entry = &CATALOG.browsers[&browser];
+        FirstStep {
+            text: entry.first_step.clone(),
+            unreachable: CATALOG.servers[&entry.server].unreachable.clone(),
+        }
+    }
+
+    /// The step of the browser tried first when the owner's default is none of them.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preferred() -> FirstStep {
+        FirstStep::of(CATALOG.preference[0])
+    }
+
+    /// Whether `reply` says the server could not attach.
+    pub(crate) fn needed_for(&self, reply: &str) -> bool {
+        self.unreachable.iter().any(|marker| reply.contains(marker))
+    }
 }
 
 pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
@@ -378,33 +400,113 @@ pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<Br
     }));
     Ok(BrowserServer {
         name: entry.server.clone(),
-        tools_prefix: rules.tools_prefix.clone(),
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
-        first_step: entry.first_step.clone(),
-        unreachable: rules.unreachable.clone(),
+        first_step: FirstStep::of(choice.browser),
     })
 }
 
-/// Installs browser support when `groups` turn the browser tools on and there is a browser for
-/// them: `choice`, else a supported browser the owner has installed. Without one nothing is
-/// downloaded. A failure leaves the other groups and chat working: the launch then leaves the
-/// browser group out and logs why.
-pub(crate) async fn ensure(
-    groups: &[ToolGroup],
-    installer: &Installer,
-    choice: Option<&BrowserChoice>,
-    progress: &ProgressSink,
-) -> Result<()> {
-    if !groups.contains(&ToolGroup::Browser) {
-        return Ok(());
+/// The groups one launch activates, and the browser server when the browser group is among them.
+#[derive(Debug, Default)]
+pub(crate) struct LaunchGroups {
+    pub groups: Vec<ToolGroup>,
+    pub browser: Option<BrowserServer>,
+}
+
+impl LaunchGroups {
+    pub(crate) fn first_step(&self) -> Option<FirstStep> {
+        self.browser
+            .as_ref()
+            .map(|server| server.first_step.clone())
     }
-    if choice.is_none() {
-        detect(installer.host())?;
+}
+
+/// Finds what each launch of one runtime turns on: its groups, and the browser they drive.
+pub(crate) struct NativeLaunch {
+    kind: RuntimeKind,
+    /// The groups the owner's settings turn on.
+    pub(super) groups: Vec<ToolGroup>,
+    /// The browser the browser tools attach to, when not the owner's own.
+    choice: Option<BrowserChoice>,
+    /// What the last `prepare` resolved, for the `start` that follows it, so a launch looks for
+    /// the browser once.
+    prepared: Mutex<Option<LaunchGroups>>,
+}
+
+impl NativeLaunch {
+    pub(crate) fn new(kind: RuntimeKind, config: &HostConfig) -> NativeLaunch {
+        NativeLaunch {
+            kind,
+            groups: config.settings.native_tools(kind).to_vec(),
+            choice: config.browser.clone(),
+            prepared: Mutex::new(None),
+        }
     }
-    installer.ensure(servers_plan()?, progress).await?;
-    Ok(())
+
+    /// Installs browser support when the browser tools are on and there is a browser for them:
+    /// the chosen one, else a supported browser the owner has installed. Without one nothing is
+    /// downloaded. A failure leaves the other groups and chat working: the launch then leaves
+    /// the browser group out and logs why.
+    pub(crate) async fn ensure(
+        &self,
+        installer: &Installer,
+        progress: &ProgressSink,
+    ) -> Result<()> {
+        if !self.groups.contains(&ToolGroup::Browser) {
+            return Ok(());
+        }
+        if self.choice.is_none() {
+            detect(installer.host())?;
+        }
+        installer.ensure(servers_plan()?, progress).await?;
+        Ok(())
+    }
+
+    /// [`launch_groups`] on a blocking thread: finding the owner's default browser runs a system
+    /// tool.
+    pub(crate) async fn resolve(
+        &self,
+        installer: &Installer,
+        log: &LogSink,
+    ) -> Result<LaunchGroups> {
+        let (kind, groups, choice) = (self.kind, self.groups.clone(), self.choice.clone());
+        let (installer, log) = (installer.clone(), log.clone());
+        tokio::task::spawn_blocking(move || {
+            launch_groups(kind, &groups, &installer, choice.as_ref(), &log)
+        })
+        .await
+        .context("looking for the browser tools")
+    }
+
+    /// Keeps what `prepare` resolved for the next [`Self::for_start`].
+    pub(crate) fn keep(&self, launch: LaunchGroups) {
+        *self.prepared() = Some(launch);
+    }
+
+    /// What `prepare` kept, once; a start with nothing kept (a restart) resolves again.
+    pub(crate) async fn for_start(
+        &self,
+        installer: &Installer,
+        log: &LogSink,
+    ) -> Result<LaunchGroups> {
+        let kept = self.prepared().take();
+        match kept {
+            Some(launch) => Ok(launch),
+            None => self.resolve(installer, log).await,
+        }
+    }
+
+    fn prepared(&self) -> MutexGuard<'_, Option<LaunchGroups>> {
+        (self.prepared.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What `prepare` would resolve, without logging why.
+    #[cfg(test)]
+    pub(crate) fn now(&self, installer: &Installer) -> LaunchGroups {
+        let (choice, log) = (self.choice.as_ref(), LogSink::discard());
+        launch_groups(self.kind, &self.groups, installer, choice, &log)
+    }
 }
 
 /// The groups one launch of `kind` activates, and the browser server when `browser` is among
@@ -416,9 +518,13 @@ pub(crate) fn launch_groups(
     installer: &Installer,
     choice: Option<&BrowserChoice>,
     log: &LogSink,
-) -> (Vec<ToolGroup>, Option<BrowserServer>) {
+) -> LaunchGroups {
+    let all = |browser| LaunchGroups {
+        groups: groups.to_vec(),
+        browser,
+    };
     if !groups.contains(&ToolGroup::Browser) {
-        return (groups.to_vec(), None);
+        return all(None);
     }
     let resolved = servers_plan()
         .and_then(|plan| installer.locate(plan))
@@ -430,18 +536,16 @@ pub(crate) fn launch_groups(
             server(&choice, &installed)
         });
     match resolved {
-        Ok(server) => (groups.to_vec(), Some(server)),
+        Ok(server) => all(Some(server)),
         Err(error) => {
             log.warn(
                 kind.as_str(),
                 format!("the browser tools are unavailable: {error:#}"),
             );
-            let rest = groups
-                .iter()
-                .copied()
-                .filter(|g| *g != ToolGroup::Browser)
-                .collect();
-            (rest, None)
+            LaunchGroups {
+                groups: native_tools::builtin_groups(groups),
+                browser: None,
+            }
         }
     }
 }
@@ -478,7 +582,6 @@ mod tests {
         leading_args: Vec<String>,
         trailing_args: Vec<String>,
         env: BTreeMap<String, String>,
-        tools_prefix: String,
     }
 
     #[derive(Deserialize)]
@@ -599,11 +702,13 @@ mod tests {
             );
             assert!(server.command.starts_with(dir.path().to_str().unwrap()));
             assert_eq!(server.env, f.server.env);
-            assert_eq!(server.tools_prefix, f.server.tools_prefix);
             assert_eq!(
-                server.first_step,
+                server.first_step.text,
                 CATALOG.browsers[&case.browser].first_step
             );
+            let marker = &CATALOG.servers[&server.name].unreachable[0];
+            assert!(server.first_step.needed_for(&format!("Error: {marker}.")));
+            assert!(!server.first_step.needed_for(&server.first_step.text));
         }
     }
 
@@ -612,22 +717,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let installer = Installer::new(dir.path(), &crate::config::Settings::defaults());
         let groups = [ToolGroup::Files, ToolGroup::Browser];
-        let (kept, server) = launch_groups(
-            RuntimeKind::Pi,
-            &groups,
-            &installer,
-            None,
-            &LogSink::discard(),
-        );
-        assert_eq!(kept, [ToolGroup::Files]);
-        assert!(server.is_none());
-        let (kept, _) = launch_groups(
-            RuntimeKind::Pi,
-            &[ToolGroup::Files],
-            &installer,
-            None,
-            &LogSink::discard(),
-        );
-        assert_eq!(kept, [ToolGroup::Files]);
+        let (log, mut lines) = LogSink::channel();
+        let launch = launch_groups(RuntimeKind::Pi, &groups, &installer, None, &log);
+        assert_eq!(launch.groups, [ToolGroup::Files]);
+        assert!(launch.browser.is_none());
+        assert!(lines.try_recv().is_ok(), "says why the browser is left out");
+        let launch = launch_groups(RuntimeKind::Pi, &[ToolGroup::Files], &installer, None, &log);
+        assert_eq!(launch.groups, [ToolGroup::Files]);
+        assert!(lines.try_recv().is_err());
+    }
+
+    /// A start after a prepare uses what the prepare found, and says why the browser is left
+    /// out once; a start with nothing kept looks again.
+    #[tokio::test]
+    async fn a_launch_looks_for_the_browser_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HostConfig::new("browser", dir.path());
+        let installer = Installer::new(dir.path(), &config.settings);
+        let native = NativeLaunch::new(RuntimeKind::Hermes, &config);
+        let without = native_tools::builtin_groups(&native.groups);
+        let (log, mut lines) = LogSink::channel();
+        native.keep(native.resolve(&installer, &log).await.unwrap());
+        assert!(lines.try_recv().is_ok());
+        let launch = native.for_start(&installer, &log).await.unwrap();
+        assert_eq!(launch.groups, without);
+        assert!(lines.try_recv().is_err(), "said once");
+        let restart = native.for_start(&installer, &log).await.unwrap();
+        assert_eq!(restart.groups, without);
+        assert!(lines.try_recv().is_ok(), "a restart looks again");
     }
 }

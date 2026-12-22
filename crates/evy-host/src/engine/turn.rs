@@ -7,12 +7,17 @@
 //!    | --- | --- |
 //!    | none (or not clean), conversation has no turns | `session/new` |
 //!    | `seen_hash == history_hash(base)`, not dirty, loaded in this ACP connection | none |
-//!    | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `session/load` (falls back to import if that fails) |
+//!    | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `session/load`, then import if that fails |
 //!    | missing, `seen_hash` differs, or dirty | `import_history` under a fresh `evy-<uuid>`, then `session/load`; the mapping is saved only if the load succeeds, then the old session is discarded (best effort) |
 //!
 //!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
 //!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
 //!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
+//!
+//!    Each ACP open is one attempt ([`super::hooks`]): its session is prompted only once its
+//!    hook attached for that open, and an abandoned open leaves nothing. A hook that does not
+//!    attach within `approvals.attach_wait_ms` stops the runtime, and so does a Pi open that
+//!    died before its hook attached.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
@@ -24,16 +29,17 @@
 //!    whose permission questions were cancelled or expired, even if the runtime still ends it
 //!    normally ([`super::approval`]).
 
-use std::collections::HashSet;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::{Approvals, turn_errors};
+use super::approval::{Approvals, own_stops, runtime_stops, turn_errors};
+use super::hooks::{Launched, ToolCalls};
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
-use super::write_verification::WriteVerification;
+use super::write_verification::{Expected, WriteVerification};
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
@@ -43,6 +49,7 @@ use crate::record::{ConversationBody, TurnBody, new_id, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
+use crate::tools::permissions::CheckReply;
 
 pub(super) struct Turn {
     pub conversation_id: String,
@@ -65,33 +72,50 @@ pub(super) struct Turn {
     /// The latest schedule change made in this turn (tool and arguments) with its result.
     pub last_change: Option<((Change, String), serde_json::Value)>,
     pub approvals: Approvals,
+    /// The tool calls the stream showed, to find one no check allowed.
+    pub calls: ToolCalls,
 }
 
 pub(super) enum TurnPhase {
     Session {
         op: u64,
     },
+    /// The session is ready; its hook has not attached on this launch yet.
+    Attaching {
+        session_id: String,
+        deadline: Instant,
+    },
     Streaming {
         session_id: String,
-        stream: mpsc::UnboundedReceiver<TurnEvent>,
+        /// `None` once the runtime ended the turn while EVY still hashes a write it reported.
+        stream: Option<mpsc::UnboundedReceiver<TurnEvent>>,
     },
 }
 
 impl Turn {
+    /// The session whose prompt is streaming.
+    pub(super) fn streaming_session(&self) -> Option<&str> {
+        match &self.phase {
+            TurnPhase::Streaming { session_id, .. } => Some(session_id),
+            _ => None,
+        }
+    }
+
+    /// Whether EVY hashes the file of the expected write's report.
+    fn hashing(&self) -> bool {
+        (self.write_verification.as_ref()).is_some_and(|write| write.expected.is_hashing())
+    }
+
     fn write_reply_error(&self) -> Option<String> {
         let write = self.write_verification.as_ref()?;
         let errors = turn_errors();
-        if write.completed && write.overflowed {
-            Some(errors.buffered_reply_too_large.clone())
-        } else if !write.completed {
-            Some(if write.declined && !self.approvals.claimed_write(write) {
-                errors.declined_write.clone()
-            } else {
-                errors.unverified_write.clone()
-            })
-        } else {
-            None
-        }
+        let error = match write.expected {
+            Expected::Verified if write.overflowed => &errors.buffered_reply_too_large,
+            Expected::Verified => return None,
+            Expected::None if write.declined => &errors.declined_write,
+            _ => &errors.unverified_write,
+        };
+        Some(error.clone())
     }
 
     fn started_event(&self) -> Event {
@@ -118,11 +142,11 @@ impl Turn {
         &mut self,
     ) -> (
         Option<&mut mpsc::UnboundedReceiver<TurnEvent>>,
-        Vec<&mut tokio::sync::oneshot::Sender<crate::tools::permissions::PrepareReply>>,
+        Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {
-            TurnPhase::Streaming { stream, .. } => Some(stream),
-            TurnPhase::Session { .. } => None,
+            TurnPhase::Streaming { stream, .. } => stream.as_mut(),
+            TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => None,
         };
         (stream, self.approvals.waiting_replies())
     }
@@ -142,16 +166,17 @@ pub(super) enum SessionPlan {
     Import { old: Option<String> },
 }
 
-/// `base_hash` is [`Store::history_hash`] of `base`.
+/// `base_hash` is [`Store::history_hash`] of `base`; `loaded` says whether a session is loaded
+/// in this connection.
 pub(super) fn plan_session(
     row: Option<&RuntimeSession>,
     base: &[String],
     base_hash: &str,
-    loaded: &HashSet<String>,
+    loaded: impl Fn(&str) -> bool,
 ) -> SessionPlan {
     match row {
         Some(r) if !r.dirty && r.seen_hash == base_hash => {
-            if loaded.contains(&r.session_id) {
+            if loaded(&r.session_id) {
                 SessionPlan::Reuse(r.session_id.clone())
             } else {
                 SessionPlan::Load(r.session_id.clone())
@@ -173,6 +198,41 @@ pub(super) struct SessionReady {
     pub discarded: Option<String>,
 }
 
+/// Why a session could not be opened.
+pub(super) struct OpenFailed {
+    pub error: anyhow::Error,
+    /// The ACP open got no answer, or the agent failed inside: the runtime's process for the
+    /// session may be gone. A refusal (of an unknown session, say) is not that.
+    pub died: bool,
+    /// The import that replaces a load that failed.
+    pub fallback: Option<Box<SessionJob>>,
+}
+
+impl OpenFailed {
+    /// The ACP open itself failed.
+    fn open(error: anyhow::Error) -> OpenFailed {
+        let answered = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::acp::AgentError>());
+        OpenFailed {
+            died: answered.is_none_or(crate::acp::AgentError::is_internal),
+            error,
+            fallback: None,
+        }
+    }
+}
+
+/// Something around the open failed: an import or saving the mapping.
+impl From<anyhow::Error> for OpenFailed {
+    fn from(error: anyhow::Error) -> OpenFailed {
+        OpenFailed {
+            error,
+            died: false,
+            fallback: None,
+        }
+    }
+}
+
 /// Runs a [`SessionPlan`] outside the loop (import and load can take seconds).
 pub(super) struct SessionJob {
     pub adapter: Arc<dyn RuntimeAdapter>,
@@ -189,7 +249,8 @@ pub(super) struct SessionJob {
 }
 
 impl SessionJob {
-    pub async fn run(self) -> Result<SessionReady> {
+    /// One ACP open at most. A load that fails returns the import to try instead.
+    pub async fn run(mut self) -> Result<SessionReady, OpenFailed> {
         match self.plan.clone() {
             SessionPlan::Reuse(session_id) => Ok(SessionReady {
                 session_id,
@@ -202,33 +263,27 @@ impl SessionJob {
                         discarded: None,
                     }),
                     Err(e) => {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("loading {session_id} failed ({e:#}); importing instead"),
-                        );
-                        self.import(Some(session_id)).await
+                        let mut failed =
+                            OpenFailed::open(e.context(format!("loading {session_id}")));
+                        self.plan = SessionPlan::Import {
+                            old: Some(session_id),
+                        };
+                        failed.fallback = Some(Box::new(self));
+                        Err(failed)
                     }
                 }
             }
             SessionPlan::Import { old } => self.import(old).await,
             SessionPlan::New { old } => {
-                let session_id = self
-                    .conn
-                    .new_session(&self.cwd)
-                    .await
-                    .context("starting a new session")?;
-                self.save(&session_id)?;
-                let discarded = self.discard(old, &session_id).await;
-                Ok(SessionReady {
-                    session_id,
-                    discarded,
-                })
+                let session_id = (self.conn.new_session(&self.cwd).await)
+                    .map_err(|e| OpenFailed::open(e.context("starting a new session")))?;
+                self.opened(session_id, old).await
             }
         }
     }
 
     /// Import under a fresh id, load it, and only then save the mapping.
-    async fn import(&self, old: Option<String>) -> Result<SessionReady> {
+    async fn import(&self, old: Option<String>) -> Result<SessionReady, OpenFailed> {
         let session_id = format!("{}{}", RUNTIMES.imported_session_prefix, new_id());
         self.log.info(
             Component::Engine,
@@ -239,39 +294,38 @@ impl SessionJob {
                 self.runtime
             ),
         );
-        self.adapter
+        (self
+            .adapter
             .import_history(&session_id, &self.history)
-            .await
+            .await)
             .context("importing the conversation")?;
-        self.conn
-            .load_session(&session_id, &self.cwd)
-            .await
-            .context("loading the imported conversation")?;
-        self.save(&session_id)?;
-        let discarded = self.discard(old, &session_id).await;
+        (self.conn.load_session(&session_id, &self.cwd).await)
+            .map_err(|e| OpenFailed::open(e.context("loading the imported conversation")))?;
+        self.opened(session_id, old).await
+    }
+
+    /// The new native session holds exactly `base`: save it clean, then discard `old`.
+    async fn opened(
+        &self,
+        session_id: String,
+        old: Option<String>,
+    ) -> Result<SessionReady, OpenFailed> {
+        let row = RuntimeSession {
+            conversation_id: self.conversation_id.clone(),
+            runtime: self.runtime,
+            session_id: session_id.clone(),
+            seen_hash: self.base_hash.clone(),
+            dirty: false,
+        };
+        (self.store.put_runtime_session(&row)).context("saving the session mapping")?;
+        let discarded = old.filter(|old| *old != session_id);
+        if let Some(old) = &discarded {
+            self.adapter.discard_session(&self.conn, old).await;
+        }
         Ok(SessionReady {
             session_id,
             discarded,
         })
-    }
-
-    /// The new native session holds exactly `base`: save it clean.
-    fn save(&self, session_id: &str) -> Result<()> {
-        self.store
-            .put_runtime_session(&RuntimeSession {
-                conversation_id: self.conversation_id.clone(),
-                runtime: self.runtime,
-                session_id: session_id.to_owned(),
-                seen_hash: self.base_hash.clone(),
-                dirty: false,
-            })
-            .context("saving the session mapping")
-    }
-
-    async fn discard(&self, old: Option<String>, new: &str) -> Option<String> {
-        let old = old.filter(|o| o != new)?;
-        self.adapter.discard_session(&self.conn, &old).await;
-        Some(old)
     }
 }
 
@@ -294,6 +348,13 @@ impl Core {
         match &self.runtime {
             Runtime::Running(_) => None,
             Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
+            Runtime::Stopping {
+                then: super::AfterStop::Fail { why },
+                ..
+            } => Some(format!(
+                "EVY can't answer right now: {}",
+                self.stopped_text(why, &runtime_stops().stopping)
+            )),
             _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
         }
     }
@@ -338,27 +399,29 @@ impl Core {
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
         let base_hash = Store::history_hash(&base);
-        let running = self.running().expect("admission checked Running");
-        let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
-        let conn = running.conn.clone();
-        let conn_id = conn.id();
+        let conn = self.conn().expect("admission checked Running").clone();
+        let plan = plan_session(row.as_ref(), &base, &base_hash, |session| {
+            (self.launched.as_ref()).is_some_and(|launched| launched.has_loaded(session))
+        });
         self.log.info(
             Component::Engine,
             format!(
-                "turn in {conversation_id} on {kind} (connection {conn_id}): {plan:?}, {} turns",
+                "turn in {conversation_id} on {kind} (connection {}): {plan:?}, {} turns",
+                conn.id(),
                 base.len()
             ),
         );
         let adapter = self.adapter(kind);
-        let cwd = adapter.describe().session_cwd;
+        let paths = self.path_context().expect("admission checked Running");
         let limits = self.config.settings.engine().limits;
         let write_verification = if scheduled.is_none() {
-            WriteVerification::from_prompt(&text, &cwd, limits.write_request_bytes)
+            let workspace = paths.workspace.display().to_string();
+            WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
         } else {
             None
         };
         let job = SessionJob {
-            cwd,
+            cwd: paths.cwd.display().to_string(),
             adapter,
             conn,
             store: self.store.clone(),
@@ -369,22 +432,9 @@ impl Core {
             history: history.into_iter().map(HistoryTurn::from).collect(),
             base_hash,
         };
-        let op = self.next_op();
-        let work = async move {
-            let result = job.run().await;
-            TaskMsg::Session {
-                op,
-                conn_id,
-                result,
-            }
-        };
-        self.spawn_task(work, move |panic| TaskMsg::Session {
-            op,
-            conn_id,
-            result: Err(anyhow::anyhow!("panicked: {panic}")),
-        });
+        let op = self.open_session(job);
         let is_scheduled = scheduled.is_some();
-        let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
+        let title = title_from_prompt(&text, limits.title_chars);
         let _ = self.turn.insert(Turn {
             conversation_id,
             turn_id: new_id(),
@@ -402,6 +452,7 @@ impl Core {
             tool_activity: Vec::new(),
             last_change: None,
             approvals: Approvals::default(),
+            calls: ToolCalls::default(),
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
@@ -414,17 +465,29 @@ impl Core {
             self.emit(event);
         }
     }
-    pub(super) fn on_session(&mut self, op: u64, conn_id: u64, result: Result<SessionReady>) {
-        // Track what the connection holds, whether or not the turn still wants it.
-        if let Ok(ready) = &result
-            && let Runtime::Running(running) = &mut self.runtime
-            && running.conn.id() == conn_id
-        {
-            if let Some(old) = &ready.discarded {
-                running.loaded.remove(old);
-            }
-            running.loaded.insert(ready.session_id.clone());
+    /// Runs `job` for the live turn, as an open of its own when it opens a session.
+    fn open_session(&mut self, job: SessionJob) -> u64 {
+        let op = self.next_op();
+        match &job.plan {
+            SessionPlan::Reuse(_) => {}
+            SessionPlan::Load(session_id) => self.begin_open(op, Some(session_id)),
+            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.begin_open(op, None),
         }
+        let work = async move {
+            let result = job.run().await;
+            TaskMsg::Session { op, result }
+        };
+        self.spawn_task(work, move |panic| TaskMsg::Session {
+            op,
+            result: Err(anyhow::anyhow!("panicked: {panic}").into()),
+        });
+        if let Some(turn) = self.turn.as_mut() {
+            turn.phase = TurnPhase::Session { op };
+        }
+        op
+    }
+
+    pub(super) fn on_session(&mut self, op: u64, result: Result<SessionReady, OpenFailed>) {
         let wanted = self
             .turn
             .as_ref()
@@ -434,33 +497,106 @@ impl Core {
         }
         let ready = match result {
             Ok(ready) => ready,
-            Err(e) => {
-                self.log
-                    .warn(Component::Engine, format!("turn not started: {e:#}"));
-                let kind = self.kind;
-                self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't open this chat in {kind}: {e:#}"),
-                    cancelled: false,
-                });
+            Err(failed)
+                if failed.died
+                    && (self.launched.as_ref()).is_some_and(Launched::open_died_without_hook) =>
+            {
+                let e = failed.error;
+                return self.stop_not_attached(&format!(
+                    "{} failed opening the session before its hook attached ({e:#})",
+                    self.kind
+                ));
+            }
+            Err(OpenFailed {
+                error,
+                fallback: Some(job),
+                ..
+            }) if !self.turn.as_ref().is_some_and(|t| t.cancelling) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!("{error:#}; importing the conversation instead"),
+                );
+                self.open_session(*job);
                 return;
             }
+            Err(OpenFailed { error: e, .. }) => {
+                return self.fail_turn(format!(
+                    "EVY couldn't open this chat in {}: {e:#}",
+                    self.kind
+                ));
+            }
         };
-        let turn = self.turn.as_ref().expect("checked above");
-        if turn.cancelling {
-            self.finish_turn(TurnEnd::Failed {
-                error: "Stopped.".to_owned(),
-                cancelled: true,
-            });
+        if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
+            return self.finish_turn(stopped(None));
+        }
+        if let (Some(launched), Some(old)) = (self.launched.as_mut(), &ready.discarded) {
+            launched.forget_session(old);
+        }
+        if (self.launched.as_mut()).is_some_and(|launched| launched.admit(&ready.session_id)) {
+            self.prompt_session(ready.session_id);
+        } else {
+            let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
+            self.snap.runtime.session_id = Some(ready.session_id.clone());
+            let turn = self.turn.as_mut().expect("checked above");
+            turn.phase = TurnPhase::Attaching {
+                session_id: ready.session_id,
+                deadline,
+            };
+        }
+    }
+
+    /// The hook of `session_id` attached: a turn waiting for it is prompted, unless its time
+    /// ran out already.
+    pub(super) fn on_session_attached(&mut self, session_id: &str) {
+        let waiting = self.turn.as_ref().and_then(|turn| match &turn.phase {
+            TurnPhase::Attaching {
+                session_id: s,
+                deadline,
+            } if s == session_id => Some(*deadline),
+            _ => None,
+        });
+        let Some(deadline) = waiting else {
+            return;
+        };
+        if deadline <= self.clock.now() {
+            return self.expire_attach();
+        }
+        if (self.launched.as_mut()).is_some_and(|launched| launched.admit(session_id)) {
+            self.prompt_session(session_id.to_owned());
+        }
+    }
+
+    pub(super) fn attach_deadline(&self) -> Option<Instant> {
+        match self.turn.as_ref()?.phase {
+            TurnPhase::Attaching { deadline, .. } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    /// No hook attached the session in time: the runtime runs without EVY deciding its steps.
+    pub(super) fn expire_attach(&mut self) {
+        if self
+            .attach_deadline()
+            .is_none_or(|deadline| deadline > self.clock.now())
+        {
             return;
         }
-        let Some(conn) = self.running().map(|r| r.conn.clone()) else {
-            // The runtime is gone (its exit already failed the turn, or this is unreachable).
-            self.finish_turn(TurnEnd::Failed {
-                error: "EVY stopped before answering.".to_owned(),
-                cancelled: false,
-            });
+        let why = format!("{}'s hook did not attach the session in time", self.kind);
+        self.stop_not_attached(&why);
+    }
+
+    /// The runtime would run a session EVY does not decide the steps of (`what`): it is
+    /// stopped.
+    fn stop_not_attached(&mut self, what: &str) {
+        self.stop_runtime_itself(what, &own_stops().not_attached);
+    }
+
+    fn prompt_session(&mut self, session_id: String) {
+        let Some(conn) = self.conn().cloned() else {
+            self.fail_turn("EVY stopped before answering.".to_owned());
             return;
         };
+        let turn = self.turn.as_ref().expect("a turn waits for its session");
         let (conversation_id, text) = (turn.conversation_id.clone(), turn.user_text.clone());
         let generation = turn.generation;
         // Claim before the session is marked dirty, so a withdrawn claim leaves it clean.
@@ -473,10 +609,7 @@ impl Core {
                     return;
                 }
                 Err(error) => {
-                    self.finish_turn(TurnEnd::Failed {
-                        error: format!("EVY couldn't record this scheduled run: {error:#}"),
-                        cancelled: false,
-                    });
+                    self.fail_turn(format!("EVY couldn't record this scheduled run: {error:#}"));
                     return;
                 }
             }
@@ -486,7 +619,7 @@ impl Core {
                 .config
                 .settings
                 .native_tools(turn.runtime)
-                .contains(&crate::runtime::policy::ToolGroup::Files)
+                .contains(&crate::runtime::native_tools::ToolGroup::Files)
         {
             write.runtime_prompt(&text)
         } else {
@@ -501,22 +634,20 @@ impl Core {
                 Component::Engine,
                 format!("marking the session dirty: {e:#}"),
             );
-            self.finish_turn(TurnEnd::Failed {
-                error: format!("EVY couldn't save this chat: {e:#}"),
-                cancelled: false,
-            });
+            self.fail_turn(format!("EVY couldn't save this chat: {e:#}"));
             return;
         }
-        self.snap.runtime.session_id = Some(ready.session_id.clone());
-        self.tool_server.set_turn(Some(generation));
-        let stream = conn.prompt(&ready.session_id, &prompt);
+        self.snap.runtime.session_id = Some(session_id.clone());
+        self.tool_server
+            .publish(|stamp| stamp.turn = Some(generation));
+        let stream = conn.prompt(&session_id, &prompt);
         let turn = self
             .turn
             .as_mut()
             .expect("session prepared for the active turn");
         turn.phase = TurnPhase::Streaming {
-            session_id: ready.session_id,
-            stream,
+            session_id,
+            stream: Some(stream),
         };
         if turn.scheduled.is_some() {
             let event = turn.started_event();
@@ -557,30 +688,8 @@ impl Core {
                 self.snap.runtime.context_used = Some(used);
                 self.snap.runtime.context_size = Some(size);
             }
-            Some(TurnEvent::ToolActivity(activity)) => {
-                let stored = turn
-                    .tool_activity
-                    .iter_mut()
-                    .find(|previous| previous.id == activity.id);
-                let activity = if let Some(stored) = stored {
-                    stored.title = activity.title.or_else(|| stored.title.take());
-                    stored.status = activity.status.or_else(|| stored.status.take());
-                    stored.input = activity.input.or_else(|| stored.input.take());
-                    stored.output = activity.output.or_else(|| stored.output.take());
-                    stored.clone()
-                } else if turn.tool_activity.len()
-                    < self.config.settings.engine().limits.max_tool_activities
-                {
-                    turn.tool_activity.push(activity.clone());
-                    activity
-                } else {
-                    return None;
-                };
-                self.emit(Event::ToolActivity {
-                    conversation_id,
-                    activity,
-                });
-            }
+            Some(TurnEvent::ToolStarted(activity)) => self.on_tool_activity(activity, true),
+            Some(TurnEvent::ToolActivity(activity)) => self.on_tool_activity(activity, false),
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
             Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(&key),
@@ -588,43 +697,95 @@ impl Core {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
-                // An accepted Stop, or a reply that went on after its questions were
-                // cancelled, is not committed. A late normal end still loses.
-                if turn.cancelling || turn.approvals.interrupted {
-                    let end = stopped(turn.approvals.end_error.take());
-                    self.finish_turn(end);
-                } else if let Some(error) = turn.write_reply_error() {
-                    self.finish_turn(TurnEnd::Failed {
-                        error,
-                        cancelled: false,
-                    });
-                } else {
-                    self.commit();
+                if self.unchecked_at_end() {
+                    return None;
                 }
+                let turn = self.turn.as_mut()?;
+                if turn.hashing() {
+                    if let TurnPhase::Streaming { stream, .. } = &mut turn.phase {
+                        *stream = None;
+                    }
+                    return None;
+                }
+                self.end_normally();
             }
             Some(TurnEvent::Done(TurnOutcome::Cancelled)) => {
                 let end = stopped(turn.approvals.end_error.take());
                 self.finish_turn(end);
             }
             Some(TurnEvent::Done(TurnOutcome::Failed(reason))) => {
-                let end = match turn.approvals.end_error.take() {
-                    Some(error) => TurnEnd::Failed {
-                        error,
-                        cancelled: false,
-                    },
-                    None => TurnEnd::Failed {
+                if let Some(error) = turn.approvals.end_error.take() {
+                    self.fail_turn(error);
+                } else {
+                    let cancelled = turn.cancelling;
+                    self.finish_turn(TurnEnd::Failed {
                         error: format!("EVY couldn't finish this reply: {reason}"),
-                        cancelled: turn.cancelling,
-                    },
-                };
-                self.finish_turn(end);
+                        cancelled,
+                    });
+                }
             }
-            None => self.finish_turn(TurnEnd::Failed {
-                error: "EVY couldn't finish this reply: the reply stream ended early.".to_owned(),
-                cancelled: false,
-            }),
+            None => self.fail_turn(
+                "EVY couldn't finish this reply: the reply stream ended early.".to_owned(),
+            ),
         }
         None
+    }
+
+    /// The runtime ended the turn and the hash of every write it reported is known.
+    fn end_normally(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        // An accepted Stop, or a reply that went on after its questions were cancelled, is not
+        // committed. A late normal end still loses.
+        if turn.cancelling || turn.approvals.interrupted {
+            let end = stopped(turn.approvals.end_error.take());
+            self.finish_turn(end);
+        } else if let Some(error) = turn.write_reply_error() {
+            self.fail_turn(error);
+        } else {
+            self.commit();
+        }
+    }
+
+    /// `generation`'s turn ends once the runtime ended it and no write it reported is still
+    /// being hashed.
+    pub(super) fn settle_turn(&mut self, generation: u64) {
+        let ended = self.turn.as_ref().is_some_and(|turn| {
+            turn.generation == generation
+                && matches!(turn.phase, TurnPhase::Streaming { stream: None, .. })
+                && !turn.hashing()
+        });
+        if ended {
+            self.end_normally();
+        }
+    }
+
+    /// A tool call's start or progress, as the owner sees it.
+    pub(super) fn show_tool_activity(&mut self, activity: ToolActivity) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let conversation_id = turn.conversation_id.clone();
+        let stored = (turn.tool_activity.iter_mut()).find(|previous| previous.id == activity.id);
+        let activity = if let Some(stored) = stored {
+            stored.title = activity.title.or_else(|| stored.title.take());
+            stored.status = activity.status.or_else(|| stored.status.take());
+            stored.input = activity.input.or_else(|| stored.input.take());
+            stored.output = activity.output.or_else(|| stored.output.take());
+            stored.clone()
+        } else if turn.tool_activity.len()
+            < self.config.settings.engine().limits.max_tool_activities
+        {
+            turn.tool_activity.push(activity.clone());
+            activity
+        } else {
+            return;
+        };
+        self.emit(Event::ToolActivity {
+            conversation_id,
+            activity,
+        });
     }
 
     /// Atomic commit of the finished turn; `TurnFinished` only after it.
@@ -632,7 +793,7 @@ impl Core {
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
+        let Some(session_id) = turn.streaming_session() else {
             return;
         };
         let completed_at_ms = self.clock.now_ms().max(turn.started_at_ms);
@@ -647,10 +808,7 @@ impl Core {
             started_at_ms: turn.started_at_ms,
             completed_at_ms,
             tool_activity: turn.tool_activity.clone(),
-            scheduled: turn
-                .scheduled
-                .as_ref()
-                .map(|scheduled| scheduled.occurrence.clone()),
+            scheduled: (turn.scheduled.as_ref()).map(|run| run.occurrence.clone()),
         };
         // The store writes the conversation only if nothing has saved it yet.
         let result = self.store.commit_turn(
@@ -677,16 +835,13 @@ impl Core {
             Err(e) => {
                 self.log
                     .error(Component::Engine, format!("committing the turn: {e:#}"));
-                self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't save this reply: {e:#}"),
-                    cancelled: false,
-                });
+                self.fail_turn(format!("EVY couldn't save this reply: {e:#}"));
             }
         }
     }
 
     pub(super) fn cancel_turn(&mut self) {
-        let conn = self.running().map(|r| r.conn.clone());
+        let conn = self.conn().cloned();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -698,24 +853,50 @@ impl Core {
             Component::Engine,
             format!("cancelling the turn in {}", turn.conversation_id),
         );
-        // No grant outlives the stop: waiting gates are denied, unclaimed permits cancelled and
-        // native requests answered `cancelled` before the runtime is told to stop.
+        // No grant outlives the stop: waiting checks are denied and native requests answered
+        // `cancelled` before the runtime is told to stop.
         self.cancel_approvals();
-        let Some(turn) = self.turn.as_ref() else {
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if let (TurnPhase::Streaming { session_id, .. }, Some(conn)) = (&turn.phase, conn) {
-            conn.cancel(session_id);
+        match (&turn.phase, conn) {
+            (
+                TurnPhase::Streaming {
+                    session_id,
+                    stream: Some(_),
+                },
+                Some(conn),
+            ) => conn.cancel(session_id),
+            // The runtime already ended the turn; only EVY's hash of a write was awaited.
+            (TurnPhase::Streaming { stream: None, .. }, _) => self.end_normally(),
+            // Nothing was prompted, so nothing else ends this turn.
+            (TurnPhase::Attaching { .. }, _) => {
+                let end = stopped(turn.approvals.end_error.take());
+                self.finish_turn(end);
+            }
+            _ => {}
         }
+    }
+
+    /// Ends the turn as failed with `error`, not stopped by the owner.
+    pub(super) fn fail_turn(&mut self, error: String) {
+        self.finish_turn(TurnEnd::Failed {
+            error,
+            cancelled: false,
+        });
     }
 
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         self.cancel_approvals();
+        if let Some(launched) = self.launched.as_mut() {
+            launched.abandon_open();
+        }
         let Some(turn) = self.turn.take() else {
             return;
         };
-        self.tool_server.set_turn(None);
+        self.tool_server.publish(|stamp| stamp.turn = None);
+        self.end_calls_of(turn.generation);
         let conversation_id = turn.conversation_id;
         let prompted = matches!(turn.phase, TurnPhase::Streaming { .. });
         match end {
@@ -730,6 +911,13 @@ impl Core {
                 });
             }
             TurnEnd::Failed { error, cancelled } => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "turn in {conversation_id} {}: {error}",
+                        if cancelled { "cancelled" } else { "failed" }
+                    ),
+                );
                 if let Some(run) = turn.scheduled {
                     if !run.claimed && !cancelled && self.defer_scheduled_setup(&run) {
                         return;
@@ -744,13 +932,6 @@ impl Core {
                         return;
                     }
                 }
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "turn in {conversation_id} {}: {error}",
-                        if cancelled { "cancelled" } else { "failed" }
-                    ),
-                );
                 self.emit(Event::TurnFailed {
                     conversation_id,
                     error,
@@ -761,21 +942,17 @@ impl Core {
     }
 }
 
+/// A turn the owner stopped, unless EVY ended it with `error`.
 fn stopped(error: Option<String>) -> TurnEnd {
-    match error {
-        Some(error) => TurnEnd::Failed {
-            error,
-            cancelled: false,
-        },
-        None => TurnEnd::Failed {
-            error: "Stopped.".to_owned(),
-            cancelled: true,
-        },
+    TurnEnd::Failed {
+        cancelled: error.is_none(),
+        error: error.unwrap_or_else(|| "Stopped.".to_owned()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::LazyLock;
 
     use super::*;
@@ -811,8 +988,10 @@ mod tests {
         let base: Vec<String> = vec![t1.into(), t2.into()];
         let loaded: HashSet<String> = [s1.to_string()].into();
         let none = HashSet::new();
-        let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded| {
-            plan_session(row, base, &Store::history_hash(base), loaded)
+        let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded: &HashSet<_>| {
+            plan_session(row, base, &Store::history_hash(base), |s| {
+                loaded.contains(s)
+            })
         };
 
         assert_eq!(

@@ -45,15 +45,15 @@ impl Clock {
         Instant::now() + self.ahead()
     }
 
-    /// A moment taken from the system's clock, as this clock reads it.
-    pub(super) fn of_system(&self, at: Instant) -> Instant {
-        at + self.ahead()
-    }
-
     /// Unix time in milliseconds.
     pub(super) fn now_ms(&self) -> i64 {
         let ahead = i64::try_from(self.ahead().as_millis()).unwrap_or(i64::MAX);
         record::now_ms().saturating_add(ahead)
+    }
+
+    /// Unix time in milliseconds at `deadline`: now's once it has passed.
+    pub(super) fn ms_at(&self, deadline: Instant) -> i64 {
+        self.now_ms() + deadline.saturating_duration_since(self.now()).as_millis() as i64
     }
 
     /// Resolves once `deadline` has passed on this clock (`None`: never), or as soon as the

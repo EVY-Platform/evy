@@ -9,7 +9,6 @@
     "Route 'api' is only the facts of a tool no rule names, so nothing about it is established.",
     "Evidence is verified when the resource, the effect and the destination are all established and the host itself established what the resource is (never for a page); unknown when none of them is; partial otherwise."
   ],
-  "features_version": 1,
   "natures": {
     "generic": {"document_category": "generic"},
     "project": {"document_category": "project"},

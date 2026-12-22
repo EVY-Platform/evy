@@ -1,11 +1,11 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
   "defaultThinkingLevel": "off",
-  "defaultTools": [],
   "extensions": [
     "-builtin:llama.cpp",
     "-builtin:codemode",
-    "-builtin:tool-search"
+    "-builtin:tool-search",
+    "!extensions/**"
   ],
   "enableSkillCommands": false,
   "quietStartup": true,

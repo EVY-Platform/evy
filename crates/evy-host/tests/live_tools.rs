@@ -1,4 +1,4 @@
-//! Packaged Pi/Hermes MCP check, and Pi's context window with a prompt beyond its former one,
+//! Packaged Pi/Hermes MCP check, and Pi's context window with a prompt longer than 32,768 tokens,
 //! with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port,
 //! injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides are ignored).
 //! Installs the runtimes on first use; no model, accounts or free port needed.
@@ -27,7 +27,8 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    Dir, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down, wait_until_ready,
+    Dir, HookRoute, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down,
+    wait_until_ready,
 };
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -47,21 +48,21 @@ struct Fixture {
     tool_status: String,
     tools: Tools,
     schedule: Value,
-    beyond_window: BeyondWindow,
+    long_prompt: LongPrompt,
 }
 
-/// One prompt longer than Pi's former 32,768-token window: a code, filler, then the question.
+/// One prompt longer than 32,768 tokens: a code, filler, then the question.
 /// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
 /// Pi would compact instead of sending it whole.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BeyondWindow {
+struct LongPrompt {
     plant: String,
     filler: String,
     repeats: usize,
     ask: String,
     code: String,
-    former_window_tokens: usize,
+    more_than_tokens: usize,
 }
 
 /// Managed profile files, relative to the data directory.
@@ -196,19 +197,19 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     model.assert_default_port_untouched();
 }
 
-/// With the packaged settings Pi plans for the window Ollama serves, so a prompt beyond its
-/// former 32,768-token window reaches the model whole: one request, the prompt as its only
-/// message besides the system prompt, nothing compacted or trimmed, and room left for the whole
-/// reply. Established from the request Pi actually sent. Fails when `EVY_PI_CONTEXT_LENGTH`
-/// puts the former window back (let it through by removing it from the fixture's isolated
+/// With the packaged settings Pi plans for the window Ollama serves, so a prompt longer than
+/// 32,768 tokens reaches the model whole: one request, the prompt as its only message besides
+/// the system prompt, nothing compacted or trimmed, and room left for the whole reply.
+/// Established from the request Pi actually sent. Fails when `EVY_PI_CONTEXT_LENGTH` sets a
+/// window of 32,768 tokens or less (let it through by removing it from the fixture's isolated
 /// targets).
 ///
-/// The scripted model does not read the prompt: that the real model reads past 32,768 tokens is
-/// no longer checked anywhere. `live_engine` checks that Ollama serves the configured window.
+/// The scripted model does not read the prompt: no test checks that the real model reads
+/// past 32,768 tokens. `live_engine` checks that Ollama serves the configured window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Pi"]
-async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
-    let b = &FX.beyond_window;
+async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
+    let b = &FX.long_prompt;
     let script = Arc::new(RecordingScript::default());
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
@@ -221,11 +222,13 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
     );
     let adapter = PiAdapter::new(&config);
     adapter.prepare(&ProgressSink::discard()).await.unwrap();
-    let conn = adapter.start(LogSink::discard()).await.unwrap().conn;
-    let session = conn
-        .new_session(&adapter.describe().session_cwd)
+    let route = HookRoute::start().await;
+    let conn = adapter
+        .start(LogSink::discard(), route.endpoint())
         .await
-        .unwrap();
+        .unwrap()
+        .conn;
+    let session = route.open(&conn, &adapter.describe().session_cwd).await;
     let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
     let reply = collect_reply(&conn, &session, &prompt).await;
     conn.shutdown(TIMING.short_timeout()).await;
@@ -263,10 +266,11 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
         sent.len()
     );
     assert!(
-        tokens > b.former_window_tokens,
-        "the prompt Pi sent is at least {tokens} tokens, not beyond the former window"
+        tokens > b.more_than_tokens,
+        "the prompt Pi sent counts as {tokens} tokens, not more than {}",
+        b.more_than_tokens
     );
-    // Pi caps the reply at what its window has left: in the former window that is one token.
+    // Pi caps the reply at what its window has left: in a window of 32,768 tokens that is one token.
     let max_output = profiles::pi_budget().max_output;
     assert_eq!(
         requests[0]["max_tokens"].as_u64(),
@@ -276,8 +280,7 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
 
     assert_eq!(reply.outcome, TurnOutcome::EndTurn);
     assert_eq!(reply.text.trim(), b.code);
-    // Pi's own accounting: it counts the prompt beyond the former window, in the window Ollama
-    // serves.
+    // Pi's own accounting: it counts more than 32,768 tokens, in the window Ollama serves.
     let (used, size) = reply.usage.expect("Pi reports context usage");
     let served = model.settings.model().ollama_context();
     assert_eq!(
@@ -286,7 +289,7 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
     );
     assert_eq!(model.settings.model().pi_context(), served);
     assert!(
-        used > u64::try_from(b.former_window_tokens).unwrap(),
+        used > u64::try_from(b.more_than_tokens).unwrap(),
         "Pi counts only {used} tokens"
     );
 }
@@ -319,7 +322,7 @@ struct RecordingScript {
 impl Script for RecordingScript {
     fn reply(&self, turn: &Turn<'_>) -> Reply {
         self.requests.lock().unwrap().push(turn.request.clone());
-        Reply::Say(FX.beyond_window.code.clone())
+        Reply::Say(FX.long_prompt.code.clone())
     }
 }
 

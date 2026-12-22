@@ -1,10 +1,10 @@
-//! Fixed protocol and storage contracts: values that must be identical on every machine and
-//! across versions (wire identifiers, error codes, frame bounds, record and session formats, SQL
-//! schema). None is an environment setting.
+//! Fixed protocol and storage contracts: values that must be identical on every machine (wire
+//! identifiers, error codes, frame bounds, record and session formats, SQL schema). None is an
+//! environment setting.
 //!
 //! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
 //! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
-//! A contract something else reads too (the gates, the training scripts, SQL, owner-facing
+//! A contract something else reads too (the hooks, the training scripts, SQL, owner-facing
 //! text) stays a file under `config/contracts/`, embedded at compile time, parsed strictly and
 //! validated once. `force_all` loads every one, so a malformed resource fails `cargo test`
 //! before it can ship.
@@ -36,7 +36,10 @@ macro_rules! resource {
 }
 
 /// Parse and validate one embedded contract. Panics with its name: only a broken build can fail.
-fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Result<()>) -> T {
+pub(crate) fn load<T: DeserializeOwned>(
+    (name, text): (&str, &str),
+    validate: fn(&T) -> Result<()>,
+) -> T {
     let value: T = crate::config::defaults::embedded(name, text);
     validate(&value).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
     value
@@ -205,26 +208,21 @@ pub struct FilesContract {
     pub private_mode: u32,
     /// Mode of a directory only the owner may enter (the permission store).
     pub private_dir_mode: u32,
-    /// Mode of a directory the owner may read but not change (a staged runtime gate).
-    pub sealed_dir_mode: u32,
     pub executable_bits: u32,
 }
 
 pub static FILES: FilesContract = FilesContract {
     private_mode: 0o600,
     private_dir_mode: 0o700,
-    sealed_dir_mode: 0o500,
     executable_bits: 0o111,
 };
 
-/// `config/contracts/permissions.json`: the permission vocabulary and the versioned decision
+/// `config/contracts/permissions.json`: the permission vocabulary and the decision
 /// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
 /// (`training/permissions/corpus.py`), whose labels use the same words.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionsContract {
-    /// Recorded with every decision. Bump it with any change to the tables below.
-    pub policy_version: u32,
     pub vocabulary: PermissionVocabulary,
     /// What a verified kind of document or location is about and how protected it is.
     pub resources: BTreeMap<String, ResourceRule>,
@@ -304,7 +302,6 @@ pub(crate) struct IntentRules {
 impl PermissionsContract {
     fn validate(&self) -> Result<()> {
         let v = &self.vocabulary;
-        ensure!(self.policy_version > 0, "policy_version must be positive");
         ensure!(v.kinds == Kind::ALL, "kinds must list every kind in order");
         ensure!(
             v.access == AccessLabel::ALL && v.action == ActionLabel::ALL,
@@ -398,8 +395,6 @@ pub(crate) struct PermissionStoreContract {
     pub pragmas: Vec<(String, String)>,
     /// What `PRAGMA quick_check` answers for an intact database.
     pub healthy: String,
-    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
-    pub migration_marker: String,
     /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
     pub side_files: Vec<String>,
     pub history: HistoryText,
@@ -454,11 +449,8 @@ pub(crate) struct ScopeText {
 impl PermissionStoreContract {
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.pragmas.is_empty()
-                && !self.healthy.is_empty()
-                && !self.migration_marker.is_empty()
-                && !self.side_files.is_empty(),
-            "pragmas, the health answer, the migration marker and side files are required"
+            !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
+            "pragmas, the health answer and side files are required"
         );
         let vocabulary = &PERMISSIONS.vocabulary;
         let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
@@ -500,12 +492,10 @@ impl PermissionStoreContract {
     }
 }
 
-pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
     AuditOutcome::Requested,
     AuditOutcome::Allowed,
     AuditOutcome::Denied,
-    AuditOutcome::Expired,
-    AuditOutcome::Cancelled,
     AuditOutcome::Revoked,
     AuditOutcome::Dispatched,
     AuditOutcome::Completed,
@@ -671,66 +661,69 @@ impl McpContract {
     }
 }
 
-/// `config/contracts/preflight.json`: the private route a managed adapter's gate calls before a
+/// `config/contracts/preflight.json`: the private route a managed runtime's hook calls before a
 /// native tool runs (`tools/permissions.rs`). It shares the MCP listener and nothing else: its own
 /// route, its own credentials and no entry in the MCP tool list.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightContract {
-    /// The protocol version every request states. Any other version is refused.
-    pub version: u32,
     pub scheme: String,
     pub route: String,
     pub authorization_scheme: String,
+    /// The variables a hook reads the route's address and its launch's token from.
+    pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
-    pub reasons: PreflightReasons,
+    /// What a hook shows the model for each of EVY's own reasons to deny a check, by its word
+    /// ([`crate::tools::permissions::Denial`]); `default` for any other.
+    pub denials: BTreeMap<String, String>,
 }
 
-/// The fields beside a request's own that every request carries.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookEnvironment {
+    pub url: String,
+    pub token: String,
+}
+
+/// The field beside a request's own that every request carries.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightEnvelope {
-    pub version: String,
     pub verb: String,
 }
 
-/// Why the route itself refuses a call before the engine decided anything.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreflightReasons {
-    /// No turn is streaming, so the call belongs to nothing the owner asked for.
-    pub no_active_turn: String,
-    /// The engine cannot take the call: its queue is full or it is shutting down.
-    pub unavailable: String,
-    /// The engine took the call and did not answer in time.
-    pub no_answer: String,
-}
-
 impl PreflightContract {
-    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
-    /// after it.
+    /// What a hook may ask, in order: when a session opens, before a tool runs and after it.
+    #[cfg(feature = "test-support")]
     pub fn verbs(&self) -> [&'static str; 3] {
         crate::tools::permissions::Verb::ALL.map(crate::tools::permissions::Verb::as_str)
     }
 
+    /// How a report says an allowed call ended: completed, failed.
+    #[cfg(feature = "test-support")]
+    pub fn outcomes(&self) -> [&'static str; 2] {
+        crate::tools::permissions::Outcome::ALL.map(crate::tools::permissions::Outcome::as_str)
+    }
+
     fn validate(&self) -> Result<()> {
+        ensure!(
+            self.denials.contains_key("default")
+                && self.denials.values().all(|text| !text.trim().is_empty()),
+            "every denial has a text, with a default"
+        );
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
         );
+        let words = (crate::tools::permissions::Denial::ALL.iter())
+            .map(|denial| denial.as_str())
+            .chain(["default"]);
         ensure!(
-            self.envelope.version != self.envelope.verb,
-            "the envelope fields must differ"
-        );
-        let reasons = [
-            &self.reasons.no_active_turn,
-            &self.reasons.unavailable,
-            &self.reasons.no_answer,
-        ];
-        ensure!(
-            reasons.iter().all(|reason| !reason.is_empty())
-                && reasons.iter().collect::<BTreeSet<_>>().len() == reasons.len(),
-            "the refusal reasons must be distinct words"
+            self.denials
+                .keys()
+                .map(String::as_str)
+                .eq(words.collect::<BTreeSet<_>>()),
+            "the denials must name exactly EVY's own reasons and a default"
         );
         Ok(())
     }
@@ -777,15 +770,12 @@ pub static OLLAMA: OllamaContract = OllamaContract {
 pub struct SessionsContract {
     /// Prefix of the per-runtime key in the local `settings` table.
     pub identity_setting_prefix: &'static str,
-    /// Part of every digest: bump it to invalidate every cached session once.
-    pub identity_version: u32,
     /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
     pub roles: Roles,
 }
 
 pub static SESSIONS: SessionsContract = SessionsContract {
     identity_setting_prefix: "runtime_identity.",
-    identity_version: 1,
     roles: Roles {
         user: "user",
         assistant: "assistant",
@@ -876,7 +866,7 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
-    /// JSON array of allowlisted peer host IDs.
+    /// The host's name.
     pub name: String,
 }
 
@@ -992,6 +982,41 @@ pub struct RuntimesContract {
     /// Guidance for an explicit workspace write, prepended only to the live prompt.
     pub workspace_write: String,
     pub tool_history: ToolHistory,
+    /// What each runtime's ACP stream and session open show.
+    pub streams: BTreeMap<RuntimeKind, StreamFacts>,
+}
+
+/// What a runtime's ACP stream and session open show. The engine reads these, never the
+/// runtime's name; an adapter states its own ([`crate::runtime::RuntimeAdapter::stream`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamFacts {
+    /// The stream event that shows an occurrence of a call ran, one for each allowed call.
+    pub ran: Ran,
+    /// The end of a call with an empty id never shows: one still open when the turn ends, with
+    /// more starts than checks, ran unchecked.
+    pub hides_empty_id_ends: bool,
+    /// A session open that dies before the hook attached means the hook did not load.
+    pub open_dies_without_hook: bool,
+    /// The object a browser tool's result text comes in, when it comes in one.
+    pub result_envelope: Option<ResultEnvelope>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ran {
+    /// Its start: the runtime starts only what its hook let through.
+    Start,
+    /// Its completion: the runtime reports every call it ran completed.
+    Completion,
+}
+
+/// `{"<result>": ...}` or `{"<error>": ...}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultEnvelope {
+    pub result: String,
+    pub error: String,
 }
 
 /// How a turn's recorded tool calls read in imported history. The record goes after the owner's
@@ -1018,6 +1043,10 @@ impl RuntimesContract {
     fn validate(&self) -> Result<()> {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
+            ensure!(
+                self.streams.contains_key(&kind),
+                "no stream facts for {kind:?}"
+            );
         }
         placeholders(&self.workspace_write, &["path"])?;
         let history = &self.tool_history;
@@ -1179,8 +1208,6 @@ impl HermesSessionContract {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionFeaturesContract {
-    /// Must equal the version recorded in an exported model bundle.
-    pub version: u32,
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
 }
@@ -1189,7 +1216,7 @@ pub(crate) struct PermissionFeaturesContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FeatureField {
     pub name: String,
-    /// Only categorical inputs exist today; deserialising rejects any other type.
+    /// Every input is categorical; deserialising rejects any other type.
     #[serde(rename = "type")]
     pub kind: FeatureKind,
     #[allow(dead_code, reason = "provenance, audited by the training pipeline")]

@@ -21,14 +21,24 @@ use crate::api::{HistoryRequest, LogSink, Reply};
 use crate::config::Component;
 use crate::store::Store;
 
-/// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let
-/// through.
+/// [`super::EngineHooks::history_gate`] and [`super::EngineHooks::write_hash_gate`]: each read
+/// says it arrived, then waits to be let through.
 #[derive(Clone, Debug)]
-pub struct HistoryGate {
+pub struct Gate {
     /// Told once per read, when it reaches the gate.
     pub arrived: mpsc::UnboundedSender<()>,
     /// One message lets one read through; a dropped sender lets every read through.
     pub release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Gate {
+    /// Says it arrived, then blocks until let through.
+    pub(super) fn pass(&self) {
+        let _ = self.arrived.send(());
+        let _ = (self.release.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv();
+    }
 }
 
 /// Published only after recovery succeeds. A read never takes the writer's mutex.
@@ -49,7 +59,7 @@ impl HistoryWorker {
     pub fn start(
         store: Arc<Store>,
         permissions: Option<&PermissionStore>,
-        gate: Option<HistoryGate>,
+        gate: Option<Gate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
         log: LogSink,
     ) -> Self {
@@ -97,7 +107,7 @@ impl HistoryWorker {
 
 async fn run(
     store: Arc<Store>,
-    gate: Option<HistoryGate>,
+    gate: Option<Gate>,
     mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
     mut stop: oneshot::Receiver<()>,
     log: LogSink,
@@ -167,7 +177,7 @@ async fn run(
 async fn answer<T: Send + 'static>(
     reply: Reply<T>,
     log: &LogSink,
-    gate: Option<HistoryGate>,
+    gate: Option<Gate>,
     what: String,
     failed: &str,
     read: impl FnOnce() -> Result<T> + Send + 'static,
@@ -177,12 +187,7 @@ async fn answer<T: Send + 'static>(
     }
     let gated = move || {
         if let Some(gate) = gate {
-            let _ = gate.arrived.send(());
-            let _ = gate
-                .release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recv();
+            gate.pass();
         }
         read()
     };

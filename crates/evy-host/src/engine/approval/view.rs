@@ -6,14 +6,13 @@ use super::super::{
     policy::{Category, Check, Kind, Risk},
     turn::Turn,
 };
-use super::{GateOp, allow_once};
+use super::{CheckedOp, allow_once};
 use crate::acp::{PermissionRequest, ToolKind};
 use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
 use crate::contracts::fill;
-use crate::record::now_ms;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -37,6 +36,8 @@ pub(super) struct ApprovalText {
     pub revoke_failed: String,
     pub refresh_failed: String,
     pub turn_errors: TurnErrors,
+    pub own_stops: OwnStops,
+    pub runtime_stops: RuntimeStops,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +107,41 @@ pub(in crate::engine) struct TurnErrors {
     pub too_many_questions: String,
 }
 
+/// Why EVY stopped a runtime itself.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::engine) struct OwnStops {
+    /// The runtime ran a call no check allowed.
+    pub unchecked: OwnStop,
+    /// Its hook did not attach the session.
+    pub not_attached: OwnStop,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::engine) struct OwnStop {
+    /// How the turn ended, with `{runtime}`.
+    pub turn: String,
+    /// Why the runtime stays stopped, with `{runtime}` and `{stop}`.
+    pub runtime: String,
+}
+
+/// How a stop of a runtime went.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::engine) struct RuntimeStops {
+    /// The stop while it runs.
+    pub stopping: String,
+    pub exited: String,
+    pub killed: String,
+    /// The connection's end was not seen.
+    pub unknown: String,
+    /// With `{stop}` and `{ids}`: what the runtime's commands left running.
+    pub left_running: String,
+    /// With `{stop}` and `{error}`.
+    pub cleanup_failed: String,
+}
+
 pub(super) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
     crate::config::defaults::embedded(
         "config/contracts/approval-text.json",
@@ -129,19 +165,12 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
     }
 }
 
-#[expect(
-    clippy::string_slice,
-    reason = "the loop above stops on a char boundary"
-)]
+#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 fn clip(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
+    (text[..text.floor_char_boundary(max)].to_owned(), true)
 }
 
 impl Core {
@@ -164,10 +193,10 @@ impl Core {
         )
     }
 
-    pub(super) fn gate_view(
+    pub(super) fn check_view(
         &self,
         turn: &Turn,
-        gate: &GateOp,
+        entry: &CheckedOp,
         check: &Check,
         key: ApprovalKey,
     ) -> ApprovalView {
@@ -184,7 +213,7 @@ impl Core {
             value,
         };
         let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
-            match (&gate.shown, check.kind) {
+            match (&entry.shown, check.kind) {
                 // A page names its subject and its site; the step itself is in the details.
                 (Shown::Page { site, url }, kind) => (
                     match kind {
@@ -197,7 +226,7 @@ impl Core {
                         fact(&labels.page, url.clone()),
                     ],
                 ),
-                (Shown::File { path }, Kind::Action) if gate.op.target_version().is_some() => {
+                (Shown::File { path }, Kind::Action) if entry.op.target_version().is_some() => {
                     let file = file_name(path).to_owned();
                     (
                         &text.questions.overwrite,
@@ -231,12 +260,12 @@ impl Core {
                 }
             };
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let arguments = serde_json::to_string_pretty(gate.op.parameters()).unwrap_or_default();
+        let arguments = serde_json::to_string_pretty(entry.op.parameters()).unwrap_or_default();
         let header = fill(
             &text.details,
             &[
-                ("runtime", gate.op.runtime().display_name()),
-                ("tool", gate.tool.as_str()),
+                ("runtime", entry.op.runtime().display_name()),
+                ("tool", entry.tool.as_str()),
             ],
         );
         let (details, clipped) = clip(&format!("{header}\n{arguments}"), self.details_budget(turn));
@@ -268,7 +297,7 @@ impl Core {
         ApprovalView {
             request: key,
             conversation_id: turn.conversation_id.clone(),
-            runtime: gate.op.runtime(),
+            runtime: entry.op.runtime(),
             scheduled: turn.scheduled.is_some(),
             kind: approval_kind(check.kind),
             risk: approval_risk(check.risk),
@@ -280,7 +309,7 @@ impl Core {
             details,
             details_clipped: clipped,
             choices,
-            expires_at_ms: gate.expires_at_ms,
+            expires_at_ms: entry.expires_at_ms,
         }
     }
 
@@ -351,10 +380,7 @@ impl Core {
             details,
             details_clipped: clipped,
             choices,
-            expires_at_ms: now_ms()
-                + deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis() as i64,
+            expires_at_ms: self.clock.ms_at(deadline),
         }
     }
 }

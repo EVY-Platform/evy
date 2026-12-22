@@ -61,8 +61,7 @@
       "mcp__chrome_devtools__type_text",
       "mcp__chrome_devtools__upload_file",
       "mcp__chrome_devtools__wait_for"
-    ],
-    "reply_chars": 65536
+    ]
   },
   "commands": {
     "owner_variables": [
@@ -80,76 +79,28 @@
     "mark": {
       "variable": "EVY_COMMAND_MARK",
       "file": "commands.mark"
-    }
-  },
-  "builtin_tools": {
-    "pi": [
-      "read",
-      "bash",
-      "edit",
-      "write",
-      "grep",
-      "find",
-      "ls",
-      "powershell"
-    ],
-    "hermes": [
-      "read_file",
-      "write_file",
-      "patch",
-      "search_files",
-      "terminal",
-      "process_manage"
-    ]
+    },
+    "home": "HOME"
   },
   "hermes_toolsets": {
     "files": "file",
     "shell": "terminal"
   },
   "hermes": {
-    "changes": [
-      "write_file",
-      "patch"
-    ],
-    "path_defaults": {
-      "search_files": "."
-    },
-    "refused_arguments": {
-      "write_file": [
-        "cross_profile"
-      ],
-      "patch": [
-        "patch",
-        "cross_profile"
-      ]
-    },
     "approvals_mode": "manual",
+    "home_mode": "real",
     "allowlist_key": "command_allowlist"
   },
-  "staging": {
-    "credential": "gate.json",
-    "config_variable": "EVY_GATE_CONFIG",
-    "digest_chars": 16,
-    "temporary_prefix": ".staging-",
-    "sources": {
-      "pi": "evy-approval.ts",
-      "hermes": "evy_policy.py"
-    }
-  },
-  "gate": {
-    "argument_keys": {
-      "path": "path",
-      "command": "command"
+  "hooks": {
+    "pi": {
+      "file": "evy-hook.ts"
     },
-    "messages": {
-      "denied": "EVY did not allow this.",
-      "unavailable": "EVY could not check this, so it did not run.",
-      "write_unverified": "EVY could not verify the write. Check the file before retrying.",
-      "outside": "EVY keeps this tool inside the workspace, so it did not run.",
-      "changed": "The file changed after EVY checked it, so nothing was written.",
-      "different": "This is not the operation EVY checked, so it did not run.",
-      "not_enabled": "This tool is not turned on.",
-      "permissive_editor": "This chat skips the edit review, so EVY did not run the edit."
+    "hermes": {
+      "plugins_dir": "plugins",
+      "plugin": "evy",
+      "manifest": "plugin.yaml",
+      "module": "__init__.py",
+      "max_hook_timeout_s": 600
     }
   }
 }

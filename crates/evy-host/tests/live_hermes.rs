@@ -1,5 +1,5 @@
-//! Live Hermes adapter tests (owner: Task 9). Every test is `#[ignore]` (needs Ollama, and
-//! downloads and installs Hermes on first use):
+//! Live Hermes adapter tests. Every test is `#[ignore]` (needs Ollama, and downloads and
+//! installs Hermes on first use):
 //! `cargo test -p evy-host --test live_hermes -- --ignored --test-threads=1 --nocapture`.
 //!
 //! Each test uses its own temp data dir and ends its Hermes processes (also when it panics). The
@@ -23,7 +23,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -77,6 +77,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: HermesAdapter,
+    /// What each launch's hook attaches to.
+    route: HookRoute,
     /// Dropped before `dir` is removed: ends Hermes even on a failed test.
     _guard: RuntimeGuard,
     dir: tempfile::TempDir,
@@ -96,6 +98,7 @@ impl Harness {
         let adapter = HermesAdapter::new(&config);
         let harness = Harness {
             adapter,
+            route: HookRoute::start().await,
             _guard: RuntimeGuard::new([dir.path()]),
             dir,
         };
@@ -117,11 +120,15 @@ impl Harness {
         self.adapter.describe().session_cwd
     }
 
+    async fn open(&self, conn: &AcpConnection) -> String {
+        self.route.open(conn, &self.cwd()).await
+    }
+
     async fn start(&self) -> StartedRuntime {
         let started = Instant::now();
         let rt = self
             .adapter
-            .start(LogSink::stderr())
+            .start(LogSink::stderr(), self.route.endpoint())
             .await
             .unwrap_or_else(|e| panic!("start: {e:#}"));
         eprintln!("start → ACP ready: {:?}", started.elapsed());
@@ -144,6 +151,7 @@ impl Harness {
         conn.load_session(&session_id, &self.cwd())
             .await
             .unwrap_or_else(|e| panic!("load {session_id}: {e:#}"));
+        self.route.assert_attached(&session_id);
         eprintln!("load: {:?}", started.elapsed());
         session_id
     }
@@ -276,7 +284,7 @@ async fn long_history_import() {
 async fn cancel_then_prompt_a_fresh_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let session = h.open(&conn).await;
     let mut rx = conn.prompt(&session, &FX.cancel_prompt);
     let started = Instant::now();
     let outcome = tokio::time::timeout(TIMING.live(), async {
@@ -334,7 +342,7 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn ready_when_start_returns() {
     let h = Harness::new().await;
-    let StartedRuntime { conn, info } = h.start().await;
+    let StartedRuntime { conn, info, .. } = h.start().await;
     eprintln!("agent info: {info:?}");
     assert_eq!(info.name, ADAPTERS.agents.hermes);
     assert_eq!(info.version, FX.agent_version);
@@ -361,13 +369,13 @@ async fn ready_when_start_returns() {
         "temp files left behind: {leftovers:?}"
     );
 
-    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let session = h.open(&conn).await;
     assert_pong(&conn, &session).await;
 
     // A second start while the first gateway runs (crash leftover) replaces it.
     drop(conn);
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let session = h.open(&conn).await;
     assert_pong(&conn, &session).await;
     conn.shutdown(TIMING.short_timeout()).await;
 

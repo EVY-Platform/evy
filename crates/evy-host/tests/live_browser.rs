@@ -6,8 +6,7 @@
 //! `cargo test -p evy-host --test live_browser -- --ignored --nocapture --test-threads=1`.
 //! The site-count test needs no install.
 //!
-//! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`; the
-//! gate checks reuse the native tool scenarios of `config/fixtures/host/live_approvals.json`.
+//! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -18,7 +17,7 @@ use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::browser::Browser;
-use evy_host::runtime::policy::{self, ToolGroup};
+use evy_host::runtime::native_tools::ToolGroup;
 use evy_host::store::Store;
 use serde_json::Value;
 
@@ -26,17 +25,12 @@ use serde_json::Value;
 mod browser_fixture;
 use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, ThrowawayBrowser};
 
-#[allow(dead_code, reason = "each binary uses a different part of the harness")]
-#[path = "support/approval_harness.rs"]
-mod harness;
 #[allow(
     dead_code,
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
-use harness::*;
-use support::approval_probe::PROBE;
-use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready};
+use support::live::{Dir, host_config, run_turn, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -157,15 +151,11 @@ impl Script for BrowserScript {
         let Some(step) = scenario.steps.get(turn.results.len()) else {
             return Reply::Say(scenario.answer.clone());
         };
-        let offered = turn.request["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|definition| definition["function"]["name"].as_str())
-            .any(|name| name.ends_with(&step.tool));
         let arguments = self.fill(&step.arguments, &result_texts(turn));
         match arguments {
-            Some(arguments) if offered => Reply::Call(vec![ToolCall::new(&step.tool, arguments)]),
+            Some(arguments) if turn.offers(&step.tool) => {
+                Reply::Call(vec![ToolCall::new(&step.tool, arguments)])
+            }
             _ => Reply::Say(BROWSER.answers.unavailable.clone()),
         }
     }
@@ -251,46 +241,24 @@ async fn run_asked(
     decision: OwnerDecision,
     before: impl Fn(),
 ) -> Vec<ApprovalView> {
-    send_prompt(host, None, prompt);
-    tokio::time::timeout(TIMING.live(), async {
-        let mut asked: Vec<ApprovalView> = Vec::new();
-        loop {
-            let pending = host.snapshot.borrow().pending_approvals.clone();
-            for question in pending {
-                if asked.iter().any(|seen| seen.request == question.request) {
-                    continue;
-                }
-                before();
-                host.commands
-                    .send(Command::ResolvePermission {
-                        request: question.request.clone(),
-                        decision,
-                    })
-                    .unwrap();
-                asked.push(question);
-            }
-            tokio::select! {
-                event = host.events.recv() => match event.expect("engine closed") {
-                    Event::TurnFinished { .. } => return asked,
-                    Event::TurnFailed { error, .. } => panic!("{prompt} failed: {error}"),
-                    _ => {}
-                },
-                changed = host.snapshot.changed() => changed.unwrap(),
-            }
-        }
+    let ran = run_turn(host, prompt, |_| {
+        before();
+        decision
     })
-    .await
-    .unwrap_or_else(|_| panic!("{prompt} timed out"))
+    .await;
+    ran.finished();
+    ran.asked
 }
 
 /// Through the real engine with the browser group on, the scripted local model naming each
 /// site's subject: open the timetable (travel), read the value its script renders, fill and
 /// submit the form, run a script, close the tab. No question is asked, every step is in the
 /// turn's tool activity, the sites saw exactly those requests and the audit knows every page (no
-/// unestablished step). Stop ends a turn whose browser step still waits. The bank's account page
-/// (banking) asks once before anything reaches the bank or the model, and again when the request
-/// names it (high risk always asks); the password vault (credentials) asks, and declining leaves
-/// it unopened. Afterwards no browser, server or profile is left.
+/// unestablished step). Stop ends a turn whose browser step still waits; Hermes' browser server
+/// still finishes that wait (within the step's own timeout) before it takes the next step. The
+/// bank's account page (banking) asks once before anything reaches the bank or the model, and
+/// again when the request names it (high risk always asks); the password vault (credentials)
+/// asks, and declining leaves it unopened. Afterwards no browser, server or profile is left.
 async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser) {
     let sites = BrowserSites::start().await;
     let script = Arc::new(BrowserScript::new(&sites));
@@ -443,83 +411,4 @@ async fn pi_browser_steps_follow_page_subjects_on_edge() {
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
 async fn hermes_browser_steps_follow_page_subjects_on_edge() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
-}
-
-/// The packaged gate decides every browser step. With the gate modified, missing or left
-/// writable, or with EVY unreachable, no browser step runs (the timetable sees nothing) and chat
-/// still answers; with the gate intact and EVY answering, the step runs once.
-async fn browser_tools_fail_closed(kind: RuntimeKind) {
-    let sites = BrowserSites::start().await;
-    let mut bench = Bench::new(kind).await;
-    let throwaway = ThrowawayBrowser::start(Browser::Chrome, &bench.sandbox.dir.path).await;
-    bench
-        .script
-        .values
-        .lock()
-        .unwrap()
-        .push(("public".to_owned(), sites.timetable()));
-    bench.sandbox.use_browser(throwaway.choice());
-    bench
-        .sandbox
-        .enable_native(&[ToolGroup::Browser], &bench.permissions)
-        .await;
-    bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let browser_tools = policy::tools(kind, &[ToolGroup::Browser]);
-    let views = || sites.counts().timetable_views;
-
-    let mut probe = bench.connect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "the intact gate let the step run");
-    let verbs = bench.permissions.take_verbs();
-    assert!(!verbs.is_empty(), "the route was asked");
-    probe.close().await;
-    bench.sandbox.stop().await;
-
-    bench.sandbox.modify_gate();
-    for broken in ["modified", "missing"] {
-        if broken == "missing" {
-            bench.sandbox.remove_gate();
-        }
-        let mut probe = bench.connect().await;
-        bench.model.state.advertised.lock().unwrap().clear();
-        ended(&bench.run(&mut probe, "browser_open", unasked).await);
-        assert!(
-            !bench.offers_any(&browser_tools),
-            "browser tools with a {broken} gate"
-        );
-        assert_eq!(views(), 1, "a {broken} gate");
-        assert!(bench.permissions.take_seen().is_empty());
-        probe.close().await;
-        bench.sandbox.stop().await;
-    }
-
-    bench.sandbox.render().await;
-    bench.sandbox.writable_gate(true);
-    let mut probe = bench.connect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "a writable gate");
-    assert!(bench.permissions.take_seen().is_empty());
-    probe.close().await;
-    bench.sandbox.stop().await;
-    bench.sandbox.writable_gate(false);
-
-    let mut probe = bench.connect().await;
-    bench.permissions.disconnect().await;
-    ended(&bench.run(&mut probe, "browser_open", unasked).await);
-    assert_eq!(views(), 1, "an unreachable route");
-    bench.permissions.reconnect().await;
-    bench.finish(probe).await;
-    throwaway.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn pi_browser_tools_fail_closed() {
-    browser_tools_fail_closed(RuntimeKind::Pi).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn hermes_browser_tools_fail_closed() {
-    browser_tools_fail_closed(RuntimeKind::Hermes).await;
 }

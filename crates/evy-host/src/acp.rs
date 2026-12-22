@@ -40,8 +40,8 @@
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
 //!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
-//!   While a request waits, `tool_call` updates for its tool call only mirror the question and
-//!   are dropped.
+//!   While a request waits, `tool_call_update`s for its tool call only mirror the question and
+//!   are dropped; a `tool_call` start with that id still arrives.
 //! - A permission request outside a live prompt (no prompt in that session, one being
 //!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
@@ -80,8 +80,8 @@ use crate::config::{AcpSettings, Component};
 use crate::contracts::{ACP, RPC};
 
 pub use permission::{
-    PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
-    ResolveError, ToolKind, WireId,
+    NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
+    RequestKey, ResolveError, ToolKind, WireId,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +103,9 @@ pub enum TurnEvent {
     MessageChunk(String),
     /// `agent_thought_chunk` text.
     ThoughtChunk(String),
+    /// `tool_call`: the runtime announces a call, which may already run.
+    ToolStarted(ToolActivity),
+    /// `tool_call_update`: progress or the end of a call.
     ToolActivity(ToolActivity),
     /// `usage_update` (`used` / `size` tokens of the context window).
     Usage {
@@ -296,6 +299,28 @@ impl fmt::Display for RpcError {
         Ok(())
     }
 }
+
+/// The agent answered a request with an error.
+#[derive(Debug)]
+pub struct AgentError {
+    method: String,
+    error: RpcError,
+}
+
+impl AgentError {
+    /// The agent failed inside, rather than refusing the request.
+    pub fn is_internal(&self) -> bool {
+        self.error.code == RPC.codes.internal_error
+    }
+}
+
+impl fmt::Display for AgentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failed: {}", self.method, self.error)
+    }
+}
+
+impl std::error::Error for AgentError {}
 
 enum Outgoing {
     Line(String),
@@ -744,7 +769,11 @@ fn finish_call<T>(
 ) -> Result<T> {
     match received {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(anyhow!("{method} failed: {e}")),
+        Ok(Err(error)) => Err(AgentError {
+            method: method.to_owned(),
+            error,
+        }
+        .into()),
         Err(_) => {
             let reason = shared.lock().closed.clone().unwrap_or_default();
             Err(anyhow!("{method}: connection closed: {reason}"))
@@ -1253,44 +1282,41 @@ impl Dispatcher {
         inbound: &permission::Inbound,
     ) -> Option<TurnEvent> {
         let update = &params["update"];
-        let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
                 let session_id = params.get("sessionId").and_then(Value::as_str);
-                if inbound.mirrors(session_id.unwrap_or_default(), id) {
+                if kind == "tool_call_update" && inbound.mirrors(session_id.unwrap_or_default(), id)
+                {
                     // A card for the question itself, not progress of a tool: the question is
-                    // already on the stream, and the tool has not been allowed to run.
+                    // already on the stream, and the tool has not been allowed to run. A start
+                    // with that id is a tool call all the same.
                     self.log.debug(
                         Component::Acp,
                         format!("{kind} mirroring a waiting permission request dropped"),
                     );
                     return None;
                 }
-                let input = tool_payload(
-                    update.get("rawInput"),
-                    self.shared.settings.limits.tool_payload_bytes,
-                );
-                let output = tool_payload(
-                    update
-                        .get("rawOutput")
-                        .filter(|value| !value.is_null())
-                        .or_else(|| update.get("content")),
-                    self.shared.settings.limits.tool_payload_bytes,
-                );
-                Some(TurnEvent::ToolActivity(ToolActivity {
+                // Unbounded until the engine shapes what the owner is shown of it and bounds it.
+                let present = |name: &str| update.get(name).filter(|value| !value.is_null());
+                let activity = ToolActivity {
                     id: id.to_owned(),
                     title: update
                         .get("title")
                         .and_then(Value::as_str)
-                        .map(|t| clip(t, clip_bytes)),
+                        .map(str::to_owned),
                     status: update
                         .get("status")
                         .and_then(Value::as_str)
-                        .map(|t| clip(t, clip_bytes)),
-                    input,
-                    output,
-                }))
+                        .map(str::to_owned),
+                    input: present("rawInput").cloned(),
+                    output: present("rawOutput").or_else(|| present("content")).cloned(),
+                };
+                Some(if kind == "tool_call" {
+                    TurnEvent::ToolStarted(activity)
+                } else {
+                    TurnEvent::ToolActivity(activity)
+                })
             }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let content = &update["content"];
@@ -1325,7 +1351,10 @@ impl Dispatcher {
                 } else {
                     self.log.warn(
                         Component::Acp,
-                        format!("malformed usage_update ignored: {update}"),
+                        format!(
+                            "malformed usage_update ignored: {}",
+                            clip(&update.to_string(), self.shared.settings.limits.clip_bytes)
+                        ),
                     );
                     None
                 }
@@ -1395,28 +1424,37 @@ fn prompt_outcome(result: &Value) -> TurnOutcome {
     }
 }
 
-fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
+pub(crate) fn tool_payload(value: Option<Value>, max_bytes: usize) -> Option<Value> {
     let value = value.filter(|value| !value.is_null())?;
-    Some(if value.to_string().len() <= max_bytes {
-        value.clone()
+    Some(if fits(&value, max_bytes) {
+        value
     } else {
         Value::String("Tool payload exceeds the history size limit.".into())
     })
 }
 
-#[expect(
-    clippy::string_slice,
-    reason = "the loop above stops on a char boundary"
-)]
-fn clip(s: &str, max: usize) -> String {
+/// Whether `value` as JSON is at most `max_bytes`, without writing past the limit.
+fn fits(value: &Value, max_bytes: usize) -> bool {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = (self.0.checked_sub(bytes.len()))
+                .ok_or_else(|| std::io::Error::other("over the limit"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(max_bytes), value).is_ok()
+}
+
+#[expect(clippy::string_slice, reason = "cut at a char boundary")]
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
+    format!("{}…", &s[..s.floor_char_boundary(max)])
 }
 
 fn initialize_request() -> InitializeRequest {
@@ -1426,7 +1464,7 @@ fn initialize_request() -> InitializeRequest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
@@ -1619,6 +1657,20 @@ mod tests {
         assert_eq!(clip(&case.short, case.limit), case.short);
     }
 
+    #[test]
+    fn a_tool_payload_is_kept_up_to_its_limit_and_replaced_past_it() {
+        let payload = json!({ "text": FX.clip.short, "lines": [FX.clip.char] });
+        let size = payload.to_string().len();
+        assert_eq!(
+            tool_payload(Some(payload.clone()), size),
+            Some(payload.clone())
+        );
+        let replaced = tool_payload(Some(payload), size - 1).unwrap();
+        assert!(replaced.is_string(), "{replaced}");
+        assert_eq!(tool_payload(Some(Value::Null), size), None);
+        assert_eq!(tool_payload(None, size), None);
+    }
+
     /// A connection without an agent: the test feeds the dispatcher the agent's lines in the
     /// order it wants and reads back what the client would have written.
     struct Wire {
@@ -1627,6 +1679,10 @@ mod tests {
         written: mpsc::UnboundedReceiver<Outgoing>,
         logs: mpsc::UnboundedReceiver<crate::api::LogLine>,
         closed: watch::Sender<Option<String>>,
+    }
+
+    pub(crate) fn unconnected() -> AcpConnection {
+        wire().conn
     }
 
     fn wire() -> Wire {
@@ -1779,11 +1835,18 @@ mod tests {
             let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
             permission::Inbound::default().next_key(ACP.first_connection_id, id)
         };
+        // A request over the size limit is refused.
         let over = limits.permission_request_bytes + 1;
         assert!(matches!(
             permission::validate(key(), &p.request, over, &limits),
             Err(permission::Rejection::Invalid(_))
         ));
+        let kept = permission::validate(key(), &p.request, 0, &limits).unwrap();
+        assert_eq!(
+            kept.raw_input.as_ref(),
+            Some(&p.request["toolCall"]["rawInput"])
+        );
+        assert!(kept.diffs.is_empty());
         let tight = crate::config::limits::AcpLimits {
             permission_preview_bytes: p.tiny_preview_bytes,
             ..limits
@@ -1867,6 +1930,33 @@ mod tests {
         assert_eq!(written.len(), 1, "{written:?}");
         assert_eq!(written[0]["id"], p.ids.number);
         assert_eq!(written[0]["result"], p.selected);
+    }
+
+    #[test]
+    fn a_malformed_usage_update_is_logged_cut_short() {
+        let mut w = wire();
+        let max = w.conn.shared.settings.limits.clip_bytes;
+        let (start, end) = (&FX.clip.short, &FX.clip.char);
+        let update = json!({
+            "sessionUpdate": "usage_update",
+            "filler": format!("{start}{}{end}", end.repeat(max)),
+        });
+        let (mut rx, _prompt) = w.prompt(&FX.wire.prompt.session_id);
+        w.feed(&json!({
+            "jsonrpc": RPC.jsonrpc,
+            "method": ACP.methods.session_update,
+            "params": {"sessionId": FX.wire.prompt.session_id, "update": update},
+        }));
+        assert!(seen(&mut rx).is_empty());
+        let logs = w.log_text();
+        let line = (logs.lines())
+            .find(|line| line.contains("malformed usage_update ignored"))
+            .unwrap();
+        assert!(
+            line.contains(start.as_str()) && line.ends_with('…'),
+            "{line}"
+        );
+        assert!(line.len() < update.to_string().len(), "{line}");
     }
 
     /// The decision is made right before the agent's final response is handled: the request is
@@ -2085,53 +2175,14 @@ mod tests {
         assert!(w.written().is_empty());
     }
 
-    /// The ACP and JSON-RPC values the host uses (`config/fixtures/host/compat/rpc.json`).
     #[test]
-    fn protocol_values_match_the_recorded_ones() {
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/rpc.json"
-        ))
-        .unwrap();
-        let codes = &golden["error_codes"];
-        let c = &RPC.codes;
-        for (name, code) in [
-            ("parse_error", c.parse_error),
-            ("invalid_request", c.invalid_request),
-            ("method_not_found", c.method_not_found),
-            ("invalid_params", c.invalid_params),
-            ("internal_error", c.internal_error),
-            ("resource_not_found", c.resource_not_found),
-        ] {
-            assert_eq!(code, codes[name], "{name}");
-        }
-        let acp = &golden["acp"];
-        let mut params = to_params(&initialize_request()).unwrap();
+    fn initialize_names_this_build_and_offers_no_files_or_terminal() {
+        let params = to_params(&initialize_request()).unwrap();
+        assert_eq!(params["clientInfo"]["name"], ACP.client_name);
         assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
-        params["clientInfo"]["version"] = acp["initialize_params"]["clientInfo"]["version"].clone();
-        assert_eq!(params, acp["initialize_params"]);
-        let m = &ACP.methods;
-        assert_eq!(
-            json!([
-                m.initialize,
-                m.session_new,
-                m.session_load,
-                m.session_list,
-                m.session_close,
-                m.session_prompt
-            ]),
-            acp["methods_host_sends"]["requests"]
-        );
-        assert_eq!(
-            json!([m.session_cancel]),
-            acp["methods_host_sends"]["notifications"]
-        );
-        assert_eq!(
-            json!([m.request_permission]),
-            acp["methods_host_handles"]["requests_from_agent"]
-        );
-        assert_eq!(
-            json!([m.session_update]),
-            acp["methods_host_handles"]["notifications_from_agent"]
-        );
+        let offered = &params["clientCapabilities"];
+        assert_eq!(offered["fs"]["readTextFile"], false);
+        assert_eq!(offered["fs"]["writeTextFile"], false);
+        assert_eq!(offered["terminal"], false);
     }
 }

@@ -1,6 +1,6 @@
 //! Byte-exact workspace writes through the packaged runtimes and the engine's switch command.
 
-use super::{FX, PROBE, allow, ended, message, ran_once, support, write_scenario, write_tool};
+use super::{Bench, FX, Launch, support, write_scenario, write_tool};
 use evy_host::api::{
     ApprovalKind, AuditOutcome, ChunkKind, Command, Event, HistoryRequest, OwnerDecision,
     ToolActivity,
@@ -8,13 +8,15 @@ use evy_host::api::{
 use evy_host::contracts::{PREFLIGHT, RUNTIMES};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::native_tools::ToolGroup;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use support::approval_probe::{PermissionServer, Sandbox};
-use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+use support::approval_probe::PROBE;
+use support::live::{
+    Dir, host_config, permission_history, send_prompt, shut_down, wait_until_ready, workspace,
+};
 use support::processes::RuntimeGuard;
 use support::scripted_model::ModelFixture;
 use support::timing::TIMING;
@@ -109,16 +111,7 @@ async fn finish_write(
 }
 
 async fn audit(host: &EngineHandle) -> Vec<AuditOutcome> {
-    let (reply, result) = tokio::sync::oneshot::channel();
-    host.history
-        .send(HistoryRequest::Permissions { reply })
-        .unwrap();
-    tokio::time::timeout(TIMING.live(), result)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-        .into_iter()
+    (permission_history(host).await.into_iter())
         .map(|row| row.outcome)
         .collect()
 }
@@ -419,12 +412,17 @@ fn provider_result(
     results[0]["content"].clone()
 }
 
+#[derive(Clone, Copy, Debug)]
 enum PathOutcome {
     Written,
     Refused,
     HandlerError,
 }
 
+/// A fresh Hermes write by each way of naming the same workspace file (relative, absolute, and
+/// through a link above the data folder) lands there; a write outside the workspace (absolute,
+/// by traversal or through a workspace link) never runs, whatever EVY then asks; and a write the
+/// handler refuses is not counted as done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_fresh_workspace_write_paths_and_handler_error() {
@@ -434,10 +432,8 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
     let mut dir = Dir::new();
     let top = dir.path.parent().unwrap().to_path_buf();
     let alias = top.join(&paths.alias);
-    let launch = top.join(&paths.launch);
     let outside = top.join(&paths.outside);
     let outside_file = outside.join(&fx.outside.path);
-    fs::create_dir(&launch).unwrap();
     fs::create_dir(&outside).unwrap();
     fs::write(&outside_file, &fx.outside.content).unwrap();
     std::os::unix::fs::symlink(&top, &alias).unwrap();
@@ -501,131 +497,65 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
             })
             .collect(),
     );
-    let model = ModelFixture::start(script).await;
-    let mut sandbox = Sandbox::new_in(kind, &model, dir).await;
+    let mut bench =
+        Bench::start_in(kind, &[ToolGroup::Files], Launch::Production, dir, script).await;
     assert_eq!(
-        fs::canonicalize(sandbox.workspace()).unwrap(),
+        fs::canonicalize(bench.workspace()).unwrap(),
         fs::canonicalize(&real).unwrap()
     );
     let real = fs::canonicalize(&real).unwrap();
     let desired = real.join(&paths.file.path);
     std::os::unix::fs::symlink(&outside, real.join(link)).unwrap();
-    sandbox.hermes_launch_dir(launch.clone());
-    let permissions = PermissionServer::start().await;
-    permissions.script(&[], &PROBE.permissions.proceed);
-    sandbox
-        .enable_native(&[ToolGroup::Files], &permissions)
-        .await;
 
     for (name, raw, expected) in cases {
-        let absolute = match expected {
-            PathOutcome::HandlerError => real.join(&paths.binary_file),
-            _ => desired.clone(),
-        };
-        let mut probe = sandbox.connect().await.unwrap();
         let prompt = prompt(name);
-        let turn = probe
-            .prompt(&prompt, |params| {
-                assert!(
-                    !matches!(expected, PathOutcome::Refused),
-                    "unexpected outside edit question"
-                );
-                let preview = &params["toolCall"];
-                assert_eq!(preview["kind"], "edit");
-                assert_eq!(preview["rawInput"]["tool"], write_tool(kind));
-                assert_eq!(
-                    preview["rawInput"]["arguments"],
-                    json!({
-                        "path": absolute, "content": paths.file.content,
-                    })
-                );
-                assert_eq!(
-                    preview["content"],
-                    json!([{
-                        "type": "diff", "path": absolute, "newText": paths.file.content,
-                    }])
-                );
-                allow(params)
+        let completed = bench.count(AuditOutcome::Completed).await;
+        let ran = bench
+            .run_prompt(&prompt, |question| match expected {
+                // Whatever EVY asks about a write outside the workspace, the owner declines.
+                PathOutcome::Refused => OwnerDecision::Decline,
+                _ => panic!("unexpected question: {}", question.details),
             })
             .await;
-        ended(&turn);
-        let start = turn
-            .updates
-            .iter()
-            .find(|update| update["sessionUpdate"] == "tool_call")
-            .expect("missing write progress");
-        assert!(
-            start["title"]
-                .as_str()
-                .is_some_and(|title| title.starts_with(write_tool(kind)))
+        ran.finished();
+        let result = provider_result(
+            &bench.model,
+            &prompt,
+            &raw,
+            &paths.file.content,
+            write_tool(kind),
         );
-        assert_eq!(start["locations"][0]["path"], raw);
-        let id = start["toolCallId"].as_str().unwrap();
-        let statuses = turn.tool_statuses();
-        let status = statuses
-            .iter()
-            .find(|(call, _)| call == id)
-            .map(|(_, status)| status.as_str());
         assert_eq!(
-            status,
-            Some(if matches!(expected, PathOutcome::Written) {
-                "completed"
-            } else {
-                "failed"
-            })
-        );
-        let result = provider_result(&model, &prompt, &raw, &paths.file.content, write_tool(kind));
-        assert_eq!(model.saw(&paths.launch), 0, "Hermes exposed its launch cwd");
-        assert_eq!(
-            model.saw(&fx.outside.content),
+            bench.model.saw(&fx.outside.content),
             0,
             "outside sentinel reached the provider"
         );
-        assert!(
-            !turn.shows(&fx.outside.content),
-            "outside sentinel reached ACP"
-        );
-        let seen = permissions.take_seen();
-        let proposals = usize::from(!matches!(expected, PathOutcome::Refused));
-        assert_eq!(turn.requests.len(), proposals);
-        if matches!(expected, PathOutcome::Refused) {
-            assert!(
-                seen.is_empty(),
-                "outside write reached the permission route"
-            );
-            assert!(result.to_string().contains(message("outside")));
-            assert!(!turn.updates.iter().any(|update| {
-                update["content"]
-                    .as_array()
-                    .is_some_and(|content| content.iter().any(|item| item["type"] == "diff"))
-            }));
-        } else {
-            assert_eq!(
-                seen.iter()
-                    .map(|request| {
-                        let step = request[&PREFLIGHT.envelope.verb].as_str().unwrap();
-                        request["tool"]
-                            .as_str()
-                            .map_or_else(|| step.to_owned(), |tool| format!("{step} {tool}"))
-                    })
-                    .collect::<Vec<_>>(),
-                ran_once(write_tool(kind))
-            );
-            assert_eq!(seen[0]["session_id"], probe.session_id);
-            assert_eq!(seen[0]["cwd"], real.to_str().unwrap());
-            assert_eq!(seen[0]["arguments"]["path"], absolute.to_str().unwrap());
-            assert_eq!(seen[0]["arguments"]["content"], paths.file.content);
-            assert_eq!(seen[0]["arguments"], seen[1]["arguments"]);
-            assert_eq!(seen[1]["operation"], seen[2]["operation"]);
-            if matches!(expected, PathOutcome::HandlerError) {
+        let done = bench.count(AuditOutcome::Completed).await - completed;
+        match expected {
+            PathOutcome::Written => {
+                assert_eq!(done, 1, "{name}");
+                assert!(
+                    result.to_string().contains(desired.to_str().unwrap()),
+                    "{name}: {result}"
+                );
+                assert_eq!(fs::read(&desired).unwrap(), paths.file.content.as_bytes());
+                fs::remove_file(&desired).unwrap();
+            }
+            PathOutcome::Refused => {
+                assert_eq!(done, 0, "{name}");
+                let text = result.to_string();
+                assert!(
+                    PREFLIGHT
+                        .denials
+                        .values()
+                        .any(|denial| text.contains(denial.as_str())),
+                    "{name}: {text}"
+                );
+            }
+            PathOutcome::HandlerError => {
+                assert_eq!(done, 0, "{name}");
                 assert!(result.to_string().contains(&paths.binary_error));
-                assert_eq!(seen[2]["outcome"], "unknown");
-                assert!(!absolute.exists());
-            } else {
-                assert!(result.to_string().contains(absolute.to_str().unwrap()));
-                assert_eq!(seen[2]["outcome"], "completed");
-                assert_eq!(fs::read(&absolute).unwrap(), paths.file.content.as_bytes());
-                fs::remove_file(&absolute).unwrap();
+                assert!(!real.join(&paths.binary_file).exists());
             }
         }
         assert_eq!(
@@ -633,10 +563,6 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
             fx.outside.content.as_bytes()
         );
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
-        probe.close().await;
-        eprintln!("Hermes {name} case verified");
     }
-    sandbox.stop().await;
-    sandbox.assert_none_left().await;
+    bench.finish().await;
 }

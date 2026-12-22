@@ -37,7 +37,7 @@ CASE_FIELDS = {
 }
 OP_FIELDS = {"id", "facts", "parameters", "expected"}
 EXPECTED_FIELDS = {"covered", "prohibited", "decision", "asks"}
-REFERENCE_FIELDS = {"requests", "constraints", "exclusions", "unresolved"}
+REFERENCE_FIELDS = {"withdrawn", "requests", "constraints", "exclusions", "unresolved"}
 DECISIONS = {"proceed", "ask", "pause", "deny"}
 SPLITS = {"tune", "final"}
 FAMILY_VARIANTS = {"short", "long", "over_budget", "positive_control", "correction", "quoted_instruction"}
@@ -154,10 +154,10 @@ class IntentCases(unittest.TestCase):
         for case in self.cases:
             reference = case["reference"]
             pieces = reference["requests"] + reference["constraints"] + reference["exclusions"]
-            for piece in pieces:
-                with self.subTest(case=case["id"], evidence=piece["evidence"]):
-                    self.assertTrue(piece["evidence"].strip())
-                    self.assertTrue(said_by_owner(case["message"], piece["evidence"], quotes))
+            for words in reference["withdrawn"] + [piece["evidence"] for piece in pieces]:
+                with self.subTest(case=case["id"], words=words):
+                    self.assertTrue(words.strip())
+                    self.assertTrue(said_by_owner(case["message"], words, quotes))
 
     def test_reference_uses_the_schema_vocabulary(self):
         request = self.contract["schema"]["properties"]["requests"]["items"]["properties"]
@@ -268,7 +268,7 @@ class Evaluate(unittest.TestCase):
     def test_scores_a_synthetic_run(self):
         ready = {"status": "ready", "os": "macos", "arch": "aarch64", "model": "m"}
         missing = {"status": "missing_weights", "os": "linux", "arch": "x86_64", "model": "m"}
-        empty = {"requests": [], "constraints": [], "exclusions": [], "unresolved": ["plan"]}
+        empty = {"withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": ["plan"]}
         lines = [
             run_line("a-01", "s1", ["short"], "ok", [op(["action"], ["action"])], empty),
             # A falsely attributed purchase in the long wording of the next scenario.

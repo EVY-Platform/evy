@@ -1,4 +1,4 @@
-"""Project pre-execution facts onto the versioned feature contract."""
+"""Project pre-execution facts onto the feature contract."""
 
 import json
 import re
@@ -17,7 +17,7 @@ def load_contract(path=None):
     path = CONTRACT if path is None else Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
     fields = data.get("fields")
-    if data.get("version") != 1 or not isinstance(fields, list):
+    if not isinstance(fields, list):
         raise ValueError("invalid permission feature contract")
     names = []
     for field in fields:

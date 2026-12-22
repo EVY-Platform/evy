@@ -498,12 +498,19 @@ impl Store {
                 },
             )
             .optional()?;
-        Ok(row.map(|(session_id, seen_hash, dirty)| RuntimeSession {
+        let Some((session_id, seen_hash, dirty)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(RuntimeSession {
             conversation_id: conversation_id.to_string(),
             runtime,
             session_id,
             seen_hash,
-            dirty: dirty != 0,
+            dirty: match dirty {
+                0 => false,
+                1 => true,
+                other => bail!("runtime_sessions.dirty is {other}, not 0 or 1"),
+            },
         }))
     }
 
@@ -511,10 +518,10 @@ impl Store {
         put_session_in(&self.lock(), s)
     }
 
-    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When it
-    /// differs from the recorded one, or none is recorded, every session of that runtime is
-    /// marked dirty in the same transaction, so none is reused for another model. Local only:
-    /// settings never sync.
+    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When the
+    /// recorded one differs or is absent (the owner changed the model, or edited the setting),
+    /// every session of that runtime is marked dirty in the same transaction, so none is reused
+    /// for another model. Local only: settings never sync.
     /// Returns whether any cached session was invalidated.
     pub fn reconcile_runtime_identity(
         &self,

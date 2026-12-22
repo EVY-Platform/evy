@@ -1,4 +1,4 @@
-//! ACP client against `evy-fake-agent` (owner: Task 2).
+//! ACP client against `evy-fake-agent`.
 //!
 //! Every test spawns the real fake agent binary (`env!("CARGO_BIN_EXE_evy-fake-agent")`) over
 //! stdio, so the client's wire format is checked by the agent's typed schema parsing too.
@@ -1031,7 +1031,7 @@ async fn permission_withdrawn_on_shutdown() {
 }
 
 /// While a request waits, an update for its own tool call is only the agent's card for the
-/// question and is dropped; another tool's progress still arrives.
+/// question and is dropped; a start with that id, and another tool's progress, still arrive.
 #[tokio::test]
 async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     let dir = tempfile::tempdir().unwrap();
@@ -1041,10 +1041,16 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_card);
     let (_, request) = next_request(&mut rx).await;
     assert_eq!(request.tool_call_id, p.tool_call);
+    // The card's update is dropped, but a start with the question's id is a tool call.
+    let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    match &started {
+        TurnEvent::ToolStarted(activity) => assert_eq!(activity.id, p.tool_call),
+        other => panic!("expected the start with the question's id, got {other:?}"),
+    }
     // The other tool's start arrives while the request still waits.
     let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
     match &started {
-        TurnEvent::ToolActivity(activity) => {
+        TurnEvent::ToolStarted(activity) => {
             assert_eq!(activity.id, card.tool_call);
             assert_eq!(activity.title.as_deref(), Some(card.title.as_str()));
             assert_eq!(activity.status.as_deref(), Some(card.started.as_str()));

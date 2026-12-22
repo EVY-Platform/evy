@@ -228,7 +228,32 @@ mod tests {
         timezone: String,
         fall_back: FallBack,
         spring_forward: SpringForward,
+        starts: Starts,
         invalid: Invalid,
+        prompt: PromptCase,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Starts {
+        timezone: String,
+        /// The first is far from any clock change.
+        accepted: Vec<StartCase>,
+        repeats: i64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StartCase {
+        local: String,
+        instant: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PromptCase {
+        due: String,
+        text: String,
     }
 
     #[derive(Deserialize)]
@@ -258,9 +283,9 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Invalid {
-        nonlocal_start: String,
+        starts: Vec<String>,
         local_start: String,
-        zone: String,
+        zones: Vec<String>,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -332,101 +357,92 @@ mod tests {
     #[test]
     fn invalid_zone_or_nonlocal_time_is_rejected() {
         let i = &FX.invalid;
-        let mut r = rule(Frequency::Daily, &i.nonlocal_start);
-        assert!(r.validate().is_err());
-        r.start_local = i.local_start.clone();
-        r.timezone = i.zone.clone();
-        assert!(r.validate().is_err());
+        assert!(rule(Frequency::Daily, &i.local_start).validate().is_ok());
+        for start in &i.starts {
+            let r = rule(Frequency::Daily, start);
+            assert!(r.validate().is_err(), "{start}");
+        }
+        for zone in &i.zones {
+            let mut r = rule(Frequency::Daily, &i.local_start);
+            r.timezone = zone.clone();
+            assert!(r.validate().is_err(), "{zone}");
+        }
     }
 
-    fn golden() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/schedules.json"
-        ))
-        .unwrap()
-    }
-
-    /// Recurrence semantics, prompt text and serialized forms
-    /// (`config/fixtures/host/compat/schedules.json`).
     #[test]
-    fn schedule_semantics_match_the_recorded_values() {
-        let golden = golden();
-        assert_eq!(
-            serde_json::to_value(Frequency::ALL).unwrap(),
-            golden["recurrence_strings"]
-        );
-        assert_eq!(
-            serde_json::to_value([
-                ScheduleStatus::Active,
-                ScheduleStatus::Paused,
-                ScheduleStatus::Removed
-            ])
-            .unwrap(),
-            golden["status_strings"]
-        );
-        for state in golden["run_state_serde"].as_array().unwrap() {
-            let parsed: RunState = serde_json::from_value(state.clone()).unwrap();
-            assert_eq!(&serde_json::to_value(&parsed).unwrap(), state);
+    fn a_start_is_read_to_the_fraction_of_a_second_in_its_zone() {
+        let starts = &FX.starts;
+        for case in &starts.accepted {
+            let mut once = rule(Frequency::Once, &case.local);
+            once.timezone = starts.timezone.clone();
+            let due = millis(&case.instant);
+            assert_eq!(once.next_after(0).unwrap(), Some(due), "{}", case.local);
         }
-        for case in golden["scheduled_prompt_text"]["cases"].as_array().unwrap() {
-            let occurrence: Occurrence =
-                serde_json::from_value(case["occurrence"].clone()).unwrap();
-            assert_eq!(
-                occurrence.prompt_text(case["text"].as_str().unwrap()),
-                case["output"]
-            );
-        }
-        let zone = golden["inputs"]["time_zone"].as_str().unwrap();
-        for case in golden["accepted_datetime_formats"]["cases"]
-            .as_array()
-            .unwrap()
-        {
-            let once = Recurrence {
-                frequency: Frequency::Once,
-                start_local: case["input"].as_str().unwrap().into(),
-                timezone: zone.into(),
+    }
+
+    #[test]
+    fn a_recurring_schedule_starts_at_its_start_and_repeats_every_interval() {
+        let starts = &FX.starts;
+        let start = &starts.accepted[0];
+        let first = millis(&start.instant);
+        for frequency in Frequency::ALL {
+            let mut r = rule(frequency, &start.local);
+            r.timezone = starts.timezone.clone();
+            assert_eq!(r.next_after(first - 1).unwrap(), Some(first));
+            let Some(&hours) = SCHEDULES.interval_hours.get(&frequency) else {
+                assert_eq!(r.next_after(first).unwrap(), None);
+                continue;
             };
-            assert_eq!(once.validate().is_ok(), case["accepted"], "{case}");
-            let next = once.next_after(0).ok().flatten();
-            assert_eq!(
-                serde_json::json!(next),
-                case["once_next_after_0_ms"],
-                "{case}"
-            );
-        }
-        for case in golden["zone_validation"].as_array().unwrap() {
-            let daily = Recurrence {
-                frequency: Frequency::Daily,
-                start_local: golden["inputs"]["start_local"].as_str().unwrap().into(),
-                timezone: case["zone"].as_str().unwrap().into(),
-            };
-            assert_eq!(daily.validate().is_ok(), case["accepted"], "{case}");
-        }
-        let chains = golden["next_occurrence"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .chain(golden["dst_cases"].as_object().unwrap())
-            .filter(|(_, case)| case.get("chain").is_some());
-        for (name, case) in chains {
-            let recurrence: Recurrence =
-                serde_json::from_value(case["recurrence"].clone()).unwrap();
-            for step in case["chain"].as_array().unwrap() {
-                let next = recurrence
-                    .next_after(step["after_ms"].as_i64().unwrap())
-                    .unwrap();
-                assert_eq!(serde_json::json!(next), step["next_ms"], "{name}: {step}");
+            let interval = SignedDuration::from_hours(hours).as_millis() as i64;
+            for n in 0..starts.repeats {
+                let due = first + n * interval;
+                assert_eq!(r.next_after(due).unwrap(), Some(due + interval));
             }
         }
-        for sample in golden["serialized_samples"].as_object().unwrap().values() {
-            let round_trip = if sample.get("revision").is_some() {
-                serde_json::to_value(serde_json::from_value::<Schedule>(sample.clone()).unwrap())
-            } else if sample.get("state").is_some() {
-                serde_json::to_value(serde_json::from_value::<Run>(sample.clone()).unwrap())
-            } else {
-                serde_json::to_value(serde_json::from_value::<Occurrence>(sample.clone()).unwrap())
+    }
+
+    #[test]
+    fn a_scheduled_prompt_says_when_it_was_due_and_keeps_the_text() {
+        let case = &FX.prompt;
+        let mut occurrence = Occurrence::due("s", millis(&case.due));
+        for manual_id in [None, Some("m".to_owned())] {
+            occurrence.manual_id = manual_id;
+            let prompt = occurrence.prompt_text(&case.text);
+            let (heading, text) = prompt.split_once("\n\n").unwrap();
+            assert!(heading.contains(&case.due), "{heading}");
+            assert_eq!(text, case.text);
+        }
+    }
+
+    #[test]
+    fn a_run_event_keeps_its_state_and_occurrence_when_stored() {
+        for (state, manual_id) in [
+            (RunState::Requested, Some("m".to_owned())),
+            (RunState::Started, None),
+            (
+                RunState::Completed {
+                    turn_id: "t".into(),
+                },
+                None,
+            ),
+            (RunState::Failed { error: "e".into() }, None),
+            (RunState::Interrupted, None),
+            (RunState::Skipped, None),
+        ] {
+            let mut occurrence = Occurrence::due("s", 1);
+            occurrence.manual_id = manual_id;
+            let event = RunEvent {
+                id: "r".into(),
+                run: Run {
+                    occurrence,
+                    version: "v".into(),
+                    state,
+                    at_ms: 2,
+                    host: "h".into(),
+                },
             };
-            assert_eq!(&round_trip.unwrap(), sample);
+            let stored = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<RunEvent>(&stored).unwrap(), event);
         }
     }
 

@@ -2,9 +2,11 @@
 # folder). EVY renders the final file on every start: it adds the model id, the runtime
 # base URL and the context (model.default, model.base_url, model.context_length,
 # model.ollama_num_ctx) and the reasoning effort (agent.reasoning_effort) from its settings, and
-# the EVY tool server when one is running. With a native tool group on, it adds that group's
-# toolset to platform_toolsets.acp (config/runtimes/native_tools.json) and the gateway runs
-# through EVY's gate.
+# the EVY tool server when one is running, each enabled native tool group's toolset in
+# platform_toolsets.acp (config/runtimes/native_tools.json) and the browser's MCP server with the
+# browser group. It enables EVY's hook plugin alone (plugins.enabled) with a hook_callback_timeout
+# covering everything before a check's answer plus the reply margin, and writes the plugin into
+# this profile.
 # No .env / API key needed: the custom provider sends "Bearer no-key-required".
 model:
   provider: custom
@@ -12,14 +14,19 @@ agent:
   disabled_toolsets: [mobile_device, cronjob]
 platform_toolsets:
   acp: []
-# Hermes asks about edits first; EVY's gate decides after that. Its question about a command EVY
-# already let through gets Hermes' one-time answer from the gate. The timeout, in seconds, must
-# outlast EVY's approval timeout plus grace (checked when the settings load).
+# EVY's hook decides before every tool call. Hermes still asks about edits and flags some
+# commands; EVY answers that question itself when it binds to a call it allowed, and otherwise
+# shows it to the owner. The timeout, in seconds, must outlast EVY's wait for a decision (checked
+# when the settings load).
 approvals:
   mode: manual
   timeout: 300
 # Saved "always allow" command exceptions: emptied on every start, and never consulted by EVY.
 command_allowlist: []
+# Commands and file tools get the real HOME the launch passes, never a home folder of Hermes'
+# own, so EVY knows where `~` expands.
+terminal:
+  home_mode: real
 tools:
   tool_search:
     enabled: "off"  # the small local model receives the EVY tool schemas directly

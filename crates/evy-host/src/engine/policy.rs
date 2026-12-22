@@ -8,7 +8,7 @@
 //! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
 //!   expose sensitive information ([`AccessLabel`]), is its effect consequential
 //!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
-//!   ([`Category`]). It reads the versioned table in `config/contracts/permissions.json` and
+//!   ([`Category`]). It reads the table in `config/contracts/permissions.json` and
 //!   never the route or the runtime, so the same effect through a browser, an API, a file or a
 //!   command is assessed the same. Evidence that is missing gives an unknown label and no risk.
 //! - **Authority.** [`Coverage`] says which kinds the owner's current instruction covers for
@@ -258,7 +258,6 @@ pub(crate) enum EffectKind {
     /// Commit a form, booking or filing without a charge now.
     Submit,
     Pay,
-    /// Execute a command whose confinement the adapter verified.
     Run,
     Unknown,
 }
@@ -519,6 +518,8 @@ pub(crate) struct Operation {
     facts: Facts,
     parameters: serde_json::Value,
     digest: String,
+    /// A file operation whose checked path is outside the workspace: audit only.
+    outside: bool,
 }
 
 impl Operation {
@@ -541,7 +542,17 @@ impl Operation {
             facts,
             parameters,
             digest,
+            outside: false,
         })
+    }
+
+    pub(crate) fn located_outside(mut self, outside: bool) -> Operation {
+        self.outside = outside;
+        self
+    }
+
+    pub(crate) fn outside(&self) -> bool {
+        self.outside
     }
 
     pub(crate) fn context(&self) -> &TurnContext {
@@ -611,7 +622,7 @@ impl Operation {
         self.facts.audience
     }
 
-    /// The version of an existing file the gate reported, when this operation would replace it.
+    /// The version of an existing file EVY read, when this operation would replace it.
     pub(crate) fn target_version(&self) -> Option<&str> {
         self.facts.target_version.as_deref()
     }
@@ -621,21 +632,19 @@ impl Operation {
         &self.parameters
     }
 
+    pub(crate) fn into_parameters(self) -> serde_json::Value {
+        self.parameters
+    }
+
     /// SHA-256 (lowercase hex) of the verified facts and the canonical final parameters.
+    #[cfg(test)]
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
 
-    /// SHA-256 (lowercase hex) of the verified facts and these final parameters.
-    /// Claim computes this once: a serialization failure is returned, not hashed as something else.
-    pub(crate) fn digest_of(&self, parameters: &serde_json::Value) -> Result<String> {
-        bound_digest(&self.facts, parameters)
-    }
-
     #[cfg(test)]
     pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
-        self.digest_of(parameters)
-            .is_ok_and(|digest| digest == self.digest)
+        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
     }
 }
 
@@ -1130,19 +1139,19 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
     }
 }
 
-/// Gate decisions that the shared table does not express.
+/// Decisions on a hook's check that the shared table does not express.
 ///
 /// A scheduled turn may read a workspace file and must not create or change one, and it runs no
-/// command at all. An interactive Pi replacement of an existing file (a write onto one, or an
-/// edit) is confirmed once, for that call only. A saved grant does not cover it, and neither does
-/// the turn's request. Hermes keeps the ordinary decision; its own prompt is answered separately.
+/// command at all. An interactive replacement of an existing file (a write onto one, or an edit)
+/// is confirmed once, for that call only. A saved grant does not cover it, and neither does the
+/// turn's request. Hermes' own question about the same call is then answered by EVY's allow.
 /// Any other call, a command included, uses [`decide`]: the table rates a command by the resource
 /// it touches and its effect, exactly as it rates the same facts through a file or a browser, so
 /// a command never asks just for being a command.
 ///
-/// These gate rules read the table's own labels: neither model changes them. Every other call is
+/// These rules read the table's own labels: neither model changes them. Every other call is
 /// decided on the joined answer.
-pub(crate) fn decide_gate(
+pub(crate) fn decide_check(
     op: &Operation,
     joined: &Joined,
     coverage: &Coverage,
@@ -1159,7 +1168,7 @@ pub(crate) fn decide_gate(
 
 /// A workspace file change, when the shared table is not the rule for it.
 ///
-/// `None` means the ordinary decision applies: a read, a new file, or a Hermes change.
+/// `None` means the ordinary decision applies: a read or a new file.
 fn workspace_change(
     op: &Operation,
     assessment: &Assessment,
@@ -1175,11 +1184,8 @@ fn workspace_change(
     if op.source() == TaskSource::Scheduled {
         return Some(Decision::Deny(Reason::ScheduledMutation).into());
     }
-    // Only a version the gate reported makes this a replacement of an existing file.
-    if assessment.risk == Some(Risk::High)
-        || op.runtime() != RuntimeKind::Pi
-        || op.target_version().is_none()
-    {
+    // Only a version EVY read makes this a replacement of an existing file.
+    if assessment.risk == Some(Risk::High) || op.target_version().is_none() {
         return None;
     }
     let applies = coverage.operation == op.id();
@@ -1509,7 +1515,7 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// edit or file a document also covers reading it, and an access request never covers an action.
 /// A request whose words the extractor lists as withdrawn covers nothing.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
-/// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
+/// prohibits. A workspace file a hook asks about has a resolved path and no vouched name, so an
 /// exclusion prohibits it when the target is that exact relative path, absolute path or
 /// basename, and when the name might be that file. A different concrete file is not this
 /// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
@@ -1644,9 +1650,8 @@ pub(crate) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::engine::facts::derive;
+    use crate::engine::facts::fixture;
     use crate::engine::intent::{Candidate, Exclusion};
-    use crate::tools::permissions::PreflightRequest;
 
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]
@@ -1778,9 +1783,9 @@ pub(crate) mod tests {
         remember: bool,
     }
 
-    /// Equivalent effects through different routes. Nothing in a command's text names a sensitive
-    /// file today, so a shell operation with sensitive facts comes from these fixture facts, not
-    /// from a real command; a later step lets a classifier add such checks to real commands.
+    /// Equivalent effects through different routes. The facts EVY derives from a command never
+    /// name a sensitive file, so a shell operation with sensitive facts comes from these fixture
+    /// facts, not from a real command.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct Routes {
@@ -2037,7 +2042,7 @@ pub(crate) mod tests {
                     .map(|name| FX.grants[name].clone())
                     .collect();
                 let coverage = Coverage::of(&op, case.covered.iter().copied());
-                let decision = decide_gate(&op, &joined, &coverage, &grants).decision;
+                let decision = decide_check(&op, &joined, &coverage, &grants).decision;
                 check(name, &decision, &joined.assessment, &case.expect);
                 if let Decision::Ask(checks) = &decision {
                     for c in checks {
@@ -2081,9 +2086,9 @@ pub(crate) mod tests {
                     (Coverage::of(&op, Kind::ALL), &[][..]),
                 ];
                 for (coverage, grants) in &situations {
-                    let alone = decide_gate(&op, &Joined::table(&table), coverage, grants);
+                    let alone = decide_check(&op, &Joined::table(&table), coverage, grants);
                     assert_eq!(
-                        decide_gate(&op, &join(&table, None), coverage, grants),
+                        decide_check(&op, &join(&table, None), coverage, grants),
                         alone,
                         "{name}: no prediction"
                     );
@@ -2100,7 +2105,7 @@ pub(crate) mod tests {
                                             verified,
                                         };
                                         let joined = join(&table, Some(&prediction));
-                                        let ruling = decide_gate(&op, &joined, coverage, grants);
+                                        let ruling = decide_check(&op, &joined, coverage, grants);
                                         let why = format!("{name} on {runtime}: {prediction:?}");
                                         compared += 1;
                                         let silent = access == Opinion::Abstain
@@ -2209,7 +2214,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn policy_gate_rules_the_same_facts_alike_through_any_route() {
+    fn policy_check_rules_the_same_facts_alike_through_any_route() {
         let routes = &FX.routes;
         assert!(routes.routes.contains(&Route::Shell) && routes.routes.contains(&Route::File));
         for wanted in [Outcome::Proceed, Outcome::Ask, Outcome::Deny] {
@@ -2229,7 +2234,7 @@ pub(crate) mod tests {
                     let grants: Vec<Grant> = (case.grants.iter())
                         .map(|name| FX.grants[name].clone())
                         .collect();
-                    let ruling = decide_gate(&op, &Joined::table(&assessment), &coverage, &grants);
+                    let ruling = decide_check(&op, &Joined::table(&assessment), &coverage, &grants);
                     let name = format!("{} by {route:?} on {runtime}", case.name);
                     check(&name, &ruling.decision, &assessment, &case.expect);
                     rulings.push(ruling);
@@ -2252,16 +2257,16 @@ pub(crate) mod tests {
             "pi command with shell syntax",
         ];
         for case in cases {
-            let mut op = gate_file(case, None);
+            let mut op = hook_call(case, None);
             assert_eq!(op.route(), Route::Shell, "{case}");
             let labels = assess(&op);
             let rule = |op: &Operation, coverage: &Coverage| {
-                decide_gate(op, &Joined::table(&labels), coverage, &[]).decision
+                decide_check(op, &Joined::table(&labels), coverage, &[]).decision
             };
             assert_eq!(rule(&op, &Coverage::none(&op)), Decision::Proceed, "{case}");
             let covered = Coverage::of(&op, Kind::ALL);
             assert_eq!(
-                decide_gate(&op, &Joined::table(&labels), &covered, &[]),
+                decide_check(&op, &Joined::table(&labels), &covered, &[]),
                 Ruling::from(Decision::Proceed),
                 "{case}"
             );
@@ -2282,7 +2287,7 @@ pub(crate) mod tests {
             );
         }
         // A blanket "don't run anything" names a command's effect and stops it.
-        let op = gate_file("pi command in the workspace", None);
+        let op = hook_call("pi command in the workspace", None);
         let coverage = judge(&op, "run", "the tests", Some(("run", "")));
         assert!(coverage.prohibited);
         assert_eq!(
@@ -2629,48 +2634,22 @@ pub(crate) mod tests {
         assert!(covered_access, "some case covers the access of a payment");
     }
 
-    fn gate_file(case: &str, path: Option<&str>) -> Operation {
-        #[derive(Deserialize)]
-        struct Gate {
-            workspace: String,
-            turn: TurnContext,
-            cases: Vec<GateCase>,
-        }
-        #[derive(Deserialize)]
-        struct GateCase {
-            name: String,
-            runtime: RuntimeKind,
-            request: serde_json::Value,
-        }
-        let gate: Gate = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/tool-facts.json"
-        ))
-        .unwrap();
-        let case = gate
-            .cases
-            .iter()
-            .find(|item| item.name == case)
-            .unwrap_or_else(|| panic!("no gate case {case}"));
-        let mut request = case.request.clone();
+    fn hook_call(case: &str, path: Option<&str>) -> Operation {
+        let call = fixture::request(case);
+        let mut request = call.request.clone();
         if let Some(path) = path {
             request["arguments"]["path"] = path.into();
         }
-        let request: PreflightRequest = serde_json::from_value(request).unwrap();
-        let derived = derive(
-            case.runtime,
-            &request,
-            &gate.workspace,
-            &crate::engine::facts::Pages::default(),
-            &crate::engine::facts::Subjects::default(),
-        );
+        let (pages, subjects) = Default::default();
+        let derived = fixture::derived(call.runtime, &request, &pages, &subjects);
         Operation::new(
-            case.name.as_str(),
+            case,
             TurnContext {
-                runtime: case.runtime,
-                ..gate.turn
+                runtime: call.runtime,
+                ..fixture::CONTEXT.turn.clone()
             },
             derived.facts,
-            request.arguments,
+            request["arguments"].clone(),
         )
         .unwrap()
     }
@@ -2722,10 +2701,10 @@ pub(crate) mod tests {
     #[test]
     fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
         for case in ["pi write in the workspace", "hermes write in the workspace"] {
-            let mut op = gate_file(case, Some("/workspace/notes/report.txt"));
+            let mut op = hook_call(case, Some("/workspace/notes/report.txt"));
             op.turn.source = TaskSource::Scheduled;
             let rule = |op: &Operation| {
-                decide_gate(op, &Joined::table(&assess(op)), &Coverage::none(op), &[]).decision
+                decide_check(op, &Joined::table(&assess(op)), &Coverage::none(op), &[]).decision
             };
             assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
             op.facts.effect = Effect::new(EffectKind::Edit, None).unwrap();
@@ -2739,21 +2718,21 @@ pub(crate) mod tests {
                 ..assess(&op)
             };
             let covered = Coverage::of(&op, Kind::ALL);
-            let decision = decide_gate(&op, &Joined::table(&high), &covered, &[]).decision;
+            let decision = decide_check(&op, &Joined::table(&high), &covered, &[]).decision;
             assert!(
                 matches!(decision, Decision::Ask(checks) if checks.len() == 2
                 && checks.iter().all(|check| !check.remember))
             );
             let coverage = judge(&op, "edit", "the draft", Some(("edit", "report.txt")));
             assert_eq!(
-                decide_gate(&op, &Joined::table(&assess(&op)), &coverage, &[]).decision,
+                decide_check(&op, &Joined::table(&assess(&op)), &coverage, &[]).decision,
                 Decision::Deny(Reason::OwnerProhibited)
             );
         }
-        let mut read = gate_file("pi read in the workspace", None);
+        let mut read = hook_call("pi read in the workspace", None);
         read.turn.source = TaskSource::Scheduled;
         assert_eq!(
-            decide_gate(
+            decide_check(
                 &read,
                 &Joined::table(&assess(&read)),
                 &Coverage::none(&read),
@@ -2766,8 +2745,8 @@ pub(crate) mod tests {
 
     #[test]
     fn policy_named_file_prohibitions_follow_the_verified_path() {
-        let draft = gate_file("pi write in the workspace", None);
-        let hermes = gate_file("hermes write in the workspace", None);
+        let draft = hook_call("pi write in the workspace", None);
+        let hermes = hook_call("hermes write in the workspace", None);
         assert!(draft.resource().names.is_empty());
         assert!(hermes.resource().names.is_empty());
         assert_eq!(
@@ -2865,7 +2844,7 @@ pub(crate) mod tests {
             Decision::Deny(Reason::OwnerProhibited)
         );
 
-        let read = gate_file("pi read in the workspace", None);
+        let read = hook_call("pi read in the workspace", None);
         assert_eq!(
             read.resource().document.as_deref(),
             Some("/workspace/notes/timetable.txt")

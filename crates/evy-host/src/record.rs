@@ -155,6 +155,12 @@ pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// A fresh, unpredictable secret (a token, an operation's key, a mark's value). Not
+/// [`new_id`], which is ordered by time.
+pub(crate) fn secret() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -256,7 +262,9 @@ mod tests {
     struct Titles {
         max_chars: usize,
         messy: TitleCase,
-        blank: String,
+        blank: Vec<String>,
+        /// Cut right after a space.
+        cut: CutTitle,
         long: LongTitle,
     }
 
@@ -265,6 +273,14 @@ mod tests {
     struct TitleCase {
         input: String,
         output: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CutTitle {
+        input: String,
+        max_chars: usize,
+        kept: String,
     }
 
     #[derive(Deserialize)]
@@ -359,15 +375,22 @@ mod tests {
             title_from_prompt(&titles.messy.input, titles.max_chars),
             titles.messy.output
         );
+        for blank in &titles.blank {
+            let title = title_from_prompt(blank, titles.max_chars);
+            assert_eq!(title, RECORDS.untitled, "{blank:?}");
+        }
+        let cut = &titles.cut;
         assert_eq!(
-            title_from_prompt(&titles.blank, titles.max_chars),
-            RECORDS.untitled
+            title_from_prompt(&cut.input, cut.max_chars),
+            format!("{}{}", cut.kept, RECORDS.truncation_marker)
         );
         let long = titles.long.char.repeat(titles.long.length);
         for &max in &titles.long.max_chars {
             let t = title_from_prompt(&long, max);
             assert_eq!(t.chars().count(), max);
             assert!(t.ends_with(RECORDS.truncation_marker));
+            let at_limit = titles.long.char.repeat(max);
+            assert_eq!(title_from_prompt(&at_limit, max), at_limit);
         }
     }
 
@@ -375,32 +398,6 @@ mod tests {
     fn utc_formatting() {
         for case in &FX.utc {
             assert_eq!(format_utc_ms(case.ms), case.output, "{}", case.ms);
-        }
-    }
-
-    /// Record kinds, titles and timestamps (`config/fixtures/host/compat/records.json`).
-    #[test]
-    fn records_match_the_recorded_values() {
-        let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/records.json"
-        ))
-        .unwrap();
-        assert_eq!(max_body_bytes(), golden["max_body_bytes"]);
-        let kinds = golden["record_kinds"].as_array().unwrap();
-        assert_eq!(kinds.len(), RecordKind::ALL.len());
-        for (kind, want) in RecordKind::ALL.into_iter().zip(kinds) {
-            assert_eq!(kind.as_str(), want["as_str"]);
-            assert_eq!(serde_json::to_value(kind).unwrap(), want["serde"]);
-            assert_eq!(kind.as_str().parse::<RecordKind>().unwrap(), kind);
-        }
-        let titles = &golden["title_from_prompt"];
-        let max = titles["max_chars"].as_u64().unwrap() as usize;
-        for case in titles["cases"].as_array().unwrap() {
-            let input = case["input"].as_str().unwrap();
-            assert_eq!(title_from_prompt(input, max), case["output"], "{input:?}");
-        }
-        for case in golden["format_utc_ms"].as_array().unwrap() {
-            assert_eq!(format_utc_ms(case["ms"].as_i64().unwrap()), case["output"]);
         }
     }
 

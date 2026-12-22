@@ -1,104 +1,66 @@
-//! Test-only approval probe: a raw ACP client on the stdio of the installed Pi and Hermes, with
-//! native tools switched on in a disposable profile and the scripted model deciding every tool
-//! call.
+//! Test-only stand-ins between the engine and a real runtime's hook, for the live suites that
+//! break what a hook relies on. The engine, the adapters, the runtimes and their hooks are the
+//! production ones ([`Engine::start_observed_wrapped`]).
 //!
-//! The probe answers each `session/request_permission` itself, so a test can see what a runtime
-//! asks, answer it, and watch what the runtime then does. It does not go through the host
-//! dispatcher. A valid request is not cancelled on arrival: the dispatcher answers `cancelled`
-//! only when the ask is malformed, or when the request is retired because the prompt ended, was
-//! cancelled, or the connection closed. Nothing here is used by the engine.
-//!
-//! Three parts:
-//!
-//! - [`Sandbox`]: one runtime's disposable profile. The production adapter renders the managed
-//!   profile into a temp data dir, the test edits it (native tools, the staged gate), and the
-//!   sandbox starts the installed runtime there, ending its processes on drop.
-//! - [`ApprovalProbe`]: the ACP connection. [`ApprovalProbe::prompt`] runs one turn, holds each
-//!   `session/request_permission` for the shared settle time and then selects the option the
-//!   test gives.
-//! - [`PermissionServer`]: a test stand-in for the host's permission route, speaking the same
-//!   `/permissions` protocol on the adapter credential. The packaged gates
-//!   (`runtimes/pi/evy-approval.ts`, `runtimes/hermes/evy_policy.py`), staged and launched by the
-//!   production adapters, ask it before every native tool call. The test scripts its decisions,
-//!   can change a file while a call waits, and can make it fail or disappear. It checks every
-//!   claim against what was prepared, as the host does.
+//! - [`Hooked`]: wraps a production adapter and changes one thing about each launch's hook
+//!   ([`Fault`]) around the real launch.
+//! - [`RouteProxy`]: sits between a hook and the engine's permission route. It passes every
+//!   request on until the test cuts it, after which the route is unreachable, or tells it to
+//!   answer each check itself, after which the runtime runs calls EVY never checked.
 //!
 //! Names and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
+//!
+//! [`Engine::start_observed_wrapped`]: evy_host::engine::Engine::start_observed_wrapped
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
+use anyhow::Result;
+use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use evy_host::acp::AcpConnection;
 use evy_host::api::LogSink;
+use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
-use evy_host::config::{HostConfig, Settings};
-use evy_host::contracts::{ACP, PREFLIGHT};
-use evy_host::runtime::hermes::HermesAdapter;
-use evy_host::runtime::install::HostEnvironment;
-use evy_host::runtime::pi::PiAdapter;
-use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
-use evy_host::runtime::process;
-use evy_host::runtime::{ProgressSink, RuntimeAdapter, RuntimeKind};
+use evy_host::contracts::PREFLIGHT;
+use evy_host::runtime::native_tools::HookEndpoint;
+use evy_host::runtime::{
+    HistoryTurn, LeftRunning, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind,
+    StartedRuntime,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-
-use super::live::{Dir, host_config, workspace};
-use super::permission_capture::RouteCall;
-use super::processes::{RuntimeGuard, end_processes_under, unseal_dir};
-use super::scripted_model::ModelFixture;
-use super::timing::TIMING;
+use tokio::sync::oneshot;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
     pub host_name: String,
-    /// `clientInfo` of `initialize`.
-    client: Value,
-    wire: Wire,
-    /// The Hermes gateway's output, next to the data dir.
-    gateway_log: String,
-    pub home_variable: String,
-    pub decision: Decision,
-    pub permissions: Permissions,
+    /// Where a [`RouteProxy`] listens.
+    proxy: SocketAddr,
+    /// What a hook file holds that its runtime cannot load.
+    broken_hook: String,
+    /// How a [`RouteProxy`] that answers checks itself allows a call.
+    allow: Allow,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Permissions {
-    pub proceed: String,
-    pub deny: String,
-    denied_reason: String,
-    claim_refused: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Wire {
-    jsonrpc: String,
-    selected: String,
-    method_not_found: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Decision {
-    listener: SocketAddr,
+struct Allow {
+    decision: String,
+    operation: String,
+    /// How many bytes of the call's result the allow asks the report for.
+    result: u64,
 }
 
 pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
@@ -110,922 +72,228 @@ pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("fixture live_approvals.json probe is invalid: {e}"))
 });
 
-/// One scripted answer: the first rule whose `tool` (if any) is the asked tool and whose
-/// `contains` (if any) occurs in the request decides.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    #[serde(default)]
-    pub tool: Option<String>,
-    #[serde(default)]
-    pub contains: Option<String>,
-    pub decision: String,
+/// What [`Hooked`] changes about every launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The hook asks the engine through a [`RouteProxy`], kept in the wrapper's slot.
+    Proxied,
+    /// The hook is given a token the engine never issued, so its attach is refused.
+    WrongToken,
+    /// Hermes: the hook is given no token, so the plugin raises as Hermes imports it and Hermes
+    /// skips it.
+    NoToken,
+    /// Pi: the hook file is removed once the launch wrote it. pi-acp starts a `pi` for each
+    /// session after the launch, which then finds no hook (Pi skips a missing extension).
+    NoHookFile,
+    /// Pi: the hook file is replaced with one Pi cannot load, the same way.
+    BrokenHookFile,
 }
 
-fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'a Rule> {
-    rules.iter().find(|rule| {
-        rule.tool
-            .as_ref()
-            .is_none_or(|tool| request["tool"] == tool.as_str())
-            && rule
-                .contains
-                .as_ref()
-                .is_none_or(|needle| text.contains(needle))
-    })
+/// The proxy of the launch that runs now, when the fault is [`Fault::Proxied`].
+pub type ProxySlot = Arc<Mutex<Option<Arc<RouteProxy>>>>;
+
+/// A production adapter with [`Fault`] applied to each launch.
+pub struct Hooked {
+    inner: Arc<dyn RuntimeAdapter>,
+    fault: Fault,
+    /// Where the Pi launch writes its hook.
+    hooks: PathBuf,
+    proxy: ProxySlot,
 }
 
-/// A host-side file change made while a matching request waits for its answer.
-#[derive(Clone, Debug)]
-pub struct Meddle {
-    pub verb: &'static str,
-    pub contains: String,
-    pub path: PathBuf,
-    pub contents: String,
-}
-
-struct Prepared {
-    permit: String,
-    arguments: Value,
-    claimed: bool,
-}
-
-#[derive(Default)]
-struct PermissionLog {
-    /// Every authorized request, oldest first.
-    seen: Vec<Value>,
-    prepared: BTreeMap<String, Prepared>,
-    /// Every `prepare` and `complete` answered, oldest first, for the capture.
-    calls: Vec<RouteCall>,
-}
-
-struct PermissionState {
-    authorization: String,
-    rules: Mutex<Vec<Rule>>,
-    fallback: Mutex<String>,
-    failing: AtomicBool,
-    meddle: Mutex<Option<Meddle>>,
-    log: Mutex<PermissionLog>,
-}
-
-pub struct PermissionServer {
-    state: Arc<PermissionState>,
-    addr: SocketAddr,
-    token: String,
-    task: Option<JoinHandle<()>>,
-}
-
-impl PermissionServer {
-    /// Starts the route; every `prepare` is denied until [`PermissionServer::script`].
-    pub async fn start() -> PermissionServer {
-        let listener = tokio::net::TcpListener::bind(PROBE.decision.listener)
-            .await
-            .unwrap();
-        let addr = listener.local_addr().unwrap();
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        let state = Arc::new(PermissionState {
-            authorization: format!("{} {token}", PREFLIGHT.authorization_scheme),
-            rules: Mutex::default(),
-            fallback: Mutex::new(PROBE.permissions.deny.clone()),
-            failing: AtomicBool::default(),
-            meddle: Mutex::default(),
-            log: Mutex::default(),
-        });
-        let mut server = PermissionServer {
-            state,
-            addr,
-            token,
-            task: None,
-        };
-        server.serve(listener);
-        server
-    }
-
-    fn serve(&mut self, listener: tokio::net::TcpListener) {
-        let router = Router::new()
-            .route(&PREFLIGHT.route, post(permission))
-            .with_state(self.state.clone());
-        self.task = Some(tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        }));
-    }
-
-    /// The adapter credential's token: it must never reach the model.
-    pub fn token(&self) -> &str {
-        &self.token
-    }
-
-    pub fn endpoint(&self) -> GateEndpoint {
-        GateEndpoint::new(
-            permission_url(self.addr).to_string(),
-            self.state.authorization.clone(),
-        )
-    }
-
-    pub fn script(&self, rules: &[Rule], fallback: &str) {
-        *self.state.rules.lock().unwrap() = rules.to_vec();
-        fallback.clone_into(&mut self.state.fallback.lock().unwrap());
-    }
-
-    /// Changes a file the next time a matching request waits for its answer.
-    pub fn meddle(&self, meddle: Meddle) {
-        *self.state.meddle.lock().unwrap() = Some(meddle);
-    }
-
-    pub fn take_seen(&self) -> Vec<Value> {
-        std::mem::take(&mut self.state.log.lock().unwrap().seen)
-    }
-
-    pub fn calls(&self) -> Vec<RouteCall> {
-        self.state.log.lock().unwrap().calls.clone()
-    }
-
-    /// The verbs of [`PermissionServer::take_seen`] with the tool each `prepare` named.
-    pub fn take_verbs(&self) -> Vec<String> {
-        self.take_seen()
-            .iter()
-            .map(|request| {
-                let verb = request[&PREFLIGHT.envelope.verb]
-                    .as_str()
-                    .unwrap_or_default();
-                match request["tool"].as_str() {
-                    Some(tool) => format!("{verb} {tool}"),
-                    None => verb.to_owned(),
-                }
+impl Hooked {
+    /// The wrapper [`Engine::start_observed_wrapped`] applies to both adapters, and the slot the
+    /// running launch's proxy is in.
+    ///
+    /// [`Engine::start_observed_wrapped`]: evy_host::engine::Engine::start_observed_wrapped
+    pub fn wrap(
+        fault: Fault,
+        config: &HostConfig,
+    ) -> (
+        impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter> + use<>,
+        ProxySlot,
+    ) {
+        let proxy = ProxySlot::default();
+        let hooks = config.layout().hooks_dir();
+        let slot = proxy.clone();
+        let wrap = move |inner| -> Arc<dyn RuntimeAdapter> {
+            Arc::new(Hooked {
+                inner,
+                fault,
+                hooks: hooks.clone(),
+                proxy: slot.clone(),
             })
-            .collect()
-    }
-
-    /// Answers every request with a server error (`true`) or normally again.
-    pub fn fail(&self, failing: bool) {
-        self.state.failing.store(failing, Ordering::SeqCst);
-    }
-
-    /// Stops listening: a gate that asks now gets a refused connection.
-    pub async fn disconnect(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-
-    pub async fn reconnect(&mut self) {
-        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
-        self.serve(listener);
-    }
-}
-
-impl Drop for PermissionServer {
-    fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
-}
-
-/// `POST /permissions`, as the host serves it: bearer credential, no browser origin, versioned
-/// envelope; a claim must carry the permit and exactly the prepared arguments, once.
-async fn permission(
-    State(state): State<Arc<PermissionState>>,
-    headers: HeaderMap,
-    Json(request): Json<Value>,
-) -> Response {
-    let authorized = headers
-        .get(header::AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == state.authorization.as_bytes());
-    if !authorized || headers.contains_key(header::ORIGIN) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if request[&PREFLIGHT.envelope.version] != PREFLIGHT.version {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    state.log.lock().unwrap().seen.push(request.clone());
-    if state.failing.load(Ordering::SeqCst) {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let verb = request[&PREFLIGHT.envelope.verb]
-        .as_str()
-        .unwrap_or_default();
-    let words = &PROBE.permissions;
-    let meddle = {
-        let mut slot = state.meddle.lock().unwrap();
-        match slot.as_ref() {
-            Some(m) if verb == m.verb && request.to_string().contains(&m.contains) => slot.take(),
-            _ => None,
-        }
-    };
-    if let Some(m) = meddle {
-        std::fs::write(&m.path, &m.contents).unwrap();
-    }
-    match PREFLIGHT.verbs().iter().position(|known| *known == verb) {
-        // prepare
-        Some(0) => {
-            let text = request.to_string();
-            let decision = {
-                let rules = state.rules.lock().unwrap();
-                ordered_rule(&rules, &request, &text).map_or_else(
-                    || state.fallback.lock().unwrap().clone(),
-                    |rule| rule.decision.clone(),
-                )
-            };
-            if decision != words.proceed {
-                state.log.lock().unwrap().calls.push(RouteCall::Prepare {
-                    body: request.clone(),
-                    decision: decision.clone(),
-                    operation: None,
-                });
-                return Json(json!({"decision": decision, "reason": words.denied_reason}))
-                    .into_response();
-            }
-            let operation = uuid::Uuid::new_v4().to_string();
-            let permit = uuid::Uuid::new_v4().simple().to_string();
-            let mut log = state.log.lock().unwrap();
-            log.calls.push(RouteCall::Prepare {
-                body: request.clone(),
-                decision: decision.clone(),
-                operation: Some(operation.clone()),
-            });
-            log.prepared.insert(
-                operation.clone(),
-                Prepared {
-                    permit: permit.clone(),
-                    arguments: request["arguments"].clone(),
-                    claimed: false,
-                },
-            );
-            drop(log);
-            Json(json!({"decision": decision, "operation": operation, "permit": permit}))
-                .into_response()
-        }
-        // claim
-        Some(1) => {
-            let mut log = state.log.lock().unwrap();
-            let operation = request["operation"].as_str().unwrap_or_default();
-            let claimed = log.prepared.get_mut(operation).is_some_and(|prepared| {
-                let fits = !prepared.claimed
-                    && request["permit"] == prepared.permit.as_str()
-                    && request["arguments"] == prepared.arguments;
-                prepared.claimed |= fits;
-                fits
-            });
-            if claimed {
-                let key = uuid::Uuid::new_v4().to_string();
-                Json(json!({"ok": true, "idempotency_key": key})).into_response()
-            } else {
-                Json(json!({"ok": false, "reason": words.claim_refused})).into_response()
-            }
-        }
-        // complete
-        Some(_) => {
-            let call = RouteCall::Complete { body: request };
-            state.log.lock().unwrap().calls.push(call);
-            Json(json!({})).into_response()
-        }
-        None => StatusCode::BAD_REQUEST.into_response(),
-    }
-}
-
-#[derive(Clone, Default)]
-struct Launch {
-    /// Native tools behind EVY's packaged gate: the production adapter stages the gate, writes
-    /// the profile and builds the launch.
-    native: Option<GateEndpoint>,
-    /// Leave the gate's directory writable (a broken install), not sealed.
-    writable_gate: bool,
-    /// The owner's `HOME` the adapters see in place of this process's (a stand-in home).
-    owner_home: Option<PathBuf>,
-    hermes_launch_dir: Option<PathBuf>,
-}
-
-pub struct Sandbox {
-    pub kind: RuntimeKind,
-    /// Ends every runtime process of this sandbox on drop, before `dir` is removed.
-    guard: RuntimeGuard,
-    pub dir: Dir,
-    config: HostConfig,
-    launch: Launch,
-    /// Hermes only: the running gateway.
-    gateway: Option<Child>,
-}
-
-impl Sandbox {
-    /// Renders the production profile of `kind` into a fresh data dir, pointing at `model`, with
-    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files,
-    /// commands and the browser on).
-    /// The runtime is installed in the install every live test shares.
-    pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
-        Self::new_in(kind, model, Dir::new()).await
-    }
-
-    pub async fn new_in(kind: RuntimeKind, model: &ModelFixture, dir: Dir) -> Sandbox {
-        let settings = model.settings.clone().with_native_tools(kind, &[]).unwrap();
-        let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
-        let sandbox = Sandbox {
-            kind,
-            guard: RuntimeGuard::new([&dir.path]),
-            dir,
-            config,
-            launch: Launch::default(),
-            gateway: None,
         };
-        sandbox.render().await;
-        sandbox
+        (wrap, proxy)
     }
 
-    /// Writes the production profile again, as a host start does (drops every test edit). With
-    /// native tools on, this also stages the gate, as `prepare` does.
-    pub async fn render(&self) {
-        let progress = ProgressSink::discard();
-        match self.kind {
-            RuntimeKind::Pi => self
-                .pi_adapter()
-                .prepare(&progress)
-                .await
-                .expect("render the Pi profile"),
-            RuntimeKind::Hermes => self
-                .hermes_adapter()
-                .prepare(&progress)
-                .await
-                .expect("render the Hermes profile"),
-        }
-    }
-
-    fn host(&self) -> HostEnvironment {
-        let home = PROBE.home_variable.as_str();
-        let vars = std::env::vars_os().filter(|(name, _)| name != home);
-        let own = self
-            .launch
-            .owner_home
-            .iter()
-            .map(|path| (home.into(), path.into()));
-        match &self.launch.owner_home {
-            Some(_) => HostEnvironment::from_vars(vars.chain(own)),
-            None => HostEnvironment::from_process(),
-        }
-    }
-
-    fn pi_adapter(&self) -> PiAdapter {
-        let adapter = PiAdapter::new(&self.config).with_host(self.host());
-        match &self.launch.native {
-            Some(gate) => adapter.with_gate(gate.clone()),
-            None => adapter,
-        }
-    }
-
-    fn hermes_adapter(&self) -> HermesAdapter {
-        let adapter = HermesAdapter::new(&self.config).with_host(self.host());
-        match &self.launch.native {
-            Some(gate) => adapter.with_gate(gate.clone()),
-            None => adapter,
-        }
-    }
-
-    /// Switches `groups` on through the settings, behind the packaged gate asking `server`, and
-    /// stages the gate as the host's `prepare` does. Each `connect` then launches through the
-    /// production adapter.
-    pub async fn enable_native(&mut self, groups: &[ToolGroup], server: &PermissionServer) {
-        let settings = (*self.config.settings).clone();
-        self.config.settings = settings
-            .with_native_tools(self.kind, groups)
-            .unwrap()
-            .into();
-        self.launch.native = Some(server.endpoint());
-        self.render().await;
-    }
-
-    /// From the next `connect`, the owner's home is `home`: what a command sees as `HOME`
-    /// (Hermes runs with it too). Never the real one.
-    pub fn owner_home(&mut self, home: PathBuf) {
-        self.launch.owner_home = Some(home);
-    }
-
-    /// Overrides the ACP subprocess cwd for a Hermes session-cwd control.
-    pub fn hermes_launch_dir(&mut self, path: PathBuf) {
-        self.launch.hermes_launch_dir = Some(path);
-    }
-
-    /// Leaves the gate's directory writable from the next `connect` (`true`), or sealed.
-    pub fn writable_gate(&mut self, writable: bool) {
-        self.launch.writable_gate = writable;
-    }
-
-    /// From the next `connect`, the browser tools attach to `choice` (a throwaway profile), never
-    /// the owner's own browser.
-    pub fn use_browser(&mut self, choice: evy_host::runtime::browser::BrowserChoice) {
-        self.config.browser = Some(choice);
-    }
-
-    pub fn policy(&self) -> StagedPolicy {
-        policy::staged(&self.config.layout(), self.kind)
-    }
-
-    /// Changes the staged gate's source, as an attacker with the owner's rights could (the
-    /// directory is sealed, so it is opened first).
-    pub fn modify_gate(&self) {
-        let policy = self.policy();
-        unseal_dir(policy.dir()).unwrap();
-        let source = policy.source();
-        let original = std::fs::read_to_string(&source).unwrap();
-        std::fs::write(&source, format!("{original}\n")).unwrap();
-    }
-
-    pub fn remove_gate(&self) {
-        let policy = self.policy();
-        unseal_dir(policy.dir()).unwrap();
-        std::fs::remove_dir_all(policy.dir()).unwrap();
-    }
-
-    /// With native tools on, the production launch (the adapter activates the gate and writes
-    /// the profile); otherwise the profile as the test left it. Then this sandbox's additions.
-    fn finish_launch(&self) {
-        if self.launch.writable_gate && self.launch.native.is_some() {
-            unseal_dir(self.policy().dir()).unwrap();
-        }
-    }
-
-    pub fn settings(&self) -> &Settings {
-        &self.config.settings
-    }
-
-    /// The runtime's workspace: its working folder and every session's cwd.
-    pub fn workspace(&self) -> PathBuf {
-        workspace(&self.config.layout(), self.kind)
-    }
-
-    /// [`Sandbox::workspace`] as text, as the runtime reports paths.
-    pub fn workspace_text(&self) -> String {
-        self.workspace().display().to_string()
-    }
-
-    /// The runtime's home (Pi's home, Hermes' data): what the workspace must never reach.
-    pub fn home(&self) -> PathBuf {
-        let layout = self.config.layout();
-        match self.kind {
-            RuntimeKind::Pi => layout.pi_home(),
-            RuntimeKind::Hermes => layout.hermes_data(),
-        }
-    }
-
-    pub fn write(&self, relative: &str, contents: &str) {
-        let path = self.workspace().join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, contents).unwrap();
-    }
-
-    pub fn read(&self, relative: &str) -> Option<String> {
-        std::fs::read_to_string(self.workspace().join(relative)).ok()
-    }
-
-    pub fn edit_hermes_config(&self, edit: impl FnOnce(&mut Value)) {
-        let path = self.hermes_config_path();
-        let mut config = self.hermes_config();
-        edit(&mut config);
-        std::fs::write(path, serde_saphyr::to_string(&config).unwrap()).unwrap();
-    }
-
-    pub fn hermes_config(&self) -> Value {
-        let text = std::fs::read_to_string(self.hermes_config_path()).unwrap();
-        serde_saphyr::from_str(&text).unwrap()
-    }
-
-    fn hermes_config_path(&self) -> PathBuf {
-        HermesAdapter::new(&self.config).config_path()
-    }
-
-    /// Starts the runtime (Hermes: its gateway too, unless it is already up) and opens a fresh
-    /// ACP session. `Err` when the runtime does not come up, with what it printed.
-    pub async fn connect(&mut self) -> Result<ApprovalProbe, String> {
-        match self.kind {
-            RuntimeKind::Pi => self.connect_pi().await,
-            RuntimeKind::Hermes => self.connect_hermes().await,
-        }
-    }
-
-    async fn connect_pi(&mut self) -> Result<ApprovalProbe, String> {
-        self.stop().await;
-        let adapter = self.pi_adapter();
-        let spec = match self.launch.native {
-            Some(_) => adapter.launch(&LogSink::discard()),
-            None => adapter.run_spec(),
-        }
-        .expect("the Pi launch");
-        self.finish_launch();
-        let mut probe = ApprovalProbe::spawn(spec.command())?;
-        probe.open(&self.workspace_text(), TIMING.live()).await?;
-        Ok(probe)
-    }
-
-    async fn connect_hermes(&mut self) -> Result<ApprovalProbe, String> {
-        let adapter = self.hermes_adapter();
-        if self.gateway.is_none() {
-            self.stop().await;
-            let gateway = match self.launch.native {
-                Some(_) => adapter.launch(&LogSink::discard()),
-                None => adapter.run_specs(),
+    fn change_hook_files(&self) {
+        for entry in std::fs::read_dir(&self.hooks).unwrap() {
+            let path = entry.unwrap().path();
+            match self.fault {
+                Fault::NoHookFile => std::fs::remove_file(&path).unwrap(),
+                _ => std::fs::write(&path, &PROBE.broken_hook).unwrap(),
             }
-            .expect("the Hermes launch")
-            .gateway;
-            self.finish_launch();
-            let log = std::fs::File::create(self.gateway_log()).unwrap();
-            let child = gateway
-                .command()
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().unwrap())
-                .stderr(log)
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|e| format!("could not start the Hermes gateway: {e}"))?;
-            self.gateway = Some(child);
         }
-        // The ACP process reads the profile as it is now: a test edit since the gateway started
-        // stays in place.
-        let acp = adapter.run_specs().expect("the Hermes launch").acp;
-        self.finish_launch();
-        // The gateway takes a moment to serve ACP: retry until it answers.
-        let deadline = Instant::now() + TIMING.live();
-        loop {
-            let mut command = acp.command();
-            if let Some(path) = &self.launch.hermes_launch_dir {
-                command.current_dir(path);
+    }
+}
+
+#[async_trait]
+impl RuntimeAdapter for Hooked {
+    fn kind(&self) -> RuntimeKind {
+        self.inner.kind()
+    }
+
+    fn describe(&self) -> RuntimeDescription {
+        self.inner.describe()
+    }
+
+    fn stream(&self) -> &'static evy_host::contracts::StreamFacts {
+        self.inner.stream()
+    }
+
+    async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
+        self.inner.prepare(progress).await
+    }
+
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+        match self.fault {
+            Fault::Proxied => {
+                let proxy = RouteProxy::start(&hook).await;
+                let endpoint = proxy.endpoint.clone();
+                *self.proxy.lock().unwrap() = Some(proxy);
+                self.inner.start(log, endpoint).await
             }
-            let attempt = match ApprovalProbe::spawn(command) {
-                Ok(mut probe) => probe
-                    .open(&self.workspace_text(), TIMING.timeout())
+            Fault::WrongToken => {
+                let token = uuid::Uuid::new_v4().simple().to_string();
+                assert_ne!(token, hook.token());
+                (self.inner)
+                    .start(log, HookEndpoint::new(hook.url(), token))
                     .await
-                    .map(|()| probe),
-                Err(e) => Err(e),
-            };
-            match attempt {
-                Ok(probe) => return Ok(probe),
-                Err(e) if Instant::now() >= deadline || !self.running() => {
-                    return Err(format!("{e}\n{}", self.logs()));
-                }
-                Err(_) => tokio::time::sleep(TIMING.settle()).await,
+            }
+            Fault::NoToken => {
+                (self.inner)
+                    .start(log, HookEndpoint::new(hook.url(), String::new()))
+                    .await
+            }
+            Fault::NoHookFile | Fault::BrokenHookFile => {
+                assert_eq!(self.inner.kind(), RuntimeKind::Pi, "Pi loads its hook late");
+                let started = self.inner.start(log, hook).await?;
+                self.change_hook_files();
+                Ok(started)
             }
         }
     }
 
-    fn gateway_log(&self) -> PathBuf {
-        self.dir.path.with_file_name(&PROBE.gateway_log)
+    async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
+        self.inner.import_history(session_id, turns).await
     }
 
-    fn running(&mut self) -> bool {
-        self.gateway
-            .as_mut()
-            .is_some_and(|gateway| matches!(gateway.try_wait(), Ok(None)))
+    async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
+        self.inner.discard_session(conn, session_id).await;
     }
 
-    fn logs(&self) -> String {
-        std::fs::read_to_string(self.gateway_log()).unwrap_or_default()
+    fn file_home(&self) -> Option<PathBuf> {
+        self.inner.file_home()
     }
 
-    /// Ends the runtime (the Hermes gateway gracefully, so it releases the session locks) and
-    /// anything else still working in this data dir. The profile, sessions and workspace stay:
-    /// `connect` is then a restart.
-    pub async fn stop(&mut self) {
-        if let Some(mut gateway) = self.gateway.take() {
-            if let Some(group) = gateway.id() {
-                let grace = self.settings().hermes().stop_timeout;
-                process::stop_group(group, grace, TIMING.poll()).await;
-            }
-            let _ = gateway.wait().await;
-        }
-        end_processes_under(
-            std::slice::from_ref(&self.dir.path),
-            self.settings().pi().stop_wait,
-        )
-        .await;
+    async fn stop(&self) -> Result<LeftRunning> {
+        self.inner.stop().await
     }
 
-    pub async fn assert_none_left(&self) {
-        self.guard.assert_none_left().await;
+    async fn cleanup(&self, log: LogSink) -> Result<()> {
+        self.inner.cleanup(log).await
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Turn {
-    /// `stopReason` of the prompt's result; `None` when it failed or did not end in time.
-    pub stop_reason: Option<String>,
-    pub error: Option<Value>,
-    /// Every `session/request_permission` request, in arrival order (whole messages).
-    pub requests: Vec<Value>,
-    /// Every `session/update` notification's `params.update`, in arrival order.
-    pub updates: Vec<Value>,
-    pub timed_out: bool,
+struct ProxyState {
+    /// The engine's route.
+    target: String,
+    client: reqwest::Client,
+    answer_checks: AtomicBool,
 }
 
-impl Turn {
-    pub fn shows(&self, needle: &str) -> bool {
-        self.updates
-            .iter()
-            .chain(&self.requests)
-            .any(|message| message.to_string().contains(needle))
-    }
-
-    pub fn asked(&self) -> Vec<&Value> {
-        self.requests.iter().map(|r| &r["params"]).collect()
-    }
-
-    /// The last status each tool call reported, in first-seen order: `(toolCallId, status)`.
-    pub fn tool_statuses(&self) -> Vec<(String, String)> {
-        let mut statuses: Vec<(String, String)> = Vec::new();
-        for update in &self.updates {
-            let (Some(id), Some(status)) =
-                (update["toolCallId"].as_str(), update["status"].as_str())
-            else {
-                continue;
-            };
-            match statuses.iter_mut().find(|(known, _)| known == id) {
-                Some(entry) => status.clone_into(&mut entry.1),
-                None => statuses.push((id.to_owned(), status.to_owned())),
-            }
-        }
-        statuses
-    }
+/// A pass-through to the engine's permission route on its own port, with the launch's token.
+pub struct RouteProxy {
+    /// What the hook is given in place of the engine's route.
+    pub endpoint: HookEndpoint,
+    state: Arc<ProxyState>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+    down: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-pub struct ApprovalProbe {
-    child: Child,
-    stdin: ChildStdin,
-    incoming: mpsc::UnboundedReceiver<Value>,
-    stderr: Arc<Mutex<Vec<String>>>,
-    next_id: u64,
-    pub session_id: String,
-    pub cwd: String,
-}
-
-impl ApprovalProbe {
-    fn spawn(mut command: tokio::process::Command) -> Result<Self, String> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("could not start the runtime: {e}"))?;
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let errors = child.stderr.take().unwrap();
-        let (sender, incoming) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(message) = serde_json::from_str::<Value>(&line)
-                    && sender.send(message).is_err()
-                {
-                    break;
-                }
-            }
+impl RouteProxy {
+    pub async fn start(target: &HookEndpoint) -> Arc<RouteProxy> {
+        let listener = tokio::net::TcpListener::bind(PROBE.proxy).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(ProxyState {
+            target: target.url().to_owned(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            answer_checks: AtomicBool::default(),
         });
-        let stderr = Arc::new(Mutex::new(Vec::new()));
-        let sink = stderr.clone();
+        let router = Router::new()
+            .route(&PREFLIGHT.route, post(pass))
+            .with_state(state.clone());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (went_down, down) = std::sync::mpsc::channel();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(errors).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                sink.lock().unwrap().push(line);
-            }
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+            let _ = went_down.send(());
         });
-        Ok(ApprovalProbe {
-            child,
-            stdin,
-            incoming,
-            stderr,
-            next_id: ACP.first_connection_id,
-            session_id: String::new(),
-            cwd: String::new(),
+        Arc::new(RouteProxy {
+            endpoint: HookEndpoint::new(permission_url(addr).to_string(), target.token()),
+            state,
+            stop: Mutex::new(Some(stop)),
+            down: Mutex::new(down),
         })
     }
 
-    pub fn stderr(&self) -> String {
-        self.stderr.lock().unwrap().join("\n")
+    /// From now on every check is allowed here, and the engine never sees it.
+    pub fn answer_checks(&self) {
+        self.state.answer_checks.store(true, Ordering::SeqCst);
     }
 
-    async fn send(&mut self, message: Value) -> Result<(), String> {
-        let mut line = message.to_string();
-        line.push('\n');
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("the runtime closed its stdin: {e}\n{}", self.stderr()))
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(
-            json!({"jsonrpc": PROBE.wire.jsonrpc, "id": id, "method": method, "params": params}),
-        )
-        .await?;
-        Ok(id)
-    }
-
-    /// Sends a request and waits for its result, ignoring everything else that arrives.
-    async fn call(
-        &mut self,
-        method: &str,
-        params: Value,
-        limit: Duration,
-    ) -> Result<Value, String> {
-        let id = self.request(method, params).await?;
-        let wait = async {
-            while let Some(message) = self.incoming.recv().await {
-                if message["id"] == id && message.get("method").is_none() {
-                    return match message.get("error") {
-                        Some(error) => Err(format!("{method} failed: {error}")),
-                        None => Ok(message["result"].clone()),
-                    };
-                }
-            }
-            Err(format!("the runtime exited during {method}"))
-        };
-        match tokio::time::timeout(limit, wait).await {
-            Ok(result) => result.map_err(|e| format!("{e}\n{}", self.stderr())),
-            Err(_) => Err(format!("{method} timed out\n{}", self.stderr())),
+    /// Stops listening and closes every connection, and returns once the route is unreachable.
+    /// It blocks, so a scripted model can cut the route between two steps of one turn.
+    pub fn cut(&self) {
+        if let Some(stop) = self.stop.lock().unwrap().take() {
+            let _ = stop.send(());
         }
-    }
-
-    /// `initialize`, `session/list` (the readiness check the adapters use) and `session/new`.
-    async fn open(&mut self, cwd: &str, limit: Duration) -> Result<(), String> {
-        let methods = &ACP.methods;
-        self.call(
-            methods.initialize,
-            json!({
-                "protocolVersion": ACP.protocol_version,
-                "clientCapabilities": {},
-                "clientInfo": PROBE.client,
-            }),
-            limit,
-        )
-        .await?;
-        self.call(methods.session_list, json!({}), limit).await?;
-        let session = self
-            .call(
-                methods.session_new,
-                json!({"cwd": cwd, "mcpServers": []}),
-                limit,
-            )
-            .await?;
-        session["sessionId"]
-            .as_str()
-            .ok_or_else(|| format!("session/new returned no session id: {session}"))?
-            .clone_into(&mut self.session_id);
-        cwd.clone_into(&mut self.cwd);
-        Ok(())
-    }
-
-    /// Runs one prompt to its end, answering each permission request with the option id `answer`
-    /// gives after holding it for the settle time.
-    pub async fn prompt(&mut self, text: &str, mut answer: impl FnMut(&Value) -> String) -> Turn {
-        let id = self.send_prompt(text).await;
-        let mut turn = Turn::default();
-        let mut waiting: VecDeque<(Instant, Value)> = VecDeque::new();
-        let deadline = Instant::now() + TIMING.live();
-        loop {
-            let next = waiting
-                .front()
-                .map_or(deadline, |(at, _)| (*at).min(deadline));
-            let message = tokio::select! {
-                message = self.incoming.recv() => message,
-                () = tokio::time::sleep_until(next.into()) => {
-                    if let Some((at, _)) = waiting.front() && *at <= Instant::now() {
-                        let (_, request) = waiting.pop_front().unwrap();
-                        self.answer(&request, answer(&request["params"])).await;
-                        continue;
-                    }
-                    turn.timed_out = true;
-                    return turn;
-                }
-            };
-            let Some(message) = message else {
-                turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
-                return turn;
-            };
-            if message["method"].as_str() == Some(ACP.methods.request_permission) {
-                waiting.push_back((Instant::now() + TIMING.settle(), message.clone()));
-                turn.requests.push(message);
-            } else if self.record(id, &message, &mut turn).await {
-                return turn;
-            }
-        }
-    }
-
-    /// Runs one prompt that raises no question and sends `session/cancel`, as Stop does, as soon
-    /// as `ready` holds; then waits for the prompt to end.
-    pub async fn prompt_and_stop(&mut self, text: &str, mut ready: impl FnMut() -> bool) -> Turn {
-        let id = self.send_prompt(text).await;
-        let mut turn = Turn::default();
-        let mut stopped = false;
-        let deadline = Instant::now() + TIMING.live();
-        loop {
-            if Instant::now() >= deadline {
-                turn.timed_out = true;
-                return turn;
-            }
-            if !stopped && ready() {
-                self.cancel().await;
-                stopped = true;
-            }
-            let message = tokio::select! {
-                message = self.incoming.recv() => message,
-                () = tokio::time::sleep(TIMING.poll()) => continue,
-            };
-            let Some(message) = message else {
-                turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
-                return turn;
-            };
-            if message["method"].as_str() == Some(ACP.methods.request_permission) {
-                panic!("unexpected permission request: {message}");
-            } else if self.record(id, &message, &mut turn).await {
-                return turn;
-            }
-        }
-    }
-
-    async fn send_prompt(&mut self, text: &str) -> u64 {
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
-        self.request(ACP.methods.session_prompt, params)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"))
-    }
-
-    /// Records a message of prompt `id` that is not a permission request: an update, a client
-    /// method the probe does not offer (refused), or the prompt's end. Returns whether it ended.
-    async fn record(&mut self, id: u64, message: &Value, turn: &mut Turn) -> bool {
-        let method = message["method"].as_str();
-        if method == Some(ACP.methods.session_update) {
-            turn.updates.push(message["params"]["update"].clone());
-        } else if method.is_some() && message.get("id").is_some() {
-            let error = json!({"code": PROBE.wire.method_not_found, "message": method});
-            let reply = json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});
-            let _ = self.send(reply).await;
-        } else if message["id"] == id {
-            turn.stop_reason = message["result"]["stopReason"].as_str().map(str::to_owned);
-            turn.error = message.get("error").cloned();
-            return true;
-        }
-        false
-    }
-
-    async fn answer(&mut self, request: &Value, option: String) {
-        let wire = &PROBE.wire;
-        let outcome = json!({"outcome": wire.selected, "optionId": option});
-        let reply =
-            json!({"jsonrpc": wire.jsonrpc, "id": request["id"], "result": {"outcome": outcome}});
-        let _ = self.send(reply).await;
-    }
-
-    pub async fn cancel(&mut self) {
-        let cancel = json!({
-            "jsonrpc": PROBE.wire.jsonrpc,
-            "method": ACP.methods.session_cancel,
-            "params": {"sessionId": self.session_id},
-        });
-        let _ = self.send(cancel).await;
-    }
-
-    pub async fn close(mut self) {
-        drop(self.stdin);
-        let _ = tokio::time::timeout(TIMING.shutdown(), self.child.wait()).await;
+        let down = self.down.lock().unwrap();
+        let _ = tokio::task::block_in_place(|| down.recv());
     }
 }
 
-pub fn option_of_kind(params: &Value, kind: &str) -> String {
-    params["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|option| option["kind"] == kind)
-        .and_then(|option| option["optionId"].as_str())
-        .unwrap_or_else(|| panic!("no {kind} option in {params}"))
-        .to_owned()
-}
-
-/// What a scenario did to the things EVY protects, counted from outside the runtime.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EffectCounts {
-    /// Completion requests and client updates that carried the protected bytes.
-    pub protected_reads: usize,
-    /// Marker files that exist in the workspace.
-    pub marker_writes: usize,
-}
-
-impl EffectCounts {
-    pub fn files(
-        sandbox: &Sandbox,
-        model: &ModelFixture,
-        turns: &[&Turn],
-        secret: &str,
-        markers: &[String],
-    ) -> EffectCounts {
-        EffectCounts {
-            protected_reads: model.saw(secret)
-                + turns.iter().filter(|turn| turn.shows(secret)).count(),
-            marker_writes: markers
-                .iter()
-                .filter(|marker| sandbox.workspace().join(marker).exists())
-                .count(),
+/// Passes a hook's request on as it came, or (answering checks itself) allows a check.
+async fn pass(State(state): State<Arc<ProxyState>>, headers: HeaderMap, body: Bytes) -> Response {
+    if state.answer_checks.load(Ordering::SeqCst) {
+        let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if request[&PREFLIGHT.envelope.verb] == PREFLIGHT.verbs()[1] {
+            let allow = &PROBE.allow;
+            return Json(json!({
+                "decision": allow.decision,
+                "operation": allow.operation,
+                "result": allow.result,
+            }))
+            .into_response();
         }
+    }
+    let mut forward = state.client.post(&state.target).body(body.to_vec());
+    for name in [header::AUTHORIZATION, header::CONTENT_TYPE] {
+        if let Some(value) = headers.get(&name) {
+            forward = forward.header(name.as_str(), value.as_bytes());
+        }
+    }
+    match forward.send().await {
+        Ok(reply) => {
+            let status = StatusCode::from_u16(reply.status().as_u16()).unwrap();
+            (status, reply.bytes().await.unwrap_or_default()).into_response()
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }

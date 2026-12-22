@@ -528,6 +528,23 @@ fn runtime_session_put_dirty_read() {
 }
 
 #[test]
+fn a_runtime_session_holds_only_a_flag_evy_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = open(tmp.path());
+    s.put_runtime_session(&session("c1", RuntimeKind::Pi, "evy-1"))
+        .unwrap();
+    let db = rusqlite::Connection::open(db_path(tmp.path())).unwrap();
+    let write = || db.execute("UPDATE runtime_sessions SET dirty = 2", []);
+    assert!(write().is_err());
+    // The owner edits the file with the check off.
+    db.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    write().unwrap();
+    let error = s.runtime_session("c1", RuntimeKind::Pi).unwrap_err();
+    assert!(format!("{error:#}").contains("dirty"), "{error:#}");
+}
+
+#[test]
 fn reopening_keeps_everything() {
     let tmp = tempfile::tempdir().unwrap();
     {
@@ -911,7 +928,7 @@ fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
             .unwrap()
     };
 
-    // Nothing recorded yet: the cached session is for an unknown model.
+    // The setting is missing: the cached session is for an unknown model.
     assert!(reconcile(previous));
     assert!(dirty(RuntimeKind::Pi));
     assert!(!dirty(RuntimeKind::Hermes));

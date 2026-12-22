@@ -54,7 +54,6 @@ pub(crate) struct Candidates {
     /// Requests the owner took back later in the same message, in their words. The extractor
     /// writes them first, so that it sets them apart before listing requests. They grant and
     /// forbid nothing.
-    #[serde(default)]
     pub withdrawn: Vec<String>,
     pub requests: Vec<Candidate>,
     pub constraints: Vec<Constraint>,
@@ -497,7 +496,7 @@ mod tests {
         assert!(candidates.constraints.is_empty() && candidates.exclusions.is_empty());
         candidates.validate(&input(&example.text)).unwrap();
         let empty = serde_json::to_string(&serde_json::json!({
-            "requests": [], "constraints": [], "exclusions": [], "unresolved": []
+            "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []
         }))
         .unwrap();
         assert_eq!(Candidates::parse(&empty).unwrap(), Candidates::default());
@@ -512,6 +511,18 @@ mod tests {
                 "{}",
                 case.why
             );
+        }
+    }
+
+    #[test]
+    fn intent_a_reply_must_carry_every_list() {
+        let reply = FX.intent.example.reply.as_object().unwrap();
+        assert!(reply.contains_key("withdrawn"));
+        for list in reply.keys() {
+            let mut without = reply.clone();
+            without.remove(list);
+            let without = serde_json::Value::Object(without).to_string();
+            assert!(Candidates::parse(&without).is_err(), "no {list}");
         }
     }
 

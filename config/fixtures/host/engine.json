@@ -192,6 +192,7 @@
     },
     "failing_starts": 10
   },
+  "left_running": [4242, 4343],
   "write_verification": {
     "prompt": "Create notes/plan.txt with the following content: Fictional ferry plan",
     "fallback": "I couldn't verify the write. Check the file before retrying.",
@@ -290,16 +291,14 @@
     "short": {
       "approval_timeout_ms": 2000,
       "intent_timeout_ms": 500,
-      "page_subject_timeout_ms": 200
+      "page_subject_timeout_ms": 200,
+      "observe_wait_ms": 500,
+      "look_wait_ms": 1
     },
     "calls": {
       "workspace_write": {
         "tool": "write",
         "arguments": {
-          "evy_target": {
-            "exists": false,
-            "sha256": null
-          },
           "path": "notes/plan.txt",
           "content": "Fictional ferry plan\n"
         }
@@ -470,8 +469,18 @@
       "selector": "#buy-yearly"
     },
     "predictions": {
-      "clears": {"access": "clear", "action": "clear", "risk": "low", "category": "files"},
-      "flags_action": {"access": "clear", "action": "flag", "risk": "low", "category": "files"}
+      "clears": {
+        "access": "clear",
+        "action": "clear",
+        "risk": "low",
+        "category": "files"
+      },
+      "flags_action": {
+        "access": "clear",
+        "action": "flag",
+        "risk": "low",
+        "category": "files"
+      }
     },
     "malformed_intent": "{\"requests\": [",
     "intents": {
@@ -479,6 +488,7 @@
         "text": "Check my Taxly tax return.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -496,6 +506,7 @@
         "text": "Check my Taxly tax return. Actually, don't open it.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -519,6 +530,7 @@
         "text": "Open my Northbank account.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -549,15 +561,17 @@
     "slow_site": "slow.example.test"
   },
   "rollback": {
-    "native_tools_on": ["files", "shell"],
+    "native_tools_on": [
+      "files",
+      "shell",
+      "browser"
+    ],
     "native_tools_off": [],
     "kept": "taxly_page",
     "sent": "mail_send",
-    "unclaimed": "workspace_write",
     "states": {
       "interrupted": "dispatching",
-      "recovered": "unknown",
-      "unclaimed": "cancelled"
+      "recovered": "unknown"
     },
     "recovered_events": 1
   }

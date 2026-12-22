@@ -2,23 +2,24 @@
 //!
 //! An adapter owns everything runtime-specific: installs, processes, config files, history import.
 //! The engine owns the ACP connection it gets back from [`RuntimeAdapter::start`] and decides when
-//! to create, load or import native sessions (see the plan, section 3).
+//! to create, load or import native sessions.
 
 pub mod browser;
+pub(crate) mod commands;
 #[cfg(feature = "test-support")]
 pub mod fake;
 pub mod hermes;
 pub mod install;
+pub mod native_tools;
 pub mod pi;
 pub mod pi_session;
-pub mod policy;
 pub mod process;
 pub mod profiles;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -27,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::{LogSink, ToolActivity};
-use crate::contracts::{RUNTIMES, fill};
+use crate::contracts::{RUNTIMES, StreamFacts, fill};
 use crate::record::TurnBody;
 
 #[cfg(feature = "test-support")]
@@ -57,6 +58,11 @@ impl RuntimeKind {
             RuntimeKind::Hermes => RuntimeKind::Pi,
         }
     }
+
+    /// The runtime whose [`RuntimeKind::as_str`] is exactly `word`.
+    pub(crate) fn from_word(word: &str) -> Option<RuntimeKind> {
+        (RuntimeKind::ALL.into_iter()).find(|kind| kind.as_str() == word)
+    }
 }
 
 impl fmt::Display for RuntimeKind {
@@ -69,10 +75,7 @@ impl std::str::FromStr for RuntimeKind {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
         let wanted = s.trim().to_ascii_lowercase();
-        match RuntimeKind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == wanted)
-        {
+        match RuntimeKind::from_word(&wanted) {
             Some(kind) => Ok(kind),
             None => bail!(
                 "unknown runtime {wanted:?} (expected {})",
@@ -198,7 +201,7 @@ fn write_atomic_with(
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp_name);
+    let tmp = PathBuf::from(tmp_name);
     let written = (|| -> std::io::Result<()> {
         let mut f = open(&tmp)?;
         f.write_all(bytes)?;
@@ -271,11 +274,33 @@ impl fmt::Debug for ProgressSink {
     }
 }
 
-#[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
+    /// What goes before an allowed command of this launch, for the environment it runs with
+    /// ([`commands::prefix`]).
+    pub(crate) command_prefix: String,
+    /// What the owner does once so this launch's browser server can attach; `None` without the
+    /// browser tools.
+    pub(crate) first_step: Option<browser::FirstStep>,
 }
+
+/// Without the command prefix, which holds the launch's mark and the owner's `HOME` and `PATH`.
+impl fmt::Debug for StartedRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StartedRuntime")
+            .field("conn", &self.conn)
+            .field("info", &self.info)
+            .field("first_step", &self.first_step)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a stop left running: processes a command started that no longer carry EVY's mark, or
+/// could not be inspected, by process id. EVY cannot tell them from the owner's own, so it does
+/// not end them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftRunning(pub Vec<u32>);
 
 #[async_trait]
 pub trait RuntimeAdapter: Send + Sync {
@@ -283,11 +308,22 @@ pub trait RuntimeAdapter: Send + Sync {
 
     fn describe(&self) -> RuntimeDescription;
 
+    /// What its ACP stream and session open show.
+    fn stream(&self) -> &'static StreamFacts {
+        &RUNTIMES.streams[&self.kind()]
+    }
+
+    /// Where the runtime's file tools expand `~` on its next start, when EVY can be sure of it.
+    /// `None` leaves every `~` path unresolved.
+    fn file_home(&self) -> Option<PathBuf>;
+
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime>;
+    /// `hook` is where this launch's hook calls, with a token for this launch alone.
+    async fn start(&self, log: LogSink, hook: native_tools::HookEndpoint)
+    -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
@@ -299,7 +335,8 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str);
 
     /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
-    async fn stop(&self) -> Result<()>;
+    /// What the runtime's commands left running that EVY could not end is returned (and logged).
+    async fn stop(&self) -> Result<LeftRunning>;
 
     /// End what a previous crash left running (recorded runtime processes, and what their
     /// commands left running). Called at startup; what it did goes to `log`.
@@ -437,5 +474,25 @@ mod tests {
         ProgressSink::discard().report(p.discarded.clone());
         assert_eq!(rx.try_recv().unwrap(), p.reported);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_started_runtimes_debug_hides_the_command_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = native_tools::command_marks_in(dir.path()).create().unwrap();
+        let started = StartedRuntime {
+            conn: crate::acp::tests::unconnected(),
+            info: AgentInfo {
+                name: String::new(),
+                version: String::new(),
+                protocol_version: 0,
+                capabilities: serde_json::Value::Null,
+            },
+            command_prefix: mark.prefix.clone(),
+            first_step: None,
+        };
+        let debug = format!("{started:?}");
+        assert!(!debug.contains(&mark.value), "{debug}");
+        assert!(!debug.contains("command_prefix"), "{debug}");
     }
 }

@@ -23,7 +23,7 @@
 //! runtimes/hermes/gateway.json  the running gateway, for cleanup after a crash
 //! permissions/                  owner-only (0700), never inside a runtime folder
 //! permissions/permissions.sqlite3   grants, operation records and audit history
-//! policies/<runtime>-<digest>/  a staged runtime gate, sealed (0500), named by its runtime's profile
+//! hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -50,7 +50,7 @@ use iroh::SecretKey;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
-use crate::runtime::policy::ToolGroup;
+use crate::runtime::native_tools::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
 pub use environment::Environment;
@@ -150,7 +150,7 @@ pub struct Settings {
     views: operational::Views,
     classifier: ClassifierSettings,
     live_scenes: bool,
-    /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
+    /// The native tool groups each runtime may use behind EVY's hook (`native_tools` in
     /// `config/host.json`, packaged with `files`, `shell` and `browser`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
@@ -195,13 +195,17 @@ impl ClassifierSettings {
 pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
     pub body_wait: Duration,
-    /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
-    /// `complete`.
+    /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
+    /// `report`.
     pub tool_wait: Duration,
-    /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
+    /// How long EVY may read a file for a hook's call (its first look, a written file's hash).
+    pub observe_wait: Duration,
+    /// How long a hook's `check` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
     /// always answers first, and each question is capped at the time left after that margin.
-    pub prepare_wait: Duration,
+    pub check_wait: Duration,
+    /// The margin the engine keeps between its own deadline and [`Self::check_wait`].
+    pub reply_margin: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,9 +437,9 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         for (kind, groups) in &self.native_tools {
-            crate::runtime::policy::check_groups(*kind, groups)?;
+            crate::runtime::native_tools::check_groups(*kind, groups)?;
         }
-        crate::runtime::profiles::check_hermes_approvals(self.tools.prepare_wait)?;
+        crate::runtime::profiles::check_hermes_timeouts(&self.tools)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
@@ -516,7 +520,7 @@ impl Settings {
         self.live_scenes
     }
 
-    /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
+    /// The native tool groups `kind` may use, each call checked by EVY. The packaged settings give
     /// `files`, `shell` and `browser`; an empty list means the runtime's native tools are off.
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
@@ -600,7 +604,9 @@ fn tool_settings(o: &Operational) -> ToolSettings {
         limits: o.limits.tools,
         body_wait: o.timing.tools.body_wait,
         tool_wait: o.timing.tools.tool_wait,
-        prepare_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
+        observe_wait: o.timing.tools.observe_wait,
+        check_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
+        reply_margin: o.timing.approvals.reply_margin,
     }
 }
 
@@ -637,9 +643,8 @@ struct LayoutNames {
     /// Owner-only directory of the permission store, outside every runtime folder.
     permissions: &'static str,
     permissions_db: &'static str,
-    /// The staged runtime gates, outside every runtime folder: each launch names one of its
-    /// sealed, digest-named directories.
-    policies: &'static str,
+    /// EVY's Pi hook, outside every runtime folder (Hermes' is in its profile).
+    hooks: &'static str,
 }
 
 static LAYOUT: LayoutNames = LayoutNames {
@@ -657,7 +662,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     workspace: "workspace",
     permissions: "permissions",
     permissions_db: "permissions.sqlite3",
-    policies: "policies",
+    hooks: "hooks",
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -752,10 +757,9 @@ impl DataLayout {
         self.permissions_dir().join(LAYOUT.permissions_db)
     }
 
-    /// `policies/`: the staged runtime gates, one sealed, digest-named directory per gate version.
-    /// A launch names only its own gate's directory.
-    pub fn policies_dir(&self) -> PathBuf {
-        self.root.join(LAYOUT.policies)
+    /// `hooks/`: EVY's Pi hook, written at every launch.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.root.join(LAYOUT.hooks)
     }
 
     pub(crate) fn create_dirs(&self) -> Result<()> {
@@ -797,7 +801,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
 /// this value is dropped or the process dies.
 #[derive(Debug)]
 pub struct HostLock {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -816,7 +820,7 @@ impl HostLock {
             .with_context(|| format!("opening {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => Ok(HostLock {
-                _file: file,
+                file,
                 path: path.to_path_buf(),
             }),
             Err(std::fs::TryLockError::WouldBlock) => bail!(
@@ -831,6 +835,14 @@ impl HostLock {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for HostLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child being spawned holds a copy of it until it execs.
+        // If this fails, closing still releases the lock once that child has started.
+        let _ = self.file.unlock();
     }
 }
 
@@ -928,8 +940,8 @@ mod tests {
         host_name: String,
         paths: LayoutPaths,
         created_root: String,
-        /// Octal permission bits of the permission directory, and of one left too open by an
-        /// earlier run.
+        /// Octal permission bits of the permission directory, and looser ones that
+        /// `create_dirs` resets.
         private_dir_mode: String,
         loose_dir_mode: String,
     }
@@ -1137,6 +1149,16 @@ mod tests {
         drop(first);
         let again = l.lock().unwrap();
         assert_eq!(again.path(), l.lock_file());
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_child_still_holds_a_copy_of_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DataLayout::new(tmp.path());
+        let first = l.lock().unwrap();
+        let _copy = first.file.try_clone().unwrap();
+        drop(first);
+        l.lock().unwrap();
     }
 
     #[test]

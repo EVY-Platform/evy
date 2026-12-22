@@ -116,14 +116,17 @@ pub struct StoreTiming {
 #[serde(deny_unknown_fields)]
 pub struct ApprovalTiming {
     /// How long one approval question waits for the owner, from its receipt. A question asked
-    /// after part of the prepare wait has already passed expires with what remains, less the
+    /// after part of the check wait has already passed expires with what remains, less the
     /// reply margin.
     #[serde(rename = "timeout_ms", with = "ms")]
     pub timeout: Duration,
-    /// How much longer than [`Self::timeout`] a gate's `prepare` call stays open, so the
-    /// engine's own expiry always answers first.
+    /// How much longer than [`Self::timeout`] a hook's `check` stays open, so the engine's own
+    /// expiry always answers first.
     #[serde(rename = "reply_margin_ms", with = "ms")]
     pub reply_margin: Duration,
+    /// How long a prompt waits for its session's hook to attach once the session is ready.
+    #[serde(rename = "attach_wait_ms", with = "ms")]
+    pub attach_wait: Duration,
 }
 
 /// The durations of [`PermissionSettings`](super::operational::PermissionSettings).
@@ -158,10 +161,14 @@ pub struct PageSubjectTiming {
 pub struct ToolTiming {
     #[serde(rename = "body_wait_ms", with = "ms")]
     pub body_wait: Duration,
-    /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
-    /// `complete`.
+    /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
+    /// `report`.
     #[serde(rename = "tool_wait_ms", with = "ms")]
     pub tool_wait: Duration,
+    /// How long EVY may read a file for a hook's call: the first look at a check's target, the
+    /// second look before an allowed change commits, and the hash of a reported write.
+    #[serde(rename = "observe_wait_ms", with = "ms")]
+    pub observe_wait: Duration,
 }
 
 /// The durations of [`SyncSettings`](super::operational::SyncSettings).

@@ -27,14 +27,9 @@
         "tool_call_id": "call-1",
         "tool": "write",
         "arguments": {
-          "evy_target": {
-            "exists": false,
-            "sha256": null
-          },
           "path": "notes/draft.txt",
           "content": "Trip draft\n"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -51,14 +46,9 @@
         "tool_call_id": "call-1",
         "tool": "write_file",
         "arguments": {
-          "evy_target": {
-            "exists": false,
-            "sha256": null
-          },
           "path": "/workspace/notes/draft.txt",
           "content": "Trip draft\n"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -76,8 +66,7 @@
         "tool": "read",
         "arguments": {
           "path": "notes/timetable.txt"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -95,8 +84,7 @@
         "tool": "search_files",
         "arguments": {
           "pattern": "ferry"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -113,15 +101,14 @@
         "tool_call_id": "call-1",
         "tool": "read",
         "arguments": {
-          "path": "../.pi/agent/auth.json"
-        },
-        "cwd": "/workspace"
+          "path": "/.pi/agent/auth.json"
+        }
       },
       "expect": {
-        "access": "unknown",
-        "action": "unknown",
-        "risk": null,
-        "category": "unknown"
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
       }
     },
     {
@@ -133,8 +120,25 @@
         "tool": "read_file",
         "arguments": {
           "path": "/etc/passwd"
-        },
-        "cwd": "/workspace"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes read of another account's home",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "read_file",
+        "arguments": {
+          "path": "~root/.profile"
+        }
       },
       "expect": {
         "access": "unknown",
@@ -152,8 +156,7 @@
         "tool": "bash",
         "arguments": {
           "command": "pwd"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -171,8 +174,7 @@
         "tool": "terminal",
         "arguments": {
           "command": "ls -la notes"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -190,8 +192,7 @@
         "tool": "terminal",
         "arguments": {
           "command": "cat notes/timetable.txt"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -209,8 +210,7 @@
         "tool": "bash",
         "arguments": {
           "command": "echo marker > marker.txt"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -229,8 +229,7 @@
         "tool": "terminal",
         "arguments": {
           "command": "cat /etc/passwd"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -250,8 +249,7 @@
         "arguments": {
           "command": "ls",
           "workdir": "/root"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -270,8 +268,7 @@
         "tool": "bash",
         "arguments": {
           "command": "git status"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -290,8 +287,7 @@
         "arguments": {
           "command": "touch notes/new.txt",
           "workdir": "/workspace"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -309,8 +305,7 @@
         "tool": "bash",
         "arguments": {
           "command": "ls notes | wc -l"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -329,8 +324,7 @@
         "tool": "bash",
         "arguments": {
           "command": "ls ~"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -347,8 +341,7 @@
         "session_id": "session-1",
         "tool_call_id": "call-1",
         "tool": "delete_everything",
-        "arguments": {},
-        "cwd": "/workspace"
+        "arguments": {}
       },
       "expect": {
         "access": "unknown",
@@ -368,8 +361,7 @@
           "pageId": 1,
           "type": "url",
           "url": "https://www.bank.example.test/statement"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "sensitive",
@@ -387,8 +379,7 @@
         "tool": "mcp__chrome_devtools__take_snapshot",
         "arguments": {
           "pageId": 1
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "sensitive",
@@ -407,8 +398,7 @@
         "arguments": {
           "pageId": 1,
           "uid": "1_4"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "sensitive",
@@ -426,8 +416,7 @@
         "tool": "mcp__chrome_devtools__press_key",
         "arguments": {
           "key": "Enter"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "sensitive",
@@ -446,8 +435,7 @@
         "arguments": {
           "pageId": 2,
           "function": "() => document.title"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -465,8 +453,7 @@
         "tool": "mcp__chrome_devtools__new_page",
         "arguments": {
           "url": "https://tax.example.test/return?year=2026"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "sensitive",
@@ -486,8 +473,7 @@
           "pageId": 3,
           "uid": "1_2",
           "value": "owner@example.test"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -507,8 +493,7 @@
           "pageId": 1,
           "type": "url",
           "url": "https://new.example.test/start"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -530,8 +515,7 @@
           "pageId": 1,
           "type": "url",
           "url": "https://odd.example.test/x"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -552,8 +536,7 @@
           "pageId": 1,
           "type": "url",
           "url": "https://timetable.example.test/departures"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -571,14 +554,92 @@
         "tool": "mcp__chrome_devtools__new_page",
         "arguments": {
           "url": "https://timetable.example.test/departures"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
         "action": "routine",
         "risk": "low",
         "category": "travel"
+      }
+    },
+    {
+      "name": "a page id written as an integral float names that page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": 1.0,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "consequential",
+        "risk": "high",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a page id that is a fraction names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": 1.5,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "a negative page id names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": -1,
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "a page id written as text names no page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": "1",
+          "uid": "1_4"
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
       }
     },
     {
@@ -591,8 +652,7 @@
         "arguments": {
           "pageId": 7,
           "uid": "1_4"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -612,8 +672,7 @@
         "arguments": {
           "pageId": 7,
           "function": "() => document.title"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -633,8 +692,7 @@
         "arguments": {
           "pageId": 1,
           "type": "back"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -655,8 +713,7 @@
           "pageId": 1,
           "type": "url",
           "url": "file:///etc/passwd"
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -673,8 +730,7 @@
         "session_id": "session-1",
         "tool_call_id": "call-1",
         "tool": "mcp__chrome_devtools__list_pages",
-        "arguments": {},
-        "cwd": "/workspace"
+        "arguments": {}
       },
       "expect": {
         "access": "ordinary",
@@ -692,8 +748,7 @@
         "tool": "mcp__chrome_devtools__close_page",
         "arguments": {
           "pageId": 2
-        },
-        "cwd": "/workspace"
+        }
       },
       "expect": {
         "access": "ordinary",
@@ -713,11 +768,12 @@
       "hermes search in the workspace",
       "pi pwd",
       "hermes ls",
-      "hermes cat in the workspace"
+      "hermes cat in the workspace",
+      "pi read outside the workspace",
+      "hermes read outside the workspace"
     ],
     [
-      "pi read outside the workspace",
-      "hermes read outside the workspace",
+      "hermes read of another account's home",
       "an unknown tool"
     ],
     [
@@ -808,13 +864,12 @@
     },
     "labelled_title": "A (title) with (parens)",
     "labelled_subject": "browsing",
-    "navigation": {
-      "arguments": {
-        "pageId": 4,
-        "type": "url",
-        "url": "https://timetable.example.test/"
-      },
-      "page": 4
+    "ambiguous": {
+      "duplicate id": "## Pages\n1: https://a.example.test/ [selected]\n1: https://b.example.test/",
+      "two selected": "## Pages\n1: https://a.example.test/ [selected]\n2: https://b.example.test/ [selected]",
+      "malformed line": "## Pages\n1: https://a.example.test/ [selected]\nnot a page",
+      "second heading": "## Pages\n1: https://a.example.test/ [selected]\n## Console errors during this call\n## Pages\n2: https://b.example.test/ [selected]",
+      "missing heading": "Successfully navigated to https://a.example.test/."
     }
   },
   "page_rulings": [

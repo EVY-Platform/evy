@@ -17,7 +17,6 @@
 //! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
 //! | verify | the install checks, then the checks |
 //! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
-//! | tidy | older folders of the same runtime are removed |
 //!
 //! Commands run with an environment built from the toolchain's allow-list plus the recipe's own
 //! variables, never the host process's whole environment.
@@ -39,6 +38,7 @@ use tokio::io::AsyncWriteExt as _;
 
 use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
+use crate::contracts::load;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
@@ -87,12 +87,10 @@ pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
 }
 
 pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
-    let toolchain: Toolchain = serde_json::from_str(TOOLCHAIN_JSON)
-        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e}"));
-    toolchain
-        .validate()
-        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e:#}"));
-    toolchain
+    load(
+        ("config/runtimes/toolchain.json", TOOLCHAIN_JSON),
+        Toolchain::validate,
+    )
 });
 
 #[derive(Debug, Deserialize)]
@@ -429,10 +427,6 @@ impl Plan {
         installs.join(format!("{}-{short}", self.name))
     }
 
-    fn prefix(&self) -> String {
-        format!("{}-", self.name)
-    }
-
     fn values(&self, root: &Path) -> Result<Values> {
         let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
         known.insert("root".to_owned(), path_text(root)?.to_owned());
@@ -751,37 +745,17 @@ impl Installer {
             ..self.clone()
         };
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        let installed = if let Ok(installed) = this.locate(plan) {
-            installed
-        } else {
-            let dir = plan.dir(&this.installs);
-            remove_path(&dir)?;
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            if let Err(error) = this.build(plan, &dir, progress).await {
-                let _ = remove_path(&dir);
-                return Err(error.context(format!("installing {}", plan.label)));
-            }
-            this.locate(plan)?
-        };
-        this.tidy(plan, installed.dir())?;
-        Ok(installed)
-    }
-
-    fn tidy(&self, plan: &Plan, keep: &Path) -> Result<()> {
-        let prefix = plan.prefix();
-        for entry in std::fs::read_dir(&self.installs)
-            .with_context(|| format!("reading {}", self.installs.display()))?
-        {
-            let path = entry?.path();
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            if path != keep && name.starts_with(&prefix) {
-                remove_path(&path)?;
-            }
+        if let Ok(installed) = this.locate(plan) {
+            return Ok(installed);
         }
-        Ok(())
+        let dir = plan.dir(&this.installs);
+        remove_path(&dir)?;
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        if let Err(error) = this.build(plan, &dir, progress).await {
+            let _ = remove_path(&dir);
+            return Err(error.context(format!("installing {}", plan.label)));
+        }
+        this.locate(plan)
     }
 
     async fn build(&self, plan: &Plan, dir: &Path, progress: &ProgressSink) -> Result<()> {
@@ -1089,15 +1063,27 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
-pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .with_context(|| format!("setting the mode of {}", path.display()))
+/// [`sha256_hex`] of what `reader` holds, read to its end, and how many bytes that was.
+pub(crate) fn sha256_hex_read(mut reader: impl std::io::Read) -> std::io::Result<(String, u64)> {
+    struct Hashing(Sha256);
+    impl std::io::Write for Hashing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hasher = Hashing(Sha256::new());
+    let read = std::io::copy(&mut reader, &mut hasher)?;
+    Ok((HEXLOWER.encode(&hasher.0.finalize()), read))
 }
 
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
 /// writable first (npm and uv leave some).
-pub(crate) fn remove_path(path: &Path) -> Result<()> {
+fn remove_path(path: &Path) -> Result<()> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

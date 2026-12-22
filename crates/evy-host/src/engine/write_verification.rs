@@ -1,15 +1,17 @@
 //! Reply verification for a bounded set of direct, single-file owner requests.
 //!
-//! This classification guides the runtime and delays reply delivery. The native gate still
-//! decides whether the operation may run and reports its outcome.
+//! This classification guides the runtime and delays reply delivery. The hook's check still
+//! decides whether the operation may run, and its report gives the outcome.
 
-use super::facts::{self, TOOL_FACTS, ToolRule};
+use super::facts::{self, ToolRule};
 use super::policy::{EffectKind, Operation};
 
 pub(super) struct WriteVerification {
     target: String,
     relative: String,
-    pub completed: bool,
+    /// The turn's latest whole-file write of the target: only its report and hash can verify
+    /// the request.
+    pub expected: Expected,
     pub declined: bool,
     pub overflowed: bool,
 }
@@ -41,7 +43,7 @@ impl WriteVerification {
         Some(Self {
             target,
             relative,
-            completed: false,
+            expected: Expected::None,
             declined: false,
             overflowed: false,
         })
@@ -55,16 +57,66 @@ impl WriteVerification {
         prompt
     }
 
-    pub fn matches(&self, op: &Operation, tool: &str) -> bool {
+    /// Whether `op`, a call of a tool under `rule`, is a whole-file write of the target.
+    pub fn matches(&self, op: &Operation, rule: Option<&ToolRule>) -> bool {
         // A whole-file write can be classified as an edit when a version already exists.
         // Match the native tool's contract and the bound document independently of that effect.
         matches!(
-            TOOL_FACTS.rule(op.runtime(), tool),
+            rule,
             Some(ToolRule::File {
                 effect: EffectKind::Create,
                 ..
             })
         ) && op.resource().document.as_deref() == Some(self.target.as_str())
+    }
+}
+
+/// The turn's latest whole-file write of the requested file.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Expected {
+    None,
+    /// Allowed under `key`.
+    Allowed {
+        key: String,
+    },
+    /// Reported under `key`: EVY hashes the file the report says it wrote.
+    Hashing {
+        key: String,
+    },
+    /// Reported, and the file holds the content it was allowed with.
+    Verified,
+}
+
+impl Expected {
+    /// Starts hashing the file for the report of `key`: only the expected write's counts.
+    pub fn reported(&mut self, key: &str) -> bool {
+        let Expected::Allowed { key: expected } = self else {
+            return false;
+        };
+        if expected != key {
+            return false;
+        }
+        *self = Expected::Hashing {
+            key: std::mem::take(expected),
+        };
+        true
+    }
+
+    /// The hash for the report of `key` is known, or ran out of time.
+    pub fn settle(&mut self, key: &str, verified: bool) {
+        if matches!(self, Expected::Hashing { key: expected } if expected == key) {
+            *self = if verified {
+                Expected::Verified
+            } else {
+                Expected::Allowed {
+                    key: key.to_owned(),
+                }
+            };
+        }
+    }
+
+    pub fn is_hashing(&self) -> bool {
+        matches!(self, Expected::Hashing { .. })
     }
 }
 

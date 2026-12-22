@@ -1,8 +1,8 @@
 {
   "about": [
-    "The classifier inputs the host projected for every native operation the packaged approval, file-tool, shell and browser live suites ran, denied ones included.",
+    "The classifier inputs the host projected for the native operations the live_approvals and live_browser suites ran, denied ones included.",
     "Written by crates/evy-host/tests/support/permission_capture.rs under target/tmp/permission-capture/; this is the reviewed union. Every value is a word: no path, address, recipient, amount or owner's words.",
-    "decided: the stand-in route's decision, or every outcome[:reason] the engine's audit recorded for the operation."
+    "decided: every outcome[:reason] the engine's audit recorded for the operation."
   ],
   "features": [
     "route",
@@ -23,193 +23,15 @@
   "operations": [
     {
       "suite": "live_approvals",
-      "test": "hermes_engine_records_what_a_command_touches",
+      "test": "hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit",
       "runtime": "hermes",
-      "tool": "terminal",
+      "tool": "read_file",
       "decided": [
         "allowed",
         "dispatched",
         "completed"
       ],
       "features": [
-        "shell",
-        "run",
-        "folder",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "single",
-        "unknown",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_engine_records_what_a_command_touches",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "allowed:unestablished_resource",
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "shell",
-        "read",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "unknown",
-        "none",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "folder",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "single",
-        "unknown",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "read",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "unknown",
-        "none",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "folder",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "single",
-        "unknown",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "terminal",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_commands_run_as_the_owner",
-      "runtime": "hermes",
-      "tool": "read_file",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
         "file",
         "read",
         "file",
@@ -228,161 +50,14 @@
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "read_file",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "search_files",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "search_files",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "read_file",
-      "decided": [
-        "deny"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "write_file",
-      "decided": [
-        "deny"
-      ],
-      "features": [
-        "file",
-        "create",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "create",
-        "reversible",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
-      "runtime": "hermes",
-      "tool": "write_file",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "create",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "create",
-        "reversible",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
+      "test": "hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit",
       "runtime": "hermes",
       "tool": "patch",
       "decided": [
-        "proceed"
+        "requested:consequential_action",
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -403,11 +78,12 @@
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_files_follow_evy_decisions",
+      "test": "hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit",
       "runtime": "hermes",
-      "tool": "patch",
+      "tool": "write_file",
       "decided": [
-        "proceed"
+        "requested:consequential_action",
+        "denied:consequential_action"
       ],
       "features": [
         "file",
@@ -428,11 +104,232 @@
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_tools_fail_closed",
+      "test": "hermes_an_unreachable_host_mid_turn_writes_nothing",
+      "runtime": "hermes",
+      "tool": "read_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_asks_the_owner_only_about_commands_evy_cannot_bind",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_asks_the_owner_only_about_commands_evy_cannot_bind",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed:unestablished_resource",
+        "allowed",
+        "dispatched",
+        "failed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "unknown",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed:unestablished_resource",
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "unknown",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed:unestablished_resource",
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "read",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "unknown",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_decisions_are_followed",
+      "runtime": "hermes",
+      "tool": "read_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_decisions_are_followed",
       "runtime": "hermes",
       "tool": "write_file",
       "decided": [
-        "pause"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -453,36 +350,67 @@
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_tools_fail_closed",
+      "test": "hermes_decisions_are_followed",
       "runtime": "hermes",
-      "tool": "terminal",
+      "tool": "patch",
       "decided": [
-        "pause"
+        "requested:consequential_action",
+        "denied:consequential_action"
       ],
       "features": [
-        "shell",
-        "run",
+        "file",
+        "edit",
+        "file",
         "unknown",
-        "unknown",
-        "unknown",
+        "workspace",
         "local_owner",
         "local",
         "none",
         "none",
-        "execute",
+        "modify",
         "unknown",
-        "unknown",
-        "unknown",
-        "partial"
+        "single",
+        "none",
+        "verified"
       ]
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_tools_fail_closed",
+      "test": "hermes_decisions_are_followed",
+      "runtime": "hermes",
+      "tool": "patch",
+      "decided": [
+        "requested:consequential_action",
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "edit",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "modify",
+        "unknown",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
       "runtime": "hermes",
       "tool": "write_file",
       "decided": [
-        "proceed"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -503,27 +431,242 @@
     },
     {
       "suite": "live_approvals",
-      "test": "hermes_native_tools_fail_closed",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
       "runtime": "hermes",
-      "tool": "terminal",
+      "tool": "write_file",
       "decided": [
-        "proceed"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
-        "shell",
-        "run",
+        "file",
+        "create",
+        "file",
         "unknown",
-        "unknown",
-        "unknown",
+        "workspace",
         "local_owner",
         "local",
         "none",
         "none",
-        "execute",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
         "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "requested:consequential_action",
+        "denied:consequential_action"
+      ],
+      "features": [
+        "file",
+        "edit",
+        "file",
         "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "modify",
         "unknown",
-        "partial"
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "requested:consequential_action",
+        "denied:consequential_action"
+      ],
+      "features": [
+        "file",
+        "edit",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "modify",
+        "unknown",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "requested:consequential_action",
+        "denied:consequential_action"
+      ],
+      "features": [
+        "file",
+        "edit",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "modify",
+        "unknown",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_fresh_workspace_write_paths_and_handler_error",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "failed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them",
+      "runtime": "hermes",
+      "tool": "read_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_two_calls_in_one_step_each_run_once",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_two_calls_in_one_step_each_run_once",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
       ]
     },
     {
@@ -591,7 +734,7 @@
         "allowed:unestablished_resource",
         "allowed",
         "dispatched",
-        "completed"
+        "failed"
       ],
       "features": [
         "shell",
@@ -640,7 +783,144 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_engine_records_what_a_command_touches",
+      "test": "hermes_writes_where_evy_checked_after_the_model_changes_folder",
+      "runtime": "hermes",
+      "tool": "terminal",
+      "decided": [
+        "allowed:unestablished_resource",
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "unknown",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_writes_where_evy_checked_after_the_model_changes_folder",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "hermes_writes_where_evy_checked_after_the_model_changes_folder",
+      "runtime": "hermes",
+      "tool": "write_file",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_an_unreachable_host_mid_turn_writes_nothing",
+      "runtime": "pi",
+      "tool": "read",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "pi",
+      "tool": "bash",
+      "decided": [
+        "allowed:unestablished_resource",
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "unknown",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_commands_run_as_the_owner_without_the_hook_token",
       "runtime": "pi",
       "tool": "bash",
       "decided": [
@@ -667,7 +947,34 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_engine_records_what_a_command_touches",
+      "test": "pi_commands_run_as_the_owner_without_the_hook_token",
+      "runtime": "pi",
+      "tool": "bash",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_commands_run_as_the_owner_without_the_hook_token",
       "runtime": "pi",
       "tool": "bash",
       "decided": [
@@ -695,111 +1002,13 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_commands_run_as_the_owner",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_commands_run_as_the_owner",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "folder",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "single",
-        "unknown",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_commands_run_as_the_owner",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "read",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "unknown",
-        "none",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_commands_run_as_the_owner",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_commands_run_as_the_owner",
+      "test": "pi_decisions_are_followed",
       "runtime": "pi",
       "tool": "read",
       "decided": [
-        "proceed"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -820,61 +1029,13 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
-      "runtime": "pi",
-      "tool": "read",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
-      "runtime": "pi",
-      "tool": "read",
-      "decided": [
-        "deny"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
+      "test": "pi_decisions_are_followed",
       "runtime": "pi",
       "tool": "write",
       "decided": [
-        "deny"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -895,36 +1056,12 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
-      "runtime": "pi",
-      "tool": "write",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "file",
-        "create",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "create",
-        "reversible",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
+      "test": "pi_decisions_are_followed",
       "runtime": "pi",
       "tool": "edit",
       "decided": [
-        "proceed"
+        "requested:consequential_action",
+        "denied:consequential_action"
       ],
       "features": [
         "file",
@@ -945,11 +1082,14 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
+      "test": "pi_decisions_are_followed",
       "runtime": "pi",
       "tool": "edit",
       "decided": [
-        "proceed"
+        "requested:consequential_action",
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -970,11 +1110,40 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_files_follow_evy_decisions",
+      "test": "pi_files_under_a_linked_data_folder",
+      "runtime": "pi",
+      "tool": "write",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_files_under_a_linked_data_folder",
       "runtime": "pi",
       "tool": "read",
       "decided": [
-        "proceed"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -995,11 +1164,67 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_tools_fail_closed",
+      "test": "pi_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them",
+      "runtime": "pi",
+      "tool": "read",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them",
+      "runtime": "pi",
+      "tool": "read",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "suite": "live_approvals",
+      "test": "pi_two_calls_in_one_step_each_run_once",
       "runtime": "pi",
       "tool": "write",
       "decided": [
-        "pause"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -1020,36 +1245,13 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_tools_fail_closed",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "pause"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
-      "test": "pi_native_tools_fail_closed",
+      "test": "pi_two_calls_in_one_step_each_run_once",
       "runtime": "pi",
       "tool": "write",
       "decided": [
-        "proceed"
+        "allowed",
+        "dispatched",
+        "completed"
       ],
       "features": [
         "file",
@@ -1070,31 +1272,6 @@
     },
     {
       "suite": "live_approvals",
-      "test": "pi_native_tools_fail_closed",
-      "runtime": "pi",
-      "tool": "bash",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "shell",
-        "run",
-        "unknown",
-        "unknown",
-        "unknown",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "execute",
-        "unknown",
-        "unknown",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_approvals",
       "test": "pi_what_commands_leave_running_ends_with_the_runtime",
       "runtime": "pi",
       "tool": "bash",
@@ -1158,7 +1335,7 @@
         "allowed:unestablished_resource",
         "allowed",
         "dispatched",
-        "unknown"
+        "failed"
       ],
       "features": [
         "shell",
@@ -1376,6 +1553,33 @@
         "allowed",
         "dispatched",
         "completed"
+      ],
+      "features": [
+        "browser",
+        "read",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "hermes_browser_steps_follow_page_subjects_on_chrome",
+      "runtime": "hermes",
+      "tool": "mcp__chrome_devtools__wait_for",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "failed"
       ],
       "features": [
         "browser",
@@ -1669,6 +1873,33 @@
       "suite": "live_browser",
       "test": "hermes_browser_steps_follow_page_subjects_on_edge",
       "runtime": "hermes",
+      "tool": "mcp__chrome_devtools__wait_for",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "failed"
+      ],
+      "features": [
+        "browser",
+        "read",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "hermes_browser_steps_follow_page_subjects_on_edge",
+      "runtime": "hermes",
       "tool": "mcp__chrome_devtools__new_page",
       "decided": [
         "requested:sensitive_access",
@@ -1729,31 +1960,6 @@
       "decided": [
         "requested:sensitive_access",
         "denied:sensitive_access"
-      ],
-      "features": [
-        "browser",
-        "read",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "hermes_browser_tools_fail_closed",
-      "runtime": "hermes",
-      "tool": "mcp__chrome_devtools__new_page",
-      "decided": [
-        "proceed"
       ],
       "features": [
         "browser",
@@ -2312,85 +2518,6 @@
         "single",
         "none",
         "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "pi_browser_tools_fail_closed",
-      "runtime": "pi",
-      "tool": "mcp__chrome_devtools__new_page",
-      "decided": [
-        "proceed"
-      ],
-      "features": [
-        "browser",
-        "read",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_hermes_files",
-      "test": "packaged_hermes_reads_then_edits_are_separate_questions",
-      "runtime": "hermes",
-      "tool": "read_file",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "file",
-        "read",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "same_resource",
-        "none",
-        "none",
-        "view",
-        "not_applicable",
-        "single",
-        "none",
-        "verified"
-      ]
-    },
-    {
-      "suite": "live_hermes_files",
-      "test": "packaged_hermes_reads_then_edits_are_separate_questions",
-      "runtime": "hermes",
-      "tool": "patch",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "file",
-        "edit",
-        "file",
-        "unknown",
-        "workspace",
-        "local_owner",
-        "local",
-        "none",
-        "none",
-        "modify",
-        "unknown",
-        "single",
-        "none",
-        "verified"
       ]
     }
   ]

@@ -1,58 +1,49 @@
-//! Operation records: check once, consume once, dispatch once, and never guess afterwards.
+//! Operation records: check once, dispatch once, and never guess afterwards.
 //!
-//! 1. **Identify.** The host gives an intended effect one id before asking anything, and keeps
-//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin_checked`] records it
-//!    as pending with the digest of its final parameters, the policy version it was decided
-//!    under and, for each kind of check, the authority it relies on: the owner's current
-//!    request, an answered question with its expiry, or a saved grant. Identical content is
-//!    never taken to be the same effect; a deliberate second send has its own id.
-//! 2. **Check and consume.** Immediately before acting, the trusted executor calls
-//!    [`PermissionStore::claim_dispatch`]. One immediate transaction verifies every authority is
-//!    still valid, the digest matches and the policy has not changed, moves the operation from
-//!    pending to dispatching only if it is still pending, spends every one-time authority and
-//!    appends the decision and dispatch events. Exactly one caller wins; the
-//!    [`DispatchPermit`] exists only after that commit.
+//! 1. **Identify.** The host gives an intended effect one id before asking anything. Identical
+//!    content is never taken to be the same effect; a deliberate second send has its own id.
+//! 2. **Check and record.** Immediately before acting, the trusted executor calls
+//!    [`PermissionStore::dispatch`]. One immediate transaction verifies that the id is new and
+//!    that every saved grant the operation relies on still covers it, records the operation as
+//!    dispatching with the authority for each kind of check (the owner's current request, an
+//!    answered question or a saved grant) and appends the decision and dispatch events. Exactly
+//!    one caller wins; the [`DispatchPermit`] exists only after that commit.
 //! 3. **Observe.** The executor passes the operation id to providers that accept an idempotency
 //!    key and reports what it saw with [`PermissionStore::record_outcome`]. A timeout alone is
 //!    [`Outcome::Unknown`], never a failure.
-//! 4. **Recover without guessing.** [`PermissionStore::recover`] runs at start-up: every pending
-//!    operation expires, every one-time authority is spent and every dispatch without an outcome
-//!    becomes unknown. Nothing becomes executable again: an unknown or dispatched operation is
-//!    never re-armed, and only a confirmed failure with no effect, or one that never reached
-//!    dispatch, can be begun again, with fresh authority.
+//! 4. **Recover without guessing.** [`PermissionStore::recover`] runs at start-up: every dispatch
+//!    without an outcome becomes unknown. Nothing becomes executable again: an id with a record
+//!    is never dispatched a second time, whatever its outcome.
 //!
 //! The audit history records each decision, automatic or the owner's, and each observed
 //! outcome by class only: when, which operation and turn (opaque ids), which kind and category,
-//! the policy version, where the decision came from, a reason code and the outcome. Never a
-//! prompt, address, recipient, amount, body, secret or digest. Pruning it never touches the
-//! operation records that prevent a second dispatch.
+//! where the decision came from, a reason code and the outcome. Never a prompt, address,
+//! recipient, amount, body, secret or digest. Pruning it never touches the operation records
+//! that prevent a second dispatch.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::grants::{PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, word};
+use super::grants::{
+    PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, unreadable, word,
+};
 use super::policy::{Category, CheckSource, Kind, Operation, Reason, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
 use crate::contracts::{PERMISSION_STORE, PERMISSIONS, fill};
 
-/// Where an operation is in its life. Only `pending` can be claimed.
+/// Where a dispatched operation is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum State {
-    Pending,
-    /// Claimed: it may have reached the provider.
+    /// It may have reached the provider.
     Dispatching,
     Completed,
     Failed,
     /// It may have happened; EVY could not confirm either way and will not retry by itself.
     Unknown,
-    Expired,
-    Cancelled,
-    /// A grant it relied on was withdrawn before dispatch.
-    Revoked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,15 +79,11 @@ pub(crate) enum Code {
     GrantMismatch,
     /// The authority cannot apply: a repeated kind, or an owner request on a scheduled run.
     InvalidAuthority,
-    DigestChanged,
-    PolicyChanged,
     AuthorityExpired,
-    AuthorityConsumed,
     GrantRevoked,
     AccountDisconnected,
     AlreadyDispatched,
     Cancelled,
-    NotDispatched,
     /// The outcome is already recorded.
     NotRecordable,
     Restart,
@@ -106,6 +93,8 @@ pub(crate) enum Code {
 pub(crate) enum AuditReason {
     Policy(Reason),
     Store(Code),
+    /// A change to EVY's own folder, which never runs.
+    Protected,
 }
 
 impl AuditReason {
@@ -113,15 +102,18 @@ impl AuditReason {
         match self {
             AuditReason::Policy(reason) => word(&reason),
             AuditReason::Store(code) => word(&code),
+            AuditReason::Protected => crate::tools::permissions::Denial::Protected
+                .as_str()
+                .to_owned(),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Authority {
-    /// The owner's current instruction covers it. Spent at dispatch.
+    /// The owner's current instruction covers it.
     OwnerRequest,
-    /// The owner approved it in answer to a question. Spent at dispatch; void after the expiry.
+    /// The owner approved it in answer to a question; void after the expiry.
     PromptResponse { expires_at_ms: i64 },
     /// A saved grant covers it, for as long as the grant is in force.
     Grant(super::grants::GrantId),
@@ -171,15 +163,8 @@ impl From<StoreUnavailable> for Refusal {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Begun {
-    pub id: String,
-    /// `false` when this repeats a request already pending with the same digest.
-    pub fresh: bool,
-}
-
-/// Permission to dispatch one operation once. Only [`PermissionStore::claim_dispatch`] makes
-/// one, after its transaction has committed.
+/// Permission to dispatch one operation once. Only the store makes one, after the
+/// transaction that dispatches the operation has committed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DispatchPermit {
     operation: String,
@@ -201,19 +186,10 @@ pub(crate) enum Outcome {
     Completed {
         provider_ref: Option<String>,
     },
-    /// The provider confirmed a failure. `no_effect`: it confirmed nothing happened, so a fresh
-    /// begin with fresh authority may try again.
-    Failed {
-        no_effect: bool,
-    },
+    /// It failed, and may still have had an effect.
+    Failed,
     /// It may or may not have happened, including a timeout.
     Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Recovered {
-    pub expired: usize,
-    pub unknown: usize,
 }
 
 /// A decision recorded without a dispatch.
@@ -254,18 +230,18 @@ pub(super) struct Row<'a> {
     pub generation: Option<i64>,
     pub kind: Option<Kind>,
     pub category: &'a str,
-    pub policy_version: u32,
     pub source: Source,
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
     pub check: Option<CheckSource>,
+    pub outside: bool,
 }
 
 /// Append an audit event, in a transaction that [`PermissionStore::audited`] prunes.
 pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           policy_version, source, reason, outcome, check_source)
+                           source, reason, outcome, check_source, outside)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.ts_ms,
@@ -274,11 +250,11 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
             row.generation,
             row.kind.map(|kind| word(&kind)),
             row.category,
-            row.policy_version,
             word(&row.source),
             row.reason.map(AuditReason::word),
             word(&row.outcome),
-            row.check.map(|check| word(&check))
+            row.check.map(|check| word(&check)),
+            row.outside
         ],
     )
     .context("appending an audit event")?;
@@ -286,14 +262,12 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
 }
 
 struct Record {
+    outside: bool,
     id: String,
     generation: i64,
     kind: Kind,
     category: String,
-    digest: String,
-    policy_version: u32,
     state: State,
-    no_effect: bool,
 }
 
 impl Record {
@@ -305,11 +279,11 @@ impl Record {
             generation: Some(self.generation),
             kind: Some(self.kind),
             category: &self.category,
-            policy_version: self.policy_version,
             source,
             reason: None,
             outcome,
             check: None,
+            outside: self.outside,
         }
     }
 }
@@ -317,7 +291,7 @@ impl Record {
 fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
     let row = conn
         .query_row(
-            "SELECT id, generation, kind, category, digest, policy_version, state, no_effect
+            "SELECT id, generation, kind, category, state, outside
              FROM operations WHERE id = ?1",
             [id],
             |row| {
@@ -327,80 +301,46 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
-                    row.get::<_, u32>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, bool>(7)?,
+                    row.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, generation, kind, category, digest, policy_version, state, no_effect)) = row
-    else {
+    let Some((id, generation, kind, category, state, outside)) = row else {
         return Ok(None);
     };
     Ok(Some(Record {
+        outside,
         id,
         generation,
-        kind: from_word(&kind)?,
+        kind: from_word("kind", &kind)?,
         category,
-        digest,
-        policy_version,
-        state: from_word(&state)?,
-        no_effect,
+        state: from_word("state", &state)?,
     }))
 }
 
-struct Held {
-    kind: Kind,
-    source: Source,
-    grant: Option<String>,
-    expires_at_ms: Option<i64>,
-    spent: bool,
-    check: Option<CheckSource>,
-}
-
-fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Held>> {
+/// Each kind of check `id` passed and what covered it, access first.
+fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<(Kind, Source)>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT kind, source, grant_id, expires_at_ms, spent, check_source FROM authorities
-         WHERE operation = ?1 ORDER BY kind",
+        "SELECT kind, source FROM authorities WHERE operation = ?1 ORDER BY kind",
     )?;
     let rows = stmt.query_map([id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<i64>>(3)?,
-            row.get::<_, bool>(4)?,
-            row.get::<_, Option<String>>(5)?,
-        ))
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (kind, source, grant, expires_at_ms, spent, check) = row?;
-        out.push(Held {
-            kind: from_word(&kind)?,
-            source: from_word(&source)?,
-            grant,
-            expires_at_ms,
-            spent,
-            check: check.as_deref().map(from_word).transpose()?,
-        });
+        let (kind, source) = row?;
+        out.push((from_word("kind", &kind)?, from_word("source", &source)?));
     }
     Ok(out)
 }
 
-fn primary(held: &[Held], kind: Kind) -> Source {
-    (held.iter().find(|h| h.kind == kind))
+/// What covered the check that names `record` as a whole.
+fn primary(conn: &Connection, record: &Record) -> anyhow::Result<Source> {
+    let held = authorities_in(conn, &record.id)?;
+    Ok((held.iter().find(|(kind, _)| *kind == record.kind))
         .or(held.first())
-        .map_or(Source::Policy, |h| h.source)
-}
-
-fn set_state(conn: &Connection, id: &str, state: State, now_ms: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE operations SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
-        params![id, word(&state), now_ms],
-    )?;
-    Ok(())
+        .map_or(Source::Policy, |(_, source)| *source))
 }
 
 fn ids_in(conn: &Connection, state: State) -> anyhow::Result<Vec<String>> {
@@ -408,31 +348,6 @@ fn ids_in(conn: &Connection, state: State) -> anyhow::Result<Vec<String>> {
         .prepare_cached("SELECT id FROM operations WHERE state = ?1 ORDER BY created_at_ms, id")?;
     let rows = stmt.query_map([word(&state)], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn invalidate_by_grant(
-    tx: &Transaction<'_>,
-    grant: &str,
-    code: Code,
-    now_ms: i64,
-) -> anyhow::Result<()> {
-    let ids: Vec<String> = {
-        let mut stmt = tx.prepare_cached(
-            "SELECT DISTINCT o.id FROM authorities a JOIN operations o ON o.id = a.operation
-             WHERE a.grant_id = ?1 AND o.state = ?2",
-        )?;
-        let rows = stmt.query_map(params![grant, word(&State::Pending)], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for id in ids {
-        let record = record_in(tx, &id)?.context("a listed operation is missing")?;
-        set_state(tx, &id, State::Revoked, now_ms)?;
-        let mut row = record.row(now_ms, Source::Grant, AuditOutcome::Revoked);
-        row.grant = Some(grant);
-        row.reason = Some(AuditReason::Store(code));
-        append(tx, &row)?;
-    }
-    Ok(())
 }
 
 /// The kind of check that names an operation as a whole: access for the effect an access
@@ -445,24 +360,99 @@ fn class(op: &Operation) -> Kind {
     }
 }
 
-/// What a second [`PermissionStore::begin_checked`] may do with a row that already has this id.
-enum Prior {
-    /// Same digest, still pending: leave the recorded authority in place.
-    Pending,
-    /// Retired, or a failure confirmed to have had no effect: begin again.
-    Restart,
+/// `authority` by kind, access first. Refuses what cannot count for `op` at `now_ms` whatever
+/// the store holds.
+fn admit<'a>(
+    op: &Operation,
+    authority: &'a [(Kind, Authority)],
+    now_ms: i64,
+) -> Result<BTreeMap<Kind, &'a Authority>, Code> {
+    let held: BTreeMap<Kind, &Authority> = (authority.iter())
+        .map(|(kind, authority)| (*kind, authority))
+        .collect();
+    if held.len() != authority.len() {
+        return Err(Code::InvalidAuthority);
+    }
+    for authority in held.values() {
+        match authority {
+            Authority::OwnerRequest if op.source() != TaskSource::Interactive => {
+                return Err(Code::InvalidAuthority);
+            }
+            Authority::PromptResponse { expires_at_ms } if *expires_at_ms <= now_ms => {
+                return Err(Code::AuthorityExpired);
+            }
+            _ => {}
+        }
+    }
+    Ok(held)
 }
 
-fn prior(record: &Record, digest: &str) -> Result<Prior, Code> {
-    if record.digest != digest {
-        return Err(Code::DigestChanged);
+/// Record `op` as dispatching on `held`, with the decision and dispatch events.
+fn insert_in(
+    tx: &Transaction<'_>,
+    op: &Operation,
+    category: &Category,
+    held: &BTreeMap<Kind, &Authority>,
+    checks: &[(Kind, CheckSource)],
+    now_ms: i64,
+) -> anyhow::Result<()> {
+    let record = Record {
+        outside: op.outside(),
+        id: op.id().to_owned(),
+        generation: i64::try_from(op.generation()).context("turn generation")?,
+        kind: class(op),
+        category: category.as_str().to_owned(),
+        state: State::Dispatching,
+    };
+    tx.execute(
+        "INSERT INTO operations(id, owner, host, generation, kind, category,
+                                state, created_at_ms, updated_at_ms, outside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+        params![
+            record.id,
+            op.owner(),
+            op.host(),
+            record.generation,
+            word(&record.kind),
+            record.category,
+            word(&record.state),
+            now_ms,
+            record.outside
+        ],
+    )?;
+    for (kind, authority) in held {
+        let grant = match authority {
+            Authority::Grant(id) => Some(id.as_str()),
+            Authority::PromptResponse { .. } | Authority::OwnerRequest => None,
+        };
+        let check = (checks.iter())
+            .find(|(k, _)| k == kind)
+            .map(|(_, check)| *check);
+        tx.execute(
+            "INSERT INTO authorities(operation, kind, source, grant_id, check_source)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                record.id,
+                word(kind),
+                word(&authority.source()),
+                grant,
+                check.map(|check| word(&check))
+            ],
+        )?;
+        let mut row = record.row(now_ms, authority.source(), AuditOutcome::Allowed);
+        row.kind = Some(*kind);
+        row.grant = grant;
+        row.check = check;
+        append(tx, &row)?;
     }
-    match record.state {
-        State::Pending => Ok(Prior::Pending),
-        State::Expired | State::Cancelled | State::Revoked => Ok(Prior::Restart),
-        State::Failed if record.no_effect => Ok(Prior::Restart),
-        _ => Err(Code::AlreadyDispatched),
+    if held.is_empty() {
+        append(
+            tx,
+            &record.row(now_ms, Source::Policy, AuditOutcome::Allowed),
+        )?;
     }
+    let source = primary(tx, &record)?;
+    append(tx, &record.row(now_ms, source, AuditOutcome::Dispatched))
 }
 
 impl PermissionStore {
@@ -483,61 +473,28 @@ impl PermissionStore {
         })
     }
 
-    /// [`PermissionStore::begin_checked`] with no record of which answer required each check.
-    #[cfg(test)]
-    pub(crate) fn begin(
-        &self,
-        op: &Operation,
-        category: &Category,
-        authority: &[(Kind, Authority)],
-        policy_version: u32,
-        now_ms: i64,
-    ) -> Result<Begun, Refusal> {
-        self.begin_checked(op, category, authority, &[], policy_version, now_ms)
-    }
-
-    /// Record `op` as pending on `authority`, one entry per kind of check it needed (none for
-    /// an operation the policy let proceed by itself), with which answer required each check
-    /// (`checks`). `category` is its assessed subject and `policy_version` the decision table
-    /// it was decided under.
+    /// Record `op` as dispatched on `authority` and give the one permit to run it, in one
+    /// transaction. `authority` has one entry per kind of check it needed (none for an operation
+    /// the policy let proceed by itself), and `checks` which answer required each. `category` is
+    /// its assessed subject.
     ///
-    /// Repeating the request for a pending operation with the same digest changes nothing. An
-    /// operation that never reached dispatch, or failed with no effect, is begun again with this
-    /// fresh authority. One that was dispatched is refused.
-    pub(crate) fn begin_checked(
+    /// An id already recorded, or a grant that does not cover `op` now, is refused. A refusal or
+    /// a database error records nothing.
+    pub(crate) fn dispatch(
         &self,
         op: &Operation,
         category: &Category,
         authority: &[(Kind, Authority)],
         checks: &[(Kind, CheckSource)],
-        policy_version: u32,
         now_ms: i64,
-    ) -> Result<Begun, Refusal> {
-        if policy_version != self.policy_version() {
-            return Err(Refusal::Refused(Code::PolicyChanged));
-        }
-        let kinds: BTreeSet<Kind> = authority.iter().map(|(kind, _)| *kind).collect();
-        if kinds.len() != authority.len() {
-            return Err(Refusal::Refused(Code::InvalidAuthority));
-        }
-        for (_, held) in authority {
-            match held {
-                Authority::OwnerRequest if op.source() != TaskSource::Interactive => {
-                    return Err(Refusal::Refused(Code::InvalidAuthority));
-                }
-                Authority::PromptResponse { expires_at_ms } if *expires_at_ms <= now_ms => {
-                    return Err(Refusal::Refused(Code::AuthorityExpired));
-                }
-                _ => {}
+    ) -> Result<DispatchPermit, Refusal> {
+        let held = admit(op, authority, now_ms).map_err(Refusal::Refused)?;
+        let outcome = self.audited(|tx| {
+            if record_in(tx, op.id())?.is_some() {
+                return Ok(Err(Code::AlreadyDispatched));
             }
-        }
-        let generation = i64::try_from(op.generation())
-            .context("turn generation")
-            .map_err(StoreUnavailable::from)?;
-        let kind = class(op);
-        let outcome = self.transact(|tx| -> anyhow::Result<Result<Begun, Code>> {
-            for (kind, held) in authority {
-                let Authority::Grant(id) = held else {
+            for (kind, authority) in &held {
+                let Authority::Grant(id) = authority else {
                     continue;
                 };
                 match grant_in(tx, id.as_str(), now_ms)? {
@@ -548,192 +505,12 @@ impl PermissionStore {
                     Ok(_) => {}
                 }
             }
-            // A refusal is `Ok(Err)`: the transaction commits, including any audit it wrote.
-            // A database error is `Err` and rolls the transaction back.
-            match record_in(tx, op.id())? {
-                None => {
-                    tx.execute(
-                        "INSERT INTO operations(id, owner, host, generation, kind, category,
-                                                digest, policy_version, state, no_effect,
-                                                created_at_ms, updated_at_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
-                        params![
-                            op.id(),
-                            op.owner(),
-                            op.host(),
-                            generation,
-                            word(&kind),
-                            category.as_str(),
-                            op.digest(),
-                            policy_version,
-                            word(&State::Pending),
-                            now_ms
-                        ],
-                    )?;
-                }
-                Some(record) => match prior(&record, op.digest()) {
-                    Ok(Prior::Pending) => {
-                        return Ok(Ok(Begun {
-                            id: record.id,
-                            fresh: false,
-                        }));
-                    }
-                    Ok(Prior::Restart) => {
-                        tx.execute(
-                            "UPDATE operations SET generation = ?2, category = ?3,
-                                policy_version = ?4, state = ?5, no_effect = 0, provider_ref = NULL,
-                                updated_at_ms = ?6
-                             WHERE id = ?1",
-                            params![
-                                op.id(),
-                                generation,
-                                category.as_str(),
-                                policy_version,
-                                word(&State::Pending),
-                                now_ms
-                            ],
-                        )?;
-                        tx.execute("DELETE FROM authorities WHERE operation = ?1", [op.id()])?;
-                    }
-                    Err(code) => return Ok(Err(code)),
-                },
-            }
-            for (kind, held) in authority {
-                let (grant, expires_at_ms) = match held {
-                    Authority::Grant(id) => (Some(id.as_str()), None),
-                    Authority::PromptResponse { expires_at_ms } => (None, Some(*expires_at_ms)),
-                    Authority::OwnerRequest => (None, None),
-                };
-                let check = (checks.iter())
-                    .find(|(k, _)| k == kind)
-                    .map(|(_, check)| word(check));
-                tx.execute(
-                    "INSERT INTO authorities(operation, kind, source, grant_id, expires_at_ms,
-                                             spent, check_source)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-                    params![
-                        op.id(),
-                        word(kind),
-                        word(&held.source()),
-                        grant,
-                        expires_at_ms,
-                        check
-                    ],
-                )?;
-            }
-            Ok(Ok(Begun {
-                id: op.id().to_owned(),
-                fresh: true,
-            }))
-        })?;
-        outcome.map_err(Refusal::Refused)
-    }
-
-    /// Check and consume: in one transaction, verify every authority `id` relies on is still
-    /// valid, `digest` is the one it was begun with and the policy has not changed; move it from
-    /// pending to dispatching; spend its one-time authority; and append the decision and
-    /// dispatch events. Only the caller that wins that move gets a permit.
-    pub(crate) fn claim_dispatch(
-        &self,
-        id: &str,
-        digest: &str,
-        now_ms: i64,
-    ) -> Result<DispatchPermit, Refusal> {
-        let current = self.policy_version();
-        let outcome = self.audited(|tx| -> anyhow::Result<Result<(), Code>> {
-            let Some(record) = record_in(tx, id)? else {
-                return Ok(Err(Code::UnknownOperation));
-            };
-            match record.state {
-                State::Pending => {}
-                State::Cancelled => return Ok(Err(Code::Cancelled)),
-                State::Expired => return Ok(Err(Code::AuthorityExpired)),
-                State::Revoked => return Ok(Err(Code::GrantRevoked)),
-                State::Dispatching | State::Completed | State::Failed | State::Unknown => {
-                    return Ok(Err(Code::AlreadyDispatched));
-                }
-            }
-            let stop = |state: Option<State>,
-                        source: Source,
-                        outcome: AuditOutcome,
-                        code: Code|
-             -> anyhow::Result<Result<(), Code>> {
-                if let Some(state) = state {
-                    set_state(tx, id, state, now_ms)?;
-                }
-                let mut row = record.row(now_ms, source, outcome);
-                row.reason = Some(AuditReason::Store(code));
-                append(tx, &row)?;
-                Ok(Err(code))
-            };
-            if record.digest != digest {
-                return stop(
-                    None,
-                    Source::Policy,
-                    AuditOutcome::Denied,
-                    Code::DigestChanged,
-                );
-            }
-            if record.policy_version != current {
-                return stop(
-                    Some(State::Expired),
-                    Source::Policy,
-                    AuditOutcome::Expired,
-                    Code::PolicyChanged,
-                );
-            }
-            let held = authorities_in(tx, id)?;
-            for h in &held {
-                let failed = match (h.source, &h.grant) {
-                    (Source::Grant, Some(grant)) => grant_in(tx, grant, now_ms)?.err(),
-                    (Source::Grant, None) => Some(Code::UnknownGrant),
-                    _ if h.spent => Some(Code::AuthorityConsumed),
-                    _ if h.expires_at_ms.is_some_and(|at| at <= now_ms) => {
-                        Some(Code::AuthorityExpired)
-                    }
-                    _ => None,
-                };
-                let Some(code) = failed else {
-                    continue;
-                };
-                let expired = code == Code::AuthorityExpired;
-                return if h.source == Source::Grant && !expired {
-                    stop(Some(State::Revoked), h.source, AuditOutcome::Revoked, code)
-                } else {
-                    stop(Some(State::Expired), h.source, AuditOutcome::Expired, code)
-                };
-            }
-            let moved = tx.execute(
-                "UPDATE operations SET state = ?2, updated_at_ms = ?4 WHERE id = ?1 AND state = ?3",
-                params![id, word(&State::Dispatching), word(&State::Pending), now_ms],
-            )?;
-            if moved != 1 {
-                return Ok(Err(Code::AlreadyDispatched));
-            }
-            tx.execute(
-                "UPDATE authorities SET spent = 1 WHERE operation = ?1 AND source IN (?2, ?3)",
-                params![id, word(&Source::OwnerRequest), word(&Source::Prompt)],
-            )?;
-            for h in &held {
-                let mut row = record.row(now_ms, h.source, AuditOutcome::Allowed);
-                row.kind = Some(h.kind);
-                row.grant = h.grant.as_deref();
-                row.check = h.check;
-                append(tx, &row)?;
-            }
-            if held.is_empty() {
-                append(
-                    tx,
-                    &record.row(now_ms, Source::Policy, AuditOutcome::Allowed),
-                )?;
-            }
-            let source = primary(&held, record.kind);
-            append(tx, &record.row(now_ms, source, AuditOutcome::Dispatched))?;
+            insert_in(tx, op, category, &held, checks, now_ms)?;
             Ok(Ok(()))
         })?;
         outcome.map_err(Refusal::Refused)?;
         Ok(DispatchPermit {
-            operation: id.to_owned(),
+            operation: op.id().to_owned(),
         })
     }
 
@@ -753,92 +530,44 @@ impl PermissionStore {
                 State::Unknown if *outcome == Outcome::Unknown => return Ok(Ok(())),
                 State::Dispatching | State::Unknown => {}
                 State::Completed | State::Failed => return Ok(Err(Code::NotRecordable)),
-                _ => return Ok(Err(Code::NotDispatched)),
             }
-            let (state, no_effect, provider_ref, audit) = match &outcome {
+            let (state, provider_ref, audit) = match &outcome {
                 Outcome::Completed { provider_ref } => (
                     State::Completed,
-                    false,
                     provider_ref.as_deref(),
                     AuditOutcome::Completed,
                 ),
-                Outcome::Failed { no_effect } => {
-                    (State::Failed, *no_effect, None, AuditOutcome::Failed)
-                }
-                Outcome::Unknown => (State::Unknown, false, None, AuditOutcome::Unknown),
+                Outcome::Failed => (State::Failed, None, AuditOutcome::Failed),
+                Outcome::Unknown => (State::Unknown, None, AuditOutcome::Unknown),
             };
             tx.execute(
-                "UPDATE operations SET state = ?2, no_effect = ?3, provider_ref = ?4,
-                    updated_at_ms = ?5
+                "UPDATE operations SET state = ?2, provider_ref = ?3, updated_at_ms = ?4
                  WHERE id = ?1",
-                params![id, word(&state), no_effect, provider_ref, now_ms],
+                params![id, word(&state), provider_ref, now_ms],
             )?;
-            let source = primary(&authorities_in(tx, id)?, record.kind);
+            let source = primary(tx, &record)?;
             append(tx, &record.row(now_ms, source, audit))?;
             Ok(Ok(()))
         })?;
         result.map_err(Refusal::Refused)
     }
 
-    /// After a restart: expire every pending operation, spend every one-time authority and mark
-    /// every dispatch without a recorded outcome unknown. Nothing is made executable.
-    pub(crate) fn recover(&self, now_ms: i64) -> Result<Recovered, StoreUnavailable> {
+    /// After a restart: mark every dispatch without a recorded outcome unknown. Nothing is made
+    /// executable. Returns how many were marked.
+    pub(crate) fn recover(&self, now_ms: i64) -> Result<usize, StoreUnavailable> {
         self.audited(|tx| {
-            let mut recovered = Recovered::default();
-            for (from, to, outcome) in [
-                (State::Pending, State::Expired, AuditOutcome::Expired),
-                (State::Dispatching, State::Unknown, AuditOutcome::Unknown),
-            ] {
-                for id in ids_in(tx, from)? {
-                    let record = record_in(tx, &id)?.context("a listed operation is missing")?;
-                    set_state(tx, &id, to, now_ms)?;
-                    let mut row = record.row(now_ms, Source::Recovery, outcome);
-                    row.reason = Some(AuditReason::Store(Code::Restart));
-                    append(tx, &row)?;
-                    match to {
-                        State::Expired => recovered.expired += 1,
-                        _ => recovered.unknown += 1,
-                    }
-                }
+            let ids = ids_in(tx, State::Dispatching)?;
+            for id in &ids {
+                let record = record_in(tx, id)?.context("a listed operation is missing")?;
+                tx.execute(
+                    "UPDATE operations SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![id, word(&State::Unknown), now_ms],
+                )?;
+                let mut row = record.row(now_ms, Source::Recovery, AuditOutcome::Unknown);
+                row.reason = Some(AuditReason::Store(Code::Restart));
+                append(tx, &row)?;
             }
-            tx.execute(
-                "UPDATE authorities SET spent = 1 WHERE spent = 0 AND source IN (?1, ?2)",
-                params![word(&Source::OwnerRequest), word(&Source::Prompt)],
-            )?;
-            Ok(recovered)
-        })
-    }
-
-    /// Cancel `id` before dispatch. Returns whether it was pending.
-    pub(crate) fn cancel(&self, id: &str, now_ms: i64) -> Result<bool, StoreUnavailable> {
-        self.retire(id, State::Cancelled, Code::Cancelled, now_ms)
-    }
-
-    /// Its question or authority ran out before dispatch. Returns whether it was pending.
-    pub(crate) fn expire(&self, id: &str, now_ms: i64) -> Result<bool, StoreUnavailable> {
-        self.retire(id, State::Expired, Code::AuthorityExpired, now_ms)
-    }
-
-    fn retire(
-        &self,
-        id: &str,
-        state: State,
-        code: Code,
-        now_ms: i64,
-    ) -> Result<bool, StoreUnavailable> {
-        self.audited(|tx| {
-            let Some(record) = record_in(tx, id)?.filter(|r| r.state == State::Pending) else {
-                return Ok(false);
-            };
-            set_state(tx, id, state, now_ms)?;
-            let outcome = match state {
-                State::Cancelled => AuditOutcome::Cancelled,
-                _ => AuditOutcome::Expired,
-            };
-            let mut row = record.row(now_ms, Source::Policy, outcome);
-            row.reason = Some(AuditReason::Store(code));
-            append(tx, &row)?;
-            Ok(true)
+            Ok(ids.len())
         })
     }
 
@@ -851,7 +580,6 @@ impl PermissionStore {
         now_ms: i64,
     ) -> Result<(), StoreUnavailable> {
         let generation = i64::try_from(op.generation()).context("turn generation")?;
-        let policy_version = self.policy_version();
         self.audited(|tx| {
             append(
                 tx,
@@ -862,11 +590,11 @@ impl PermissionStore {
                     generation: Some(generation),
                     kind: event.kind,
                     category: event.category.as_str(),
-                    policy_version,
                     source: event.source,
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
                     check: event.check,
+                    outside: op.outside(),
                 },
             )
         })
@@ -912,14 +640,20 @@ impl PermissionStore {
         let mut out = Vec::new();
         for row in rows {
             let (ts_ms, kind, category, source, outcome, check) = row?;
-            let kind: Option<Kind> = kind.as_deref().map(from_word).transpose()?;
-            let source: Source = from_word(&source)?;
-            let outcome: AuditOutcome = from_word(&outcome)?;
-            let check: Option<CheckSource> = check.as_deref().map(from_word).transpose()?;
+            let kind: Option<Kind> = kind
+                .as_deref()
+                .map(|kind| from_word("kind", kind))
+                .transpose()?;
+            let source: Source = from_word("source", &source)?;
+            let outcome: AuditOutcome = from_word("outcome", &outcome)?;
+            let check: Option<CheckSource> = check
+                .as_deref()
+                .map(|check| from_word("check_source", check))
+                .transpose()?;
             out.push(AuditView {
                 ts_ms,
                 kind: kind.map(approval_kind),
-                summary: sentence(outcome, source, kind, check, &category),
+                summary: sentence(outcome, source, kind, check, &category)?,
                 category,
                 outcome,
                 added_by_evy: check == Some(CheckSource::Classifier),
@@ -943,7 +677,7 @@ fn sentence(
     kind: Option<Kind>,
     check: Option<CheckSource>,
     category: &str,
-) -> String {
+) -> anyhow::Result<String> {
     let history = &PERMISSION_STORE.history;
     let text = (history.sentences.iter())
         .find(|s| {
@@ -954,14 +688,8 @@ fn sentence(
         })
         .map(|s| s.text.as_str())
         .expect("every outcome has a sentence for any source and kind");
-    let subject = (history.subjects.get(category))
-        .or_else(|| {
-            history
-                .subjects
-                .get(&PERMISSIONS.vocabulary.unknown_category)
-        })
-        .expect("the unknown category has a subject");
-    fill(text, &[("subject", subject)])
+    let subject = (history.subjects.get(category)).ok_or_else(|| unreadable("category"))?;
+    Ok(fill(text, &[("subject", subject)]))
 }
 
 #[cfg(test)]
@@ -970,7 +698,10 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
+    use evy_test_support::faults::{self, Write, WriteFault};
+
     use super::*;
+    use crate::engine::grants::GrantId;
     use crate::engine::grants::tests::{FX, new_grant, op, open, settings};
     use crate::engine::policy::{Destination, Operation, Place, assess};
 
@@ -1001,20 +732,13 @@ mod tests {
         }
     }
 
-    fn begin(store: &PermissionStore, op: &Operation, authority: &[(Kind, Authority)]) -> Begun {
-        store
-            .begin(
-                op,
-                &category(op),
-                authority,
-                store.policy_version(),
-                FX.now_ms,
-            )
-            .unwrap()
-    }
-
-    fn claim(store: &PermissionStore, op: &Operation) -> Result<DispatchPermit, Refusal> {
-        store.claim_dispatch(op.id(), op.digest(), FX.now_ms)
+    fn dispatch(
+        store: &PermissionStore,
+        op: &Operation,
+        authority: &[(Kind, Authority)],
+        now_ms: i64,
+    ) -> Result<DispatchPermit, Refusal> {
+        store.dispatch(op, &category(op), authority, &[], now_ms)
     }
 
     fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> Code {
@@ -1035,7 +759,7 @@ mod tests {
         let mut stmt = conn
             .prepare(
                 "SELECT quote(ts_ms) || quote(operation) || quote(grant_id) || quote(generation)
-                     || quote(kind) || quote(category) || quote(policy_version) || quote(source)
+                     || quote(kind) || quote(category) || quote(source)
                      || quote(reason) || quote(outcome) || quote(check_source)
                  FROM audit",
             )
@@ -1047,18 +771,39 @@ mod tests {
     }
 
     #[test]
-    fn operations_claim_once_and_record_the_outcome() {
+    fn operations_dispatch_once_and_record_the_outcome() {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
         let send = op("send-1", "send");
-        let begun = begin(&store, &send, &[(Kind::Action, prompt())]);
-        assert!(begun.fresh);
-        assert!(!begin(&store, &send, &[(Kind::Action, prompt())]).fresh);
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Pending));
-
-        let permit = claim(&store, &send).unwrap();
+        let authority = [(Kind::Action, prompt())];
+        let checks = [(Kind::Action, CheckSource::Classifier)];
+        let permit = store
+            .dispatch(&send, &category(&send), &authority, &checks, FX.now_ms)
+            .unwrap();
         assert_eq!(permit.idempotency_key(), send.id());
-        assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
+        let added: Vec<_> = (store.history(usize::MAX).unwrap().into_iter())
+            .map(|view| (view.outcome, view.added_by_evy))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                (AuditOutcome::Dispatched, false),
+                (AuditOutcome::Allowed, true)
+            ]
+        );
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Dispatching));
+        assert_eq!(
+            authorities_in(&store.lock(), send.id()).unwrap(),
+            [(Kind::Action, Source::Prompt)]
+        );
+        let audit = audit_dump(&store);
+        assert_eq!(
+            code(dispatch(&store, &send, &authority, FX.now_ms)),
+            Code::AlreadyDispatched
+        );
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Dispatching));
+        assert_eq!(audit_dump(&store), audit);
+
         store
             .record_outcome(
                 send.id(),
@@ -1074,6 +819,10 @@ mod tests {
             Code::NotRecordable
         );
         assert_eq!(
+            code(store.record_outcome("never-dispatched", &Outcome::Unknown, FX.now_ms)),
+            Code::UnknownOperation
+        );
+        assert_eq!(
             outcomes(&store),
             [
                 AuditOutcome::Allowed,
@@ -1083,13 +832,71 @@ mod tests {
         );
     }
 
+    /// Every refusal at the store: a withdrawn, disconnected or expired grant, one that covers
+    /// something else and one that never existed.
     #[test]
-    fn operations_double_claim_gives_one_permit() {
+    fn operations_refused_dispatch_leaves_no_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
+        let action = new_grant("email_action");
+        let disconnected = store.grant(&action, FX.now_ms).unwrap();
+        let account = action.account.as_deref().unwrap();
+        assert_eq!(store.disconnect(account, FX.now_ms).unwrap(), 1);
+        let revoked = store.grant(&action, FX.now_ms).unwrap();
+        assert!(store.revoke(&revoked, FX.now_ms).unwrap());
+        let kept = store.grant(&action, FX.now_ms).unwrap();
+        let elsewhere = store
+            .grant(&new_grant("documents_edit"), FX.now_ms)
+            .unwrap();
+        let unknown = GrantId::from("never-saved".to_owned());
+        let audit = audit_dump(&store);
+
+        let send = op("send-1", "send");
+        for (grant, now_ms, expected) in [
+            (revoked, FX.now_ms, Code::GrantRevoked),
+            (disconnected, FX.now_ms, Code::AccountDisconnected),
+            (kept.clone(), FX.now_ms + life, Code::AuthorityExpired),
+            (elsewhere, FX.now_ms, Code::GrantMismatch),
+            (unknown, FX.now_ms, Code::UnknownGrant),
+        ] {
+            let authority = [(Kind::Action, Authority::Grant(grant))];
+            assert_eq!(code(dispatch(&store, &send, &authority, now_ms)), expected);
+            assert_eq!(store.state(send.id()).unwrap(), None, "{expected:?}");
+            assert_eq!(audit_dump(&store), audit, "{expected:?}");
+        }
+        let authority = [(Kind::Action, Authority::Grant(kept))];
+        assert!(dispatch(&store, &send, &authority, FX.now_ms + life - 1).is_ok());
+    }
+
+    #[test]
+    fn operations_failed_dispatch_records_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let send = op("send-1", "send");
+        let authority = [(Kind::Action, prompt())];
+        for table in ["operations", "authorities", "audit"] {
+            let fault = WriteFault::on(store.path(), table, &[Write::Insert]);
+            let Err(Refusal::Unavailable(error)) = dispatch(&store, &send, &authority, FX.now_ms)
+            else {
+                panic!("the {table} insert did not fail the dispatch");
+            };
+            assert!(error.to_string().contains(faults::MESSAGE), "{error}");
+            drop(fault);
+            assert_eq!(store.state(send.id()).unwrap(), None, "{table}");
+            let held = authorities_in(&store.lock(), send.id()).unwrap();
+            assert!(held.is_empty(), "{table}");
+            assert!(outcomes(&store).is_empty(), "{table}");
+        }
+        assert!(dispatch(&store, &send, &authority, FX.now_ms).is_ok());
+    }
+
+    #[test]
+    fn operations_double_dispatch_gives_one_permit() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(open(tmp.path()));
         let other = Arc::new(open(tmp.path()));
         let send = Arc::new(op("send-1", "send"));
-        begin(&store, &send, &[(Kind::Action, prompt())]);
         let barrier = Arc::new(Barrier::new(4));
         let threads: Vec<_> = [&store, &store, &other, &other]
             .into_iter()
@@ -1097,7 +904,7 @@ mod tests {
                 let (s, send, barrier) = (Arc::clone(s), Arc::clone(&send), Arc::clone(&barrier));
                 std::thread::spawn(move || {
                     barrier.wait();
-                    claim(&s, &send)
+                    dispatch(&s, &send, &[(Kind::Action, prompt())], FX.now_ms)
                 })
             })
             .collect();
@@ -1109,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn operations_concurrent_revoke_and_claim() {
+    fn operations_concurrent_revoke_and_dispatch() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(open(tmp.path()));
         let mut dispatched = 0;
@@ -1117,18 +924,15 @@ mod tests {
         for round in 0..FX.race_rounds {
             let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
             let send = Arc::new(op(&format!("send-{round}"), "send"));
-            begin(
-                &store,
-                &send,
-                &[(Kind::Action, Authority::Grant(grant.clone()))],
-            );
+            let authority = [(Kind::Action, Authority::Grant(grant.clone()))];
             let barrier = Arc::new(Barrier::new(2));
-            let claimer = {
+            let dispatcher = {
                 let (store, send, barrier) =
                     (Arc::clone(&store), Arc::clone(&send), Arc::clone(&barrier));
+                let authority = authority.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    claim(&store, &send)
+                    dispatch(&store, &send, &authority, FX.now_ms)
                 })
             };
             let revoker = {
@@ -1138,9 +942,9 @@ mod tests {
                     store.revoke(&grant, FX.now_ms).unwrap()
                 })
             };
-            let claimed = claimer.join().unwrap();
+            let permit = dispatcher.join().unwrap();
             assert!(revoker.join().unwrap());
-            match claimed {
+            match permit {
                 Ok(_) => {
                     dispatched += 1;
                     assert_eq!(store.state(send.id()).unwrap(), Some(State::Dispatching));
@@ -1148,67 +952,12 @@ mod tests {
                 Err(e) => {
                     refused += 1;
                     assert_eq!(e.code(), Some(Code::GrantRevoked));
-                    assert_eq!(store.state(send.id()).unwrap(), Some(State::Revoked));
+                    assert_eq!(store.state(send.id()).unwrap(), None);
                 }
             }
-            assert!(claim(&store, &send).is_err());
+            assert!(dispatch(&store, &send, &authority, FX.now_ms).is_err());
         }
         assert_eq!(dispatched + refused, FX.race_rounds);
-    }
-
-    #[test]
-    fn operations_revocation_invalidates_pending_operations() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = open(tmp.path());
-        let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
-        let send = op("send-1", "send");
-        begin(
-            &store,
-            &send,
-            &[(Kind::Action, Authority::Grant(grant.clone()))],
-        );
-        assert!(store.revoke(&grant, FX.now_ms).unwrap());
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Revoked));
-        assert_eq!(code(claim(&store, &send)), Code::GrantRevoked);
-        let again = store.begin(
-            &op("send-2", "send"),
-            &category(&send),
-            &[(Kind::Action, Authority::Grant(grant))],
-            store.policy_version(),
-            FX.now_ms,
-        );
-        assert_eq!(code(again), Code::GrantRevoked);
-
-        let action = new_grant("email_action");
-        let grant = store.grant(&action, FX.now_ms).unwrap();
-        let other = op("send-3", "send");
-        begin(&store, &other, &[(Kind::Action, Authority::Grant(grant))]);
-        store
-            .disconnect(action.account.as_deref().unwrap(), FX.now_ms)
-            .unwrap();
-        assert_eq!(store.state(other.id()).unwrap(), Some(State::Revoked));
-        assert_eq!(code(claim(&store, &other)), Code::GrantRevoked);
-    }
-
-    #[test]
-    fn operations_changed_digest_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = open(tmp.path());
-        let send = op("send-1", "send");
-        let changed = op("send-1", "send_changed");
-        assert_ne!(send.digest(), changed.digest());
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        let claimed = store.claim_dispatch(send.id(), changed.digest(), FX.now_ms);
-        assert_eq!(code(claimed), Code::DigestChanged);
-        let rebegun = store.begin(
-            &changed,
-            &category(&changed),
-            &[(Kind::Action, prompt())],
-            store.policy_version(),
-            FX.now_ms,
-        );
-        assert_eq!(code(rebegun), Code::DigestChanged);
-        assert!(claim(&store, &send).is_ok());
     }
 
     #[test]
@@ -1216,71 +965,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, prompt())]);
+        let authority = [(Kind::Action, prompt())];
         let late = FX.now_ms + FX.answer_ms;
         assert_eq!(
-            code(store.claim_dispatch(send.id(), send.digest(), late)),
+            code(dispatch(&store, &send, &authority, late)),
             Code::AuthorityExpired
         );
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Expired));
-        let stale = store.begin(
-            &op("send-2", "send"),
-            &category(&send),
-            &[(Kind::Action, prompt())],
-            store.policy_version(),
-            late,
-        );
-        assert_eq!(code(stale), Code::AuthorityExpired);
-    }
-
-    /// A saved grant that still counts when the operation is prepared has expired by the claim.
-    /// The same id cannot be begun again after that. The clock is the timestamp each call is
-    /// given.
-    #[test]
-    fn operations_grant_expires_between_begin_and_claim() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = open(tmp.path());
-        let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
-        let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
-        let early = op("send-1", "send");
-        store
-            .begin(
-                &early,
-                &category(&early),
-                &[(Kind::Action, Authority::Grant(grant.clone()))],
-                store.policy_version(),
-                FX.now_ms,
-            )
-            .unwrap();
-        let still = FX.now_ms + life - 1;
-        store
-            .claim_dispatch(early.id(), early.digest(), still)
-            .unwrap();
-
-        let late = op("send-2", "send");
-        store
-            .begin(
-                &late,
-                &category(&late),
-                &[(Kind::Action, Authority::Grant(grant.clone()))],
-                store.policy_version(),
-                still,
-            )
-            .unwrap();
-        let expired_at = FX.now_ms + life;
-        assert_eq!(
-            code(store.claim_dispatch(late.id(), late.digest(), expired_at)),
-            Code::AuthorityExpired
-        );
-        assert_eq!(store.state(late.id()).unwrap(), Some(State::Expired));
-        let stale = store.begin(
-            &op("send-3", "send"),
-            &category(&late),
-            &[(Kind::Action, Authority::Grant(grant))],
-            store.policy_version(),
-            expired_at,
-        );
-        assert_eq!(code(stale), Code::AuthorityExpired);
+        assert_eq!(store.state(send.id()).unwrap(), None);
+        assert!(outcomes(&store).is_empty());
+        assert!(dispatch(&store, &send, &authority, late - 1).is_ok());
     }
 
     #[test]
@@ -1289,75 +982,30 @@ mod tests {
         let store = open(tmp.path());
         let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
         let old = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
-        let send = op("send-1", "send");
-        store
-            .begin(
-                &send,
-                &category(&send),
-                &[(Kind::Action, Authority::Grant(old.clone()))],
-                store.policy_version(),
-                FX.now_ms,
-            )
-            .unwrap();
         let later = FX.now_ms + life;
         let renewed = store.grant(&new_grant("email_action"), later).unwrap();
         assert_ne!(old, renewed);
+        let send = op("send-1", "send");
+        let on = |grant| [(Kind::Action, Authority::Grant(grant))];
         assert_eq!(
-            code(store.claim_dispatch(send.id(), send.digest(), later)),
+            code(dispatch(&store, &send, &on(old), later)),
             Code::AuthorityExpired
         );
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Expired));
-        let on_old = store.begin(
-            &op("send-2", "send"),
-            &category(&send),
-            &[(Kind::Action, Authority::Grant(old))],
-            store.policy_version(),
-            later,
-        );
-        assert_eq!(code(on_old), Code::AuthorityExpired);
-        let fresh = op("send-3", "send");
-        store
-            .begin(
-                &fresh,
-                &category(&fresh),
-                &[(Kind::Action, Authority::Grant(renewed))],
-                store.policy_version(),
-                later,
-            )
-            .unwrap();
-        store
-            .claim_dispatch(fresh.id(), fresh.digest(), later)
-            .unwrap();
+        assert_eq!(store.state(send.id()).unwrap(), None);
+        assert!(dispatch(&store, &send, &on(renewed), later).is_ok());
     }
 
     #[test]
-    fn operations_policy_version_change_invalidates() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut store = open(tmp.path());
-        let send = op("send-1", "send");
-        let current = store.policy_version();
-        let stale = store.begin(
-            &send,
-            &category(&send),
-            &[(Kind::Action, prompt())],
-            current + 1,
-            FX.now_ms,
-        );
-        assert_eq!(code(stale), Code::PolicyChanged);
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        store.set_policy_version(current + 1);
-        assert_eq!(code(claim(&store, &send)), Code::PolicyChanged);
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Expired));
-    }
-
-    #[test]
-    fn operations_owner_request_is_spent_once_and_never_scheduled() {
+    fn operations_owner_request_counts_once_and_never_scheduled() {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, Authority::OwnerRequest)]);
-        assert!(claim(&store, &send).is_ok());
-        assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
+        let request = [(Kind::Action, Authority::OwnerRequest)];
+        assert!(dispatch(&store, &send, &request, FX.now_ms).is_ok());
+        assert_eq!(
+            code(dispatch(&store, &send, &request, FX.now_ms)),
+            Code::AlreadyDispatched
+        );
 
         let mut turn = FX.turn.clone();
         turn.source = TaskSource::Scheduled;
@@ -1369,25 +1017,21 @@ mod tests {
             example.parameters.clone(),
         )
         .unwrap();
-        let refused = store.begin(
-            &scheduled,
-            &category(&scheduled),
-            &[(Kind::Action, Authority::OwnerRequest)],
-            store.policy_version(),
-            FX.now_ms,
+        assert_eq!(
+            code(dispatch(&store, &scheduled, &request, FX.now_ms)),
+            Code::InvalidAuthority
         );
-        assert_eq!(code(refused), Code::InvalidAuthority);
-        let twice = store.begin(
-            &op("send-3", "send"),
-            &category(&send),
-            &[
-                (Kind::Action, Authority::OwnerRequest),
-                (Kind::Action, prompt()),
-            ],
-            store.policy_version(),
-            FX.now_ms,
+        assert_eq!(store.state(scheduled.id()).unwrap(), None);
+        let twice = op("send-3", "send");
+        let both = [
+            (Kind::Action, Authority::OwnerRequest),
+            (Kind::Action, prompt()),
+        ];
+        assert_eq!(
+            code(dispatch(&store, &twice, &both, FX.now_ms)),
+            Code::InvalidAuthority
         );
-        assert_eq!(code(twice), Code::InvalidAuthority);
+        assert_eq!(store.state(twice.id()).unwrap(), None);
     }
 
     #[test]
@@ -1396,49 +1040,18 @@ mod tests {
         let store = open(tmp.path());
         let provider = Provider::default();
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        provider.send(&claim(&store, &send).unwrap());
+        let authority = [(Kind::Action, prompt())];
+        provider.send(&dispatch(&store, &send, &authority, FX.now_ms).unwrap());
         store
-            .record_outcome(send.id(), &Outcome::Failed { no_effect: true }, FX.now_ms)
+            .record_outcome(send.id(), &Outcome::Failed, FX.now_ms)
             .unwrap();
-        assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
-        assert_eq!(store.recover(FX.now_ms).unwrap(), Recovered::default());
-        assert_eq!(provider.count(), 1);
-
-        assert!(begin(&store, &send, &[(Kind::Action, prompt())]).fresh);
-        provider.send(&claim(&store, &send).unwrap());
-        store
-            .record_outcome(send.id(), &Outcome::Failed { no_effect: false }, FX.now_ms)
-            .unwrap();
-        let again = store.begin(
-            &send,
-            &category(&send),
-            &[(Kind::Action, prompt())],
-            store.policy_version(),
-            FX.now_ms,
-        );
-        assert_eq!(code(again), Code::AlreadyDispatched);
-        assert_eq!(provider.count(), 2);
-    }
-
-    #[test]
-    fn operations_cancel_and_expire() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = open(tmp.path());
-        let first = op("send-1", "send");
-        let second = op("send-2", "send");
-        begin(&store, &first, &[(Kind::Action, prompt())]);
-        begin(&store, &second, &[(Kind::Action, prompt())]);
-        assert!(store.cancel(first.id(), FX.now_ms).unwrap());
-        assert!(!store.cancel(first.id(), FX.now_ms).unwrap());
-        assert_eq!(code(claim(&store, &first)), Code::Cancelled);
-        assert!(store.expire(second.id(), FX.now_ms).unwrap());
-        assert_eq!(code(claim(&store, &second)), Code::AuthorityExpired);
-        assert!(!store.cancel("never-begun", FX.now_ms).unwrap());
+        assert_eq!(store.recover(FX.now_ms).unwrap(), 0);
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Failed));
         assert_eq!(
-            code(store.claim_dispatch("never-begun", first.digest(), FX.now_ms)),
-            Code::UnknownOperation
+            code(dispatch(&store, &send, &authority, FX.now_ms)),
+            Code::AlreadyDispatched
         );
+        assert_eq!(provider.count(), 1);
     }
 
     #[test]
@@ -1446,35 +1059,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
         let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
-        let waiting = op("send-1", "send");
-        let sent = op("send-2", "send");
-        let on_grant = op("send-3", "send");
-        begin(&store, &waiting, &[(Kind::Action, prompt())]);
-        begin(&store, &sent, &[(Kind::Action, Authority::OwnerRequest)]);
-        begin(
-            &store,
-            &on_grant,
-            &[(Kind::Action, Authority::Grant(grant))],
-        );
-        claim(&store, &sent).unwrap();
+        let sent = op("send-1", "send");
+        let on_grant = op("send-2", "send");
+        let done = op("send-3", "send");
+        let request = [(Kind::Action, Authority::OwnerRequest)];
+        let granted = [(Kind::Action, Authority::Grant(grant))];
+        dispatch(&store, &sent, &request, FX.now_ms).unwrap();
+        dispatch(&store, &on_grant, &granted, FX.now_ms).unwrap();
+        dispatch(&store, &done, &request, FX.now_ms).unwrap();
+        let completed = Outcome::Completed { provider_ref: None };
+        store
+            .record_outcome(done.id(), &completed, FX.now_ms)
+            .unwrap();
         drop(store);
 
         let store = open(tmp.path());
-        let recovered = store.recover(FX.now_ms).unwrap();
-        assert_eq!(
-            recovered,
-            Recovered {
-                expired: 2,
-                unknown: 1
-            }
-        );
-        for pending in [&waiting, &on_grant] {
-            assert_eq!(store.state(pending.id()).unwrap(), Some(State::Expired));
-            assert_eq!(code(claim(&store, pending)), Code::AuthorityExpired);
+        assert_eq!(store.recover(FX.now_ms).unwrap(), 2);
+        for (interrupted, authority) in [(&sent, &request), (&on_grant, &granted)] {
+            assert_eq!(store.state(interrupted.id()).unwrap(), Some(State::Unknown));
+            assert_eq!(
+                code(dispatch(&store, interrupted, authority, FX.now_ms)),
+                Code::AlreadyDispatched
+            );
         }
-        assert_eq!(store.state(sent.id()).unwrap(), Some(State::Unknown));
-        assert_eq!(code(claim(&store, &sent)), Code::AlreadyDispatched);
-        assert_eq!(store.unresolved().unwrap(), [sent.id()]);
+        assert_eq!(store.state(done.id()).unwrap(), Some(State::Completed));
+        assert_eq!(store.unresolved().unwrap(), [sent.id(), on_grant.id()]);
         assert_eq!(
             store
                 .lookup(&FX.turn.owner, &FX.turn.host, FX.now_ms)
@@ -1490,11 +1099,11 @@ mod tests {
             recent,
             [
                 AuditOutcome::Unknown,
-                AuditOutcome::Expired,
-                AuditOutcome::Expired
+                AuditOutcome::Unknown,
+                AuditOutcome::Completed
             ]
         );
-        assert_eq!(store.recover(FX.now_ms).unwrap(), Recovered::default());
+        assert_eq!(store.recover(FX.now_ms).unwrap(), 0);
     }
 
     #[test]
@@ -1502,50 +1111,46 @@ mod tests {
         #[derive(Clone, Copy, Debug)]
         /// The step the process dies just before.
         enum Crash {
-            Claim,
+            Dispatch,
             Provider,
             Recording,
         }
-        for crash in [Crash::Claim, Crash::Provider, Crash::Recording] {
+        for crash in [Crash::Dispatch, Crash::Provider, Crash::Recording] {
             let tmp = tempfile::tempdir().unwrap();
             let provider = Provider::default();
             let send = op("send-1", "send");
+            let authority = [(Kind::Action, prompt())];
             {
                 let store = open(tmp.path());
-                begin(&store, &send, &[(Kind::Action, prompt())]);
                 match crash {
-                    Crash::Claim => {}
+                    Crash::Dispatch => {}
                     Crash::Provider => {
-                        claim(&store, &send).unwrap();
+                        dispatch(&store, &send, &authority, FX.now_ms).unwrap();
                     }
-                    Crash::Recording => provider.send(&claim(&store, &send).unwrap()),
+                    Crash::Recording => {
+                        provider.send(&dispatch(&store, &send, &authority, FX.now_ms).unwrap());
+                    }
                 }
             }
             let store = open(tmp.path());
             store.recover(FX.now_ms).unwrap();
             let recovered = store.state(send.id()).unwrap();
-            if let Ok(permit) = claim(&store, &send) {
-                provider.send(&permit);
+            let unresolved = store.unresolved().unwrap();
+            let again = dispatch(&store, &send, &authority, FX.now_ms);
+            if let Ok(permit) = &again {
+                provider.send(permit);
             }
-            let rebegun = store.begin(
-                &send,
-                &category(&send),
-                &[(Kind::Action, prompt())],
-                store.policy_version(),
-                FX.now_ms,
-            );
             assert!(provider.count() <= 1, "{crash:?}");
             match crash {
-                Crash::Claim => {
-                    assert_eq!(recovered, Some(State::Expired));
-                    assert!(store.unresolved().unwrap().is_empty());
-                    assert!(rebegun.is_ok(), "{crash:?}");
-                    assert_eq!(provider.count(), 0);
+                Crash::Dispatch => {
+                    assert_eq!(recovered, None);
+                    assert!(unresolved.is_empty());
+                    assert!(again.is_ok());
                 }
                 Crash::Provider | Crash::Recording => {
                     assert_eq!(recovered, Some(State::Unknown), "{crash:?}");
-                    assert_eq!(code(rebegun), Code::AlreadyDispatched, "{crash:?}");
-                    assert_eq!(store.unresolved().unwrap(), [send.id()], "{crash:?}");
+                    assert_eq!(code(again), Code::AlreadyDispatched, "{crash:?}");
+                    assert_eq!(unresolved, [send.id()], "{crash:?}");
                     let views = store.history(usize::MAX).unwrap();
                     assert_eq!(views[0].outcome, AuditOutcome::Unknown, "{crash:?}");
                 }
@@ -1558,8 +1163,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        claim(&store, &send).unwrap();
+        dispatch(&store, &send, &[(Kind::Action, prompt())], FX.now_ms).unwrap();
         store
             .record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)
             .unwrap();
@@ -1573,14 +1177,8 @@ mod tests {
             .unwrap();
         assert!(store.unresolved().unwrap().is_empty());
         assert_eq!(
-            code(store.record_outcome(send.id(), &Outcome::Failed { no_effect: true }, FX.now_ms)),
+            code(store.record_outcome(send.id(), &Outcome::Failed, FX.now_ms)),
             Code::NotRecordable
-        );
-        let pending = op("send-2", "send");
-        begin(&store, &pending, &[(Kind::Action, prompt())]);
-        assert_eq!(
-            code(store.record_outcome(pending.id(), &Outcome::Unknown, FX.now_ms)),
-            Code::NotDispatched
         );
     }
 
@@ -1615,10 +1213,7 @@ mod tests {
                 FX.now_ms,
             )
             .unwrap();
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        let changed = store.claim_dispatch(send.id(), &secrets[0], FX.now_ms);
-        assert_eq!(code(changed), Code::DigestChanged);
-        claim(&store, &send).unwrap();
+        dispatch(&store, &send, &[(Kind::Action, prompt())], FX.now_ms).unwrap();
         store
             .record_outcome(
                 send.id(),
@@ -1677,7 +1272,8 @@ mod tests {
                     let checks = CheckSource::ALL.map(Some);
                     for check in std::iter::once(None).chain(checks) {
                         let category = category(&op("x", "send"));
-                        let text = sentence(*outcome, source, kind, check, category.as_str());
+                        let text =
+                            sentence(*outcome, source, kind, check, category.as_str()).unwrap();
                         assert!(text.contains(subject.as_str()), "{text}");
                     }
                 }
@@ -1690,6 +1286,28 @@ mod tests {
     }
 
     #[test]
+    fn operations_history_names_only_categories_evy_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let id = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+        assert!(store.revoke(&id, FX.now_ms).unwrap());
+        let write = |category: &str| {
+            store
+                .lock()
+                .execute("UPDATE audit SET category = ?1", [category])
+                .unwrap()
+        };
+        let unknown = &PERMISSIONS.vocabulary.unknown_category;
+        write(unknown);
+        let subject = &PERMISSION_STORE.history.subjects[unknown];
+        assert!(store.history(1).unwrap()[0].summary.contains(subject));
+        write("borrowed");
+        let error = store.history(1).unwrap_err().to_string();
+        assert!(error.contains("category"), "{error}");
+        assert!(!error.contains("borrowed"), "{error}");
+    }
+
+    #[test]
     fn operations_pruning_keeps_duplicate_prevention() {
         let tmp = tempfile::tempdir().unwrap();
         let mut limited = settings();
@@ -1697,8 +1315,7 @@ mod tests {
         let store =
             PermissionStore::open(&crate::config::DataLayout::new(tmp.path()), &limited).unwrap();
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, prompt())]);
-        claim(&store, &send).unwrap();
+        dispatch(&store, &send, &[(Kind::Action, prompt())], FX.now_ms).unwrap();
         store
             .record_outcome(
                 send.id(),
@@ -1710,15 +1327,15 @@ mod tests {
         assert_eq!(store.history(usize::MAX).unwrap().len(), FX.audit_rows);
         store.prune_audit(i64::MAX).unwrap();
         assert!(store.history(usize::MAX).unwrap().is_empty());
-        assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
-        let again = store.begin(
-            &send,
-            &category(&send),
-            &[(Kind::Action, prompt())],
-            store.policy_version(),
-            FX.now_ms,
+        assert_eq!(
+            code(dispatch(
+                &store,
+                &send,
+                &[(Kind::Action, prompt())],
+                FX.now_ms
+            )),
+            Code::AlreadyDispatched
         );
-        assert_eq!(code(again), Code::AlreadyDispatched);
     }
 
     #[test]
@@ -1729,11 +1346,14 @@ mod tests {
         let store =
             PermissionStore::open(&crate::config::DataLayout::new(tmp.path()), &impatient).unwrap();
         let send = op("send-1", "send");
-        begin(&store, &send, &[(Kind::Action, prompt())]);
+        let authority = [(Kind::Action, prompt())];
 
         let blocker = Connection::open(store.path()).unwrap();
         blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        assert!(matches!(claim(&store, &send), Err(Refusal::Unavailable(_))));
+        assert!(matches!(
+            dispatch(&store, &send, &authority, FX.now_ms),
+            Err(Refusal::Unavailable(_))
+        ));
         assert!(matches!(
             store.grant(&new_grant("email_access"), FX.now_ms),
             Err(Refusal::Unavailable(_))
@@ -1741,7 +1361,7 @@ mod tests {
         assert!(store.recover(FX.now_ms).is_err());
         blocker.execute_batch("ROLLBACK").unwrap();
 
-        assert_eq!(store.state(send.id()).unwrap(), Some(State::Pending));
-        assert!(claim(&store, &send).is_ok());
+        assert_eq!(store.state(send.id()).unwrap(), None);
+        assert!(dispatch(&store, &send, &authority, FX.now_ms).is_ok());
     }
 }

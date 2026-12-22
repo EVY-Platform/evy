@@ -1,0 +1,7 @@
+name: evy
+description: "Asks EVY before every tool call and reports how each allowed call ended."
+author: "EVY"
+provides_hooks:
+  - on_session_open
+  - pre_tool_call
+  - post_tool_call

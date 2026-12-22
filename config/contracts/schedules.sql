@@ -1,6 +1,6 @@
 -- Schedule projections. `requested_schedule_runs` indexes queued runs: the literal rank in
--- its predicate is `run_ranks.requested` in storage.json, and schedule-queries.sql spells the
--- same predicate so SQLite can use the partial index.
+-- its predicate is `REQUESTED` in crates/evy-host/src/store/schedules.rs, and
+-- schedule-queries.sql spells the same predicate so SQLite can use the partial index.
 CREATE TABLE IF NOT EXISTS schedules (
     id TEXT PRIMARY KEY, version TEXT NOT NULL, revision INTEGER NOT NULL,
     removed INTEGER NOT NULL, body TEXT NOT NULL);

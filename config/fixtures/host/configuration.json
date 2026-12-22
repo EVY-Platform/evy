@@ -84,7 +84,7 @@
       }
     },
     {
-      "why": "an explicit smaller Pi window keeps the former behaviour",
+      "why": "Pi's window can be set smaller than Ollama's",
       "env": {
         "EVY_PI_CONTEXT_LENGTH": "32768"
       },

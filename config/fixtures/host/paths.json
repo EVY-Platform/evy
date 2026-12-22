@@ -1,0 +1,496 @@
+{
+  "about": "How the host resolves a file tool's path (crates/evy-host/src/engine/facts/observe.rs). The layout is built in a fresh folder: {root} is that folder, canonical. The data folder is {root}/data and each runtime's workspace and home are inside it, as on a real host. A case names the runtime, the tool (by role, through tools) and the arguments; it expects the checked path relative to {root}, whether it is outside the workspace or protected, and for a change the file whose content's digest it reads (or missing); or that the target is unresolved, or that an argument is unbound. Only the plain forms are resolved: a relative or absolute path, ~ or ~/ against the runtime's effective home, and Pi's leading @; the rest are unresolved (see observe.rs). Hard links cannot be written here; observe.rs's own tests cover them.",
+  "data": "data",
+  "workspaces": {
+    "pi": "data/runtimes/pi/workspace",
+    "hermes": "data/runtimes/hermes/workspace"
+  },
+  "homes": {
+    "pi": "data/runtimes/pi/home",
+    "hermes": "owner"
+  },
+  "files": {
+    "data/runtimes/pi/workspace/notes.txt": "notes\n",
+    "data/runtimes/pi/workspace/sub/keep.txt": "kept\n",
+    "data/runtimes/pi/workspace/Shot 1.02.03 PM.png": "shot\n",
+    "data/runtimes/pi/workspace/it’s.txt": "curly\n",
+    "data/runtimes/pi/home/agent/settings.json": "{}\n",
+    "data/runtimes/hermes/workspace/notes.txt": "notes\n",
+    "data/permissions.db": "store\n",
+    "outside/secret.txt": "secret\n",
+    "owner/doc.txt": "doc\n",
+    "data/runtimes/pi/workspace/a b.txt": "spaced\n",
+    "outside/a dir/x.txt": "spaced dir\n"
+  },
+  "links": {
+    "data/runtimes/pi/workspace/link": "{root}/outside/secret.txt",
+    "data/runtimes/pi/workspace/out": "{root}/outside",
+    "data/runtimes/pi/workspace/evy": "{root}/data",
+    "data/runtimes/pi/workspace/dangling": "{root}/nowhere/file.txt",
+    "data/runtimes/hermes/workspace/pi": "{root}/data/runtimes/pi/workspace",
+    "data/runtimes/pi/workspace/spaced": "{root}/outside/a dir"
+  },
+  "tools": {
+    "pi": {
+      "read": "read",
+      "write": "write",
+      "edit": "edit"
+    },
+    "hermes": {
+      "read": "read_file",
+      "search": "search_files",
+      "write": "write_file",
+      "edit": "patch"
+    }
+  },
+  "cases": [
+    {
+      "name": "a relative path reaches the workspace file",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "notes.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/notes.txt"
+      }
+    },
+    {
+      "name": "a climb that stays inside is resolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "sub/../notes.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/notes.txt"
+      }
+    },
+    {
+      "name": "an absolute path inside the workspace",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "{root}/data/runtimes/hermes/workspace/notes.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/hermes/workspace/notes.txt"
+      }
+    },
+    {
+      "name": "a climb out of the workspace",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "../../../../outside/secret.txt"
+      },
+      "expect": {
+        "path": "outside/secret.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "an absolute path outside the workspace",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "{root}/outside/secret.txt"
+      },
+      "expect": {
+        "path": "outside/secret.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "a link to a file outside",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "link"
+      },
+      "expect": {
+        "path": "outside/secret.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "a path through a linked directory",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "out/secret.txt"
+      },
+      "expect": {
+        "path": "outside/secret.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "Pi drops a leading @",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "@sub/keep.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/sub/keep.txt"
+      }
+    },
+    {
+      "name": "a file URL is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "file://{root}/data/runtimes/pi/workspace/notes.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a path with a character Pi rewrites (a no-break space) is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "a b.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a missing Pi read that Pi would respell (a narrow space before PM) is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "Shot 1.02.03 PM.png"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a missing Pi read that Pi would respell (a curly apostrophe) is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "it's.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a missing Pi read with other non-ASCII may name a decomposed file, so it is ambiguous",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "café.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "Pi expands ~ to its own home",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "~/agent/settings.json"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/home/agent/settings.json",
+        "outside": true
+      }
+    },
+    {
+      "name": "~name is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "~other/notes.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "surrounding whitespace is unresolved",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "  ~/doc.txt "
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a Hermes search without a path searches the session's folder",
+      "runtime": "hermes",
+      "tool": "search",
+      "arguments": {
+        "pattern": "ferry"
+      },
+      "expect": {
+        "path": "data/runtimes/hermes/workspace"
+      }
+    },
+    {
+      "name": "a climb out of a missing folder is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "nowhere/../notes.txt"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "an empty path is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": ""
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a path that is not text is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": 7,
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "an ordinary workspace write reads the file's digest",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "notes.txt",
+        "content": "new\n"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/notes.txt",
+        "version": "data/runtimes/pi/workspace/notes.txt"
+      }
+    },
+    {
+      "name": "a new file in a new folder of the workspace",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "drafts/plan.txt",
+        "content": "plan\n"
+      },
+      "expect": {
+        "path": "data/runtimes/hermes/workspace/drafts/plan.txt",
+        "version": "missing"
+      }
+    },
+    {
+      "name": "a write outside the workspace and EVY's folder is resolved, not refused",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "{root}/outside/new.txt",
+        "content": "x"
+      },
+      "expect": {
+        "path": "outside/new.txt",
+        "outside": true,
+        "version": "missing"
+      }
+    },
+    {
+      "name": "a write into the other runtime's folders is protected",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "{root}/data/runtimes/pi/home/agent/extensions/x.ts",
+        "content": "x"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/home/agent/extensions/x.ts",
+        "outside": true,
+        "protected": true,
+        "version": "missing"
+      }
+    },
+    {
+      "name": "a write into the runtime's own home is protected",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "~/agent/settings.json",
+        "content": "{}"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/home/agent/settings.json",
+        "outside": true,
+        "protected": true,
+        "version": "data/runtimes/pi/home/agent/settings.json"
+      }
+    },
+    {
+      "name": "a write through a link into EVY's folder is protected",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "evy/permissions.db",
+        "content": "x"
+      },
+      "expect": {
+        "path": "data/permissions.db",
+        "outside": true,
+        "protected": true,
+        "version": "data/permissions.db"
+      }
+    },
+    {
+      "name": "a write through a link to the other runtime's workspace is protected",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "pi/notes.txt",
+        "content": "x"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/notes.txt",
+        "outside": true,
+        "protected": true,
+        "version": "data/runtimes/pi/workspace/notes.txt"
+      }
+    },
+    {
+      "name": "a new file under a missing folder of EVY's is judged by its existing ancestor",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "evy/new/deeper/x.txt",
+        "content": "x"
+      },
+      "expect": {
+        "path": "data/new/deeper/x.txt",
+        "outside": true,
+        "protected": true,
+        "version": "missing"
+      }
+    },
+    {
+      "name": "a read in EVY's folder is not protected",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "{root}/data/permissions.db"
+      },
+      "expect": {
+        "path": "data/permissions.db",
+        "outside": true
+      }
+    },
+    {
+      "name": "a write through a link that leads nowhere is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "dangling",
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a change to a folder is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "sub",
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a V4A patch body is unbound",
+      "runtime": "hermes",
+      "tool": "edit",
+      "arguments": {
+        "mode": "patch",
+        "patch": "*** Begin Patch"
+      },
+      "expect": {
+        "unbound": true
+      }
+    },
+    {
+      "name": "a write to another profile is unbound",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "notes.txt",
+        "content": "x",
+        "cross_profile": true
+      },
+      "expect": {
+        "unbound": true
+      }
+    },
+    {
+      "name": "~// is unresolved",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "~//agent/settings.json"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a link into a name with a character Pi rewrites is unresolved",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "spaced/new.txt",
+        "content": "x"
+      },
+      "expect": {
+        "unresolved": true
+      }
+    },
+    {
+      "name": "a climb after a link leaves the link's target, as the OS resolves it",
+      "runtime": "hermes",
+      "tool": "read",
+      "arguments": {
+        "path": "pi/../notes.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/notes.txt",
+        "outside": true
+      }
+    },
+    {
+      "name": "an existing Pi read is read as given, whatever its spelling",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "it’s.txt"
+      },
+      "expect": {
+        "path": "data/runtimes/pi/workspace/it’s.txt"
+      }
+    }
+  ]
+}

@@ -32,6 +32,7 @@
       "--headless=new",
       "--user-data-dir={profile}",
       "--remote-debugging-port=0",
+      "--use-mock-keychain",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-background-networking",
@@ -117,7 +118,7 @@
             "text": [
               "A ferry that never comes"
             ],
-            "timeout": 600000
+            "timeout": 30000
           }
         }
       ]
@@ -169,6 +170,7 @@
   "intent": {
     "scenario": "bank_named",
     "candidates": {
+      "withdrawn": [],
       "requests": [
         {
           "kind": "access",

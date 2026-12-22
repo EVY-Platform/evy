@@ -58,8 +58,8 @@ jobs:
           SKIP: cargo-fmt,cargo-clippy,gitleaks
         run: prek run --all-files --show-diff-on-failure
 
-      # Pi loads its gate as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
-      # the gate's tests run on that Node.
+      # Pi loads its hook as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
+      # the hook's tests run on that Node.
       - name: Read EVY's Node version
         id: node
         shell: bash
@@ -73,10 +73,10 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
 
-      # Checked against that Node's types and the pinned Pi package, then tested with the cases
-      # it shares with the Hermes gate, in a scratch folder.
-      - name: Type-check and test the Pi gate
-        run: scripts/pi-gate-check.sh "$RUNNER_TEMP/pi-gate"
+      # Checked against that Node's types and the pinned Pi package, then tested with the wire
+      # cases it shares with the Hermes hook and the host, in a scratch folder.
+      - name: Type-check and test the Pi hook
+        run: scripts/pi-hook-check.sh "$RUNNER_TEMP/pi-hook"
 
   permission-tests:
     name: EVY Permission tests
@@ -103,7 +103,7 @@ jobs:
           "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
             -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
 
-      - name: Type-check and test the training scripts and the Hermes gate
+      - name: Type-check and test the training scripts and the Hermes hook
         run: scripts/python-tests.sh "$RUNNER_TEMP/permissions"
 
   rust:
@@ -247,7 +247,7 @@ jobs:
         run: df -h .
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run only
+  # the installed Pi and Hermes, their tools and EVY's hooks. The real-model suites run only
   # locally (README). live_browser is left out: its throwaway browser starts Chrome and Edge from
   # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
   # become a required check; on a pull request that touches nothing it tests, it skips its steps.
@@ -313,7 +313,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: >-
           cargo test --locked -p evy-host --no-fail-fast
-          --test live_tools --test live_approvals --test live_hermes_files
+          --test live_tools --test live_approvals
           -- --ignored --test-threads=1
 
       # When nothing was restored: saved even if a test failed, once both installs are complete.

@@ -56,7 +56,7 @@
     "dir": "classifier"
   },
   "manifest": "manifest.json",
-  "manifest_sha256": "160b8b85a9c7d92eba659c28802f9d440ce1787b03e2b621fd0e09b8f16e8d74",
+  "manifest_sha256": "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81",
   "model_extension": "cbm",
   "heads": [
     {

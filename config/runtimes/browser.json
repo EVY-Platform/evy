@@ -3,7 +3,6 @@
     "name": "browser",
     "label": "browser support"
   },
-  "home_variable": "HOME",
   "placeholders": {
     "home": "home",
     "user_data_dir": "user_data_dir"

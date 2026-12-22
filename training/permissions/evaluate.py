@@ -723,7 +723,7 @@ def run(bundle, split, reference="authored", unseal=False, reports=None, results
     chosen = [row for row in rows if row["split"] == split]
     entries, reference_sha = load_reference(chosen, reference)
     chosen = _overlay(chosen, entries)
-    withheld = loaded.get("withheld") or {}
+    withheld = loaded["withheld"]
     scored_rows = [row for row in chosen if row["id"] not in withheld]
     if not scored_rows:
         raise ValueError("zero coverage")

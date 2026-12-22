@@ -4,10 +4,10 @@
 //! - **Separate and private.** One SQLite database at [`DataLayout::permissions_db`], apart
 //!   from the chat store, sync, exports and every runtime mount. Its directory is owner-only and
 //!   the database and SQLite's side files are tightened to owner-only on every open.
-//! - **Versioned.** `config/contracts/permissions.sql` holds numbered migrations; each runs in
-//!   its own transaction and records its number in `user_version`. A database written by a newer
-//!   build, or one that fails SQLite's integrity check, is refused and left exactly as it was:
-//!   dispatch history is never silently reset.
+//! - **One schema.** `config/contracts/permissions.sql` is applied to an empty database in one
+//!   transaction. A database that holds anything else than exactly that schema, or fails SQLite's
+//!   integrity check, is refused and left exactly as it was: dispatch history is never silently
+//!   reset.
 //! - **Fail closed.** Every failure to read or commit is a [`StoreUnavailable`]: the caller
 //!   pauses protected work and keeps ordinary tasks running. Nothing here is ever a reason to
 //!   proceed.
@@ -15,8 +15,8 @@
 //!   narrowed to an account, a document, folder or site, and one effect. A high-risk approval is
 //!   never stored as a grant. It counts for the configured lifetime from `issued_at_ms`; saving
 //!   it again after that records a new grant and leaves the old id expired. Revoking a grant, or
-//!   disconnecting its account, takes effect in the same transaction for every operation still
-//!   waiting on it.
+//!   disconnecting its account, counts for every operation not yet dispatched: the dispatch
+//!   checks each grant again in its own transaction.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -30,7 +30,7 @@ use super::operations::{self, AuditReason, Code, Refusal, Source};
 use super::policy::{Category, EffectKind, Grant, Kind, Risk, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
 use crate::config::{DataLayout, PermissionSettings, create_private_dir};
-use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS, PERMISSIONS_SQL, fill, wire_name};
+use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS_SQL, fill, wire_name};
 
 /// The store could not read or commit what protected work depends on. Pause that work; keep
 /// verifiably ordinary tasks available.
@@ -89,6 +89,21 @@ pub(crate) struct NewGrant {
     pub risk: Risk,
 }
 
+impl NewGrant {
+    fn grant(&self) -> Grant {
+        Grant {
+            owner: self.owner.clone(),
+            host: self.host.clone(),
+            account: self.account.clone(),
+            category: self.category.clone(),
+            kind: self.kind,
+            selector: self.selector.clone(),
+            operation: self.operation,
+            revoked: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedGrant {
     pub id: GrantId,
@@ -102,8 +117,6 @@ pub(crate) struct PermissionStore {
     conn: Mutex<Connection>,
     path: PathBuf,
     settings: PermissionSettings,
-    /// The decision table version operations must still be decided under at dispatch.
-    policy_version: u32,
 }
 
 impl std::fmt::Debug for PermissionStore {
@@ -127,14 +140,6 @@ impl PermissionStore {
         path: &Path,
         settings: &PermissionSettings,
     ) -> Result<PermissionStore, StoreUnavailable> {
-        PermissionStore::open_with(path, settings, PERMISSIONS_SQL)
-    }
-
-    fn open_with(
-        path: &Path,
-        settings: &PermissionSettings,
-        migrations: &str,
-    ) -> Result<PermissionStore, StoreUnavailable> {
         let dir = (path.parent())
             .filter(|dir| !dir.as_os_str().is_empty())
             .ok_or_else(|| anyhow!("{} has no directory", path.display()))?;
@@ -149,25 +154,21 @@ impl PermissionStore {
         if check != PERMISSION_STORE.healthy {
             return Err(anyhow!("{} is damaged: {check}", path.display()).into());
         }
+        // First, because setting the journal mode writes to the file.
+        ensure_schema(&mut conn).with_context(|| format!("opening {}", path.display()))?;
         for (pragma, value) in &PERMISSION_STORE.pragmas {
             conn.pragma_update(None, pragma, value)?;
         }
-        migrate(&mut conn, migrations)?;
         tighten(path)?;
         Ok(PermissionStore {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             settings: settings.clone(),
-            policy_version: PERMISSIONS.policy_version,
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
-    }
-
-    pub(crate) fn policy_version(&self) -> u32 {
-        self.policy_version
     }
 
     pub(super) fn settings(&self) -> &PermissionSettings {
@@ -214,24 +215,17 @@ impl PermissionStore {
             if grant.risk >= Risk::High {
                 return Err(Refusal::Refused(Code::HighRisk));
             }
-            if !valid(grant) {
+            if malformed(&grant.grant()).is_some() {
                 return Err(Refusal::Refused(Code::InvalidGrant));
             }
         }
         if new.is_empty() {
             return Ok(Vec::new());
         }
-        let policy_version = self.policy_version;
         let ids = self.transact(|tx| {
             let mut ids = Vec::with_capacity(new.len());
             for grant in new {
-                ids.push(insert_grant(
-                    tx,
-                    grant,
-                    policy_version,
-                    now_ms,
-                    self.grant_lifetime_ms(),
-                )?);
+                ids.push(insert_grant(tx, grant, now_ms, self.grant_lifetime_ms())?);
             }
             Ok(ids)
         })?;
@@ -257,12 +251,8 @@ impl PermissionStore {
         let mut out = Vec::new();
         for row in rows {
             let stored = row?;
-            // A grant whose words the current vocabulary no longer has covers nothing.
-            if stored.issued_at_ms <= now_ms
-                && now_ms < stored.expires_at_ms
-                && let Some(saved) = stored.decode()
-            {
-                out.push(saved);
+            if stored.issued_at_ms <= now_ms && now_ms < stored.expires_at_ms {
+                out.push(stored.decode()?);
             }
         }
         Ok(out)
@@ -289,10 +279,8 @@ impl PermissionStore {
         Ok((self.list(owner, host, now_ms)?.iter()).map(view).collect())
     }
 
-    /// Withdraw a grant. Every operation still waiting on it is invalidated in the same
-    /// transaction. Returns whether the grant was in force.
+    /// Withdraw a grant: no later dispatch can rely on it. Returns whether it was in force.
     pub(crate) fn revoke(&self, id: &GrantId, now_ms: i64) -> Result<bool, StoreUnavailable> {
-        let policy_version = self.policy_version;
         self.audited(|tx| {
             let Some((kind, category)) = tx
                 .query_row(
@@ -311,20 +299,19 @@ impl PermissionStore {
             )?;
             let ended = Ended {
                 id: id.as_str(),
-                kind: from_word(&kind)?,
+                kind: from_word("kind", &kind)?,
                 category: &category,
                 code: Code::GrantRevoked,
             };
-            ended.record(tx, now_ms, policy_version)?;
+            ended.record(tx, now_ms)?;
             Ok(true)
         })
     }
 
-    /// The owner disconnected `account`: every grant for it stops counting, and every
-    /// operation waiting on one is invalidated. Returns how many grants were in force.
+    /// The owner disconnected `account`: every grant for it stops counting. Returns
+    /// how many were in force.
     #[cfg(test)]
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
-        let policy_version = self.policy_version;
         self.audited(|tx| {
             let grants: Vec<(String, String, String)> = {
                 let mut stmt = tx.prepare_cached(
@@ -343,19 +330,14 @@ impl PermissionStore {
             for (id, kind, category) in &grants {
                 let ended = Ended {
                     id,
-                    kind: from_word(kind)?,
+                    kind: from_word("kind", kind)?,
                     category,
                     code: Code::AccountDisconnected,
                 };
-                ended.record(tx, now_ms, policy_version)?;
+                ended.record(tx, now_ms)?;
             }
             Ok(grants.len())
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_policy_version(&mut self, version: u32) {
-        self.policy_version = version;
     }
 }
 
@@ -378,16 +360,8 @@ pub(super) fn grant_in(
         Some((_, _, true)) => Err(Code::AccountDisconnected),
         Some((stored, ..)) if now_ms >= stored.expires_at_ms => Err(Code::AuthorityExpired),
         Some((_, true, _)) => Err(Code::GrantRevoked),
-        Some((stored, ..)) => {
-            if now_ms < stored.issued_at_ms {
-                Err(Code::AuthorityExpired)
-            } else {
-                stored
-                    .decode()
-                    .map(|saved| saved.grant)
-                    .ok_or(Code::GrantMismatch)
-            }
-        }
+        Some((stored, ..)) if now_ms < stored.issued_at_ms => Err(Code::AuthorityExpired),
+        Some((stored, ..)) => Ok(stored.decode()?.grant),
     })
 }
 
@@ -399,7 +373,7 @@ struct Ended<'a> {
 }
 
 impl Ended<'_> {
-    fn record(&self, tx: &Transaction<'_>, now_ms: i64, policy_version: u32) -> anyhow::Result<()> {
+    fn record(&self, tx: &Transaction<'_>, now_ms: i64) -> anyhow::Result<()> {
         operations::append(
             tx,
             &operations::Row {
@@ -409,14 +383,13 @@ impl Ended<'_> {
                 generation: None,
                 kind: Some(self.kind),
                 category: self.category,
-                policy_version,
                 source: Source::OwnerRequest,
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
                 check: None,
+                outside: false,
             },
-        )?;
-        operations::invalidate_by_grant(tx, self.id, self.code, now_ms)
+        )
     }
 }
 
@@ -424,7 +397,6 @@ impl Ended<'_> {
 fn insert_grant(
     tx: &Transaction<'_>,
     new: &NewGrant,
-    policy_version: u32,
     now_ms: i64,
     lifetime_ms: i64,
 ) -> anyhow::Result<String> {
@@ -465,8 +437,8 @@ fn insert_grant(
     let id = crate::record::new_id();
     tx.execute(
         "INSERT INTO grants(id, owner, host, account, account_label, category, kind,
-                            selector, operation, policy_version, issued_at_ms, expires_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            selector, operation, issued_at_ms, expires_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             new.owner,
@@ -477,7 +449,6 @@ fn insert_grant(
             new.kind.as_str(),
             selector,
             operation,
-            policy_version,
             now_ms,
             now_ms.saturating_add(lifetime_ms)
         ],
@@ -485,19 +456,28 @@ fn insert_grant(
     Ok(id)
 }
 
-fn valid(new: &NewGrant) -> bool {
+/// The column of the first value no grant may hold.
+fn malformed(grant: &Grant) -> Option<&'static str> {
     let named = |text: &str| !text.trim().is_empty();
-    named(&new.owner)
-        && named(&new.host)
-        && new.account.as_deref().is_none_or(named)
-        && new.category.is_known()
-        && new.operation != Some(EffectKind::Unknown)
-        && new.selector.as_ref().is_none_or(|selector| match selector {
-            Selector::Document(target) | Selector::Folder(target) | Selector::Domain(target) => {
-                named(target)
-            }
-            Selector::Category(category) => *category == new.category,
-        })
+    let selector_fits = |selector: &Selector| match selector {
+        Selector::Document(target) | Selector::Folder(target) | Selector::Domain(target) => {
+            named(target)
+        }
+        Selector::Category(category) => *category == grant.category,
+    };
+    [
+        ("owner", named(&grant.owner)),
+        ("host", named(&grant.host)),
+        ("account", grant.account.as_deref().is_none_or(named)),
+        ("category", grant.category.is_known()),
+        ("operation", grant.operation != Some(EffectKind::Unknown)),
+        (
+            "selector",
+            grant.selector.as_ref().is_none_or(selector_fits),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(column, fits)| (!fits).then_some(column))
 }
 
 struct StoredGrant {
@@ -533,27 +513,29 @@ impl StoredGrant {
         })
     }
 
-    fn decode(self) -> Option<SavedGrant> {
-        let selector = match &self.selector {
-            Some(json) => Some(serde_json::from_str(json).ok()?),
-            None => None,
+    fn decode(self) -> anyhow::Result<SavedGrant> {
+        let selector = (self.selector.as_deref())
+            .map(|json| serde_json::from_str(json).map_err(|_error| unreadable("selector")))
+            .transpose()?;
+        let operation = (self.operation.as_deref())
+            .map(|stored| from_word("operation", stored))
+            .transpose()?;
+        let grant = Grant {
+            owner: self.owner,
+            host: self.host,
+            account: self.account,
+            category: from_word("category", &self.category)?,
+            kind: from_word("kind", &self.kind)?,
+            selector,
+            operation,
+            revoked: false,
         };
-        let operation = match &self.operation {
-            Some(word) => Some(from_word(word).ok()?),
-            None => None,
-        };
-        Some(SavedGrant {
+        if let Some(column) = malformed(&grant) {
+            return Err(unreadable(column));
+        }
+        Ok(SavedGrant {
             id: GrantId(self.id),
-            grant: Grant {
-                owner: self.owner,
-                host: self.host,
-                account: self.account,
-                category: Category::try_from(self.category).ok()?,
-                kind: from_word(&self.kind).ok()?,
-                selector,
-                operation,
-                revoked: false,
-            },
+            grant,
             account_label: self.account_label,
             issued_at_ms: self.issued_at_ms,
             expires_at_ms: self.expires_at_ms,
@@ -609,62 +591,42 @@ pub(super) fn word<T: Serialize>(value: &T) -> String {
     wire_name(value)
 }
 
-/// The unit variant a stored word names.
-pub(super) fn from_word<T: DeserializeOwned>(word: &str) -> anyhow::Result<T> {
+/// What the word stored in `column` names.
+pub(super) fn from_word<T: DeserializeOwned>(column: &str, word: &str) -> anyhow::Result<T> {
     serde_json::from_value(serde_json::Value::String(word.to_owned()))
-        .with_context(|| format!("{word:?} is not a stored permission word"))
+        .map_err(|_error| unreadable(column))
 }
 
-fn migrations(script: &str) -> anyhow::Result<Vec<(u32, String)>> {
-    let marker = &PERMISSION_STORE.migration_marker;
-    let mut sections: Vec<(u32, String)> = Vec::new();
-    for line in script.lines() {
-        if let Some(number) = line.strip_prefix(marker.as_str()) {
-            let version: u32 = number.trim().parse().context("migration version")?;
-            let expected = sections.last().map_or(1, |(last, _)| last + 1);
-            ensure!(
-                version == expected,
-                "migration {version} follows {}",
-                expected - 1
-            );
-            sections.push((version, String::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push_str(line);
-            body.push('\n');
-        }
+/// The stored value itself is left out: it may be anything, and errors are logged.
+pub(super) fn unreadable(column: &str) -> anyhow::Error {
+    anyhow!("the permission store holds a {column} EVY does not write")
+}
+
+type SchemaObject = (String, String, Option<String>);
+
+/// `(type, name, sql)` of everything the database holds.
+fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
+    conn.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect()
+}
+
+/// Create the packaged schema in an empty database; refuse any other that does not hold exactly
+/// that schema.
+fn ensure_schema(conn: &mut Connection) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found = schema_objects(&tx)?;
+    if found.is_empty() {
+        tx.execute_batch(PERMISSIONS_SQL)
+            .context("creating the permission schema")?;
+        return tx.commit().context("committing the permission schema");
     }
+    let packaged = Connection::open_in_memory()?;
+    packaged.execute_batch(PERMISSIONS_SQL)?;
     ensure!(
-        !sections.is_empty(),
-        "the permission schema has no migrations"
+        found == schema_objects(&packaged)?,
+        "its schema is not the one EVY creates; it is left as it is"
     );
-    Ok(sections)
-}
-
-fn schema_version(conn: &Connection) -> rusqlite::Result<u32> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-}
-
-fn migrate(conn: &mut Connection, script: &str) -> anyhow::Result<()> {
-    let sections = migrations(script)?;
-    let latest = sections.last().map_or(0, |(version, _)| *version);
-    let current = schema_version(conn)?;
-    ensure!(
-        current <= latest,
-        "the permission store has schema {current}, newer than this build's {latest}; \
-         it is left as it is"
-    );
-    for (version, body) in sections {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Another process may have migrated since the version was read.
-        if schema_version(&tx)? >= version {
-            continue;
-        }
-        tx.execute_batch(&body)
-            .with_context(|| format!("applying permission schema {version}"))?;
-        tx.execute_batch(&format!("PRAGMA user_version = {version}"))?;
-        tx.commit()
-            .with_context(|| format!("committing permission schema {version}"))?;
-    }
     Ok(())
 }
 
@@ -736,9 +698,8 @@ pub(super) mod tests {
         pub secret_marker: String,
         /// The fewest audit events a pruning test keeps.
         pub audit_rows: usize,
-        /// How often a revocation races a claim.
+        /// How often a revocation races a dispatch.
         pub race_rounds: usize,
-        pub migration: Migration,
         pub corrupt: String,
         pub history: Vec<Said>,
         pub views: Vec<Shown>,
@@ -761,18 +722,6 @@ pub(super) mod tests {
         pub selector: Option<Selector>,
         pub operation: Option<EffectKind>,
         pub risk: Risk,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub(crate) struct Migration {
-        /// A later section, appended to the packaged script.
-        pub next: String,
-        pub next_table: String,
-        /// A later section whose second statement fails.
-        pub broken: String,
-        /// The table the broken section's first statement would add.
-        pub broken_table: String,
     }
 
     #[derive(Deserialize)]
@@ -858,11 +807,7 @@ pub(super) mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let conn = store.lock();
-        assert_eq!(
-            schema_version(&conn).unwrap(),
-            migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0
-        );
+        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
     }
 
     #[cfg(unix)]
@@ -899,68 +844,77 @@ pub(super) mod tests {
         assert_eq!(mode(&layout.permissions_dir()), FILES.private_dir_mode);
     }
 
-    #[test]
-    fn grants_migrate_from_an_older_schema_keeping_rows() {
+    /// `(type, name, sql)` of every object the packaged schema creates.
+    fn packaged() -> Vec<SchemaObject> {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(PERMISSIONS_SQL).unwrap();
+        schema_objects(&conn).unwrap()
+    }
+
+    /// A store file that `alter` changed after the packaged schema was applied is refused, and
+    /// its bytes stay as they were.
+    fn assert_refused_untouched(alter: &str) {
         let tmp = tempfile::tempdir().unwrap();
-        let path = DataLayout::new(tmp.path()).permissions_db();
-        let store = open(tmp.path());
-        let id = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
-        let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
-        drop(store);
-
-        let broken = format!("{PERMISSIONS_SQL}\n{}", FX.migration.broken);
-        let err = PermissionStore::open_with(&path, &settings(), &broken).unwrap_err();
-        assert!(err.to_string().contains("unavailable"), "{err}");
+        let layout = DataLayout::new(tmp.path());
+        let path = layout.permissions_db();
+        create_private_dir(&layout.permissions_dir()).unwrap();
         let conn = Connection::open(&path).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), latest);
-        let table: Option<String> = conn
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE name = ?1",
-                [&FX.migration.broken_table],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap();
-        assert_eq!(table, None);
+        conn.execute_batch(PERMISSIONS_SQL).unwrap();
+        conn.execute_batch(alter).unwrap();
         drop(conn);
+        let before = std::fs::read(&path).unwrap();
 
-        let next = format!("{PERMISSIONS_SQL}\n{}", FX.migration.next);
-        let store = PermissionStore::open_with(&path, &settings(), &next).unwrap();
-        let conn = store.lock();
-        assert_eq!(schema_version(&conn).unwrap(), latest + 1);
-        let added: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
-                [&FX.migration.next_table],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(added, 1);
-        drop(conn);
-        let ids: Vec<_> = (store
-            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
-            .unwrap())
-        .into_iter()
-        .map(|g| g.id)
-        .collect();
-        assert_eq!(ids, [id]);
+        let err = PermissionStore::open(&layout, &settings()).unwrap_err();
+        assert!(err.to_string().contains("schema"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
-    fn grants_refuse_a_newer_schema_without_touching_it() {
+    fn grants_refuse_a_table_with_other_columns() {
+        assert_refused_untouched("ALTER TABLE operations DROP COLUMN outside");
+    }
+
+    #[test]
+    fn grants_refuse_a_store_with_a_missing_table() {
+        assert_refused_untouched("DROP TABLE audit");
+    }
+
+    #[test]
+    fn grants_two_first_opens_at_once_create_one_schema() {
+        for _ in 0..FX.race_rounds {
+            let tmp = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let opens = [(); 2].map(|()| {
+                    scope.spawn(|| {
+                        start.wait();
+                        PermissionStore::open(&DataLayout::new(tmp.path()), &settings())
+                    })
+                });
+                for opened in opens {
+                    let store = opened.join().unwrap().unwrap();
+                    assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn grants_open_a_file_whose_first_open_was_interrupted() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = DataLayout::new(tmp.path()).permissions_db();
-        drop(open(tmp.path()));
-        let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
-        let newer = latest + 1;
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(&format!("PRAGMA user_version = {newer}"))
-            .unwrap();
-        let err = PermissionStore::open(&DataLayout::new(tmp.path()), &settings()).unwrap_err();
-        assert!(err.to_string().contains("newer"), "{err}");
-        let conn = Connection::open(&path).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), newer);
+        let layout = DataLayout::new(tmp.path());
+        create_private_dir(&layout.permissions_dir()).unwrap();
+        create_private_file(&layout.permissions_db()).unwrap();
+        // The schema was being written when the process died.
+        let mut conn = Connection::open(layout.permissions_db()).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(PERMISSIONS_SQL).unwrap();
+        drop(tx);
+        drop(conn);
+
+        let store = open(tmp.path());
+        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
+        store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
     }
 
     #[test]
@@ -1183,12 +1137,17 @@ pub(super) mod tests {
         assert!(!store.revoke(&revoked, FX.now_ms).unwrap());
         let account = disconnected.account.as_deref().unwrap();
         assert_eq!(store.disconnect(account, FX.now_ms).unwrap(), 1);
+        let list = |store: &PermissionStore| {
+            store
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+        };
+        let before = list(&store);
         drop(store);
 
         let store = open(tmp.path());
-        let saved = store
-            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
-            .unwrap();
+        let saved = list(&store);
+        assert_eq!(saved, before);
         assert_eq!(saved.iter().map(|g| &g.id).collect::<Vec<_>>(), [&kept]);
         assert_eq!(
             store
@@ -1197,6 +1156,63 @@ pub(super) mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn grants_a_saved_grant_evy_could_not_have_written_is_an_error() {
+        let documents = r#"{"category":"documents"}"#;
+        for (column, stored) in [
+            ("owner", " "),
+            ("host", ""),
+            ("account", ""),
+            ("kind", "borrowed"),
+            ("category", "borrowed"),
+            ("category", Category::unknown().as_str()),
+            ("operation", "borrowed"),
+            ("operation", &wire_name(&EffectKind::Unknown)),
+            ("selector", "borrowed"),
+            ("selector", r#"{"folder":" "}"#),
+            ("selector", documents),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = open(tmp.path());
+            store
+                .grant(&new_grant("documents_edit"), FX.now_ms)
+                .unwrap();
+            let bad = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+            store
+                .lock()
+                .execute(
+                    &format!("UPDATE grants SET {column} = ?2 WHERE id = ?1"),
+                    params![bad.as_str(), stored],
+                )
+                .unwrap();
+
+            let (mut owner, mut host) = (FX.turn.owner.as_str(), FX.turn.host.as_str());
+            match column {
+                "owner" => owner = stored,
+                "host" => host = stored,
+                _ => {}
+            }
+            let errors = [
+                store.list(owner, host, FX.now_ms).unwrap_err().to_string(),
+                store.views(owner, host, FX.now_ms).unwrap_err().to_string(),
+                format!(
+                    "{:#}",
+                    grant_in(&store.lock(), bad.as_str(), FX.now_ms).unwrap_err()
+                ),
+            ];
+            for error in errors {
+                assert!(error.contains(column), "{column} {stored:?}: {error}");
+                assert!(!error.contains("borrowed"), "{error}");
+            }
+            // A grant that no longer counts is refused for that, whatever it holds.
+            let life = store.grant_lifetime_ms();
+            assert_eq!(
+                grant_in(&store.lock(), bad.as_str(), FX.now_ms + life).unwrap(),
+                Err(Code::AuthorityExpired)
+            );
+        }
     }
 
     #[test]
@@ -1218,14 +1234,9 @@ pub(super) mod tests {
         assert!(checks.iter().all(|c| c.kind != Kind::Access));
 
         let as_action = [(Kind::Action, Authority::Grant(read))];
-        let begun = store.begin(
-            &edit,
-            &assessment.category,
-            &as_action,
-            store.policy_version(),
-            FX.now_ms,
-        );
-        assert_eq!(refused(begun), Code::GrantMismatch);
+        let dispatched = store.dispatch(&edit, &assessment.category, &as_action, &[], FX.now_ms);
+        assert_eq!(refused(dispatched), Code::GrantMismatch);
+        assert_eq!(store.state(edit.id()).unwrap(), None);
     }
 
     #[test]
@@ -1253,17 +1264,9 @@ pub(super) mod tests {
         let id = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
         let send = op("send-1", "send");
         let category = assess(&send).category;
-        store
-            .begin(
-                &send,
-                &category,
-                &[(Kind::Action, Authority::Grant(id))],
-                store.policy_version(),
-                FX.now_ms,
-            )
-            .unwrap();
+        let authority = [(Kind::Action, Authority::Grant(id))];
         let permit = store
-            .claim_dispatch(send.id(), send.digest(), FX.now_ms)
+            .dispatch(&send, &category, &authority, &[], FX.now_ms)
             .unwrap();
         store
             .record_outcome(

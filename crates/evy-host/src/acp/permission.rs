@@ -105,6 +105,28 @@ pub struct PermissionRequest {
     pub preview_clipped: bool,
     /// The choices, in the agent's order. Never empty; ids are unique.
     pub options: Vec<PermissionChoice>,
+    /// The tool's raw input as the agent sent it, kept apart from the preview: what EVY
+    /// compares with a call it allowed. Bounded by the request's size limit.
+    pub raw_input: Option<Value>,
+    /// Each file change the request shows.
+    pub diffs: Vec<NativeDiff>,
+}
+
+/// One file change a permission request shows.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeDiff {
+    pub path: String,
+    /// The text it replaces; `None` for a new file.
+    pub old_text: Option<String>,
+}
+
+/// The replaced text is file content: it stays out of logs.
+impl fmt::Debug for NativeDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeDiff")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PermissionRequest {
@@ -232,6 +254,7 @@ pub(super) fn validate(
     }
     let request: RequestPermissionRequest = serde_json::from_value(params.clone())
         .map_err(|_invalid| Rejection::Invalid("it is not a valid permission request"))?;
+    let raw_input = (request.tool_call.fields.raw_input.clone()).filter(|input| !input.is_null());
     let fields = &request.tool_call.fields;
 
     // The schema types drop a field they cannot read. A dropped part of the action would leave
@@ -305,6 +328,16 @@ pub(super) fn validate(
         },
         preview_clipped,
         options,
+        raw_input,
+        diffs: (content.iter())
+            .filter_map(|item| match item {
+                ToolCallContent::Diff(diff) => Some(NativeDiff {
+                    path: diff.path.display().to_string(),
+                    old_text: diff.old_text.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
     })
 }
 

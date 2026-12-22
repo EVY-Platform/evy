@@ -5,7 +5,6 @@
     ["foreign_keys", "ON"]
   ],
   "healthy": "ok",
-  "migration_marker": "-- version:",
   "side_files": ["-wal", "-shm", "-journal"],
   "history": {
     "subjects": {
@@ -52,14 +51,8 @@
       {"outcome": "denied", "source": null, "kind": "access", "text": "EVY did not look at {subject}."},
       {"outcome": "denied", "source": null, "kind": null, "text": "EVY did not go ahead with an action involving {subject}."},
 
-      {"outcome": "expired", "source": "recovery", "kind": null, "text": "EVY restarted, so a waiting approval involving {subject} no longer counts."},
-      {"outcome": "expired", "source": null, "kind": null, "text": "An approval involving {subject} ran out before EVY used it."},
-
-      {"outcome": "cancelled", "source": null, "kind": null, "text": "Something involving {subject} was cancelled before it happened."},
-
       {"outcome": "revoked", "source": "owner_request", "kind": "access", "text": "I withdrew EVY's access to {subject}."},
       {"outcome": "revoked", "source": "owner_request", "kind": "action", "text": "I withdrew EVY's permission for actions involving {subject}."},
-      {"outcome": "revoked", "source": "grant", "kind": null, "text": "A waiting action involving {subject} was dropped because its permission was withdrawn."},
       {"outcome": "revoked", "source": null, "kind": null, "text": "EVY's saved permission for {subject} was withdrawn."},
 
       {"outcome": "dispatched", "source": null, "kind": "access", "text": "EVY started looking at {subject}."},

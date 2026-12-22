@@ -143,8 +143,7 @@
     "env": {
       "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
       "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
-    },
-    "tools_prefix": "mcp__chrome_devtools__"
+    }
   },
   "servers": [
     {

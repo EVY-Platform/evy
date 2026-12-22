@@ -1,0 +1,137 @@
+// EVY's hook for Pi (examples in config/fixtures/hooks/wire.json). It tells EVY when a session
+// starts, asks EVY before every tool call and obeys the answer, and reports how an allowed call
+// ended. Pi runs the tools itself. The hook knows no tool names, paths or rules: EVY
+// decides, and sends any replacement arguments.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+// Model-facing. The Hermes hook and wire.json carry the same text.
+const FAILED = "EVY could not check this step, so it did not run.";
+
+type Allowed = { operation: string; result: number; arguments?: Record<string, unknown> };
+type Ruling = Allowed | { reason: string };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The host's answer to a check, or undefined when it is not one. */
+function ruling(status: number, text: string): Ruling | undefined {
+	if (status !== 200) return undefined;
+	let answer: unknown;
+	try {
+		answer = JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+	if (!isObject(answer)) return undefined;
+	const { decision, reason, operation, result, arguments: replaced } = answer;
+	if (decision === "deny" && typeof reason === "string" && reason !== "") return { reason };
+	if (
+		decision === "allow" &&
+		typeof operation === "string" &&
+		operation !== "" &&
+		typeof result === "number" &&
+		Number.isInteger(result) &&
+		result >= 0 &&
+		(replaced === undefined || isObject(replaced))
+	) {
+		return replaced === undefined ? { operation, result } : { operation, result, arguments: replaced };
+	}
+	return undefined;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** At most `limit` bytes of `text`, cut at a character's start. */
+function cut(text: string, limit: number): { result: string; truncated?: true } {
+	// A UTF-16 code unit is at least one byte, so the first `limit` units hold the first `limit` bytes.
+	const bytes = encoder.encode(text.slice(0, limit));
+	if (text.length <= limit && bytes.length <= limit) return { result: text };
+	let end = limit;
+	while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+	return { result: decoder.decode(bytes.subarray(0, end)), truncated: true };
+}
+
+export default function (pi: ExtensionAPI) {
+	const url = process.env.EVY_HOOK_URL;
+	const token = process.env.EVY_HOOK_TOKEN;
+	// Before anything else: no command Pi starts may inherit the token.
+	delete process.env.EVY_HOOK_TOKEN;
+	// Throwing here is what makes `pi` exit instead of running without the hook.
+	if (!url || !token) throw new Error("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN");
+	// By session and tool call id, from an allowed check to its result: the operation and how many
+	// bytes of the result EVY wants. EVY refuses an empty id, and an id whose call it still waits
+	// for. Pi fires no tool_result for a call that did not run.
+	const allowed = new Map<string, { operation: string; result: number }>();
+	const key = (session: string, call: string) => JSON.stringify([session, call]);
+
+	const send = async (body: Record<string, unknown>, signal?: AbortSignal) => {
+		const response = await fetch(url, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify(body),
+			signal,
+		});
+		return { status: response.status, text: await response.text() };
+	};
+
+	// EVY notices a missing attach or report itself, so a failure here only leaves a line in the log.
+	const tell = async (body: Record<string, unknown>) => {
+		try {
+			const { status } = await send(body);
+			if (status !== 200) process.stderr.write(`EVY hook: ${body.verb} answered ${status}\n`);
+		} catch (error) {
+			// A failed fetch says only "fetch failed"; its cause's code says why.
+			const code = error instanceof Error && isObject(error.cause) ? error.cause.code : undefined;
+			const why = code === undefined ? "" : ` (${String(code)})`;
+			process.stderr.write(`EVY hook: ${body.verb} failed: ${String(error)}${why}\n`);
+		}
+	};
+
+	pi.on("session_start", async (_event, ctx) => {
+		await tell({ verb: "attach", session_id: ctx.sessionManager.getSessionId() });
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		let answer: Ruling | undefined;
+		try {
+			const { status, text } = await send(
+				{
+					verb: "check",
+					session_id: ctx.sessionManager.getSessionId(),
+					tool_call_id: event.toolCallId,
+					tool: event.toolName,
+					arguments: event.input,
+				},
+				ctx.signal,
+			);
+			answer = ruling(status, text);
+		} catch {
+			answer = undefined;
+		}
+		// A returned block rather than a throw, so the model sees the same text on both runtimes.
+		if (answer === undefined) return { block: true, reason: FAILED };
+		if ("reason" in answer) return { block: true, reason: answer.reason };
+		if (answer.arguments) Object.assign(event.input, answer.arguments);
+		allowed.set(key(ctx.sessionManager.getSessionId(), event.toolCallId), {
+			operation: answer.operation,
+			result: answer.result,
+		});
+		return undefined;
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		const called = key(ctx.sessionManager.getSessionId(), event.toolCallId);
+		const call = allowed.get(called);
+		if (!call) return;
+		allowed.delete(called);
+		const text = () => event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		await tell({
+			verb: "report",
+			operation: call.operation,
+			outcome: event.isError ? "failed" : "completed",
+			...(call.result > 0 ? cut(text(), call.result) : {}),
+		});
+	});
+}

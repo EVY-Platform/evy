@@ -219,8 +219,6 @@ fn outcome_label(outcome: AuditOutcome) -> &'static str {
         AuditOutcome::Requested => "Asked",
         AuditOutcome::Allowed => "Allowed",
         AuditOutcome::Denied => "Declined",
-        AuditOutcome::Expired => "Timed out",
-        AuditOutcome::Cancelled => "Cancelled",
         AuditOutcome::Revoked => "Withdrawn",
         AuditOutcome::Dispatched => "Started",
         AuditOutcome::Completed => "Done",
@@ -234,11 +232,9 @@ fn outcome_color(t: &ThemeSettings, outcome: AuditOutcome) -> Hsla {
         AuditOutcome::Allowed | AuditOutcome::Completed => t.palette.green,
         AuditOutcome::Failed => t.palette.red,
         AuditOutcome::Unknown | AuditOutcome::Dispatched => t.palette.yellow,
-        AuditOutcome::Requested
-        | AuditOutcome::Denied
-        | AuditOutcome::Expired
-        | AuditOutcome::Cancelled
-        | AuditOutcome::Revoked => t.palette.muted_foreground,
+        AuditOutcome::Requested | AuditOutcome::Denied | AuditOutcome::Revoked => {
+            t.palette.muted_foreground
+        }
     }
 }
 

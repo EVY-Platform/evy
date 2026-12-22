@@ -5,21 +5,134 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use evy_host::api::{Command, LogLevel, LogLine, RuntimeState, ToolActivity};
+use evy_host::api::{
+    ApprovalView, AuditView, Command, Event, HistoryRequest, LogLevel, LogLine, OwnerDecision,
+    RuntimeState, ToolActivity,
+};
+use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::{ACP, RUNTIMES};
+use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::native_tools::{HookEndpoint, ToolGroup};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::timing::TIMING;
+
+/// A stand-in for the engine's permission route, for a test that drives an adapter without the
+/// engine: it accepts each attach on its token and refuses every check, as the engine does when
+/// no turn runs. A launch given its endpoint loads its hook as the app's does, and every
+/// session that hook opens attaches here.
+pub struct HookRoute {
+    endpoint: HookEndpoint,
+    attached: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+struct RouteState {
+    authorization: String,
+    attached: Arc<Mutex<Vec<String>>>,
+}
+
+impl HookRoute {
+    pub async fn start() -> HookRoute {
+        let listener = tokio::net::TcpListener::bind(LIVE.hook_route)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let attached = Arc::default();
+        let endpoint = HookEndpoint::new(permission_url(addr).to_string(), token);
+        let state = Arc::new(RouteState {
+            authorization: endpoint.authorization(),
+            attached: Arc::clone(&attached),
+        });
+        let router = axum::Router::new()
+            .route(&PREFLIGHT.route, axum::routing::post(answer))
+            .with_state(state);
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        HookRoute {
+            endpoint,
+            attached,
+            task,
+        }
+    }
+
+    /// What a launch is given: this route's address and token.
+    pub fn endpoint(&self) -> HookEndpoint {
+        self.endpoint.clone()
+    }
+
+    /// Opens a new session, whose hook must have attached, as EVY requires before a prompt.
+    pub async fn open(&self, conn: &AcpConnection, cwd: &str) -> String {
+        let session = conn.new_session(cwd).await.unwrap();
+        self.assert_attached(&session);
+        session
+    }
+
+    pub fn assert_attached(&self, session: &str) {
+        let attached = self.attached.lock().unwrap();
+        assert!(
+            attached.iter().any(|s| s == session),
+            "the hook of {session} did not attach"
+        );
+    }
+}
+
+impl Drop for HookRoute {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn answer(
+    axum::extract::State(state): axum::extract::State<Arc<RouteState>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(request): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    let authorized = (headers.get(header::AUTHORIZATION))
+        .is_some_and(|value| value.as_bytes() == state.authorization.as_bytes());
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let [attach, check, _] = PREFLIGHT.verbs();
+    let verb = request[&PREFLIGHT.envelope.verb].as_str();
+    if verb == Some(attach)
+        && let Some(session) = request["session_id"].as_str()
+    {
+        state.attached.lock().unwrap().push(session.to_owned());
+        return axum::Json(serde_json::json!({})).into_response();
+    }
+    if verb == Some(check) {
+        let reason = evy_host::hook_denial(evy_host::HookDenial::NoActiveTurn.as_str());
+        return axum::Json(serde_json::json!({"decision": "deny", "reason": reason}))
+            .into_response();
+    }
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+/// `config/contracts/approval-text.json`: every text the owner reads about a permission.
+pub static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    fixture(
+        "approval-text.json",
+        include_str!("../../../../config/contracts/approval-text.json"),
+    )
+});
+
+/// How a turn ends when EVY stops `kind` itself for `why` (`own_stops` in
+/// `config/contracts/approval-text.json`).
+pub fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
+    let template = APPROVAL_TEXT["own_stops"][why]["turn"].as_str().unwrap();
+    fill(template, &[("runtime", kind.display_name())])
+}
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
 pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
@@ -61,6 +174,8 @@ pub struct Live {
     /// Below `target/tmp`: where the live suites write the classifier inputs they captured
     /// (`support::permission_capture`).
     pub permission_capture: String,
+    /// Where a [`HookRoute`] listens.
+    pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
     pub unload: Unload,
 }
@@ -268,7 +383,7 @@ impl SwitchHistory {
 
 /// Only approve the pinned Hermes edit card for a new file with this exact diff.
 /// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
-pub fn expected_edit(q: &evy_host::api::ApprovalView, path: &Path, expected: &str) -> bool {
+pub fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
     use evy_host::api::{ApprovalKind, OwnerDecision};
     let diff = q
         .details
@@ -405,6 +520,95 @@ pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &
             text: text.to_owned(),
         })
         .unwrap();
+}
+
+/// How one prompt ended.
+#[derive(Debug)]
+pub struct Ran {
+    /// Every question the owner got, in order.
+    pub asked: Vec<ApprovalView>,
+    /// `Some` when the turn failed: the error and whether it was cancelled.
+    pub failed: Option<(String, bool)>,
+    /// The last state of each tool call the turn showed.
+    pub activity: BTreeMap<String, ToolActivity>,
+}
+
+impl Ran {
+    pub fn finished(&self) {
+        assert_eq!(self.failed, None, "{self:?}");
+    }
+
+    /// The questions that were the runtime's own, which EVY did not bind to a call it allowed.
+    pub fn native(&self, question: &str) -> usize {
+        self.asked.iter().filter(|q| q.question == question).count()
+    }
+}
+
+/// Sends `prompt` in a new chat and runs its turn to the end, answering each question the owner
+/// gets with `decide`.
+pub async fn run_turn(
+    host: &mut EngineHandle,
+    prompt: &str,
+    mut decide: impl FnMut(&ApprovalView) -> OwnerDecision,
+) -> Ran {
+    send_prompt(host, None, prompt);
+    tokio::time::timeout(TIMING.live(), async {
+        let mut ran = Ran {
+            asked: Vec::new(),
+            failed: None,
+            activity: BTreeMap::new(),
+        };
+        loop {
+            let pending = host.snapshot.borrow().pending_approvals.clone();
+            for question in pending {
+                if ran
+                    .asked
+                    .iter()
+                    .any(|seen| seen.request == question.request)
+                {
+                    continue;
+                }
+                let decision = decide(&question);
+                host.commands
+                    .send(Command::ResolvePermission {
+                        request: question.request.clone(),
+                        decision,
+                    })
+                    .unwrap();
+                ran.asked.push(question);
+            }
+            tokio::select! {
+                event = host.events.recv() => match event.expect("engine closed") {
+                    Event::ToolActivity { activity, .. } => {
+                        ran.activity.insert(activity.id.clone(), activity);
+                    }
+                    Event::TurnFinished { .. } => return ran,
+                    Event::TurnFailed { error, cancelled, .. } => {
+                        ran.failed = Some((error, cancelled));
+                        return ran;
+                    }
+                    Event::Log(line) if line.level >= LogLevel::Warn => eprintln!("{line}"),
+                    _ => {}
+                },
+                changed = host.snapshot.changed() => changed.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{prompt} timed out"))
+}
+
+/// The local permission history, newest first.
+pub async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
+    let (reply, history) = tokio::sync::oneshot::channel();
+    host.history
+        .send(HistoryRequest::Permissions { reply })
+        .unwrap();
+    tokio::time::timeout(TIMING.live(), history)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
 }
 
 pub async fn shut_down(host: EngineHandle) {

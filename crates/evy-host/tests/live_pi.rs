@@ -20,7 +20,7 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
     refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -80,6 +80,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: PiAdapter,
+    /// What each launch's hook attaches to.
+    route: HookRoute,
     /// Dropped before `dir` is removed: ends Pi even on a failed test.
     _guard: RuntimeGuard,
     dir: tempfile::TempDir,
@@ -99,6 +101,7 @@ impl Harness {
         adapter.cleanup(LogSink::discard()).await.unwrap();
         Harness {
             adapter,
+            route: HookRoute::start().await,
             _guard: RuntimeGuard::new([dir.path()]),
             dir,
         }
@@ -119,7 +122,10 @@ impl Harness {
         );
         eprintln!("prepare: {:.2?}", t.elapsed());
         let t = Instant::now();
-        let started = self.adapter.start(test_log()).await.unwrap();
+        let started = (self.adapter)
+            .start(test_log(), self.route.endpoint())
+            .await
+            .unwrap();
         eprintln!("start (launch + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
     }
@@ -142,6 +148,10 @@ impl Harness {
 
     fn cwd(&self) -> String {
         self.adapter.describe().session_cwd
+    }
+
+    async fn open(&self, conn: &AcpConnection) -> String {
+        self.route.open(conn, &self.cwd()).await
     }
 }
 
@@ -184,6 +194,7 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
         .await
         .unwrap();
     let dropped = conn.load_session(session_id, &h.cwd()).await.unwrap();
+    h.route.assert_attached(session_id);
     eprintln!("import + load {session_id}: {:.2?}", t.elapsed());
     // The load replayed the history (a user and an assistant message per turn) and the
     // connection dropped it.
@@ -217,7 +228,7 @@ async fn a_start_and_pong() {
     assert!(info.capabilities["sessionCapabilities"]["close"].is_object());
     assert!(!h.processes().is_empty());
 
-    let sid = conn.new_session(&h.cwd()).await.unwrap();
+    let sid = h.open(&conn).await;
     let (reply, outcome) = ask(&conn, &sid, &LIVE.pong.prompt).await;
     eprintln!("prepare → first reply: {:.2?}", t.elapsed());
     assert_eq!(outcome, TurnOutcome::EndTurn);
@@ -295,7 +306,7 @@ async fn c_reimport_while_open_then_discard() {
 async fn d_cancel_then_fresh_import() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
-    let sid = conn.new_session(&h.cwd()).await.unwrap();
+    let sid = h.open(&conn).await;
     let mut rx = conn.prompt(&sid, &FX.long_prompt);
     let mut partial = String::new();
     tokio::time::timeout(TIMING.live(), async {
@@ -340,7 +351,7 @@ async fn d_cancel_then_fresh_import() {
 async fn e_native_session_keeps_context() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
-    let sid = conn.new_session(&h.cwd()).await.unwrap();
+    let sid = h.open(&conn).await;
     let (_, outcome) = ask(&conn, &sid, &FX.native.plant).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     let (reply, outcome) = ask(&conn, &sid, &FX.native.ask).await;
@@ -361,15 +372,17 @@ async fn f_stop_and_cleanup_leave_no_process() {
     assert!(!h.processes().is_empty());
     // A crash: the client is killed without a graceful shutdown.
     drop(conn);
-    tokio::time::sleep(TIMING.settle()).await;
     eprintln!("after killing the client, processes: {:?}", h.processes());
     let t = Instant::now();
     h.adapter.cleanup(LogSink::discard()).await.unwrap();
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
-    let started = h.adapter.start(test_log()).await.unwrap();
-    let sid = started.conn.new_session(&h.cwd()).await.unwrap();
+    let started = (h.adapter)
+        .start(test_log(), h.route.endpoint())
+        .await
+        .unwrap();
+    let sid = h.open(&started.conn).await;
     assert!(!sid.is_empty());
     h.finish(started.conn).await;
     // Both are idempotent.

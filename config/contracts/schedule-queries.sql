@@ -1,6 +1,6 @@
 -- Rank-sensitive schedule queries. Each statement follows a `-- name:` line. A queued run is
--- spelled `rank=0` (storage.json `run_ranks.requested`) to match the partial index in
--- schedules.sql; `?N` parameters are bound by the store.
+-- spelled `rank=0` (`REQUESTED` in crates/evy-host/src/store/schedules.rs) to match the partial
+-- index in schedules.sql; `?N` parameters are bound by the store.
 
 -- name: upsert_attempt
 INSERT INTO schedule_attempts (occurrence,version,host,rank) VALUES (?1,?2,?3,?4)

@@ -11,7 +11,7 @@
 # default branch (diff-cover).
 #
 # Tool versions and thresholds come from scripts/versions.env, which CI reads too. The steps CI
-# also runs are scripts of their own (pi-gate-check.sh, python-tests.sh, clippy.sh,
+# also runs are scripts of their own (pi-hook-check.sh, python-tests.sh, clippy.sh,
 # changed-lines.sh).
 # A missing tool or a failed download is an error: no check is skipped.
 
@@ -85,7 +85,7 @@ diff_cover() {
 group_quick() {
     run prek prek run --all-files --show-diff-on-failure &
     run deny cargo deny --locked check &
-    run pi-gate scripts/pi-gate-check.sh "$OUT/pi-gate" &
+    run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
     run python-env python_env
     if passed python-env; then
         run python-tests scripts/python-tests.sh "$VENV"
@@ -118,7 +118,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-checks="prek deny python-env python-tests pi-gate clippy doctests shear docs tests screenshots coverage"
+checks="prek deny python-env python-tests pi-hook clippy doctests shear docs tests screenshots coverage"
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
 if [ "$changed" = 1 ]; then
     checks="$checks diff-cover"

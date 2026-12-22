@@ -1,5 +1,5 @@
 //! Helpers shared by the engine test binaries (`engine`, `live_engine`, `live_tools`,
-//! `live_approvals`, `live_browser`, `live_hermes_files`).
+//! `live_approvals`, `live_browser`).
 
 pub mod approval_probe;
 pub mod engine_events;
@@ -7,5 +7,6 @@ pub mod engine_events;
 pub mod integrity;
 pub mod live;
 pub mod permission_capture;
+#[allow(unused_imports, reason = "each binary uses a different part")]
 pub use evy_test_support::{processes, timing};
 pub mod scripted_model;

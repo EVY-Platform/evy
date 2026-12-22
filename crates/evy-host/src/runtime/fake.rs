@@ -33,7 +33,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -41,6 +41,7 @@ use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
+use crate::runtime::native_tools::HookEndpoint;
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
@@ -62,6 +63,66 @@ pub struct FakeResource {
     pub replies: FakeReplies,
     pub unknown: FakeUnknown,
     pub permission: FakePermission,
+    pub hook: FakeHook,
+    /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
+    pub streams: std::collections::BTreeMap<RuntimeKind, crate::contracts::StreamFacts>,
+}
+
+/// What the agent's stand-in hook checks and runs.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeHook {
+    /// The call `checked_call` checks, by runtime.
+    pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    /// The command `checked_question_other` checks, by runtime.
+    pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    /// An argument of a started command that repeats the command as sent: not the command, so
+    /// what EVY put before it stays.
+    pub echo_field: String,
+    pub unchecked: FakeUnchecked,
+    pub steps: FakeSteps,
+}
+
+/// The words of a `hook_steps` prompt, run in order. The call is the runtime's of `calls`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeSteps {
+    /// Check the call; an allow's operation waits for `report`.
+    pub check: String,
+    /// Check a call with an empty id.
+    pub check_empty: String,
+    /// Show the call starting.
+    pub start: String,
+    /// Show a call with an empty id starting.
+    pub start_empty: String,
+    /// Show the call failed.
+    pub fail: String,
+    /// Report the oldest allowed operation not reported yet as completed.
+    pub report: String,
+    /// Show a thought (the prompt reached the agent), then wait until it is cancelled.
+    pub wait_cancel: String,
+    /// Check the command of `commands` under a fresh id (its id with a count appended).
+    pub check_command: String,
+    /// Ask Hermes' question about the last checked command, showing the command EVY sent.
+    pub ask_command: String,
+    /// Show the last checked command completed.
+    pub end_command: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeHookCall {
+    pub tool_call_id: String,
+    pub tool: String,
+    pub arguments: serde_json::Value,
+}
+
+/// A tool call the agent shows without checking it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeUnchecked {
+    pub tool_call_id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +135,10 @@ pub struct FakeSessionFiles {
     pub reply_release_extension: String,
     pub turn_hold_file: String,
     pub session_hold_file: String,
+    /// How the next session opens end ([`FakeOpen`]), first first.
+    pub opens_file: String,
+    /// Each session the fake process received a prompt in, one line per prompt.
+    pub prompted_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -155,6 +220,18 @@ pub struct FakeKeywords {
     pub permission_clarify: String,
     /// A permission request, a `tool_call` update that only mirrors it, then a real tool call.
     pub permission_card: String,
+    /// The hook checks the runtime's call of `hook.calls`; an allowed call runs and is reported.
+    pub checked_call: String,
+    /// A tool call that starts and completes with no check.
+    pub unchecked_call: String,
+    /// A tool call that starts with an empty id and never ends, with no check (how pi-acp shows
+    /// a call whose end it hides).
+    pub unchecked_open: String,
+    /// The hook checks the runtime's command of `hook.commands`; once it is allowed, the runtime
+    /// asks its own question about another command, then reports the call.
+    pub checked_question_other: String,
+    /// The hook steps of `hook.steps` the rest of the prompt names, in order, then an echo.
+    pub hook_steps: String,
     pub recall: String,
     pub unknown_update: String,
     pub unknown_stop: String,
@@ -181,6 +258,10 @@ pub struct FakeReplies {
     pub permission_withdrawn: String,
     /// The stderr line for every answered request, which also reaches a cancelled prompt's test.
     pub permission_report: String,
+    /// The `checked_call` reply ([`FakeReplies::checked`]).
+    pub checked: String,
+    /// The result a reported call carries when the allow asked for it.
+    pub hook_result: String,
     pub late: String,
     pub recall_found: String,
     pub recall_missing: String,
@@ -191,6 +272,11 @@ pub struct FakeReplies {
 }
 
 impl FakeReplies {
+    /// `decision` is the check's answer.
+    pub fn checked(&self, decision: &str) -> String {
+        fill(&self.checked, &[("decision", decision)])
+    }
+
     pub fn echo(&self, prompt: &str) -> String {
         fill(&self.echo, &[("prompt", prompt)])
     }
@@ -248,6 +334,11 @@ pub struct FakePermission {
     pub title: String,
     /// The raw input's `command`, which the client shows as the preview.
     pub command: String,
+    /// What a question about a command says it does, as Hermes words it: before the command in
+    /// the title (`<description>: <command>`) and the text (`<description>\n$ <command>`), and
+    /// in the raw input under `description_field`.
+    pub description: String,
+    pub description_field: String,
     /// How long the agent keeps counting responses after the first one.
     pub count_window_ms: u64,
     pub allow: FakePermissionOption,
@@ -290,7 +381,22 @@ pub struct FakeImport {
     pub ok: bool,
 }
 
-/// The fake process consumes this file to release a held prompt.
+/// One call to the permission route at `hook`, as a runtime's hook makes it: the status and the
+/// JSON answer (`Null` when there is none).
+pub async fn hook_post(
+    hook: &HookEndpoint,
+    body: &serde_json::Value,
+) -> reqwest::Result<(u16, serde_json::Value)> {
+    let response = (reqwest::Client::new().post(hook.url()))
+        .header(reqwest::header::AUTHORIZATION, hook.authorization())
+        .json(body)
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let text = response.text().await?;
+    Ok((status, serde_json::from_str(&text).unwrap_or_default()))
+}
+
 pub fn reply_release_path(state_dir: &std::path::Path, session_id: &str) -> PathBuf {
     state_dir.join(format!(
         "{session_id}.{}",
@@ -304,9 +410,32 @@ pub fn turn_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.turn_hold_file)
 }
 
+/// Where the fake process writes the session of each prompt it receives, as it receives it.
+pub fn prompted_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.prompted_file)
+}
+
 /// While this file exists, the fake process leaves `session/new` unanswered.
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
+}
+
+/// [`FakeSessionFiles::opens_file`].
+pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.opens_file)
+}
+
+/// How the fake process ends one `session/new` or `session/load`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FakeOpen {
+    /// The hook attaches, then the agent fails inside.
+    Fail,
+    /// The agent fails inside before the hook attaches, as Pi does when the `pi` it starts for
+    /// the session exits because its hook did not load.
+    Die,
+    /// The agent refuses the open before the hook attaches, as for an unknown session.
+    Refuse,
 }
 
 type StopHook = Arc<dyn Fn() + Send + Sync>;
@@ -320,8 +449,12 @@ struct Knobs {
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
+    /// What the next stop says it left running.
+    left_running: Vec<u32>,
     /// Agents started from now on finish a cancelled prompt with `end_turn`.
     end_turn_after_cancel: bool,
+    /// Agents started from now on open sessions without their hook attaching.
+    skip_attach: bool,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -422,6 +555,20 @@ impl FakeAdapter {
         self.knobs().end_turn_after_cancel = true;
     }
 
+    /// Agents started from now on open sessions without their hook attaching, as a runtime
+    /// whose hook did not load would.
+    pub fn skip_attach(&self) {
+        self.knobs().skip_attach = true;
+    }
+
+    /// The next session opens end as `opens` says, one each, in a running agent too. Opens
+    /// after them end normally.
+    pub fn script_opens(&self, opens: &[FakeOpen]) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(opens_path(&self.state_dir), serde_json::to_vec(opens)?)?;
+        Ok(())
+    }
+
     /// From now on every prompt streams its reply, then stays open until
     /// [`Self::release_turns`] or a cancel. Takes effect at once, also in a running agent.
     pub fn hold_turns(&self) -> Result<()> {
@@ -460,6 +607,19 @@ impl FakeAdapter {
     pub fn release_reply(&self, session_id: &str) -> Result<()> {
         std::fs::write(reply_release_path(&self.state_dir, session_id), [])?;
         Ok(())
+    }
+
+    /// The sessions of the prompts the fake processes received, in order.
+    pub fn prompted(&self) -> Vec<String> {
+        std::fs::read_to_string(prompted_path(&self.state_dir)).map_or_else(
+            |_| Vec::new(),
+            |text| text.lines().map(str::to_owned).collect(),
+        )
+    }
+
+    /// The next `stop` says it left the processes `pids` running.
+    pub fn leave_running_on_next_stop(&self, pids: Vec<u32>) {
+        self.knobs().left_running = pids;
     }
 
     /// The next `stop` waits until the returned gate is notified (`notify_one`).
@@ -524,6 +684,14 @@ impl RuntimeAdapter for FakeAdapter {
         self.kind
     }
 
+    fn file_home(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn stream(&self) -> &'static crate::contracts::StreamFacts {
+        &FAKE.streams[&self.kind]
+    }
+
     fn describe(&self) -> RuntimeDescription {
         RuntimeDescription {
             kind: self.kind,
@@ -556,29 +724,45 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         if take(&mut self.knobs().fail_start) {
             bail!("scripted start failure");
         }
+        let mark = super::native_tools::command_marks_in(&self.state_dir).create()?;
+        let host = super::install::HostEnvironment::from_vars([]);
+        let commands = super::native_tools::CommandEnvironment::owner(self.kind, &host, [], mark);
+        let command_prefix = super::commands::prefix(&commands)?;
         let mut cmd = tokio::process::Command::new(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
             .arg("--name")
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
-            .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
+            .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
+            .arg("--runtime")
+            .arg(self.kind.as_str());
+        cmd.envs(hook.env());
         {
             let knobs = self.knobs();
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");
+            }
+            if knobs.skip_attach {
+                cmd.arg("--no-attach");
             }
             if let Some(reply) = &knobs.held_reply {
                 cmd.arg("--held-reply").arg(reply);
             }
         }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
-        Ok(StartedRuntime { conn, info })
+        Ok(StartedRuntime {
+            conn,
+            info,
+            command_prefix,
+            // As a launch with the browser tools on.
+            first_step: Some(super::browser::FirstStep::preferred()),
+        })
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
@@ -624,14 +808,15 @@ impl RuntimeAdapter for FakeAdapter {
         let _ = std::fs::remove_file(self.session_file(session_id));
     }
 
-    async fn stop(&self) -> Result<()> {
+    async fn stop(&self) -> Result<super::LeftRunning> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        let (hook, fail, gate) = {
+        let (hook, fail, gate, left) = {
             let mut k = self.knobs();
             (
                 k.on_stop.clone(),
                 take(&mut k.fail_stop),
                 k.stop_gate.take(),
+                std::mem::take(&mut k.left_running),
             )
         };
         if let Some(gate) = gate {
@@ -643,7 +828,7 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted stop failure");
         }
-        Ok(())
+        Ok(super::LeftRunning(left))
     }
 
     async fn cleanup(&self, _log: LogSink) -> Result<()> {

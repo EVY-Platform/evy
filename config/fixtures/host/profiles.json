@@ -1,104 +1,5 @@
 {
-  "default": {
-    "env": {},
-    "pi_models": {
-      "$schema": "https://pi.dev/schemas/models.schema.json",
-      "providers": {
-        "ollama": {
-          "name": "Ollama (host)",
-          "baseUrl": "http://127.0.0.1:11434/v1",
-          "api": "openai-completions",
-          "apiKey": "ollama",
-          "compat": {
-            "supportsDeveloperRole": false,
-            "supportsReasoningEffort": false,
-            "supportsStore": false,
-            "maxTokensField": "max_tokens"
-          },
-          "models": [
-            {
-              "id": "qwen3.5:9b-mlx",
-              "name": "qwen3.5:9b-mlx",
-              "reasoning": false,
-              "input": [
-                "text"
-              ],
-              "contextWindow": 65536,
-              "maxTokens": 2048,
-              "cost": {
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0
-              },
-              "samplingParams": {
-                "reasoning_effort": "none"
-              }
-            }
-          ]
-        }
-      }
-    },
-    "pi_settings": {
-      "$schema": "https://pi.dev/schemas/settings.schema.json",
-      "defaultProvider": "ollama",
-      "defaultModel": "qwen3.5:9b-mlx",
-      "defaultThinkingLevel": "off",
-      "defaultTools": [],
-      "extensions": [
-        "-builtin:llama.cpp",
-        "-builtin:codemode",
-        "-builtin:tool-search"
-      ],
-      "enableSkillCommands": false,
-      "quietStartup": true,
-      "cacheWarming": "off",
-      "compaction": {
-        "enabled": true,
-        "reserveTokens": 4096,
-        "keepRecentTokens": 8000
-      },
-      "retry": {
-        "enabled": true,
-        "maxRetries": 1,
-        "baseDelayMs": 1000
-      }
-    },
-    "hermes": {
-      "model": {
-        "provider": "custom",
-        "default": "qwen3.5:9b-mlx",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "context_length": 65536,
-        "ollama_num_ctx": 65536
-      },
-      "agent": {
-        "reasoning_effort": "none",
-        "disabled_toolsets": [
-          "mobile_device",
-          "cronjob"
-        ]
-      },
-      "platform_toolsets": {
-        "acp": []
-      },
-      "approvals": {
-        "mode": "manual",
-        "timeout": 300
-      },
-      "command_allowlist": [],
-      "tools": {
-        "tool_search": {
-          "enabled": "off"
-        }
-      },
-      "auxiliary": {
-        "title_generation": {
-          "model_upgrade_enabled": false
-        }
-      }
-    }
-  },
+  "hook": "/evy-fixture/hooks/evy-hook.ts",
   "overridden": {
     "env": {
       "EVY_OLLAMA_URL": "http://127.0.0.1:21434",
@@ -106,103 +7,10 @@
       "EVY_OLLAMA_CONTEXT_LENGTH": "98304",
       "EVY_PI_CONTEXT_LENGTH": "24576"
     },
-    "pi_models": {
-      "$schema": "https://pi.dev/schemas/models.schema.json",
-      "providers": {
-        "ollama": {
-          "name": "Ollama (host)",
-          "baseUrl": "http://127.0.0.1:21434/v1",
-          "api": "openai-completions",
-          "apiKey": "ollama",
-          "compat": {
-            "supportsDeveloperRole": false,
-            "supportsReasoningEffort": false,
-            "supportsStore": false,
-            "maxTokensField": "max_tokens"
-          },
-          "models": [
-            {
-              "id": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
-              "name": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
-              "reasoning": false,
-              "input": [
-                "text"
-              ],
-              "contextWindow": 24576,
-              "maxTokens": 2048,
-              "cost": {
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0
-              },
-              "samplingParams": {
-                "reasoning_effort": "none"
-              }
-            }
-          ]
-        }
-      }
-    },
-    "pi_settings": {
-      "$schema": "https://pi.dev/schemas/settings.schema.json",
-      "defaultProvider": "ollama",
-      "defaultModel": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
-      "defaultThinkingLevel": "off",
-      "defaultTools": [],
-      "extensions": [
-        "-builtin:llama.cpp",
-        "-builtin:codemode",
-        "-builtin:tool-search"
-      ],
-      "enableSkillCommands": false,
-      "quietStartup": true,
-      "cacheWarming": "off",
-      "compaction": {
-        "enabled": true,
-        "reserveTokens": 4096,
-        "keepRecentTokens": 8000
-      },
-      "retry": {
-        "enabled": true,
-        "maxRetries": 1,
-        "baseDelayMs": 1000
-      }
-    },
-    "hermes": {
-      "model": {
-        "provider": "custom",
-        "default": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
-        "base_url": "http://127.0.0.1:21434/v1",
-        "context_length": 98304,
-        "ollama_num_ctx": 98304
-      },
-      "agent": {
-        "reasoning_effort": "none",
-        "disabled_toolsets": [
-          "mobile_device",
-          "cronjob"
-        ]
-      },
-      "platform_toolsets": {
-        "acp": []
-      },
-      "approvals": {
-        "mode": "manual",
-        "timeout": 300
-      },
-      "command_allowlist": [],
-      "tools": {
-        "tool_search": {
-          "enabled": "off"
-        }
-      },
-      "auxiliary": {
-        "title_generation": {
-          "model_upgrade_enabled": false
-        }
-      }
-    }
+    "model": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+    "base_url": "http://127.0.0.1:21434/v1",
+    "pi_context": 24576,
+    "hermes_context": 98304
   },
   "punctuated_models": [
     "evy/model:\"q\"#1&*",
@@ -240,14 +48,22 @@
   "other_model": "x:1b",
   "reasoning_effort": "none",
   "presentation_only": [
-    { "EVY_PI_CONTEXT_LENGTH": "24576" },
-    { "EVY_OLLAMA_CONTEXT_LENGTH": "131072" }
+    {
+      "EVY_PI_CONTEXT_LENGTH": "24576"
+    },
+    {
+      "EVY_OLLAMA_CONTEXT_LENGTH": "131072"
+    }
   ],
-  "identity_digests": {
-    "pi": "1e42ab5822be7977c194cf49e83c3deafe5be8e4d87fe6a67dd3a0fe47e033f2",
-    "hermes": "93c0c486da3a4cf14a549a08d85c56968f84500780e650407a3cc9349a231f8a"
-  },
   "native_tools": {
-    "hermes_acp": ["file", "evy-schedule"]
+    "pi_default_tools": [
+      "read",
+      "write",
+      "edit"
+    ],
+    "hermes_acp": [
+      "file",
+      "evy-schedule"
+    ]
   }
 }

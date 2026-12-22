@@ -7,6 +7,8 @@
     "reply_release_extension": "release-reply",
     "turn_hold_file": "turns.hold",
     "session_hold_file": "sessions.hold",
+    "opens_file": "opens.json",
+    "prompted_file": "prompted",
     "corrupt": "{ this is not a session",
     "user_role": "user",
     "assistant_role": "assistant"
@@ -56,6 +58,11 @@
     "permission_disconnect": "permission-disconnect",
     "permission_clarify": "permission-clarify",
     "permission_card": "permission-card",
+    "checked_call": "checked-call",
+    "unchecked_call": "unchecked-call",
+    "unchecked_open": "unchecked-open",
+    "checked_question_other": "checked-question-other",
+    "hook_steps": "hook-steps",
     "recall": "recall",
     "unknown_update": "unknown-update",
     "unknown_stop": "unknown-stop",
@@ -74,12 +81,57 @@
     "permission_separator": " | ",
     "permission_withdrawn": "finished without waiting for an answer",
     "permission_report": "evy-fake-agent: permission {id} answered {outcome}; responses: {responses}",
+    "checked": "checked: {decision}",
+    "hook_result": "1: https://example.test/ [selected]",
     "late": "late",
     "recall_found": "Your {key} is {value}.",
     "recall_missing": "I don't know your {key}.",
     "recall_empty": "What should I recall?",
     "recall_needle": "{key} is ",
     "recall_trim": ".,!?;:"
+  },
+  "hook": {
+    "calls": {
+      "pi": {
+        "tool_call_id": "call-checked",
+        "tool": "read",
+        "arguments": {"path": "notes/plan.txt"}
+      },
+      "hermes": {
+        "tool_call_id": "call-checked",
+        "tool": "read_file",
+        "arguments": {"path": "notes/plan.txt"}
+      }
+    },
+    "commands": {
+      "pi": {
+        "tool_call_id": "call-command",
+        "tool": "bash",
+        "arguments": {"command": "ls -la notes"}
+      },
+      "hermes": {
+        "tool_call_id": "call-command",
+        "tool": "terminal",
+        "arguments": {"command": "ls -la notes"}
+      }
+    },
+    "echo_field": "echo",
+    "unchecked": {
+      "tool_call_id": "call-unchecked",
+      "title": "Run something EVY never saw"
+    },
+    "steps": {
+      "check": "check",
+      "check_empty": "check-empty",
+      "start": "start",
+      "start_empty": "start-empty",
+      "fail": "fail",
+      "report": "report",
+      "wait_cancel": "wait-cancel",
+      "check_command": "check-command",
+      "ask_command": "ask-command",
+      "end_command": "end-command"
+    }
   },
   "unknown": {
     "update": "_evy_mystery",
@@ -93,6 +145,8 @@
     "second_tool_call": "call-2",
     "title": "Write a file",
     "command": "touch /workspace/notes.txt",
+    "description": "List the notes",
+    "description_field": "description",
     "count_window_ms": 60,
     "allow": {
       "id": "allow",
@@ -121,6 +175,23 @@
       "title": "Create the file",
       "started": "in_progress",
       "finished": "completed"
+    }
+  },
+  "streams": {
+    "pi": {
+      "ran": "completion",
+      "hides_empty_id_ends": true,
+      "open_dies_without_hook": true,
+      "result_envelope": null
+    },
+    "hermes": {
+      "ran": "start",
+      "hides_empty_id_ends": false,
+      "open_dies_without_hook": false,
+      "result_envelope": {
+        "result": "result",
+        "error": "error"
+      }
     }
   }
 }

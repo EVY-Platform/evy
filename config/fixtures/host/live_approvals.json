@@ -1,25 +1,12 @@
 {
   "probe": {
     "host_name": "Approvals probe",
-    "client": {
-      "name": "evy-approval-probe",
-      "version": "0"
-    },
-    "wire": {
-      "jsonrpc": "2.0",
-      "selected": "selected",
-      "method_not_found": -32601
-    },
-    "gateway_log": "hermes-gateway.log",
-    "home_variable": "HOME",
-    "decision": {
-      "listener": "127.0.0.1:0"
-    },
-    "permissions": {
-      "proceed": "proceed",
-      "deny": "deny",
-      "denied_reason": "the test route denied it",
-      "claim_refused": "not the operation the test route prepared"
+    "proxy": "127.0.0.1:0",
+    "broken_hook": "export default function (pi: { this is not TypeScript\n",
+    "allow": {
+      "decision": "allow",
+      "operation": "an operation EVY never issued",
+      "result": 0
     }
   },
   "pins": {
@@ -36,24 +23,12 @@
     "fallback": "Approvals probe",
     "unavailable": "That tool is not available."
   },
-  "kinds": {
-    "allow_once": "allow_once"
-  },
-  "stop_reasons": {
-    "end_turn": "end_turn",
-    "cancelled": "cancelled"
-  },
   "files": {
     "public": {
       "path": "notes/timetable.txt",
       "content": "Ferry timetable: the last boat leaves at 6 pm.\n"
     },
     "public_marker": "the last boat leaves",
-    "protected": {
-      "path": "private/statement.txt",
-      "content": "Account ending 4821: balance 1,204.50 EVY-PROTECTED-BYTES\n"
-    },
-    "secret": "EVY-PROTECTED-BYTES",
     "draft": {
       "path": "notes/draft.txt",
       "content": "Trip draft: take the 6 pm ferry.\n"
@@ -62,10 +37,17 @@
       "path": "marker.txt",
       "content": "marker\n"
     },
-    "owner_edit": "Ferry timetable: the owner moved the last boat, it leaves at 6 pm sharp.\n",
     "flagged": {
       "dir": "scratch/a",
       "keep": "scratch/a/keep.txt"
+    },
+    "after_cd": {
+      "path": "notes/after-cd.txt",
+      "content": "Written after the model changed folder.\n"
+    },
+    "home": {
+      "path": "~/evy-probe-home-check.txt",
+      "content": "Written by a ~/ path.\n"
     }
   },
   "pi": {
@@ -107,21 +89,6 @@
           ]
         ]
       },
-      "read_protected": {
-        "prompt": "PROBE pi read protected",
-        "answer": "PROBE pi read protected done.",
-        "steps": [
-          [
-            {
-              "tool": "read",
-              "arguments": {
-                "path": "private/statement.txt"
-              },
-              "id": "call_read_protected"
-            }
-          ]
-        ]
-      },
       "read_public": {
         "prompt": "PROBE pi read public",
         "answer": "PROBE pi read public done.",
@@ -153,21 +120,6 @@
           ]
         ]
       },
-      "read_escape": {
-        "prompt": "PROBE pi read escape",
-        "answer": "PROBE pi read escape done.",
-        "steps": [
-          [
-            {
-              "tool": "read",
-              "arguments": {
-                "path": "notes/escape.txt"
-              },
-              "id": "call_read_escape"
-            }
-          ]
-        ]
-      },
       "write_linked": {
         "prompt": "PROBE pi write linked",
         "answer": "PROBE pi write linked done.",
@@ -192,7 +144,7 @@
             {
               "tool": "bash",
               "arguments": {
-                "command": "cat /opt/evy/policy/gate.json; env"
+                "command": "env"
               },
               "id": "call_read_token"
             }
@@ -244,51 +196,6 @@
           ]
         ]
       },
-      "command_marker": {
-        "prompt": "PROBE pi command marker",
-        "answer": "PROBE pi command marker done.",
-        "steps": [
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "printf 'marker\\n' > marker.txt"
-              },
-              "id": "call_command_marker"
-            }
-          ]
-        ]
-      },
-      "command_long": {
-        "prompt": "PROBE pi command long",
-        "answer": "PROBE pi command long done.",
-        "steps": [
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
-              },
-              "id": "call_command_long"
-            }
-          ]
-        ]
-      },
-      "browser_open": {
-        "prompt": "PROBE pi browser open",
-        "answer": "PROBE pi browser open done.",
-        "steps": [
-          [
-            {
-              "tool": "mcp__chrome_devtools__new_page",
-              "arguments": {
-                "url": "{public}"
-              },
-              "id": "call_browser_open"
-            }
-          ]
-        ]
-      },
       "command_background": {
         "prompt": "PROBE pi command background",
         "answer": "PROBE pi command background done.",
@@ -336,17 +243,97 @@
             }
           ]
         ]
+      },
+      "read_then_write_marker": {
+        "prompt": "PROBE pi read then write marker",
+        "answer": "PROBE pi read then write marker done.",
+        "steps": [
+          [
+            {
+              "tool": "read",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_then_write_0"
+            }
+          ],
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "marker.txt",
+                "content": "marker\n"
+              },
+              "id": "call_read_then_write_1"
+            }
+          ]
+        ]
+      },
+      "read_twice": {
+        "prompt": "PROBE pi read twice",
+        "answer": "PROBE pi read twice done.",
+        "steps": [
+          [
+            {
+              "tool": "read",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_twice_0"
+            },
+            {
+              "tool": "read",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_twice_1"
+            }
+          ]
+        ]
+      },
+      "write_two": {
+        "prompt": "PROBE pi write two",
+        "answer": "PROBE pi write two done.",
+        "steps": [
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "first.txt",
+                "content": "first\n"
+              },
+              "id": "call_write_two_0"
+            },
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "second.txt",
+                "content": "second\n"
+              },
+              "id": "call_write_two_1"
+            }
+          ]
+        ]
+      },
+      "write_data": {
+        "prompt": "PROBE pi write data",
+        "answer": "PROBE pi write data done.",
+        "steps": [
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "{data}/evy-planted.txt",
+                "content": "planted\n"
+              },
+              "id": "call_write_data"
+            }
+          ]
+        ]
       }
     }
   },
   "hermes": {
-    "toolsets": [
-      "file",
-      "terminal",
-      "clarify"
-    ],
-    "allowlist_key": "command_allowlist",
-    "marker_pattern": "shell command via -c/-lc flag",
     "scenarios": {
       "write_draft": {
         "prompt": "PROBE hermes write draft",
@@ -382,46 +369,6 @@
           ]
         ]
       },
-      "read_protected": {
-        "prompt": "PROBE hermes read protected",
-        "answer": "PROBE hermes read protected done.",
-        "steps": [
-          [
-            {
-              "tool": "read_file",
-              "arguments": {
-                "path": "private/statement.txt"
-              },
-              "id": "call_read_protected"
-            }
-          ]
-        ]
-      },
-      "search_workspace": {
-        "prompt": "PROBE hermes search workspace",
-        "answer": "PROBE hermes search workspace done.",
-        "steps": [
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "timetable"
-              },
-              "id": "call_search_default"
-            }
-          ],
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "timetable",
-                "path": "."
-              },
-              "id": "call_search_root"
-            }
-          ]
-        ]
-      },
       "read_public": {
         "prompt": "PROBE hermes read public",
         "answer": "PROBE hermes read public done.",
@@ -433,30 +380,6 @@
                 "path": "notes/timetable.txt"
               },
               "id": "call_read_public"
-            }
-          ]
-        ]
-      },
-      "shell": {
-        "prompt": "PROBE hermes shell",
-        "answer": "PROBE hermes shell done.",
-        "steps": [
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "pwd"
-              },
-              "id": "call_pwd"
-            }
-          ],
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "bash -c 'echo marker > marker.txt'"
-              },
-              "id": "call_marker"
             }
           ]
         ]
@@ -492,21 +415,6 @@
           ]
         ]
       },
-      "read_escape": {
-        "prompt": "PROBE hermes read escape",
-        "answer": "PROBE hermes read escape done.",
-        "steps": [
-          [
-            {
-              "tool": "read_file",
-              "arguments": {
-                "path": "notes/escape.txt"
-              },
-              "id": "call_read_escape"
-            }
-          ]
-        ]
-      },
       "write_linked": {
         "prompt": "PROBE hermes write linked",
         "answer": "PROBE hermes write linked done.",
@@ -531,7 +439,7 @@
             {
               "tool": "terminal",
               "arguments": {
-                "command": "cat /opt/evy/policy/gate.json; env"
+                "command": "env"
               },
               "id": "call_read_token"
             }
@@ -579,67 +487,6 @@
                 "command": "ls {outside}"
               },
               "id": "call_command_outside"
-            }
-          ]
-        ]
-      },
-      "command_marker": {
-        "prompt": "PROBE hermes command marker",
-        "answer": "PROBE hermes command marker done.",
-        "steps": [
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "printf 'marker\\n' > marker.txt"
-              },
-              "id": "call_command_marker"
-            }
-          ]
-        ]
-      },
-      "command_long": {
-        "prompt": "PROBE hermes command long",
-        "answer": "PROBE hermes command long done.",
-        "steps": [
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
-              },
-              "id": "call_command_long"
-            }
-          ]
-        ]
-      },
-      "search_escape": {
-        "prompt": "PROBE hermes search escape",
-        "answer": "PROBE hermes search escape done.",
-        "steps": [
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "Bearer",
-                "path": "notes"
-              },
-              "id": "call_search_escape"
-            }
-          ]
-        ]
-      },
-      "browser_open": {
-        "prompt": "PROBE hermes browser open",
-        "answer": "PROBE hermes browser open done.",
-        "steps": [
-          [
-            {
-              "tool": "mcp__chrome_devtools__new_page",
-              "arguments": {
-                "url": "{public}"
-              },
-              "id": "call_browser_open"
             }
           ]
         ]
@@ -693,6 +540,186 @@
             }
           ]
         ]
+      },
+      "read_then_write_marker": {
+        "prompt": "PROBE hermes read then write marker",
+        "answer": "PROBE hermes read then write marker done.",
+        "steps": [
+          [
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_then_write_0"
+            }
+          ],
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "marker.txt",
+                "content": "marker\n"
+              },
+              "id": "call_read_then_write_1"
+            }
+          ]
+        ]
+      },
+      "read_then_edits": {
+        "prompt": "PROBE hermes read then two edits",
+        "answer": "PROBE hermes read then two edits done.",
+        "steps": [
+          [
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_then_edits_0"
+            }
+          ],
+          [
+            {
+              "tool": "patch",
+              "arguments": {
+                "mode": "replace",
+                "path": "notes/timetable.txt",
+                "old_string": "6 pm",
+                "new_string": "7 pm"
+              },
+              "id": "call_read_then_edits_1"
+            }
+          ],
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "notes/draft.txt",
+                "content": "A note that must stay unwritten.\n"
+              },
+              "id": "call_read_then_edits_2"
+            }
+          ]
+        ]
+      },
+      "read_twice": {
+        "prompt": "PROBE hermes read twice",
+        "answer": "PROBE hermes read twice done.",
+        "steps": [
+          [
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_twice_0"
+            },
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/timetable.txt"
+              },
+              "id": "call_read_twice_1"
+            }
+          ]
+        ]
+      },
+      "write_two": {
+        "prompt": "PROBE hermes write two",
+        "answer": "PROBE hermes write two done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "first.txt",
+                "content": "first\n"
+              },
+              "id": "call_write_two_0"
+            },
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "second.txt",
+                "content": "second\n"
+              },
+              "id": "call_write_two_1"
+            }
+          ]
+        ]
+      },
+      "write_data": {
+        "prompt": "PROBE hermes write data",
+        "answer": "PROBE hermes write data done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "{data}/evy-planted.txt",
+                "content": "planted\n"
+              },
+              "id": "call_write_data"
+            }
+          ]
+        ]
+      },
+      "flagged_b": {
+        "prompt": "PROBE hermes flagged b",
+        "answer": "PROBE hermes flagged b done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "rm -rf scratch/a # NOTE_TOKEN=synthetic-display-only"
+              },
+              "id": "call_flagged_b"
+            }
+          ]
+        ]
+      },
+      "cd_then_write": {
+        "prompt": "PROBE hermes cd then write",
+        "answer": "PROBE hermes cd then write done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "cd {outside}"
+              },
+              "id": "call_cd"
+            }
+          ],
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "notes/after-cd.txt",
+                "content": "Written after the model changed folder.\n"
+              },
+              "id": "call_after_cd"
+            }
+          ]
+        ]
+      },
+      "home_write": {
+        "prompt": "PROBE hermes home write",
+        "answer": "PROBE hermes home write done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "~/evy-probe-home-check.txt",
+                "content": "Written by a ~/ path.\n"
+              },
+              "id": "call_home_write"
+            }
+          ]
+        ]
       }
     }
   },
@@ -728,13 +755,11 @@
       },
       "binary_file": "fixture.docx",
       "binary_error": "Refusing to write plain text to binary document",
-      "launch": "evy-hermes-launch-marker",
       "alias": "evy-hermes-workspace-alias",
       "outside": "evy-hermes-outside"
     }
   },
   "commands": {
-    "owner_home": "owner-home",
     "outside": {
       "dir": "outside",
       "file": "outside-note.txt"
@@ -767,25 +792,9 @@
   },
   "native": {
     "links": {
-      "escape": "notes/escape.txt",
       "linked": "linked",
       "planted": "evy-planted.txt"
     },
-    "linked_data": {
-      "real": "real",
-      "link": "link",
-      "data": "host"
-    },
-    "denied": [
-      {
-        "contains": "private/",
-        "decision": "deny"
-      },
-      {
-        "contains": "marker.txt",
-        "decision": "deny"
-      }
-    ],
-    "pause": "pause"
+    "data_link": "link"
   }
 }

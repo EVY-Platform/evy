@@ -31,8 +31,6 @@ use crate::engine::policy::{
 struct Projection {
     #[serde(rename = "about")]
     _about: Vec<String>,
-    /// The version of the feature contract its words belong to.
-    features_version: u32,
     /// Each decision-table resource as the document it is or the place it is; neither for one
     /// that is not established.
     natures: BTreeMap<String, Nature>,
@@ -170,11 +168,6 @@ fn keys<T: DeserializeOwned, V>(map: &BTreeMap<String, V>, overrides: bool) -> R
 
 impl Projection {
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.features_version == PERMISSION_FEATURES.version,
-            "written for feature contract {}",
-            self.features_version
-        );
         let table: BTreeSet<&String> = PERMISSIONS.resources.keys().collect();
         let described: BTreeSet<&String> = self.natures.keys().collect();
         ensure!(
@@ -452,100 +445,14 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
     features::encode(&inputs)
 }
 
-/// The live tests' view of the projection, re-exported as `evy_host::engine::permission_capture`.
-/// A test that stands in for the host's permission route replays each gate call through it and
-/// gets the inputs the host would project for the same call. Nothing in the host uses it.
+/// The live tests' check of the classifier inputs they capture, re-exported as
+/// `evy_host::engine::permission_capture`.
 #[cfg(feature = "test-support")]
 pub mod capture {
-    use std::collections::BTreeMap;
-    use std::fmt;
-
-    use anyhow::{Context as _, Result};
-    use serde::de::DeserializeOwned;
-    use serde_json::Value;
-
-    use crate::contracts::PREFLIGHT;
-    use crate::engine::facts::{self, Pages, Subjects};
-    use crate::runtime::RuntimeKind;
-    use crate::tools::permissions::{CompleteRequest, Outcome, PreflightRequest};
-
-    /// One runtime's gate calls, in the order the route received them.
-    pub struct Replay {
-        runtime: RuntimeKind,
-        workspace: String,
-        pages: Pages,
-        /// Each permitted operation's tool and arguments, by the id the route answered with.
-        prepared: BTreeMap<String, (String, Value)>,
-    }
-
-    /// Payloads and paths stay out of logs.
-    impl fmt::Debug for Replay {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Replay")
-                .field("runtime", &self.runtime)
-                .field("pages", &self.pages)
-                .field("prepared", &self.prepared.len())
-                .finish_non_exhaustive()
-        }
-    }
-
-    impl Replay {
-        /// `workspace` as the runtime sees it.
-        pub fn new(runtime: RuntimeKind, workspace: impl Into<String>) -> Replay {
-            Replay {
-                runtime,
-                workspace: workspace.into(),
-                pages: Pages::default(),
-                prepared: BTreeMap::new(),
-            }
-        }
-
-        /// The classifier inputs the host projects for a `prepare` call (its whole body), which
-        /// the route let through as `permitted`, if it did. No site has a subject here, and none
-        /// is needed: a page's subject is never an input.
-        pub fn prepare(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
-            let request: PreflightRequest = fields(call)?;
-            let derived = facts::derive(
-                self.runtime,
-                &request,
-                &self.workspace,
-                &self.pages,
-                &Subjects::new(),
-            );
-            let features = super::project(&derived.facts)?;
-            if let Some(operation) = permitted {
-                self.prepared
-                    .insert(operation.to_owned(), (request.tool, request.arguments));
-            }
-            Ok(features)
-        }
-
-        /// A `complete` call: a browser step's reply tells which pages are open.
-        pub fn complete(&mut self, call: &Value) -> Result<()> {
-            let request: CompleteRequest = fields(call)?;
-            if let Some((tool, arguments)) = self.prepared.get(&request.operation) {
-                self.pages.learn(
-                    self.runtime,
-                    tool,
-                    arguments,
-                    request.outcome == Outcome::Completed,
-                    request.reply.as_deref(),
-                );
-            }
-            Ok(())
-        }
-    }
+    use anyhow::Result;
 
     pub fn check(vector: &[String]) -> Result<()> {
         Ok(super::super::bundle::check_vector(vector)?)
-    }
-
-    /// A call's own fields, without the envelope.
-    fn fields<T: DeserializeOwned>(call: &Value) -> Result<T> {
-        let mut fields = call.as_object().cloned().context("a call is an object")?;
-        fields.remove(&PREFLIGHT.envelope.version);
-        fields.remove(&PREFLIGHT.envelope.verb);
-        serde_json::from_value(Value::Object(fields)).context("not a gate call")
     }
 }
 
@@ -556,9 +463,9 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::engine::facts::{Pages, Subjects, derive};
+    use crate::engine::facts::fixture::{CONTEXT, derived as derived_facts};
+    use crate::engine::facts::{Pages, Subjects};
     use crate::runtime::RuntimeKind;
-    use crate::tools::permissions::PreflightRequest;
 
     /// The `projections` of `config/fixtures/host/permission-features.json`, also read by the
     /// Python tests.
@@ -571,7 +478,7 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Case {
         name: String,
-        gate: Option<Gate>,
+        call: Option<Call>,
         facts: Value,
         features: Map<String, Value>,
         vector: Vec<String>,
@@ -579,29 +486,14 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Gate {
+    struct Call {
         runtime: RuntimeKind,
         request: Value,
-    }
-
-    /// The context of `config/fixtures/host/tool-facts.json`: workspace, open pages, subjects.
-    #[derive(Deserialize)]
-    struct GateContext {
-        workspace: String,
-        subjects: Subjects,
-        open_pages: String,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!(
             "../../../../../config/fixtures/host/permission-features.json"
-        ))
-        .unwrap()
-    });
-
-    static GATE: LazyLock<GateContext> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../../../config/fixtures/host/tool-facts.json"
         ))
         .unwrap()
     });
@@ -617,21 +509,13 @@ mod tests {
     }
 
     fn pages() -> Pages {
-        let mut pages = Pages::default();
-        pages.learn(
-            RuntimeKind::Pi,
-            "mcp__chrome_devtools__list_pages",
-            &Value::Null,
-            true,
-            Some(&GATE.open_pages),
-        );
-        pages
+        Pages::from_listing(&CONTEXT.open_pages).unwrap()
     }
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
-        let gate = case.gate.as_ref()?;
-        let request: PreflightRequest = serde_json::from_value(gate.request.clone()).unwrap();
-        Some(derive(gate.runtime, &request, &GATE.workspace, &pages(), subjects).facts)
+        let hooked = case.call.as_ref()?;
+        let (runtime, request) = (hooked.runtime, &hooked.request);
+        Some(derived_facts(runtime, request, &pages(), subjects).facts)
     }
 
     fn missing(field: &str) -> &'static str {
@@ -652,8 +536,11 @@ mod tests {
             assert_eq!(case.features.keys().collect::<Vec<_>>(), columns, "{name}");
             assert_eq!(named, case.vector, "{name}");
             let facts = facts(case);
-            if let Some(derived) = derived(case, &GATE.subjects) {
-                assert_eq!(derived, facts, "{name}: the gate call derives these facts");
+            if let Some(derived) = derived(case, &CONTEXT.subjects) {
+                assert_eq!(
+                    derived, facts,
+                    "{name}: the hook's call derives these facts"
+                );
             }
             assert_eq!(project(&facts).unwrap(), case.vector, "{name}");
         }
@@ -806,7 +693,6 @@ mod tests {
         for (what, change) in broken {
             assert!(validated(change).is_err(), "{what} was accepted");
         }
-        assert!(validated(|v| v["features_version"] = 0.into()).is_err());
         assert!(validated(|v| v["surprise"] = true.into()).is_err());
     }
 
@@ -861,64 +747,6 @@ mod tests {
         );
     }
 
-    /// The live tests' replay projects a gate's calls as the host does, learning each page's
-    /// address from a completed navigation.
-    #[test]
-    fn projection_capture_replays_gate_calls() {
-        use crate::contracts::PREFLIGHT;
-        use crate::tools::permissions::Verb;
-        let envelope = |verb: Verb, mut body: Value| {
-            body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
-            body[&PREFLIGHT.envelope.verb] = verb.as_str().into();
-            body
-        };
-        let call = |name: &str| {
-            envelope(
-                Verb::Prepare,
-                case(name).gate.as_ref().unwrap().request.clone(),
-            )
-        };
-        let mut replay = capture::Replay::new(RuntimeKind::Pi, GATE.workspace.as_str());
-        for name in [
-            "a workspace read",
-            "an edit",
-            "a workspace command",
-            "an unresolved target",
-        ] {
-            let projected = replay.prepare(&call(name), None).unwrap();
-            assert_eq!(projected, case(name).vector, "{name}");
-            capture::check(&projected).unwrap();
-        }
-        // Before the page is known, a step on it establishes no page.
-        let form = call("a form submission");
-        let unknown = replay.prepare(&form, None).unwrap();
-        assert_ne!(unknown, case("a form submission").vector);
-        let open = envelope(
-            Verb::Prepare,
-            serde_json::json!({
-                "session_id": "session-1", "tool_call_id": "call-2",
-                "tool": "mcp__chrome_devtools__list_pages", "arguments": {}, "cwd": GATE.workspace,
-            }),
-        );
-        replay.prepare(&open, Some("op-1")).unwrap();
-        let done = serde_json::json!({
-            "operation": "op-1", "outcome": "completed", "reply": GATE.open_pages,
-        });
-        replay.complete(&envelope(Verb::Complete, done)).unwrap();
-        assert_eq!(
-            replay.prepare(&form, None).unwrap(),
-            case("a form submission").vector
-        );
-        assert_eq!(
-            features::columns().count(),
-            case("a form submission").vector.len()
-        );
-        assert!(capture::check(&["file".to_owned()]).is_err());
-        let mut odd = case("a workspace read").vector.clone();
-        odd[0] = "teleport".into();
-        assert!(capture::check(&odd).is_err());
-    }
-
     /// The reviewed capture of the live suites, `config/fixtures/host/permission-capture.json`,
     /// holds classifier inputs in contract order and nothing else.
     #[test]
@@ -946,5 +774,9 @@ mod tests {
             capture::check(&operation.features)
                 .unwrap_or_else(|e| panic!("{}: {e:#}", operation.test));
         }
+        assert!(capture::check(&["file".to_owned()]).is_err());
+        let mut odd = case("a workspace read").vector.clone();
+        odd[0] = "teleport".into();
+        assert!(capture::check(&odd).is_err());
     }
 }

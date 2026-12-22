@@ -23,9 +23,9 @@ repos:
     hooks:
       # Same scope as ruff.toml's include: files passed by name are checked even outside it.
       - id: ruff-check
-        files: ^(training/.+|runtimes/hermes/[^/]+)\.py$
+        files: ^(training/.+|runtimes/hermes/.+)\.py$
       - id: ruff-format
-        files: ^(training/.+|runtimes/hermes/[^/]+)\.py$
+        files: ^(training/.+|runtimes/hermes/.+)\.py$
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda  # frozen: v0.12.0.1
     hooks:

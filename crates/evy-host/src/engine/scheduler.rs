@@ -131,7 +131,7 @@ impl Core {
     /// Whether this host could take a scheduled prompt now. A scheduled turn still preparing
     /// its session does not count against it: that turn is the one waiting to be claimed.
     fn can_dispatch_schedules(&self) -> bool {
-        self.running().is_some()
+        self.conn().is_some()
             && self.snap.model.state == ModelState::Ready
             && self.closing.is_none()
             && self

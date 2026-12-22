@@ -27,7 +27,8 @@
   },
   "approvals": {
     "timeout_ms": 120000,
-    "reply_margin_ms": 5000
+    "reply_margin_ms": 5000,
+    "attach_wait_ms": 10000
   },
   "permissions": {
     "busy_timeout_ms": 5000,
@@ -41,7 +42,8 @@
   },
   "tools": {
     "body_wait_ms": 10000,
-    "tool_wait_ms": 30000
+    "tool_wait_ms": 30000,
+    "observe_wait_ms": 10000
   },
   "sync": {
     "dial_timeout_ms": 2000,

@@ -10,12 +10,14 @@
       "write": {
         "route": "file",
         "effect": "create",
-        "path": "path"
+        "path": "path",
+        "content": "content"
       },
       "edit": {
         "route": "file",
         "effect": "edit",
-        "path": "path"
+        "path": "path",
+        "needs_existing": true
       },
       "bash": {
         "route": "shell",
@@ -37,12 +39,15 @@
       "write_file": {
         "route": "file",
         "effect": "create",
-        "path": "path"
+        "path": "path",
+        "content": "content",
+        "unbound": ["cross_profile"]
       },
       "patch": {
         "route": "file",
         "effect": "edit",
-        "path": "path"
+        "path": "path",
+        "unbound": ["patch", "cross_profile"]
       },
       "terminal": {
         "route": "shell",
@@ -53,9 +58,20 @@
   },
   "files": {
     "nature": "workspace",
-    "target": "evy_target",
-    "exists": "exists",
-    "version": "sha256"
+    "rewrites": {
+      "pi": {
+        "characters": ["\u00a0", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"],
+        "missing_read": [" am.", " pm.", "'"],
+        "missing_read_non_ascii": true,
+        "strip_prefix": "@"
+      },
+      "hermes": {
+        "characters": [],
+        "missing_read": [],
+        "missing_read_non_ascii": false,
+        "strip_prefix": null
+      }
+    }
   },
   "shell": {
     "nature": "workspace",
@@ -344,15 +360,13 @@
       ]
     }
   },
-  "reasons": {
-    "declined": "declined",
-    "expired": "expired",
-    "cancelled": "cancelled",
-    "withdrawn": "withdrawn",
-    "too_many_questions": "too_many_questions",
-    "unknown_operation": "unknown_operation",
-    "wrong_permit": "wrong_permit",
-    "store_unavailable": "store_unavailable",
-    "no_active_turn": "no_active_turn"
+  "own_tools": {
+    "name": "mcp__{server}__{tool}",
+    "separator": "_"
+  },
+  "native_questions": {
+    "command": "command",
+    "tool": "tool",
+    "arguments": "arguments"
   }
 }

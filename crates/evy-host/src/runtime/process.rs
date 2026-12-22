@@ -3,12 +3,12 @@
 //! (pid, start time and command line), so a host that starts after a crash can end what the last
 //! one left running, and never signals an unrelated process that was given the same pid.
 //!
-//! **What commands leave running.** A command the gate lets run may leave processes behind (a
+//! **What commands leave running.** A command EVY allows may leave processes behind (a
 //! server started with `&`, Hermes' background option). They keep running while the runtime
 //! runs, and end when it stops: on a switch, when EVY quits, and at cleanup after a crash. Each
 //! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]); the
-//! gate gives every command two signs of it, which every process the command starts inherits,
-//! whatever group or parent it ends up with:
+//! prefix EVY puts before every command (`runtime::commands`) gives it two signs of it, which
+//! every process the command starts inherits, whatever group or parent it ends up with:
 //!
 //! - an environment variable holding the mark's value. macOS does not show the environment of
 //!   its own system programs (`sleep`, `sh`) to other processes, so this sign alone is not enough;
@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -302,14 +303,23 @@ const MARK_DESCRIPTOR: u8 = 9;
 #[cfg(target_os = "macos")]
 const PROC_PIDFDVNODEINFO: i32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
-    /// Shell text the gate puts before every command: it opens the mark file on the descriptor,
-    /// and the command does not run if it cannot.
+    /// Shell text EVY's prefix runs before every command, after `variable` is set: it opens the mark
+    /// file on the descriptor and reads it there, and the command does not run unless the file
+    /// holds exactly this launch's value (`read` fails at the end of a file with no newline).
     pub prefix: String,
+}
+
+impl fmt::Debug for CommandMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandMark")
+            .field("variable", &self.variable)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -337,23 +347,26 @@ pub(crate) struct Ending {
 }
 
 /// `text` as one word of a POSIX shell command.
-fn shell_word(text: &str) -> String {
+pub(crate) fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl MarkPlace {
-    /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how the gate
-    /// applies it. The value is unique to this data folder and this launch.
+    /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how a
+    /// command carries it. The value is unique to this data folder and this launch.
     pub(crate) fn create(&self) -> Result<CommandMark> {
-        let value = uuid::Uuid::new_v4().simple().to_string();
+        let value = crate::record::secret();
         let path = path_text(&self.path)?;
         write_atomic(&self.path, value.as_bytes())?;
         Ok(CommandMark {
             variable: self.variable.clone(),
             prefix: format!(
-                "exec {}<{} || exit 126\n",
-                MARK_DESCRIPTOR,
-                shell_word(path)
+                "exec {descriptor}<{file} || exit 126\n\
+                 ! IFS= read -r {variable} <&{descriptor} && [ \"${variable}\" = {value} ] || exit 126\n",
+                descriptor = MARK_DESCRIPTOR,
+                file = shell_word(path),
+                variable = self.variable,
+                value = shell_word(&value),
             ),
             value,
         })
@@ -367,7 +380,7 @@ impl MarkPlace {
         std::io::Read::read_to_string(&mut &file, &mut value).ok()?;
         let mut entry = OsString::from(&self.variable);
         entry.push("=");
-        entry.push(value.trim());
+        entry.push(value);
         Some(Mark {
             entry,
             dev: meta.dev(),
@@ -414,14 +427,14 @@ impl MarkPlace {
     }
 
     /// [`MarkPlace::end`], with what it did on `log`: the processes left running are named by
-    /// their pid alone, in one warning.
+    /// their pid alone, in one warning, and returned.
     pub(crate) async fn end_logged(
         &self,
         grace: Duration,
         poll: Duration,
         log: &LogSink,
         component: &str,
-    ) -> Result<()> {
+    ) -> Result<super::LeftRunning> {
         let ending = self.end(grace, poll).await?;
         if ending.ended > 0 {
             log.info(
@@ -440,7 +453,7 @@ impl MarkPlace {
                 ),
             );
         }
-        Ok(())
+        Ok(super::LeftRunning(ending.left))
     }
 }
 
@@ -849,7 +862,7 @@ mod tests {
         }
     }
 
-    /// Runs `script` in `dir` as the gate runs a command (with `mark`, when given: its variable
+    /// Runs `script` in `dir` as a runtime runs a command (with `mark`, when given: its variable
     /// and its prefix), and returns the shell's pid and the pid the script wrote to the pid file.
     async fn run_command(dir: &Path, script: &str, mark: Option<&CommandMark>) -> (u32, u32) {
         let script = script
@@ -948,14 +961,10 @@ mod tests {
         let mark = place.create().unwrap();
         let (shell, dropped) = run_command(dir.path(), &F.drops_mark, Some(&mark)).await;
         let _leftovers = Leftovers(vec![shell, dropped]);
-        let ending = place.end(grace(), poll()).await.unwrap();
-        assert_eq!(
-            ending,
-            Ending {
-                ended: 1,
-                left: vec![dropped]
-            }
-        );
+        let left = (place.end_logged(grace(), poll(), &LogSink::discard(), "test"))
+            .await
+            .unwrap();
+        assert_eq!(left, super::super::LeftRunning(vec![dropped]));
         // Ended, though this test may not have collected it yet.
         wait_until(|| !alive(shell)).await;
         assert!(alive(dropped));
@@ -996,6 +1005,16 @@ mod tests {
             }
         );
         wait_until(|| !alive(child)).await;
+    }
+
+    #[test]
+    fn the_mark_debug_hides_its_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = place(dir.path()).create().unwrap();
+        let debug = format!("{mark:?}");
+        assert!(debug.contains(&mark.variable), "{debug}");
+        assert!(!debug.contains(&mark.value), "{debug}");
+        assert!(!debug.contains("exec "), "{debug}");
     }
 
     #[test]

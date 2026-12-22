@@ -146,7 +146,8 @@ impl Host {
         config.runtime = runtime;
         if matches!(build, Build::Files) {
             config = config.with_settings(
-                live_settings().without_tool_group(evy_host::runtime::policy::ToolGroup::Shell),
+                live_settings()
+                    .without_tool_group(evy_host::runtime::native_tools::ToolGroup::Shell),
             );
         }
         config.no_relay = true;
@@ -261,11 +262,11 @@ impl Host {
         limit: Duration,
         pred: impl Fn(&HostSnapshot) -> bool,
     ) -> HostSnapshot {
-        let deadline = Instant::now() + limit;
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             self.drain();
             {
-                let snap = self.snapshot.borrow();
+                let snap = self.snapshot.borrow_and_update();
                 if pred(&snap) {
                     return snap.clone();
                 }
@@ -273,15 +274,27 @@ impl Host {
                     panic!("[{}] runtime failed waiting for {what}: {error}", self.name);
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "[{}] timed out after {limit:?} waiting for {what}; snapshot: {:#?}; last events: \
-                 {:#?}",
-                self.name,
-                self.snapshot.borrow(),
-                self.tail()
-            );
-            tokio::time::sleep(TIMING.poll()).await;
+            // Wakes on the next snapshot or event, whichever comes first.
+            let (snapshot, events) = (&mut self.snapshot, &mut self.events);
+            let woke = tokio::time::timeout_at(deadline, async move {
+                tokio::select! {
+                    changed = snapshot.changed() => changed.ok().map(|()| None),
+                    event = events.recv() => event.map(Some),
+                }
+            })
+            .await;
+            match woke {
+                Ok(Some(Some(event))) => self.record(event),
+                Ok(Some(None)) => {}
+                Ok(None) => panic!("[{}] the engine closed waiting for {what}", self.name),
+                Err(elapsed) => panic!(
+                    "[{}] timed out after {limit:?} waiting for {what} ({elapsed}); snapshot: \
+                     {:#?}; last events: {:#?}",
+                    self.name,
+                    self.snapshot.borrow(),
+                    self.tail()
+                ),
+            }
         }
     }
 
