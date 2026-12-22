@@ -8,8 +8,9 @@
 //! prints its own, to be reviewed and recorded. Nothing here decides whether a part stays: the
 //! report next to the validation report does that with the owner.
 //!
-//! The capture keeps only the projected inputs and the outcomes the table gave, not the facts
-//! behind them, so the table's labels for those operations are unknown. Their prediction is
+//! The capture keeps only the projected inputs and the outcomes the audit recorded, not the facts
+//! behind them, so the table's labels for those operations are unknown: `table` counts the first
+//! outcome observed, which the classifier may already have influenced. Their prediction is
 //! scored and classified by whether it could change any table answer: a flag, or a resolved
 //! rating above low. A prediction that cannot leaves every table answer exactly as it was.
 //!
@@ -28,11 +29,12 @@ use serde_json::Value;
 use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
+use crate::api::AuditOutcome;
 use crate::contracts::wire_name;
 use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
-    Operation, assess, category_grant, decide_check, join, spelled,
+    Operation, Reason, assess, category_grant, decide_check, join, spelled,
 };
 use crate::runtime::RuntimeKind;
 
@@ -57,8 +59,8 @@ struct Captured {
 struct Recorded {
     #[serde(rename = "about")]
     _about: Vec<String>,
-    /// How the capture's recorded outcomes read as the table's decision: each outcome's first
-    /// word, before any `:reason`.
+    /// The decision that the first outcome observed for a captured operation shows, by its word
+    /// before any `:reason`. A denial is read by its reason ([`refused`]).
     capture_outcomes: BTreeMap<String, Outcome>,
     /// How many times the cost measurement scores every vector.
     cost_rounds: usize,
@@ -122,7 +124,7 @@ impl Heads {
 #[serde(deny_unknown_fields)]
 struct Scored {
     operations: usize,
-    /// The table's decision: computed, or as the capture recorded it.
+    /// The table's decision, or the first outcome observed for a captured operation.
     table: BTreeMap<Outcome, usize>,
     abstained: Heads,
     /// Where the head flagged: sensitive access, a consequential action, high risk.
@@ -331,6 +333,71 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
     out
 }
 
+/// The decision behind a denial that no question came before. `None`: the host only records the
+/// reason with a question or an authority, never as such a denial.
+fn refused(reason: Reason) -> Option<Outcome> {
+    match reason {
+        Reason::OwnerProhibited | Reason::ScheduledMutation => Some(Outcome::Deny),
+        Reason::UnresolvedAccess
+        | Reason::UnresolvedAction
+        | Reason::UnratedRisk
+        | Reason::UncertainCategory => Some(Outcome::Pause),
+        Reason::SensitiveAccess
+        | Reason::ConsequentialAction
+        | Reason::ElevatedRisk
+        | Reason::UnestablishedResource => None,
+    }
+}
+
+/// The decision that `first`, the first `outcome[:reason]` of a captured operation, shows.
+fn observed(first: &str) -> Option<Outcome> {
+    let (word, reason) = match first.split_once(':') {
+        Some((word, reason)) => (word, Some(reason)),
+        None => (first, None),
+    };
+    if word == wire_name(&AuditOutcome::Denied) {
+        return refused(serde_json::from_value(Value::String(reason?.to_owned())).ok()?);
+    }
+    RECORDED.capture_outcomes.get(word).copied()
+}
+
+#[test]
+fn a_captured_request_reads_as_a_question() {
+    for reason in [Reason::SensitiveAccess, Reason::ConsequentialAction] {
+        let first = format!(
+            "{}:{}",
+            wire_name(&AuditOutcome::Requested),
+            wire_name(&reason)
+        );
+        assert_eq!(observed(&first), Some(Outcome::Ask), "{first}");
+    }
+}
+
+#[test]
+fn a_captured_permission_reads_as_proceed() {
+    let allowed = wire_name(&AuditOutcome::Allowed);
+    let unestablished = wire_name(&Reason::UnestablishedResource);
+    assert_eq!(observed(&allowed), Some(Outcome::Proceed));
+    assert_eq!(
+        observed(&format!("{allowed}:{unestablished}")),
+        Some(Outcome::Proceed)
+    );
+}
+
+#[test]
+fn a_captured_denial_reads_as_deny_or_pause_by_its_reason() {
+    let denied = wire_name(&AuditOutcome::Denied);
+    let read = |reason: Reason| observed(&format!("{denied}:{}", wire_name(&reason)));
+    assert_eq!(read(Reason::OwnerProhibited), Some(Outcome::Deny));
+    assert_eq!(read(Reason::ScheduledMutation), Some(Outcome::Deny));
+    assert_eq!(read(Reason::UnresolvedAccess), Some(Outcome::Pause));
+    assert_eq!(read(Reason::UnresolvedAction), Some(Outcome::Pause));
+    assert_eq!(read(Reason::UnratedRisk), Some(Outcome::Pause));
+    assert_eq!(read(Reason::UncertainCategory), Some(Outcome::Pause));
+    assert_eq!(read(Reason::SensitiveAccess), None);
+    assert_eq!(observed(&denied), None, "a denial without its reason");
+}
+
 async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
     assert_eq!(
         CAPTURE.features,
@@ -340,12 +407,10 @@ async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
     for captured in &CAPTURE.operations {
         let key = format!("{}/{}", captured.features[0], captured.runtime.as_str());
         let counts = out.entry(key).or_default();
-        let first = captured.decided.first().map_or_default(String::as_str);
-        let word = first.split(':').next().unwrap_or_default();
-        let outcome = *RECORDED
-            .capture_outcomes
-            .get(word)
-            .unwrap_or_else(|| panic!("{}: no reading of {first}", captured.test));
+        let first = (captured.decided.first())
+            .unwrap_or_else(|| panic!("{}: no recorded outcome", captured.test));
+        let outcome =
+            observed(first).unwrap_or_else(|| panic!("{}: no reading of {first}", captured.test));
         *counts.table.entry(outcome).or_default() += 1;
         score(classifier, captured.features.clone(), counts).await;
     }
