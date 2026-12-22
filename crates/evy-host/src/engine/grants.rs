@@ -4,10 +4,10 @@
 //! - **Separate and private.** One SQLite database at [`DataLayout::permissions_db`], apart
 //!   from the chat store, sync, exports and every runtime mount. Its directory is owner-only and
 //!   the database and SQLite's side files are tightened to owner-only on every open.
-//! - **Versioned.** `config/contracts/permissions.sql` holds numbered migrations; each runs in
-//!   its own transaction and records its number in `user_version`. A database written by a newer
-//!   build, or one that fails SQLite's integrity check, is refused and left exactly as it was:
-//!   dispatch history is never silently reset.
+//! - **One schema.** `config/contracts/permissions.sql` is applied to an empty database in one
+//!   transaction. A database that holds anything else than exactly that schema, or fails SQLite's
+//!   integrity check, is refused and left exactly as it was: dispatch history is never silently
+//!   reset.
 //! - **Fail closed.** Every failure to read or commit is a [`StoreUnavailable`]: the caller
 //!   pauses protected work and keeps ordinary tasks running. Nothing here is ever a reason to
 //!   proceed.
@@ -125,14 +125,6 @@ impl PermissionStore {
         path: &Path,
         settings: &PermissionSettings,
     ) -> Result<PermissionStore, StoreUnavailable> {
-        PermissionStore::open_with(path, settings, PERMISSIONS_SQL)
-    }
-
-    fn open_with(
-        path: &Path,
-        settings: &PermissionSettings,
-        migrations: &str,
-    ) -> Result<PermissionStore, StoreUnavailable> {
         let dir = (path.parent())
             .filter(|dir| !dir.as_os_str().is_empty())
             .ok_or_else(|| anyhow!("{} has no directory", path.display()))?;
@@ -147,10 +139,11 @@ impl PermissionStore {
         if check != PERMISSION_STORE.healthy {
             return Err(anyhow!("{} is damaged: {check}", path.display()).into());
         }
+        // First, because setting the journal mode writes to the file.
+        ensure_schema(&mut conn).with_context(|| format!("opening {}", path.display()))?;
         for (pragma, value) in &PERMISSION_STORE.pragmas {
             conn.pragma_update(None, pragma, value)?;
         }
-        migrate(&mut conn, migrations)?;
         tighten(path)?;
         Ok(PermissionStore {
             conn: Mutex::new(conn),
@@ -592,56 +585,31 @@ pub(super) fn from_word<T: DeserializeOwned>(word: &str) -> anyhow::Result<T> {
         .with_context(|| format!("{word:?} is not a stored permission word"))
 }
 
-fn migrations(script: &str) -> anyhow::Result<Vec<(u32, String)>> {
-    let marker = &PERMISSION_STORE.migration_marker;
-    let mut sections: Vec<(u32, String)> = Vec::new();
-    for line in script.lines() {
-        if let Some(number) = line.strip_prefix(marker.as_str()) {
-            let version: u32 = number.trim().parse().context("migration version")?;
-            let expected = sections.last().map_or(1, |(last, _)| last + 1);
-            ensure!(
-                version == expected,
-                "migration {version} follows {}",
-                expected - 1
-            );
-            sections.push((version, String::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    ensure!(
-        !sections.is_empty(),
-        "the permission schema has no migrations"
-    );
-    Ok(sections)
+type SchemaObject = (String, String, Option<String>);
+
+/// `(type, name, sql)` of everything the database holds.
+fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
+    conn.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect()
 }
 
-fn schema_version(conn: &Connection) -> rusqlite::Result<u32> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-}
-
-fn migrate(conn: &mut Connection, script: &str) -> anyhow::Result<()> {
-    let sections = migrations(script)?;
-    let latest = sections.last().map_or(0, |(version, _)| *version);
-    let current = schema_version(conn)?;
-    ensure!(
-        current <= latest,
-        "the permission store has schema {current}, newer than this build's {latest}; \
-         it is left as it is"
-    );
-    for (version, body) in sections {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Another process may have migrated since the version was read.
-        if schema_version(&tx)? >= version {
-            continue;
-        }
-        tx.execute_batch(&body)
-            .with_context(|| format!("applying permission schema {version}"))?;
-        tx.execute_batch(&format!("PRAGMA user_version = {version}"))?;
-        tx.commit()
-            .with_context(|| format!("committing permission schema {version}"))?;
+/// Create the packaged schema in an empty database; refuse any other that does not hold exactly
+/// that schema.
+fn ensure_schema(conn: &mut Connection) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let found = schema_objects(&tx)?;
+    if found.is_empty() {
+        tx.execute_batch(PERMISSIONS_SQL)
+            .context("creating the permission schema")?;
+        return tx.commit().context("committing the permission schema");
     }
+    let packaged = Connection::open_in_memory()?;
+    packaged.execute_batch(PERMISSIONS_SQL)?;
+    ensure!(
+        found == schema_objects(&packaged)?,
+        "its schema is not the one EVY creates; it is left as it is"
+    );
     Ok(())
 }
 
@@ -715,7 +683,6 @@ pub(super) mod tests {
         pub audit_rows: usize,
         /// How often a revocation races a dispatch.
         pub race_rounds: usize,
-        pub migration: Migration,
         pub corrupt: String,
         pub history: Vec<Said>,
         pub views: Vec<Shown>,
@@ -738,18 +705,6 @@ pub(super) mod tests {
         pub selector: Option<Selector>,
         pub operation: Option<EffectKind>,
         pub risk: Risk,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub(crate) struct Migration {
-        /// A later section, appended to the packaged script.
-        pub next: String,
-        pub next_table: String,
-        /// A later section whose second statement fails.
-        pub broken: String,
-        /// The table the broken section's first statement would add.
-        pub broken_table: String,
     }
 
     #[derive(Deserialize)]
@@ -835,11 +790,7 @@ pub(super) mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let conn = store.lock();
-        assert_eq!(
-            schema_version(&conn).unwrap(),
-            migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0
-        );
+        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
     }
 
     #[cfg(unix)]
@@ -876,68 +827,77 @@ pub(super) mod tests {
         assert_eq!(mode(&layout.permissions_dir()), FILES.private_dir_mode);
     }
 
-    #[test]
-    fn grants_migrate_from_an_older_schema_keeping_rows() {
+    /// `(type, name, sql)` of every object the packaged schema creates.
+    fn packaged() -> Vec<SchemaObject> {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(PERMISSIONS_SQL).unwrap();
+        schema_objects(&conn).unwrap()
+    }
+
+    /// A store file that `alter` changed after the packaged schema was applied is refused, and
+    /// its bytes stay as they were.
+    fn assert_refused_untouched(alter: &str) {
         let tmp = tempfile::tempdir().unwrap();
-        let path = DataLayout::new(tmp.path()).permissions_db();
-        let store = open(tmp.path());
-        let id = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
-        let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
-        drop(store);
-
-        let broken = format!("{PERMISSIONS_SQL}\n{}", FX.migration.broken);
-        let err = PermissionStore::open_with(&path, &settings(), &broken).unwrap_err();
-        assert!(err.to_string().contains("unavailable"), "{err}");
+        let layout = DataLayout::new(tmp.path());
+        let path = layout.permissions_db();
+        create_private_dir(&layout.permissions_dir()).unwrap();
         let conn = Connection::open(&path).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), latest);
-        let table: Option<String> = conn
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE name = ?1",
-                [&FX.migration.broken_table],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap();
-        assert_eq!(table, None);
+        conn.execute_batch(PERMISSIONS_SQL).unwrap();
+        conn.execute_batch(alter).unwrap();
         drop(conn);
+        let before = std::fs::read(&path).unwrap();
 
-        let next = format!("{PERMISSIONS_SQL}\n{}", FX.migration.next);
-        let store = PermissionStore::open_with(&path, &settings(), &next).unwrap();
-        let conn = store.lock();
-        assert_eq!(schema_version(&conn).unwrap(), latest + 1);
-        let added: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
-                [&FX.migration.next_table],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(added, 1);
-        drop(conn);
-        let ids: Vec<_> = (store
-            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
-            .unwrap())
-        .into_iter()
-        .map(|g| g.id)
-        .collect();
-        assert_eq!(ids, [id]);
+        let err = PermissionStore::open(&layout, &settings()).unwrap_err();
+        assert!(err.to_string().contains("schema"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
-    fn grants_refuse_a_newer_schema_without_touching_it() {
+    fn grants_refuse_a_table_with_other_columns() {
+        assert_refused_untouched("ALTER TABLE operations DROP COLUMN outside");
+    }
+
+    #[test]
+    fn grants_refuse_a_store_with_a_missing_table() {
+        assert_refused_untouched("DROP TABLE audit");
+    }
+
+    #[test]
+    fn grants_two_first_opens_at_once_create_one_schema() {
+        for _ in 0..FX.race_rounds {
+            let tmp = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let opens = [(); 2].map(|()| {
+                    scope.spawn(|| {
+                        start.wait();
+                        PermissionStore::open(&DataLayout::new(tmp.path()), &settings())
+                    })
+                });
+                for opened in opens {
+                    let store = opened.join().unwrap().unwrap();
+                    assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn grants_open_a_file_whose_first_open_was_interrupted() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = DataLayout::new(tmp.path()).permissions_db();
-        drop(open(tmp.path()));
-        let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
-        let newer = latest + 1;
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(&format!("PRAGMA user_version = {newer}"))
-            .unwrap();
-        let err = PermissionStore::open(&DataLayout::new(tmp.path()), &settings()).unwrap_err();
-        assert!(err.to_string().contains("newer"), "{err}");
-        let conn = Connection::open(&path).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), newer);
+        let layout = DataLayout::new(tmp.path());
+        create_private_dir(&layout.permissions_dir()).unwrap();
+        create_private_file(&layout.permissions_db()).unwrap();
+        // The schema was being written when the process died.
+        let mut conn = Connection::open(layout.permissions_db()).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(PERMISSIONS_SQL).unwrap();
+        drop(tx);
+        drop(conn);
+
+        let store = open(tmp.path());
+        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
+        store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
     }
 
     #[test]
@@ -1160,12 +1120,17 @@ pub(super) mod tests {
         assert!(!store.revoke(&revoked, FX.now_ms).unwrap());
         let account = disconnected.account.as_deref().unwrap();
         assert_eq!(store.disconnect(account, FX.now_ms).unwrap(), 1);
+        let list = |store: &PermissionStore| {
+            store
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+        };
+        let before = list(&store);
         drop(store);
 
         let store = open(tmp.path());
-        let saved = store
-            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
-            .unwrap();
+        let saved = list(&store);
+        assert_eq!(saved, before);
         assert_eq!(saved.iter().map(|g| &g.id).collect::<Vec<_>>(), [&kept]);
         assert_eq!(
             store

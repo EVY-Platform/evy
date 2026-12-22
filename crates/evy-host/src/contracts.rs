@@ -398,8 +398,6 @@ pub(crate) struct PermissionStoreContract {
     pub pragmas: Vec<(String, String)>,
     /// What `PRAGMA quick_check` answers for an intact database.
     pub healthy: String,
-    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
-    pub migration_marker: String,
     /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
     pub side_files: Vec<String>,
     pub history: HistoryText,
@@ -454,11 +452,8 @@ pub(crate) struct ScopeText {
 impl PermissionStoreContract {
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.pragmas.is_empty()
-                && !self.healthy.is_empty()
-                && !self.migration_marker.is_empty()
-                && !self.side_files.is_empty(),
-            "pragmas, the health answer, the migration marker and side files are required"
+            !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
+            "pragmas, the health answer and side files are required"
         );
         let vocabulary = &PERMISSIONS.vocabulary;
         let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();

@@ -5222,9 +5222,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     // Allowed and never reported: the host dies while it runs.
     let in_flight = hook.check("in-flight", write).await;
     assert!(allowed(&in_flight), "{in_flight}");
-    // The insert fails the commit below; the update fails the next start's recovery.
-    let writes = [Write::Insert, Write::UpdateOf("state")];
-    let fault = WriteFault::on(&db, "operations", &writes);
+    let fault = WriteFault::on(&db, "operations", &[Write::Insert]);
     let failed = hook.check("failed", write).await;
     assert!(denied(&failed, reason("store_unavailable")), "{failed}");
     host.wait_logged(faults::MESSAGE).await;
@@ -5246,10 +5244,28 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     let in_flight: String = only_in_flight(&records);
     host.kill().await;
     drop(host);
+    drop(fault);
 
-    // Opening succeeds. Only the recovery transaction fails.
+    // Opening succeeds. Only the recovery transaction fails: it cannot read the operation.
+    let stored = rusqlite::Connection::open(&db).unwrap();
+    let kind: String = stored
+        .query_row(
+            "SELECT kind FROM operations WHERE id = ?1",
+            [&in_flight],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let set_kind = |kind: &str| {
+        stored
+            .execute(
+                "UPDATE operations SET kind = ?2 WHERE id = ?1",
+                [in_flight.as_str(), kind],
+            )
+            .unwrap()
+    };
+    set_kind("");
     let mut host = fixture.ready().await;
-    host.wait_logged(faults::MESSAGE).await;
+    host.wait_logged("recovering permissions failed").await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let protected = hook.check("page", call("mail_page")).await;
     assert!(
@@ -5263,7 +5279,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 
-    drop(fault);
+    set_kind(&kind);
     let records = permission_records(&fixture.dir);
     assert_eq!(only_in_flight(&records), in_flight);
     let state = |id: &str| records.operation_state(id).unwrap();
