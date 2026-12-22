@@ -26,7 +26,7 @@ use crate::config::{HostConfig, Os};
 use crate::contracts::load;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
 use crate::runtime::native_tools::{self, ToolGroup};
-use crate::runtime::{ProgressSink, RuntimeKind};
+use crate::runtime::{ProgressSink, RuntimeKind, path_text};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
@@ -42,7 +42,6 @@ pub enum Browser {
 #[serde(deny_unknown_fields)]
 struct Catalog {
     install: InstallNames,
-    home_variable: String,
     placeholders: Placeholders,
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
@@ -333,11 +332,10 @@ fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
 
 fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     let os = Os::current()?;
-    let home = host
-        .get(&CATALOG.home_variable)
-        .context("the owner's home folder is not known")?;
-    let default = probe_default(os, &home, host);
-    choose(os, &home, default.as_deref(), Path::exists)
+    let home = native_tools::owner_home(host).context("the owner's home folder is not known")?;
+    let home = path_text(&home)?;
+    let default = probe_default(os, home, host);
+    choose(os, home, default.as_deref(), Path::exists)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
