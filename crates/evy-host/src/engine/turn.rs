@@ -36,7 +36,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use super::approval::{Approvals, runtime_stops, turn_errors};
-use super::hooks::ToolCalls;
+use super::hooks::{Launched, ToolCalls};
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
 use super::write_verification::{Expected, WriteVerification};
@@ -405,7 +405,7 @@ impl Core {
             .conn
             .clone();
         let plan = plan_session(row.as_ref(), &base, &base_hash, |session| {
-            self.session_loaded(session)
+            (self.launched.as_ref()).is_some_and(|launched| launched.has_loaded(session))
         });
         self.log.info(
             Component::Engine,
@@ -500,10 +500,12 @@ impl Core {
         if !wanted {
             return;
         }
-        let attached = self.open_attached();
         let ready = match result {
             Ok(ready) => ready,
-            Err(failed) if failed.died && !attached && self.open_dies_without_hook() => {
+            Err(failed)
+                if failed.died
+                    && (self.launched.as_ref()).is_some_and(Launched::open_died_without_hook) =>
+            {
                 let e = failed.error;
                 return self.stop_not_attached(&format!(
                     "{} failed opening the session before its hook attached ({e:#})",
@@ -534,10 +536,10 @@ impl Core {
         if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
             return self.finish_turn(stopped(None));
         }
-        if let Some(old) = &ready.discarded {
-            self.forget_session(old);
+        if let (Some(launched), Some(old)) = (self.launched.as_mut(), &ready.discarded) {
+            launched.forget_session(old);
         }
-        if self.admit(&ready.session_id) {
+        if (self.launched.as_mut()).is_some_and(|launched| launched.admit(&ready.session_id)) {
             self.prompt_session(ready.session_id);
         } else {
             let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
@@ -566,7 +568,7 @@ impl Core {
         if deadline <= self.clock.now() {
             return self.expire_attach();
         }
-        if self.admit(session_id) {
+        if (self.launched.as_mut()).is_some_and(|launched| launched.admit(session_id)) {
             self.prompt_session(session_id.to_owned());
         }
     }
@@ -906,7 +908,9 @@ impl Core {
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         self.cancel_approvals();
-        self.abandon_open();
+        if let Some(launched) = self.launched.as_mut() {
+            launched.abandon_open();
+        }
         let Some(turn) = self.turn.take() else {
             return;
         };

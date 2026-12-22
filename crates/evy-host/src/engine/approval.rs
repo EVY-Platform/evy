@@ -522,7 +522,7 @@ impl Core {
         if reply.is_closed() {
             return;
         }
-        let Some(generation) = stamp.turn.filter(|_| self.hook_is(stamp)) else {
+        let Some(generation) = stamp.turn.filter(|_| self.launched_for(stamp).is_some()) else {
             return deny(reply, Denial::NoActiveTurn);
         };
         if self.live_context(generation, &request.session_id).is_none() {
@@ -538,12 +538,11 @@ impl Core {
         }
         // Each call id is checked once in a turn, whatever was answered, and not again in its
         // session while an allowed call under it waits for its report.
-        let unreported = self.unreported(&request.session_id, &request.tool_call_id);
         let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {
             return;
         };
         let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
-        if !fresh || unreported {
+        if !fresh || launched.unreported(&request.session_id, &request.tool_call_id) {
             return deny(reply, Denial::RepeatedCall);
         }
         if facts::OWN_TOOLS.contains(&request.tool) {
@@ -638,15 +637,15 @@ impl Core {
         if deadline <= self.clock.now() {
             return deny(reply, Denial::Expired);
         }
-        let (Some(context), Some(paths)) = (
+        let (Some(context), Some(launched)) = (
             self.live_context(generation, &request.session_id),
-            self.path_context(),
+            self.launched.as_ref(),
         ) else {
             return deny(reply, Denial::NoActiveTurn);
         };
         let runtime = context.runtime;
         let no_pages = facts::Pages::default();
-        let pages = self.session_pages(&request.session_id).unwrap_or(&no_pages);
+        let pages = launched.pages(&request.session_id).unwrap_or(&no_pages);
         let Derived {
             facts,
             shown,
@@ -654,7 +653,7 @@ impl Core {
             target,
             refusal,
         } = facts::derive(
-            &paths,
+            &launched.paths,
             &request.tool,
             &request.arguments,
             observed,
