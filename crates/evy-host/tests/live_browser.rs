@@ -17,7 +17,7 @@ use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::browser::Browser;
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::native_tools::ToolGroup;
 use evy_host::store::Store;
 use serde_json::Value;
 

@@ -299,7 +299,7 @@ pub(super) fn written(op: &Operation, rule: Option<&ToolRule>) -> Option<String>
     Some(crate::runtime::install::sha256_hex(text.as_bytes()))
 }
 
-/// The terminal statuses of a tool call on the ACP stream.
+/// The status of a tool call on the ACP stream.
 fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
     serde_json::from_value(Value::String(activity.status.clone()?)).ok()
 }
@@ -307,7 +307,10 @@ fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
 impl Core {
     /// A fresh token for `kind`'s hook on the launch that starts now, which pins its session
     /// folder's workspace. Whatever an earlier launch's hook still had in flight reaches nothing.
-    pub(super) fn issue_hook(&mut self, kind: RuntimeKind) -> crate::runtime::policy::HookEndpoint {
+    pub(super) fn issue_hook(
+        &mut self,
+        kind: RuntimeKind,
+    ) -> crate::runtime::native_tools::HookEndpoint {
         let adapter = self.adapter(kind);
         let cwd = std::path::PathBuf::from(adapter.describe().session_cwd);
         let max = self.config.settings.tools().limits.max_observed_bytes;
@@ -325,7 +328,7 @@ impl Core {
             number,
             stream: adapter.stream(),
             paths: Arc::new(paths),
-            enabled: crate::runtime::policy::tools(kind, groups)
+            enabled: crate::runtime::native_tools::tools(kind, groups)
                 .into_iter()
                 .collect(),
             sessions: Vec::new(),
@@ -549,7 +552,7 @@ impl Core {
         let expected = (self.turn.as_mut())
             .filter(|turn| turn.generation == call.generation)
             .and_then(|turn| turn.write_verification.as_mut())
-            .is_some_and(|write| completed && write.write.hash(&call.key));
+            .is_some_and(|write| completed && write.expected.reported(&call.key));
         let _ = reply.send(ReportReply::Recorded);
         let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
         if let Some(written) = written.filter(|_| expected) {
@@ -705,7 +708,7 @@ impl Core {
             && turn.generation == generation
             && let Some(write) = &mut turn.write_verification
         {
-            write.write.hashed(key, verified);
+            write.expected.settle(key, verified);
         }
         self.settle_turn(generation);
     }
@@ -732,7 +735,7 @@ impl Core {
         self.show_tool_activity(shown);
     }
 
-    /// What the owner is shown of a tool call update of the live turn ([`Allowed::shown`]),
+    /// What the owner is shown of a tool call update of the live turn ([`Detail::shown`]),
     /// bounded.
     fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;

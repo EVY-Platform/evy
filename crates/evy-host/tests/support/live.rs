@@ -16,7 +16,7 @@ use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::{HookEndpoint, ToolGroup};
+use evy_host::runtime::native_tools::{HookEndpoint, ToolGroup};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 

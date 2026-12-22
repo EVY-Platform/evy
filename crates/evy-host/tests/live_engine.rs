@@ -146,7 +146,8 @@ impl Host {
         config.runtime = runtime;
         if matches!(build, Build::Files) {
             config = config.with_settings(
-                live_settings().without_tool_group(evy_host::runtime::policy::ToolGroup::Shell),
+                live_settings()
+                    .without_tool_group(evy_host::runtime::native_tools::ToolGroup::Shell),
             );
         }
         config.no_relay = true;

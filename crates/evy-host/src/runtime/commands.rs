@@ -15,7 +15,7 @@
 //! facts, the digest, the audit and what the owner is shown are the original command's;
 //! [`shown`] strips exactly the prefix issued for a call and nothing that only looks like it.
 
-use super::policy::CommandEnvironment;
+use super::native_tools::CommandEnvironment;
 use super::process::shell_word;
 
 /// What goes before a command under `environment`, ending with a newline.

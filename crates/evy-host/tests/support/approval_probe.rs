@@ -33,7 +33,7 @@ use evy_host::api::LogSink;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::policy::HookEndpoint;
+use evy_host::runtime::native_tools::HookEndpoint;
 use evy_host::runtime::{
     HistoryTurn, LeftRunning, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind,
     StartedRuntime,

@@ -16,7 +16,7 @@
 
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
-use evy_host::runtime::policy::{self, HookEndpoint, ToolGroup};
+use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
 use support::approval_probe::{Fault, PROBE};
 use support::live::turn_error;
@@ -79,8 +79,8 @@ fn approve_evy(question: &ApprovalView) -> OwnerDecision {
 /// the answer; declining writes nothing; approving edits the file once.
 async fn decisions_are_followed(kind: RuntimeKind) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
-    let files = policy::tools(kind, &[ToolGroup::Files]);
-    let shell = policy::tools(kind, &[ToolGroup::Shell]);
+    let files = native_tools::tools(kind, &[ToolGroup::Files]);
+    let shell = native_tools::tools(kind, &[ToolGroup::Shell]);
 
     let read = bench.run("read_public", unasked).await;
     read.finished();
@@ -843,7 +843,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let config = || host_config(&PROBE.host_name, &dir.path, settings.clone(), kind);
     let layout = config().layout();
     let workspace = workspace(&layout, kind);
-    let mark = policy::command_marks(&layout, kind).path;
+    let mark = native_tools::command_marks(&layout, kind).path;
     let background = &FX.commands.background;
     let pid = |name: &str| {
         std::fs::read_to_string(workspace.join(name))

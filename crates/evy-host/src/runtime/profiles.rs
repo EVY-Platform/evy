@@ -3,11 +3,11 @@
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
-//! Every profile loads EVY's hook ([`policy`]): Pi's settings name the extension and keep Pi from
-//! discovering any other in its agent folder, Hermes' config enables the plugin with a hook
-//! timeout that outlasts EVY's wait for a decision. The enabled tool groups turn on the runtime's
-//! own tools (Pi's `defaultTools`, Hermes' ACP toolsets), and the browser group names the
-//! browser's MCP server beside EVY's. Hermes' saved command exceptions are emptied on every
+//! Every profile loads EVY's hook ([`native_tools`]): Pi's settings name the extension and keep
+//! Pi from discovering any other in its agent folder, Hermes' config enables the plugin with a
+//! hook timeout that outlasts EVY's wait for a decision. The enabled tool groups turn on the
+//! runtime's own tools (Pi's `defaultTools`, Hermes' ACP toolsets), and the browser group names
+//! the browser's MCP server beside EVY's. Hermes' saved command exceptions are emptied on every
 //! render.
 //!
 //! Lifecycle and file permissions stay with the adapters.
@@ -22,7 +22,7 @@ use crate::config::{ModelSettings, ToolSettings};
 use crate::contracts::SESSIONS;
 use crate::runtime::RuntimeKind;
 use crate::runtime::browser::BrowserServer;
-use crate::runtime::policy::{self, ToolGroup};
+use crate::runtime::native_tools::{self, ToolGroup};
 use crate::tools::ToolEndpoint;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
@@ -127,25 +127,25 @@ impl Templates {
                 bail!("hermes/config.yaml: {owned} is written by EVY");
             }
         }
-        if hermes["approvals"]["mode"] != json!(policy::hermes_approvals_mode()) {
+        if hermes["approvals"]["mode"] != json!(native_tools::hermes().approvals_mode) {
             bail!(
                 "hermes/config.yaml: approvals.mode must be {}",
-                policy::hermes_approvals_mode()
+                native_tools::hermes().approvals_mode
             );
         }
-        if hermes["terminal"]["home_mode"] != json!(policy::hermes_home_mode()) {
+        if hermes["terminal"]["home_mode"] != json!(native_tools::hermes().home_mode) {
             bail!(
                 "hermes/config.yaml: terminal.home_mode must be {}",
-                policy::hermes_home_mode()
+                native_tools::hermes().home_mode
             );
         }
         if hermes["approvals"]["timeout"].as_u64().is_none() {
             bail!("hermes/config.yaml: approvals.timeout must be a number of seconds");
         }
-        if hermes[policy::hermes_allowlist_key()] != json!([]) {
+        if hermes[&native_tools::hermes().allowlist_key] != json!([]) {
             bail!(
                 "hermes/config.yaml: {} must be empty",
-                policy::hermes_allowlist_key()
+                native_tools::hermes().allowlist_key
             );
         }
         if !pi_settings["extensions"].is_array() {
@@ -274,11 +274,11 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
         .as_u64()
         .expect("checked at load");
     let hook = hermes_hook_timeout(tools);
-    if hook > policy::hermes_max_hook_timeout_s() {
+    if hook > native_tools::hermes_max_hook_timeout_s() {
         bail!(
             "plugins.hook_callback_timeout ({hook} s: tools.body_wait_ms, EVY's wait for a \
              decision and the reply margin) is above Hermes' maximum of {} s",
-            policy::hermes_max_hook_timeout_s()
+            native_tools::hermes_max_hook_timeout_s()
         );
     }
     for (what, seconds, wait) in [
@@ -331,7 +331,7 @@ pub(crate) fn render_pi(
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
-    settings["defaultTools"] = json!(policy::builtin_tools(RuntimeKind::Pi, native.groups));
+    settings["defaultTools"] = json!(native_tools::builtin_tools(RuntimeKind::Pi, native.groups));
     settings["extensions"]
         .as_array_mut()
         .expect("checked at load")
@@ -371,18 +371,18 @@ pub(crate) fn render_hermes(
 ) -> Result<String> {
     let mut config = TEMPLATES.hermes.clone();
     // A saved "always allow" never survives a start (the template's list is empty).
-    config[policy::hermes_allowlist_key()] = json!([]);
+    config[&native_tools::hermes().allowlist_key] = json!([]);
     // EVY's plugin alone: Hermes skips a plugin that fails to import, and the attach is what
     // proves this one loaded.
     config["plugins"] = json!({
-        "enabled": [policy::hermes_plugin()],
+        "enabled": [native_tools::hermes_plugin()],
         "hook_callback_timeout": hermes_hook_timeout(timing),
     });
     config["platform_toolsets"]["acp"]
         .as_array_mut()
         .expect("checked at load")
         .extend(
-            policy::hermes_toolsets(native.groups)
+            native_tools::hermes_toolsets(native.groups)
                 .into_iter()
                 .map(Value::from),
         );
@@ -665,13 +665,13 @@ mod tests {
             );
             assert_eq!(
                 hermes["plugins"]["enabled"],
-                json!([policy::hermes_plugin()])
+                json!([native_tools::hermes_plugin()])
             );
             assert_eq!(
                 hermes["plugins"]["hook_callback_timeout"],
                 json!(hermes_hook_timeout(&timing))
             );
-            assert_eq!(hermes[policy::hermes_allowlist_key()], json!([]));
+            assert_eq!(hermes[&native_tools::hermes().allowlist_key], json!([]));
         }
         let pi = render_pi(settings.model(), Some(&tools), on, &f.hook).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
@@ -707,7 +707,8 @@ mod tests {
         assert!(check_hermes_timeouts(&longer).is_err());
         // A wait that, with the reply margin, is a hook timeout Hermes would refuse.
         let mut beyond = tools;
-        beyond.check_wait = std::time::Duration::from_secs(policy::hermes_max_hook_timeout_s());
+        beyond.check_wait =
+            std::time::Duration::from_secs(native_tools::hermes_max_hook_timeout_s());
         let error = check_hermes_timeouts(&beyond).unwrap_err();
         assert!(format!("{error:#}").contains("maximum"), "{error:#}");
     }

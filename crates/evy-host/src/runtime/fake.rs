@@ -41,7 +41,7 @@ use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
-use crate::runtime::policy::HookEndpoint;
+use crate::runtime::native_tools::HookEndpoint;
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
@@ -378,7 +378,6 @@ pub struct FakeImport {
     pub ok: bool,
 }
 
-/// The fake process consumes this file to release a held prompt.
 /// One call to the permission route at `url`, as a runtime's hook makes it: the status and the
 /// JSON answer (`Null` when there is none).
 pub async fn hook_post(
@@ -751,12 +750,12 @@ impl RuntimeAdapter for FakeAdapter {
             }
         }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
-        let mark = super::policy::command_marks_in(&self.state_dir).create()?;
+        let mark = super::native_tools::command_marks_in(&self.state_dir).create()?;
         Ok(StartedRuntime {
             conn,
             info,
             command_prefix: super::commands::prefix(
-                &super::policy::CommandEnvironment::default().marked(mark),
+                &super::native_tools::CommandEnvironment::default().marked(mark),
             ),
             // As a launch with the browser tools on.
             first_step: Some(super::browser::FirstStep::preferred()),

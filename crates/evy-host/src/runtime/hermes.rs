@@ -16,13 +16,13 @@
 //! (`~/.hermes`, `HERMES_*`, `PYTHONPATH`) reaches it, and the gateway never takes the per-user
 //! lock in `~/.local/state/hermes`.
 //!
-//! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see [`policy`]), which
-//! the profile enables alone (`plugins.enabled`). The hooks fire in the gateway, which runs the
-//! tools; each `hermes acp` process imports the plugin too and gets the same environment. Hermes
-//! skips a plugin that fails to import and carries on: such a plugin never attaches, and the
-//! engine sends no prompt to a session whose hook has not attached. The enabled groups
-//! (`native_tools.hermes` in the settings, packaged with `files`, `shell` and `browser`) add their
-//! toolsets to the profile.
+//! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see
+//! [`native_tools`]), which the profile enables alone (`plugins.enabled`). The hooks fire in the
+//! gateway, which runs the tools; each `hermes acp` process imports the plugin too and gets the
+//! same environment. Hermes skips a plugin that fails to import and carries on: such a plugin
+//! never attaches, and the engine sends no prompt to a session whose hook has not attached. The
+//! enabled groups (`native_tools.hermes` in the settings, packaged with `files`, `shell` and
+//! `browser`) add their toolsets to the profile.
 //!
 //! Paths and versions come from `config/runtimes/hermes/install.json`, timings from
 //! `config/timing.json`.
@@ -60,11 +60,11 @@ use crate::config::{
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
+use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    path_text, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
+    native_tools, path_text, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -229,7 +229,7 @@ impl HermesAdapter {
             self.installer.host(),
             LAUNCH.env.keys(),
         )
-        .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
+        .marked(native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
         let first_step = self.write_files(launch)?;
         Ok((self.specs(installed, Some(hook))?, commands, first_step))
     }
@@ -308,7 +308,7 @@ impl HermesAdapter {
         for dir in [self.workspace(), self.locks_dir()] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        policy::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
+        native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let native = profiles::NativeTools {
             groups: &launch.groups,
             browser: launch.browser.as_ref(),
@@ -407,7 +407,7 @@ impl HermesAdapter {
         .await?;
         self.remove_socket_leftovers();
         // What the commands of that launch left running (a background command).
-        policy::command_marks(&self.layout, RuntimeKind::Hermes)
+        native_tools::command_marks(&self.layout, RuntimeKind::Hermes)
             .end_logged(
                 self.lifecycle.stop_timeout,
                 poll,
@@ -577,7 +577,7 @@ impl RuntimeAdapter for HermesAdapter {
     /// The real `HOME` the launch passes: the profile's `terminal.home_mode` is `real`, so
     /// Hermes' backend shell expands `~` there (`hermes_constants.get_subprocess_home`).
     fn file_home(&self) -> Option<PathBuf> {
-        policy::owner_home(self.installer.host())
+        native_tools::owner_home(self.installer.host())
     }
 
     fn stream(&self) -> &'static crate::contracts::StreamFacts {
@@ -1661,7 +1661,7 @@ mod tests {
             let a = hosted(tmp.path(), settings, &[]);
             let installed = seeded(&a, "", "");
             let plugin =
-                policy::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
+                native_tools::write_hermes_plugin(&profile_dir(&a.layout.hermes_data())).unwrap();
             let module = plugin.join(&FX.plugin_module);
             std::fs::write(&module, "").unwrap();
             let (specs, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
@@ -1681,7 +1681,7 @@ mod tests {
                 serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
             assert_eq!(
                 profile["plugins"]["enabled"],
-                json!([policy::hermes_plugin()])
+                json!([native_tools::hermes_plugin()])
             );
             assert_eq!(
                 profile["plugins"]["hook_callback_timeout"],
@@ -1689,7 +1689,7 @@ mod tests {
             );
             assert_eq!(
                 profile["platform_toolsets"]["acp"],
-                json!(policy::hermes_toolsets(groups))
+                json!(native_tools::hermes_toolsets(groups))
             );
         }
     }
@@ -1752,7 +1752,7 @@ mod tests {
         let mark = commands.mark.as_ref().unwrap();
         assert_eq!(
             mark.variable,
-            policy::command_marks(&a.layout, RuntimeKind::Hermes).variable
+            native_tools::command_marks(&a.layout, RuntimeKind::Hermes).variable
         );
         assert!(crate::runtime::commands::prefix(&commands).is_some());
     }

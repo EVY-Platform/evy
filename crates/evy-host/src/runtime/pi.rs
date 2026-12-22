@@ -14,10 +14,10 @@
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
 //! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
-//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`policy`]), which
-//! `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading anything
-//! else from `agent/extensions/`. A hook that does not load never attaches, and the engine sends
-//! no prompt to a session whose hook has not attached.
+//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]),
+//! which `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading
+//! anything else from `agent/extensions/`. A hook that does not load never attaches, and the
+//! engine sends no prompt to a session whose hook has not attached.
 //!
 //! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools` turns on the built-in tools of
 //! the enabled groups (`native_tools.pi` in the settings, packaged with `files`, `shell` and
@@ -25,7 +25,7 @@
 //! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
 //! address and token. Pi's own `HOME` stays in EVY's data folder; an allowed command runs with the
 //! owner's `HOME` and `PATH` instead, through the prefix the engine puts before it (see
-//! `policy::CommandEnvironment`).
+//! `native_tools::CommandEnvironment`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -49,11 +49,12 @@ use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{CommandEnvironment, HookEndpoint, ToolGroup};
+use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    path_text, pi_session, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
+    native_tools, path_text, pi_session, profiles, valid_session_id, write_atomic,
+    write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -203,7 +204,7 @@ impl PiAdapter {
     }
 
     fn command_marks(&self) -> process::MarkPlace {
-        policy::command_marks(&self.layout, RuntimeKind::Pi)
+        native_tools::command_marks(&self.layout, RuntimeKind::Pi)
     }
 
     /// Ends the recorded pi-acp (one a crashed host left running), then what the commands of
@@ -274,7 +275,7 @@ impl PiAdapter {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let hook = policy::write_pi_hook(&self.layout)?;
+        let hook = native_tools::write_pi_hook(&self.layout)?;
         let native = profiles::NativeTools {
             groups: &launch.groups,
             browser: launch.browser.as_ref(),
@@ -791,7 +792,7 @@ mod tests {
         a.write_config(&a.launch_now()).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         // No browser server is installed here, so EVY's is the only one.
-        let hook = policy::write_pi_hook(&a.layout).unwrap();
+        let hook = native_tools::write_pi_hook(&a.layout).unwrap();
         let expected = profiles::render_pi(
             &a.model,
             Some(&endpoint),
@@ -824,7 +825,7 @@ mod tests {
             groups: &groups,
             browser: None,
         };
-        let hook = policy::write_pi_hook(&a.layout).unwrap();
+        let hook = native_tools::write_pi_hook(&a.layout).unwrap();
         let expected = profiles::render_pi(&a.model, None, native, &hook).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
@@ -957,7 +958,7 @@ mod tests {
         let hook = HookEndpoint::fixture();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
-            let path = policy::write_pi_hook(&a.layout).unwrap();
+            let path = native_tools::write_pi_hook(&a.layout).unwrap();
             std::fs::write(&path, "export default function () {}\n").unwrap();
             let (spec, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
@@ -973,7 +974,7 @@ mod tests {
             assert!(extensions.contains(&json!("!extensions/**")));
             assert_eq!(
                 settings["defaultTools"],
-                json!(policy::tools(RuntimeKind::Pi, groups))
+                json!(native_tools::tools(RuntimeKind::Pi, groups))
             );
         }
     }

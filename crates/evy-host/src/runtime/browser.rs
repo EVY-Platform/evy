@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::api::LogSink;
 use crate::config::Os;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
-use crate::runtime::policy::ToolGroup;
+use crate::runtime::native_tools::ToolGroup;
 use crate::runtime::{ProgressSink, RuntimeKind};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");

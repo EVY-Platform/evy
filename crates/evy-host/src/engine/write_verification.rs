@@ -11,7 +11,7 @@ pub(super) struct WriteVerification {
     relative: String,
     /// The turn's latest whole-file write of the target: only its report and hash can verify
     /// the request.
-    pub write: Expected,
+    pub expected: Expected,
     pub declined: bool,
     pub overflowed: bool,
 }
@@ -43,7 +43,7 @@ impl WriteVerification {
         Some(Self {
             target,
             relative,
-            write: Expected::None,
+            expected: Expected::None,
             declined: false,
             overflowed: false,
         })
@@ -89,7 +89,7 @@ pub(super) enum Expected {
 
 impl Expected {
     /// Starts hashing the file for the report of `key`: only the expected write's counts.
-    pub fn hash(&mut self, key: &str) -> bool {
+    pub fn reported(&mut self, key: &str) -> bool {
         let Expected::Allowed { key: expected } = self else {
             return false;
         };
@@ -103,7 +103,7 @@ impl Expected {
     }
 
     /// The hash for the report of `key` is known, or ran out of time.
-    pub fn hashed(&mut self, key: &str, verified: bool) {
+    pub fn settle(&mut self, key: &str, verified: bool) {
         if matches!(self, Expected::Hashing { key: expected } if expected == key) {
             *self = if verified {
                 Expected::Verified
@@ -115,7 +115,7 @@ impl Expected {
         }
     }
 
-    pub fn hashing(&self) -> bool {
+    pub fn is_hashing(&self) -> bool {
         matches!(self, Expected::Hashing { .. })
     }
 }

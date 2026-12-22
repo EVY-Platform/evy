@@ -37,7 +37,7 @@ use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
 use evy_host::runtime::fake::{FAKE, FakeOpen};
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::native_tools::ToolGroup;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
@@ -269,7 +269,7 @@ async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverif
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.hold_replies(&fx.split);
-    let held = HistoryGate::new();
+    let held = Gate::new();
     let opts = Opts {
         hooks: EngineHooks {
             write_hash_gate: Some(held.gate.clone()),
@@ -321,7 +321,7 @@ async fn write_verification_waits_for_the_hash_of_a_reported_write() {
         let fixture = HostFixture::new();
         let pi = &fixture.fakes.pi;
         pi.hold_replies(&fx.split);
-        let held = HistoryGate::new();
+        let held = Gate::new();
         let opts = Opts {
             hooks: EngineHooks {
                 write_hash_gate: Some(held.gate.clone()),
@@ -1482,21 +1482,21 @@ async fn answered<T>(
         .unwrap_or_else(|_| panic!("no answer for {what} within {:?}", TIMING.timeout()))
 }
 
-/// A gate that holds every history read until the test releases it, one read per message.
-struct HistoryGate {
+/// A gate that holds every read until the test releases it, one read per message.
+struct Gate {
     release: std::sync::mpsc::Sender<()>,
     arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
-    gate: evy_host::engine::HistoryGate,
+    gate: evy_host::engine::Gate,
 }
 
-impl HistoryGate {
-    fn new() -> HistoryGate {
+impl Gate {
+    fn new() -> Gate {
         let (release, held) = std::sync::mpsc::channel();
         let (arrived, arrivals) = mpsc::unbounded_channel();
-        HistoryGate {
+        Gate {
             release,
             arrived: tokio::sync::Mutex::new(arrivals),
-            gate: evy_host::engine::HistoryGate {
+            gate: evy_host::engine::Gate {
                 arrived,
                 release: Arc::new(Mutex::new(held)),
             },
@@ -4334,7 +4334,7 @@ async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
 
 #[tokio::test]
 async fn approval_a_slow_history_read_does_not_block_stop() {
-    let held = HistoryGate::new();
+    let held = Gate::new();
     let (_fixture, mut host) = approval_host(Opts {
         hooks: held.hooks(),
         ..Opts::default()
@@ -6569,7 +6569,7 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() {
     let fixture = HostFixture::new();
-    let gate = HistoryGate::new();
+    let gate = Gate::new();
     let opts = Opts {
         hooks: gate.hooks(),
         ..Opts::default()
@@ -6614,7 +6614,7 @@ async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() 
 /// adapter's gate, which shows the engine began to exit before the test releases the read.
 async fn history_exit_with_a_held_read(graceful: bool) {
     let fixture = HostFixture::new();
-    let gate = HistoryGate::new();
+    let gate = Gate::new();
     let pi = &fixture.fakes.pi;
     let prepare = pi.hold_next_prepare();
     let opts = Opts {

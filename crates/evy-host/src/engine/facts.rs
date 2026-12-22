@@ -51,7 +51,6 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
-    /// The reason words the engine answers a hook with, besides the decision table's.
     pub own_tools: OwnTools,
     pub native_questions: NativeQuestions,
 }
@@ -928,7 +927,7 @@ mod tests {
     /// and Pi's `defaultTools` keeps the groups' order.
     #[test]
     fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
-        use crate::runtime::policy::{ToolGroup, tools};
+        use crate::runtime::native_tools::{ToolGroup, tools};
         let names = |names: Vec<String>| names.into_iter().collect::<BTreeSet<_>>();
         let group_of = |rule: &ToolRule| match rule {
             ToolRule::File { .. } => ToolGroup::Files,

@@ -13,7 +13,7 @@ use evy_host::config::HostConfig;
 use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::policy::ToolGroup;
+use evy_host::runtime::native_tools::ToolGroup;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;

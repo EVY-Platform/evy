@@ -9,7 +9,7 @@ use crate::config::Settings;
 use crate::config::operational::millis;
 use crate::contracts::{MCP, RPC};
 use crate::runtime::RuntimeKind;
-use crate::runtime::policy::HookEndpoint;
+use crate::runtime::native_tools::HookEndpoint;
 use crate::tools::{ToolRequest, ToolServer};
 
 /// `config/fixtures/host/tools.json`.

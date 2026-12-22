@@ -1166,7 +1166,7 @@ impl Core {
         let writes = (turn.write_verification.as_mut())
             .filter(|write| write.matches(&entry.op, rule))
             .and_then(|write| {
-                write.write = Expected::Allowed { key: key.clone() };
+                write.expected = Expected::Allowed { key: key.clone() };
                 super::hooks::written(&entry.op, rule)
             });
         // A browser step's result may list the open pages or say the server cannot reach the
@@ -1222,7 +1222,7 @@ impl Core {
     }
 
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
-    /// The call is remembered, so the stream does not take it for an unchecked one.
+    /// The call is remembered until its report.
     fn allow_own(&mut self, request: &CheckRequest, reply: oneshot::Sender<CheckReply>) {
         let key = crate::record::secret();
         let Some(turn) = self.turn.as_mut() else {

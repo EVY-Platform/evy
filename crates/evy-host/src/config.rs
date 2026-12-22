@@ -50,7 +50,7 @@ use iroh::SecretKey;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
-use crate::runtime::policy::ToolGroup;
+use crate::runtime::native_tools::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
 pub use environment::Environment;
@@ -437,7 +437,7 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         for (kind, groups) in &self.native_tools {
-            crate::runtime::policy::check_groups(*kind, groups)?;
+            crate::runtime::native_tools::check_groups(*kind, groups)?;
         }
         crate::runtime::profiles::check_hermes_timeouts(&self.tools)?;
         if !self.host.tool_bind.ip().is_loopback() {

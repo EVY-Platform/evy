@@ -23,7 +23,7 @@ use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
 use crate::record::secret;
 use crate::runtime::RuntimeKind;
-use crate::runtime::policy::HookEndpoint;
+use crate::runtime::native_tools::HookEndpoint;
 use crate::schedule::ScheduleStatus;
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.

@@ -103,13 +103,13 @@ impl Turn {
 
     /// Whether EVY hashes the file of the expected write's report.
     fn hashing(&self) -> bool {
-        (self.write_verification.as_ref()).is_some_and(|write| write.write.hashing())
+        (self.write_verification.as_ref()).is_some_and(|write| write.expected.is_hashing())
     }
 
     fn write_reply_error(&self) -> Option<String> {
         let write = self.write_verification.as_ref()?;
         let errors = turn_errors();
-        let error = match write.write {
+        let error = match write.expected {
             Expected::Verified if write.overflowed => &errors.buffered_reply_too_large,
             Expected::Verified => return None,
             Expected::None if write.declined => &errors.declined_write,
@@ -631,7 +631,7 @@ impl Core {
                 .config
                 .settings
                 .native_tools(turn.runtime)
-                .contains(&crate::runtime::policy::ToolGroup::Files)
+                .contains(&crate::runtime::native_tools::ToolGroup::Files)
         {
             write.runtime_prompt(&text)
         } else {

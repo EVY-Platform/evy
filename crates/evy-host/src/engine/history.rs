@@ -21,17 +21,17 @@ use crate::api::{HistoryRequest, LogSink, Reply};
 use crate::config::Component;
 use crate::store::Store;
 
-/// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let
-/// through.
+/// [`super::EngineHooks::history_gate`] and [`super::EngineHooks::write_hash_gate`]: each read
+/// says it arrived, then waits to be let through.
 #[derive(Clone, Debug)]
-pub struct HistoryGate {
+pub struct Gate {
     /// Told once per read, when it reaches the gate.
     pub arrived: mpsc::UnboundedSender<()>,
     /// One message lets one read through; a dropped sender lets every read through.
     pub release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
-impl HistoryGate {
+impl Gate {
     /// Says it arrived, then blocks until let through.
     pub(super) fn pass(&self) {
         let _ = self.arrived.send(());
@@ -59,7 +59,7 @@ impl HistoryWorker {
     pub fn start(
         store: Arc<Store>,
         permissions: Option<&PermissionStore>,
-        gate: Option<HistoryGate>,
+        gate: Option<Gate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
         log: LogSink,
     ) -> Self {
@@ -107,7 +107,7 @@ impl HistoryWorker {
 
 async fn run(
     store: Arc<Store>,
-    gate: Option<HistoryGate>,
+    gate: Option<Gate>,
     mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
     mut stop: oneshot::Receiver<()>,
     log: LogSink,
@@ -177,7 +177,7 @@ async fn run(
 async fn answer<T: Send + 'static>(
     reply: Reply<T>,
     log: &LogSink,
-    gate: Option<HistoryGate>,
+    gate: Option<Gate>,
     what: String,
     failed: &str,
     read: impl FnOnce() -> Result<T> + Send + 'static,

@@ -67,7 +67,7 @@ pub use classifier::reference as permission_reference;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;
-pub use history::HistoryGate;
+pub use history::Gate;
 #[cfg(feature = "test-support")]
 pub use records::{AuditRecord, PermissionRecords};
 
@@ -258,9 +258,9 @@ pub struct EngineHooks {
     pub restart_backoff: Option<Vec<Duration>>,
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
-    pub history_gate: Option<HistoryGate>,
+    pub history_gate: Option<Gate>,
     /// Each hash of a reported write first waits at this gate, the way a history read does.
-    pub write_hash_gate: Option<HistoryGate>,
+    pub write_hash_gate: Option<Gate>,
     /// Receives the classifier inputs of every operation a hook asks about, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,

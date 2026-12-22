@@ -74,14 +74,14 @@ struct Catalog {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HermesRules {
+pub(crate) struct HermesRules {
     /// `approvals.mode` the profile must keep.
-    approvals_mode: String,
+    pub approvals_mode: String,
     /// `terminal.home_mode` the profile must keep: the owner's real home, where EVY expands
     /// `~` for Hermes' file tools.
-    home_mode: String,
+    pub home_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
-    allowlist_key: String,
+    pub allowlist_key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,16 +255,8 @@ pub(crate) fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn hermes_approvals_mode() -> &'static str {
-    &CATALOG.hermes.approvals_mode
-}
-
-pub(crate) fn hermes_home_mode() -> &'static str {
-    &CATALOG.hermes.home_mode
-}
-
-pub(crate) fn hermes_allowlist_key() -> &'static str {
-    &CATALOG.hermes.allowlist_key
+pub(crate) fn hermes() -> &'static HermesRules {
+    &CATALOG.hermes
 }
 
 /// The name of EVY's Hermes plugin, as `plugins.enabled` lists it.

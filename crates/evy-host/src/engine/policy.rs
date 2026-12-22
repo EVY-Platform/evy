@@ -258,7 +258,6 @@ pub(crate) enum EffectKind {
     /// Commit a form, booking or filing without a charge now.
     Submit,
     Pay,
-    /// Execute a command whose confinement the adapter verified.
     Run,
     Unknown,
 }
