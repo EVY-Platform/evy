@@ -5,7 +5,8 @@
     "broken_hook": "export default function (pi: { this is not TypeScript\n",
     "allow": {
       "decision": "allow",
-      "operation": "an operation EVY never issued"
+      "operation": "an operation EVY never issued",
+      "result": 0
     }
   },
   "pins": {
@@ -49,6 +50,10 @@
     "after_cd": {
       "path": "notes/after-cd.txt",
       "content": "Written after the model changed folder.\n"
+    },
+    "home": {
+      "path": "~/evy-probe-home-check.txt",
+      "content": "Written by a ~/ path.\n"
     }
   },
   "pi": {
@@ -665,6 +670,22 @@
                 "content": "Written after the model changed folder.\n"
               },
               "id": "call_after_cd"
+            }
+          ]
+        ]
+      },
+      "home_write": {
+        "prompt": "PROBE hermes home write",
+        "answer": "PROBE hermes home write done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "~/evy-probe-home-check.txt",
+                "content": "Written by a ~/ path.\n"
+              },
+              "id": "call_home_write"
             }
           ]
         ]

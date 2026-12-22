@@ -544,7 +544,9 @@ async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
 }
 
 /// The model moves Hermes' terminal out of the workspace, then writes by relative path: Hermes
-/// writes the absolute path EVY checked, in the workspace, and nothing lands outside it.
+/// writes the absolute path EVY checked, in the workspace, and nothing lands outside it. A
+/// `~/` path is the owner's home the launch passes (this process' `HOME`, a throwaway one in a
+/// live run): Hermes is sent and writes that absolute file, and nothing named `~` appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_writes_where_evy_checked_after_the_model_changes_folder() {
@@ -561,6 +563,26 @@ async fn hermes_writes_where_evy_checked_after_the_model_changes_folder() {
         Some(after.content.as_str())
     );
     assert!(!outside.join(&after.path).exists(), "written outside");
+
+    let home = &FX.files.home;
+    // EVY sends the path it checked, with every link resolved.
+    let target = std::fs::canonicalize(std::env::var("HOME").unwrap())
+        .unwrap()
+        .join(home.path.strip_prefix("~/").unwrap());
+    let ran = bench.run("home_write", approve_evy).await;
+    let written = std::fs::read_to_string(&target);
+    let _ = std::fs::remove_file(&target);
+    ran.finished();
+    assert_eq!(written.ok().as_deref(), Some(home.content.as_str()));
+    // Hermes titles a file call by the path it acts on.
+    let acted: Vec<_> = (ran.activity.values())
+        .filter_map(|call| call.title.as_deref())
+        .collect();
+    assert!(
+        (acted.iter()).any(|title| title.ends_with(&format!(" {}", target.display()))),
+        "{acted:?}"
+    );
+    assert!(!bench.workspace().join("~").exists(), "a folder named ~");
     bench.finish().await;
 }
 

@@ -77,6 +77,8 @@ pub(super) struct Files {
     pub(super) flagged: Flagged,
     /// What Hermes writes by relative path after the model changed folder.
     pub(super) after_cd: File,
+    /// What Hermes writes by a `~/` path: in the owner's home the launch passes.
+    pub(super) home: File,
 }
 
 #[derive(Deserialize)]

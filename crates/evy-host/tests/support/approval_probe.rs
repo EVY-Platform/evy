@@ -59,6 +59,8 @@ pub struct Probe {
 struct Allow {
     decision: String,
     operation: String,
+    /// How many bytes of the call's result the allow asks the report for.
+    result: u64,
 }
 
 pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
@@ -276,7 +278,7 @@ async fn pass(State(state): State<Arc<ProxyState>>, headers: HeaderMap, body: By
             return Json(json!({
                 "decision": allow.decision,
                 "operation": allow.operation,
-                "result": false,
+                "result": allow.result,
             }))
             .into_response();
         }
