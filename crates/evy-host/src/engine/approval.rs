@@ -37,7 +37,7 @@
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -109,49 +109,10 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// The turn's operations in the order they were checked, found by id through one index.
-#[derive(Default)]
-struct Ops {
-    by_order: BTreeMap<u64, CheckedOp>,
-    order_of: HashMap<String, u64>,
-    next: u64,
-}
-
-impl Ops {
-    fn push(&mut self, entry: CheckedOp) {
-        self.next += 1;
-        self.order_of.insert(entry.op.id().to_owned(), self.next);
-        self.by_order.insert(self.next, entry);
-    }
-
-    fn get(&self, id: &str) -> Option<&CheckedOp> {
-        self.by_order.get(self.order_of.get(id)?)
-    }
-
-    fn get_mut(&mut self, id: &str) -> Option<&mut CheckedOp> {
-        self.by_order.get_mut(self.order_of.get(id)?)
-    }
-
-    fn remove(&mut self, id: &str) -> Option<CheckedOp> {
-        self.by_order.remove(&self.order_of.remove(id)?)
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &CheckedOp> {
-        self.by_order.values()
-    }
-
-    fn iter_mut(&mut self) -> impl Iterator<Item = &mut CheckedOp> {
-        self.by_order.values_mut()
-    }
-
-    fn len(&self) -> usize {
-        self.by_order.len()
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Approvals {
-    ops: Ops,
+    /// The checks still waiting for their answer, in the order they arrived.
+    ops: Vec<CheckedOp>,
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
     pub intent: Intent,
@@ -187,28 +148,27 @@ impl Approvals {
 
     /// Reply handles of checks still waiting, to notice a hook that hangs up.
     pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
-        (self.ops.iter_mut())
-            .filter_map(|op| match &mut op.state {
-                OpState::Held { reply }
-                | OpState::Asking { reply, .. }
-                | OpState::Committing { reply } => Some(reply),
-                OpState::Closed => None,
-            })
-            .collect()
+        self.ops.iter_mut().map(|op| &mut op.reply).collect()
     }
 
     fn ready(&self, id: &str) -> bool {
         !matches!(self.intent, Intent::Pending)
             && (self.op(id))
-                .is_some_and(|entry| matches!(entry.state, OpState::Held { .. }) && !entry.waits())
+                .is_some_and(|entry| matches!(entry.state, OpState::Held) && !entry.waits())
     }
 
     fn op(&self, id: &str) -> Option<&CheckedOp> {
-        self.ops.get(id)
+        self.ops.iter().find(|entry| entry.op.id() == id)
     }
 
     fn op_mut(&mut self, id: &str) -> Option<&mut CheckedOp> {
-        self.ops.get_mut(id)
+        self.ops.iter_mut().find(|entry| entry.op.id() == id)
+    }
+
+    /// Takes `id` out once it is answered.
+    fn take(&mut self, id: &str) -> Option<CheckedOp> {
+        let at = self.ops.iter().position(|entry| entry.op.id() == id)?;
+        Some(self.ops.remove(at))
     }
 }
 
@@ -236,6 +196,8 @@ struct CheckedOp {
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
+    /// The hook waits on it until the check is answered.
+    reply: oneshot::Sender<CheckReply>,
     state: OpState,
 }
 
@@ -245,41 +207,21 @@ impl CheckedOp {
     }
 }
 
+/// Where a waiting check is. Once answered it leaves the turn; an allowed one for its call's
+/// record ([`super::hooks::Call`]).
 enum OpState {
     /// Waiting for intent extraction, or for the page's subject, before deciding.
-    Held { reply: oneshot::Sender<CheckReply> },
+    Held,
     Asking {
-        reply: oneshot::Sender<CheckReply>,
         /// Checks still to answer, the one asked first.
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Allowed; its target is being read again before the allow is sent.
-    Committing { reply: oneshot::Sender<CheckReply> },
-    /// Denied or withdrawn. An allowed operation leaves the turn for its call's record
-    /// ([`super::hooks::Call`]).
-    Closed,
-}
-
-impl OpState {
-    /// The check's reply, while the hook waits for it.
-    fn reply(&self) -> Option<&oneshot::Sender<CheckReply>> {
-        match self {
-            OpState::Held { reply }
-            | OpState::Asking { reply, .. }
-            | OpState::Committing { reply } => Some(reply),
-            OpState::Closed => None,
-        }
-    }
-
-    fn take_reply(&mut self, next: OpState) -> Option<oneshot::Sender<CheckReply>> {
-        match std::mem::replace(self, next) {
-            OpState::Held { reply }
-            | OpState::Asking { reply, .. }
-            | OpState::Committing { reply } => Some(reply),
-            OpState::Closed => None,
-        }
-    }
+    /// Allowed on `authority`; its target is being read again before the allow is sent.
+    Committing {
+        authority: Vec<(Kind, Authority)>,
+        store_ok: bool,
+    },
 }
 
 enum Asks {
@@ -706,7 +648,8 @@ impl Core {
                 + deadline
                     .saturating_duration_since(self.clock.now())
                     .as_millis() as i64,
-            state: OpState::Held { reply },
+            reply,
+            state: OpState::Held,
         });
         if matches!(turn.approvals.intent, Intent::Deferred(_)) {
             self.begin_intent();
@@ -839,7 +782,7 @@ impl Core {
             return;
         };
         let mut named = Vec::new();
-        for entry in turn.approvals.ops.iter_mut() {
+        for entry in &mut turn.approvals.ops {
             if (entry.naming.as_ref()).is_none_or(|query| query.site != site) {
                 continue;
             }
@@ -869,10 +812,7 @@ impl Core {
         let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return false;
         };
-        let Some(reply) = entry.state.reply() else {
-            return false;
-        };
-        if reply.is_closed() {
+        if entry.reply.is_closed() {
             self.on_check_left();
             return false;
         }
@@ -996,15 +936,13 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let approvals = &mut turn.approvals;
-        let Some(entry) = approvals.ops.get_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        let OpState::Held { reply } = std::mem::replace(&mut entry.state, OpState::Closed) else {
+        if !matches!(entry.state, OpState::Held) {
             return;
-        };
+        }
         entry.state = OpState::Asking {
-            reply,
             pending: checks.into(),
             authority,
         };
@@ -1015,7 +953,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Some(entry) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.take(id) else {
             return;
         };
         if let Some(write) = &mut turn.write_verification
@@ -1024,13 +962,8 @@ impl Core {
         {
             write.declined = true;
         }
-        entry.scoring = None;
-        if let Some(reply) = entry.state.take_reply(OpState::Closed) {
-            let _ = reply.send(CheckReply::denied(reason));
-        }
-        if let Some(audit) = audit
-            && let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
-        {
+        let _ = entry.reply.send(CheckReply::denied(reason));
+        if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
         }
         self.drop_questions_of(id);
@@ -1059,13 +992,13 @@ impl Core {
         let Some(target) = entry.target.clone().filter(|t| t.version.is_some()) else {
             return self.commit_operation(id, authority, store_ok);
         };
-        if let Some(reply) = entry.state.take_reply(OpState::Closed) {
-            entry.state = OpState::Committing { reply };
-        }
+        entry.state = OpState::Committing {
+            authority: authority.to_vec(),
+            store_ok,
+        };
         self.drop_questions_of(id);
         let operation = id.to_owned();
-        let authority = authority.to_vec();
-        let (failed, failed_authority) = (operation.clone(), authority.clone());
+        let failed = operation.clone();
         let wait = self.config.settings.tools().observe_wait;
         self.spawn_task(
             async move {
@@ -1075,46 +1008,42 @@ impl Core {
                     generation,
                     operation,
                     unchanged,
-                    authority,
-                    store_ok,
                 }
             },
             move |_| super::TaskMsg::Reobserved {
                 generation,
                 operation: failed,
                 unchanged: false,
-                authority: failed_authority,
-                store_ok,
             },
         );
     }
 
     /// The target of `operation` was read again: commit it if nothing changed and the call is
     /// still the turn's, on the same connection, and still waiting.
-    pub(super) fn on_reobserved(
-        &mut self,
-        generation: u64,
-        operation: &str,
-        unchanged: bool,
-        authority: &[(Kind, Authority)],
-        store_ok: bool,
-    ) {
+    pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {
         let connection = self.running().map(|r| r.conn.id());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let current = turn.generation == generation && !turn.cancelling;
-        let committing = |g: &&mut CheckedOp| matches!(g.state, OpState::Committing { .. });
-        let Some(entry) = turn.approvals.op_mut(operation).filter(committing) else {
+        let Some(entry) = turn.approvals.op(operation) else {
             return;
         };
+        let OpState::Committing {
+            authority,
+            store_ok,
+        } = &entry.state
+        else {
+            return;
+        };
+        let (authority, store_ok) = (authority.clone(), *store_ok);
         if !current || Some(entry.op.context().connection) != connection {
             return self.close_operation(operation, &TOOL_FACTS.reasons.cancelled, None);
         }
         if !unchanged {
             return self.close_operation(operation, &TOOL_FACTS.reasons.changed, None);
         }
-        self.commit_operation(operation, authority, store_ok);
+        self.commit_operation(operation, &authority, store_ok);
     }
 
     /// Record `id` as checked and dispatched on `authority` in back-to-back store transactions,
@@ -1164,9 +1093,6 @@ impl Core {
                     Refusal::Refused(code) => wire_name(&code),
                     Refusal::Unavailable(e) => {
                         self.log.warn(Component::Engine, format!("{e}"));
-                        if authority.is_empty() {
-                            return self.close_operation(id, &reasons.store_unavailable, None);
-                        }
                         reasons.store_unavailable.clone()
                     }
                 };
@@ -1190,7 +1116,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Some(mut entry) = turn.approvals.ops.remove(id) else {
+        let Some(mut entry) = turn.approvals.take(id) else {
             return;
         };
         turn.calls.allow(&entry.tool_call_id);
@@ -1244,9 +1170,7 @@ impl Core {
         };
         self.drop_questions_of(id);
         self.remember_call(call);
-        if let Some(reply) = entry.state.take_reply(OpState::Closed)
-            && reply.send(allow).is_err()
-        {
+        if entry.reply.send(allow).is_err() {
             // The hook left after the dispatch was recorded: the call may still run, so it
             // stays dispatched and ends unknown if no report comes.
             self.log.info(
@@ -1735,7 +1659,7 @@ impl Core {
         let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        if entry.scoring.take().is_none() || !matches!(entry.state, OpState::Held { .. }) {
+        if entry.scoring.take().is_none() || !matches!(entry.state, OpState::Held) {
             return;
         }
         match result {
@@ -1916,7 +1840,7 @@ impl Core {
     pub(super) fn on_check_left(&mut self) {
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())
-                .filter(|g| g.state.reply().is_some_and(oneshot::Sender::is_closed))
+                .filter(|g| g.reply.is_closed())
                 .map(|g| g.op.id().to_owned())
                 .collect()
         });
@@ -1964,9 +1888,6 @@ impl Core {
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
-        for entry in approvals.ops.iter_mut() {
-            entry.scoring = None;
-        }
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;
         }
@@ -1977,26 +1898,17 @@ impl Core {
                 let _ = conn.resolve_permission(&key, PermissionReply::Cancelled);
             }
         }
-        let closing: Vec<String> = (approvals.ops.iter())
-            .filter(|g| g.state.reply().is_some())
-            .map(|g| g.op.id().to_owned())
+        let closing: Vec<(String, Category)> = (approvals.ops.iter())
+            .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))
             .collect();
-        for id in closing {
-            let audit = self
-                .turn
-                .as_ref()
-                .and_then(|t| t.approvals.op(&id))
-                .and_then(|g| {
-                    g.state.reply().is_some().then(|| {
-                        Audit::decided(
-                            g.assessment.category.clone(),
-                            Source::Policy,
-                            Verdict::Denied,
-                            AuditReason::Store(code),
-                        )
-                    })
-                });
-            self.close_operation(&id, reason, audit);
+        for (id, category) in closing {
+            let audit = Audit::decided(
+                category,
+                Source::Policy,
+                Verdict::Denied,
+                AuditReason::Store(code),
+            );
+            self.close_operation(&id, reason, Some(audit));
         }
     }
 }

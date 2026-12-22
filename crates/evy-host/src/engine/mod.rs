@@ -699,8 +699,6 @@ enum TaskMsg {
         generation: u64,
         operation: String,
         unchanged: bool,
-        authority: Vec<(policy::Kind, operations::Authority)>,
-        store_ok: bool,
     },
     /// EVY's own hash of a reported write equals the hash of the content it checked.
     WriteHashed {
@@ -1069,9 +1067,7 @@ impl Core {
                 generation,
                 operation,
                 unchanged,
-                authority,
-                store_ok,
-            } => self.on_reobserved(generation, &operation, unchanged, &authority, store_ok),
+            } => self.on_reobserved(generation, &operation, unchanged),
             TaskMsg::WriteHashed {
                 generation,
                 key,
