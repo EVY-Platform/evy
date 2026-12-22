@@ -58,6 +58,11 @@ impl RuntimeKind {
             RuntimeKind::Hermes => RuntimeKind::Pi,
         }
     }
+
+    /// The runtime whose [`RuntimeKind::as_str`] is exactly `word`.
+    pub(crate) fn from_word(word: &str) -> Option<RuntimeKind> {
+        (RuntimeKind::ALL.into_iter()).find(|kind| kind.as_str() == word)
+    }
 }
 
 impl fmt::Display for RuntimeKind {
@@ -70,10 +75,7 @@ impl std::str::FromStr for RuntimeKind {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
         let wanted = s.trim().to_ascii_lowercase();
-        match RuntimeKind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == wanted)
-        {
+        match RuntimeKind::from_word(&wanted) {
             Some(kind) => Ok(kind),
             None => bail!(
                 "unknown runtime {wanted:?} (expected {})",

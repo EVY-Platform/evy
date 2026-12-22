@@ -498,12 +498,19 @@ impl Store {
                 },
             )
             .optional()?;
-        Ok(row.map(|(session_id, seen_hash, dirty)| RuntimeSession {
+        let Some((session_id, seen_hash, dirty)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(RuntimeSession {
             conversation_id: conversation_id.to_string(),
             runtime,
             session_id,
             seen_hash,
-            dirty: dirty != 0,
+            dirty: match dirty {
+                0 => false,
+                1 => true,
+                other => bail!("runtime_sessions.dirty is {other}, not 0 or 1"),
+            },
         }))
     }
 

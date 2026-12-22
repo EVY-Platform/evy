@@ -17,5 +17,5 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS runtime_sessions (
     conversation_id TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
-    seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0,
+    seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)),
     PRIMARY KEY (conversation_id, runtime));

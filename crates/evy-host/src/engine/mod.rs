@@ -438,6 +438,16 @@ fn observed(
     })
 }
 
+fn saved_runtime(store: &Store) -> Result<Option<RuntimeKind>> {
+    let key = settings_keys::selected_runtime();
+    let Some(word) = store.get_setting(key)? else {
+        return Ok(None);
+    };
+    let kind = RuntimeKind::from_word(&word)
+        .with_context(|| format!("the saved setting {key} is {word:?}, which names no runtime"))?;
+    Ok(Some(kind))
+}
+
 /// Starts the engine on the parts `make_parts` builds, and returns what else it built.
 fn start_inner<T>(
     mut config: HostConfig,
@@ -451,6 +461,7 @@ fn start_inner<T>(
     let layout = data_folder(&mut config)?;
     let lock = layout.lock()?;
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
+    let saved = saved_runtime(&store)?;
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
     let (log, log_rx) = LogSink::channel();
@@ -464,9 +475,6 @@ fn start_inner<T>(
         }
     }
 
-    let saved = store
-        .get_setting(settings_keys::selected_runtime())?
-        .and_then(|s| s.parse::<RuntimeKind>().ok());
     let selected = config
         .runtime
         .or(saved)

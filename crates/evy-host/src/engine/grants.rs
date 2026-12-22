@@ -600,7 +600,7 @@ pub(super) fn from_word<T: DeserializeOwned>(column: &str, word: &str) -> anyhow
 }
 
 /// The stored value itself is left out: it may be anything, and errors are logged.
-fn unreadable(column: &str) -> anyhow::Error {
+pub(super) fn unreadable(column: &str) -> anyhow::Error {
     anyhow!("the permission store holds a {column} EVY does not write")
 }
 

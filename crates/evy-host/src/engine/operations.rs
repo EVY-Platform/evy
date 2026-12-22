@@ -27,7 +27,9 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::grants::{PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, word};
+use super::grants::{
+    PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, unreadable, word,
+};
 use super::policy::{Category, CheckSource, Kind, Operation, Reason, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
 use crate::contracts::{PERMISSION_STORE, PERMISSIONS, fill};
@@ -660,7 +662,7 @@ impl PermissionStore {
             out.push(AuditView {
                 ts_ms,
                 kind: kind.map(approval_kind),
-                summary: sentence(outcome, source, kind, check, &category),
+                summary: sentence(outcome, source, kind, check, &category)?,
                 category,
                 outcome,
                 added_by_evy: check == Some(CheckSource::Classifier),
@@ -684,7 +686,7 @@ fn sentence(
     kind: Option<Kind>,
     check: Option<CheckSource>,
     category: &str,
-) -> String {
+) -> anyhow::Result<String> {
     let history = &PERMISSION_STORE.history;
     let text = (history.sentences.iter())
         .find(|s| {
@@ -695,14 +697,8 @@ fn sentence(
         })
         .map(|s| s.text.as_str())
         .expect("every outcome has a sentence for any source and kind");
-    let subject = (history.subjects.get(category))
-        .or_else(|| {
-            history
-                .subjects
-                .get(&PERMISSIONS.vocabulary.unknown_category)
-        })
-        .expect("the unknown category has a subject");
-    fill(text, &[("subject", subject)])
+    let subject = (history.subjects.get(category)).ok_or_else(|| unreadable("category"))?;
+    Ok(fill(text, &[("subject", subject)]))
 }
 
 #[cfg(test)]
@@ -1285,7 +1281,8 @@ mod tests {
                     let checks = CheckSource::ALL.map(Some);
                     for check in std::iter::once(None).chain(checks) {
                         let category = category(&op("x", "send"));
-                        let text = sentence(*outcome, source, kind, check, category.as_str());
+                        let text =
+                            sentence(*outcome, source, kind, check, category.as_str()).unwrap();
                         assert!(text.contains(subject.as_str()), "{text}");
                     }
                 }
@@ -1295,6 +1292,28 @@ mod tests {
             store.history(usize::MAX).unwrap().len(),
             FX.history.len().min(settings().limits.history_rows)
         );
+    }
+
+    #[test]
+    fn operations_history_names_only_categories_evy_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let id = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+        assert!(store.revoke(&id, FX.now_ms).unwrap());
+        let write = |category: &str| {
+            store
+                .lock()
+                .execute("UPDATE audit SET category = ?1", [category])
+                .unwrap()
+        };
+        let unknown = &PERMISSIONS.vocabulary.unknown_category;
+        write(unknown);
+        let subject = &PERMISSION_STORE.history.subjects[unknown];
+        assert!(store.history(1).unwrap()[0].summary.contains(subject));
+        write("borrowed");
+        let error = store.history(1).unwrap_err().to_string();
+        assert!(error.contains("category"), "{error}");
+        assert!(!error.contains("borrowed"), "{error}");
     }
 
     #[test]
