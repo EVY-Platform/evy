@@ -52,7 +52,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
-use crate::acp::AcpConnection;
+use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
@@ -324,17 +324,12 @@ impl HermesAdapter {
         spec: &LaunchSpec,
         group: u32,
         log: &LogSink,
-    ) -> Result<StartedRuntime> {
+    ) -> Result<(AcpConnection, AgentInfo)> {
         let mut command = spec.command();
         command.process_group(i32::try_from(group).context("a process group out of range")?);
         let (conn, info) = AcpConnection::spawn(command, log.clone(), &self.acp).await?;
         match conn.list_sessions().await {
-            Ok(_) => Ok(StartedRuntime {
-                conn,
-                info,
-                command_prefix: None,
-                first_step: None,
-            }),
+            Ok(_) => Ok((conn, info)),
             Err(e) => {
                 conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
                 Err(e)
@@ -666,10 +661,12 @@ impl RuntimeAdapter for HermesAdapter {
             // Leave nothing half-started behind.
             let _ = self.stop_gateway().await;
         }
-        ready.map(|started| StartedRuntime {
+        let (conn, info) = ready?;
+        Ok(StartedRuntime {
+            conn,
+            info,
             command_prefix: super::commands::prefix(&commands),
             first_step,
-            ..started
         })
     }
 
