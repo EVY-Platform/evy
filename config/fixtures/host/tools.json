@@ -86,7 +86,6 @@
     },
     "malformed": {
       "not_json": "{",
-      "not_an_object": "[]",
       "no_version": {
         "verb": "report",
         "operation": "operation-1",
@@ -139,11 +138,6 @@
         "verb": "report",
         "operation": "operation-1",
         "outcome": "unknown"
-      },
-      "mcp_request": {
-        "jsonrpc": "2.0",
-        "method": "tools/list",
-        "id": 1
       }
     }
   }

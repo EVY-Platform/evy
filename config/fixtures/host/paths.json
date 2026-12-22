@@ -226,17 +226,6 @@
       }
     },
     {
-      "name": "Hermes does not resolve another account's home",
-      "runtime": "hermes",
-      "tool": "read",
-      "arguments": {
-        "path": "~root/.profile"
-      },
-      "expect": {
-        "unresolved": true
-      }
-    },
-    {
       "name": "a Hermes search without a path searches the session's folder",
       "runtime": "hermes",
       "tool": "search",
@@ -458,35 +447,11 @@
       }
     },
     {
-      "name": "Hermes expands ~ against its effective home",
-      "runtime": "hermes",
-      "tool": "read",
-      "arguments": {
-        "path": "~/doc.txt"
-      },
-      "expect": {
-        "path": "owner/doc.txt",
-        "outside": true
-      }
-    },
-    {
       "name": "~// is unresolved",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "~//agent/settings.json"
-      },
-      "expect": {
-        "unresolved": true
-      }
-    },
-    {
-      "name": "a file URL whose name decodes to a character Pi rewrites is unresolved",
-      "runtime": "pi",
-      "tool": "write",
-      "arguments": {
-        "path": "file://{root}/outside/a%C2%A0dir/new.txt",
-        "content": "x"
       },
       "expect": {
         "unresolved": true

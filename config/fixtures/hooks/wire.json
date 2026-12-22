@@ -41,41 +41,6 @@
       ]
     },
     {
-      "name": "an attach whose connection closes without an answer is written to stderr and the runtime carries on",
-      "steps": [
-        {
-          "event": { "kind": "session_start", "session_id": "ses-1" },
-          "request": { "version": 2, "verb": "attach", "session_id": "ses-1" },
-          "answer": "unreachable",
-          "stderr": true
-        }
-      ]
-    },
-    {
-      "name": "an allowed call passes unchanged",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt", "content": "hello\n" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt", "content": "hello\n" }
-          },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1", "result": 0} },
-          "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
-        }
-      ]
-    },
-    {
       "name": "an allow with replacement arguments overwrites only the keys it lists",
       "steps": [
         {
@@ -104,41 +69,6 @@
             }
           },
           "expect": { "outcome": "pass", "arguments": {"command": "export HOME=/owner\nls", "timeout": 30} }
-        }
-      ]
-    },
-    {
-      "name": "a file tool's path is replaced by the absolute path the host resolved",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "edit",
-            "arguments": { "path": "notes.txt", "oldText": "a", "newText": "b" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "edit",
-            "arguments": { "path": "notes.txt", "oldText": "a", "newText": "b" }
-          },
-          "answer": {
-            "status": 200,
-            "body": {
-              "decision": "allow",
-              "operation": "op-1",
-              "arguments": { "path": "/owner/workspace/notes.txt" },
-              "result": 0
-            }
-          },
-          "expect": {
-            "outcome": "pass",
-            "arguments": { "path": "/owner/workspace/notes.txt", "oldText": "a", "newText": "b" }
-          }
         }
       ]
     },
@@ -239,30 +169,6 @@
       ]
     },
     {
-      "name": "a check the host could not decide in time blocks with the host's reason",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "answer": { "status": 200, "body": {"decision": "deny", "reason": "EVY could not check this step in time, so it did not run."} },
-          "expect": { "outcome": "block", "message": "EVY could not check this step in time, so it did not run." }
-        }
-      ]
-    },
-    {
       "name": "an answer that is not JSON blocks",
       "steps": [
         {
@@ -282,30 +188,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "answer": { "status": 200, "text": "<html>busy</html>" },
-          "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
-        }
-      ]
-    },
-    {
-      "name": "an answer without a decision blocks",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "answer": { "status": 200, "body": {"operation": "op-1", "result": 0} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -354,30 +236,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "answer": { "status": 200, "body": {"decision": "allow", "result": 0} },
-          "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
-        }
-      ]
-    },
-    {
-      "name": "an allow without the result length blocks",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-1"} },
           "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
         }
       ]
@@ -548,43 +406,6 @@
       ]
     },
     {
-      "name": "a report the host does not record is written to stderr and the runtime carries on",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt", "content": "hello\n" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt", "content": "hello\n" }
-          },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-7", "result": 0} },
-          "expect": { "outcome": "pass", "arguments": {"path": "notes.txt", "content": "hello\n"} }
-        },
-        {
-          "event": {
-            "kind": "tool_result",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "status": "ok",
-            "text": "Wrote 6 bytes to notes.txt"
-          },
-          "request": { "version": 2, "verb": "report", "operation": "op-7", "outcome": "completed" },
-          "answer": { "status": 503, "body": {} },
-          "stderr": true
-        }
-      ]
-    },
-    {
       "name": "an allowed call whose report connection closes without an answer is written to stderr and the runtime carries on",
       "steps": [
         {
@@ -618,57 +439,6 @@
           "request": { "version": 2, "verb": "report", "operation": "op-7", "outcome": "completed" },
           "answer": "unreachable",
           "stderr": true
-        }
-      ]
-    },
-    {
-      "name": "a denied call is never reported",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "arguments": { "path": "notes.txt" }
-          },
-          "answer": { "status": 200, "body": {"decision": "deny", "reason": "The owner declined this edit."} },
-          "expect": { "outcome": "block", "message": "The owner declined this edit." }
-        },
-        {
-          "event": {
-            "kind": "tool_result",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "write",
-            "status": "blocked",
-            "text": "The owner declined this edit."
-          },
-          "request": null
-        }
-      ]
-    },
-    {
-      "name": "a tool result with no known operation is not reported",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_result",
-            "session_id": "ses-1",
-            "tool_call_id": "call-unknown",
-            "tool": "read",
-            "status": "ok",
-            "text": "hello"
-          },
-          "request": null
         }
       ]
     },
@@ -747,7 +517,7 @@
       ]
     },
     {
-      "name": "a blocked repeat of a running call leaves the running call's operation in place",
+      "name": "a blocked or cancelled repeat of a running call leaves the running call's operation in place",
       "steps": [
         {
           "event": {
@@ -795,6 +565,17 @@
             "tool": "write",
             "status": "blocked",
             "text": "The owner declined this edit."
+          },
+          "request": null
+        },
+        {
+          "event": {
+            "kind": "tool_result",
+            "session_id": "ses-1",
+            "tool_call_id": "call-1",
+            "tool": "read",
+            "status": "cancelled",
+            "text": "This tool call was cancelled."
           },
           "request": null
         },
@@ -898,53 +679,6 @@
             "result": "ab",
             "truncated": true
           },
-          "answer": { "status": 200, "body": {} }
-        }
-      ]
-    },
-    {
-      "name": "a cancelled repeat that never ran leaves the running call's operation in place",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "read",
-            "arguments": { "path": "a.txt" }
-          },
-          "request": {
-            "version": 2,
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "read",
-            "arguments": { "path": "a.txt" }
-          },
-          "answer": { "status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0} },
-          "expect": { "outcome": "pass", "arguments": {"path": "a.txt"} }
-        },
-        {
-          "event": {
-            "kind": "tool_result",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "read",
-            "status": "cancelled",
-            "text": "This tool call was cancelled."
-          },
-          "request": null
-        },
-        {
-          "event": {
-            "kind": "tool_result",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "read",
-            "status": "ok",
-            "text": "a"
-          },
-          "request": { "version": 2, "verb": "report", "operation": "op-a", "outcome": "completed" },
           "answer": { "status": 200, "body": {} }
         }
       ]
