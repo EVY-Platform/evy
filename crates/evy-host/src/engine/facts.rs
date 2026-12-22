@@ -84,6 +84,14 @@ pub(crate) enum ToolRule {
         path: String,
         /// The argument holding the whole new content, for a tool that writes one.
         content: Option<String>,
+        /// The path the tool uses when the call names none.
+        default_path: Option<String>,
+        /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
+        #[serde(default)]
+        unbound: Vec<String>,
+        /// The tool acts only on a file that exists: a missing one establishes nothing.
+        #[serde(default)]
+        needs_existing: bool,
     },
     Shell {
         /// The argument holding the command line.
@@ -133,6 +141,8 @@ pub(crate) struct PathRewrites {
     pub missing_read: Vec<String>,
     /// A read of a missing file with a non-ASCII character also tries its decomposed form.
     pub missing_read_non_ascii: bool,
+    /// A leading text the runtime drops from a path (Pi: `@`).
+    pub strip_prefix: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -320,7 +330,11 @@ pub(crate) fn derive(
     let rule = TOOL_FACTS.rule(paths.runtime, tool);
     let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
-        Some(ToolRule::File { effect, .. }) => file(paths.runtime, *effect, observed),
+        Some(ToolRule::File {
+            effect,
+            needs_existing,
+            ..
+        }) => file(*effect, *needs_existing, observed),
         Some(ToolRule::Shell { command, workdir }) => {
             let Some(command) = text(command) else {
                 return unresolved(Route::Shell, Shown::Unknown);
@@ -409,7 +423,7 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
     }
 }
 
-fn file(runtime: RuntimeKind, effect: EffectKind, observed: &Observation) -> Derived {
+fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Derived {
     let target = match observed {
         Observation::File(target) => target,
         Observation::Unbound => {
@@ -442,10 +456,7 @@ fn file(runtime: RuntimeKind, effect: EffectKind, observed: &Observation) -> Der
                 facts.effect = Effect::new(EffectKind::Edit, None).expect("not a payment");
             }
         }
-        // Pi's edit needs the file; a missing one establishes nothing.
-        Some(Version::Missing) if runtime == RuntimeKind::Pi && effect == EffectKind::Edit => {
-            return unresolved(Route::File, shown);
-        }
+        Some(Version::Missing) if needs_existing => return unresolved(Route::File, shown),
         Some(Version::Missing) | None => {}
     }
     Derived {
@@ -939,6 +950,43 @@ mod tests {
         }
         for runtime in RuntimeKind::ALL {
             assert!(table.tools.contains_key(&runtime), "{runtime}");
+        }
+    }
+
+    /// The runtimes' tool groups (`config/runtimes/native_tools.json`) and the tools EVY has
+    /// facts for name the same tools: each group's tools have that group's route. The groups
+    /// keep their own lists because the runtime's launch must not depend on the engine's facts
+    /// and Pi's `defaultTools` keeps the groups' order.
+    #[test]
+    fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
+        use crate::runtime::policy::{ToolGroup, tools};
+        let names = |names: Vec<String>| names.into_iter().collect::<BTreeSet<_>>();
+        let group_of = |rule: &ToolRule| match rule {
+            ToolRule::File { .. } => ToolGroup::Files,
+            ToolRule::Shell { .. } => ToolGroup::Shell,
+            ToolRule::Browser { .. } => ToolGroup::Browser,
+        };
+        for runtime in RuntimeKind::ALL {
+            for group in [ToolGroup::Files, ToolGroup::Shell] {
+                let named = (TOOL_FACTS.tools[&runtime].iter())
+                    .filter(|(_, rule)| group_of(rule) == group)
+                    .map(|(tool, _)| tool.clone());
+                assert_eq!(
+                    names(tools(runtime, &[group])),
+                    named.collect::<BTreeSet<_>>(),
+                    "{runtime} {group:?}"
+                );
+            }
+            assert_eq!(
+                names(tools(runtime, &[ToolGroup::Browser])),
+                TOOL_FACTS
+                    .browser
+                    .tools
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                "{runtime}"
+            );
         }
     }
 

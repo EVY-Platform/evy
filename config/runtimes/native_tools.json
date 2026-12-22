@@ -87,19 +87,8 @@
     "shell": "terminal"
   },
   "hermes": {
-    "path_defaults": {
-      "search_files": "."
-    },
-    "refused_arguments": {
-      "write_file": [
-        "cross_profile"
-      ],
-      "patch": [
-        "patch",
-        "cross_profile"
-      ]
-    },
     "approvals_mode": "manual",
+    "home_mode": "real",
     "allowlist_key": "command_allowlist"
   },
   "hooks": {

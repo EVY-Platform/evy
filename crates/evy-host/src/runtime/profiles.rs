@@ -133,6 +133,12 @@ impl Templates {
                 policy::hermes_approvals_mode()
             );
         }
+        if hermes["terminal"]["home_mode"] != json!(policy::hermes_home_mode()) {
+            bail!(
+                "hermes/config.yaml: terminal.home_mode must be {}",
+                policy::hermes_home_mode()
+            );
+        }
         if hermes["approvals"]["timeout"].as_u64().is_none() {
             bail!("hermes/config.yaml: approvals.timeout must be a number of seconds");
         }

@@ -27,7 +27,6 @@ use super::{TOOL_FACTS, ToolRule};
 use crate::engine::policy::EffectKind;
 use crate::runtime::RuntimeKind;
 use crate::runtime::install::sha256_hex_read;
-use crate::runtime::policy::{hermes_path_default, hermes_refused_arguments};
 
 /// What one launch's file tools resolve paths against.
 #[derive(Clone, Debug)]
@@ -111,22 +110,22 @@ impl Look {
         tool: &str,
         arguments: &Value,
     ) -> Result<Look, Observation> {
-        let Some(ToolRule::File { effect, path, .. }) = TOOL_FACTS.rule(runtime, tool) else {
+        let Some(ToolRule::File {
+            effect,
+            path,
+            default_path,
+            unbound,
+            ..
+        }) = TOOL_FACTS.rule(runtime, tool)
+        else {
             return Err(Observation::NotFile);
         };
-        let hermes = runtime == RuntimeKind::Hermes;
-        if hermes
-            && (hermes_refused_arguments(tool).iter())
-                .any(|name| arguments.get(name).is_some_and(|v| !v.is_null()))
-        {
+        if (unbound.iter()).any(|name| arguments.get(name).is_some_and(|v| !v.is_null())) {
             return Err(Observation::Unbound);
         }
-        let raw = match arguments.get(path) {
-            Some(Value::String(raw)) => raw.as_str(),
-            None | Some(Value::Null) if hermes => match hermes_path_default(tool) {
-                Some(default) => default,
-                None => return Err(unresolved("")),
-            },
+        let raw = match (arguments.get(path), default_path) {
+            (Some(Value::String(raw)), _) => raw.as_str(),
+            (None | Some(Value::Null), Some(default)) => default,
             _ => return Err(unresolved("")),
         };
         Ok(Look {
@@ -191,10 +190,10 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     if raw.is_empty() || raw.trim() != raw || rewritten(paths.runtime, raw) {
         return None;
     }
-    let bare = match paths.runtime {
-        RuntimeKind::Pi => raw.strip_prefix('@').unwrap_or(raw),
-        RuntimeKind::Hermes => raw,
-    };
+    let dropped = TOOL_FACTS.files.rewrites[&paths.runtime]
+        .strip_prefix
+        .as_deref();
+    let bare = (dropped.and_then(|prefix| raw.strip_prefix(prefix))).unwrap_or(raw);
     if bare.is_empty() || bare.starts_with("file:") {
         return None;
     }

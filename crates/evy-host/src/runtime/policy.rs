@@ -72,15 +72,14 @@ struct Catalog {
     hooks: HookFiles,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HermesRules {
-    /// The path a tool uses when the call names none.
-    path_defaults: BTreeMap<String, String>,
-    /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
-    refused_arguments: BTreeMap<String, Vec<String>>,
     /// `approvals.mode` the profile must keep.
     approvals_mode: String,
+    /// `terminal.home_mode` the profile must keep: the owner's real home, where EVY expands
+    /// `~` for Hermes' file tools.
+    home_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
     allowlist_key: String,
 }
@@ -142,16 +141,6 @@ struct HermesPlugin {
     module: String,
     /// The longest `plugins.hook_callback_timeout` Hermes accepts, in seconds.
     max_hook_timeout_s: u64,
-}
-
-/// The path a Hermes file tool uses when the call names none.
-pub(crate) fn hermes_path_default(tool: &str) -> Option<&'static str> {
-    CATALOG.hermes.path_defaults.get(tool).map(String::as_str)
-}
-
-/// The arguments of a Hermes tool that reach past the one path EVY checks.
-pub(crate) fn hermes_refused_arguments(tool: &str) -> &'static [String] {
-    (CATALOG.hermes.refused_arguments.get(tool)).map_or(&[], Vec::as_slice)
 }
 
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
@@ -268,6 +257,10 @@ pub(crate) fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
 
 pub(crate) fn hermes_approvals_mode() -> &'static str {
     &CATALOG.hermes.approvals_mode
+}
+
+pub(crate) fn hermes_home_mode() -> &'static str {
+    &CATALOG.hermes.home_mode
 }
 
 pub(crate) fn hermes_allowlist_key() -> &'static str {

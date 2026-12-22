@@ -16,7 +16,8 @@
       "edit": {
         "route": "file",
         "effect": "edit",
-        "path": "path"
+        "path": "path",
+        "needs_existing": true
       },
       "bash": {
         "route": "shell",
@@ -32,18 +33,21 @@
       "search_files": {
         "route": "file",
         "effect": "read",
-        "path": "path"
+        "path": "path",
+        "default_path": "."
       },
       "write_file": {
         "route": "file",
         "effect": "create",
         "path": "path",
-        "content": "content"
+        "content": "content",
+        "unbound": ["cross_profile"]
       },
       "patch": {
         "route": "file",
         "effect": "edit",
-        "path": "path"
+        "path": "path",
+        "unbound": ["patch", "cross_profile"]
       },
       "terminal": {
         "route": "shell",
@@ -58,12 +62,14 @@
       "pi": {
         "characters": ["\u00a0", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"],
         "missing_read": [" am.", " pm.", "'"],
-        "missing_read_non_ascii": true
+        "missing_read_non_ascii": true,
+        "strip_prefix": "@"
       },
       "hermes": {
         "characters": [],
         "missing_read": [],
-        "missing_read_non_ascii": false
+        "missing_read_non_ascii": false,
+        "strip_prefix": null
       }
     }
   },
