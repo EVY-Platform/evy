@@ -35,7 +35,7 @@ use tokio::time::Instant;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::{Approvals, runtime_stops, turn_errors};
+use super::approval::{Approvals, own_stops, runtime_stops, turn_errors};
 use super::hooks::{Launched, ToolCalls};
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
@@ -591,8 +591,7 @@ impl Core {
     /// The runtime would run a session EVY does not decide the steps of (`what`): it is
     /// stopped.
     fn stop_not_attached(&mut self, what: &str) {
-        let (error, why) = (&turn_errors().not_attached, &runtime_stops().not_attached);
-        self.stop_runtime_itself(what, error, why);
+        self.stop_runtime_itself(what, &own_stops().not_attached);
     }
 
     fn prompt_session(&mut self, session_id: String) {

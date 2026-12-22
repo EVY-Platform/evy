@@ -20,7 +20,7 @@ use evy_host::engine::PermissionRecords;
 use evy_host::runtime::native_tools::{self, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
 use support::approval_probe::{Fault, PROBE};
-use support::live::{Dir, turn_error};
+use support::live::{Dir, own_stop_error};
 use support::permission_capture::Capture;
 
 #[path = "support/approval_harness.rs"]
@@ -196,7 +196,7 @@ async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fa
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Faulted(fault)).await;
     let ran = bench.run("write_marker", unasked).await;
     let (error, _) = ran.failed.clone().expect("the turn failed");
-    assert_eq!(error, turn_error("not_attached", kind), "{fault:?}");
+    assert_eq!(error, own_stop_error("not_attached", kind), "{fault:?}");
     let prompt = &bench.scenario("write_marker").prompt;
     assert!(
         bench.model.messages_for(prompt).is_empty(),
@@ -285,7 +285,7 @@ async fn an_unchecked_call_stops_the_runtime(kind: RuntimeKind) {
     bench.proxy().answer_checks();
     let ran = bench.run("read_public", unasked).await;
     let (error, _) = ran.failed.clone().expect("the turn failed");
-    assert_eq!(error, turn_error("unchecked_call", kind));
+    assert_eq!(error, own_stop_error("unchecked", kind));
     bench.wait_failed().await;
     bench.finish().await;
 }

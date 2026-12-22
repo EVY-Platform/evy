@@ -54,7 +54,7 @@ use support::engine_events::{
     TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
 };
 use support::integrity;
-use support::live::turn_error;
+use support::live::own_stop_error;
 use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -5662,7 +5662,7 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
     let stops = &TEXT["runtime_stops"];
     let stop = stops[stop].as_str().unwrap();
-    let why = stops[why].as_str().unwrap();
+    let why = TEXT["own_stops"][why]["runtime"].as_str().unwrap();
     fill(why, &[("runtime", kind.display_name()), ("stop", stop)])
 }
 
@@ -5737,7 +5737,7 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     let failed = host.finish(&next).await;
     assert_eq!(
         failed.error.as_deref(),
-        Some(turn_error("not_attached", pi).as_str())
+        Some(own_stop_error("not_attached", pi).as_str())
     );
     assert!(failed.text.is_empty() && !failed.cancelled, "{failed:?}");
     stopped_for(&mut host, "not_attached", pi).await;
@@ -5759,7 +5759,7 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     let failed = host.finish(&again).await;
     assert_eq!(
         failed.error.as_deref(),
-        Some(turn_error("not_attached", pi).as_str())
+        Some(own_stop_error("not_attached", pi).as_str())
     );
     stopped_for(&mut host, "not_attached", pi).await;
     assert_eq!(fixture.fakes.pi.prompted(), [loaded]);
@@ -5782,7 +5782,7 @@ async fn hooks_a_pi_open_that_fails_before_its_hook_attached_stops_pi() {
         assert!(failed.turn_id.is_none(), "{ordinary:?}: {failed:?}");
         assert_ne!(
             failed.error.as_deref(),
-            Some(turn_error("not_attached", pi).as_str())
+            Some(own_stop_error("not_attached", pi).as_str())
         );
         assert_eq!(
             host.snap().runtime.state,
@@ -5798,7 +5798,7 @@ async fn hooks_a_pi_open_that_fails_before_its_hook_attached_stops_pi() {
     let failed = host.prompt(None, &FX.prompts.greeting).await;
     assert_eq!(
         failed.error.as_deref(),
-        Some(turn_error("not_attached", pi).as_str())
+        Some(own_stop_error("not_attached", pi).as_str())
     );
     stopped_for(&mut host, "not_attached", pi).await;
     assert!(fixture.fakes.pi.prompted().is_empty());
@@ -5827,7 +5827,7 @@ async fn hooks_a_pi_open_that_fails_before_its_hook_attached_stops_pi() {
         } else {
             assert_eq!(
                 again.error.as_deref(),
-                Some(turn_error("not_attached", pi).as_str()),
+                Some(own_stop_error("not_attached", pi).as_str()),
                 "{opens:?}"
             );
             stopped_for(&mut host, "not_attached", pi).await;
@@ -5907,7 +5907,7 @@ async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
         let reply = host.prompt(None, keyword).await;
         assert_eq!(
             reply.error.as_deref(),
-            Some(turn_error("unchecked_call", kind).as_str()),
+            Some(own_stop_error("unchecked", kind).as_str()),
             "{kind} {keyword}: {reply:?}"
         );
         assert!(reply.turn_id.is_none() && !reply.cancelled, "{reply:?}");
@@ -5952,7 +5952,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
         let reply = host.prompt(None, &hook_steps(steps)).await;
         assert_eq!(
             reply.error.as_deref(),
-            Some(turn_error("unchecked_call", kind).as_str()),
+            Some(own_stop_error("unchecked", kind).as_str()),
             "{kind} {steps:?}: {reply:?}"
         );
         stopped_for(&mut host, "unchecked", kind).await;
@@ -5984,7 +5984,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
     let reply = host.stop(&chat).await;
     assert_eq!(
         reply.error.as_deref(),
-        Some(turn_error("unchecked_call", hermes).as_str()),
+        Some(own_stop_error("unchecked", hermes).as_str()),
         "{reply:?}"
     );
     stopped_for(&mut host, "unchecked", hermes).await;
@@ -6006,7 +6006,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     let reply = host.prompt(None, &unchecked).await;
     assert_eq!(
         reply.error.as_deref(),
-        Some(turn_error("unchecked_call", pi).as_str())
+        Some(own_stop_error("unchecked", pi).as_str())
     );
     let stopping = runtime_stop("unchecked", pi, "stopping");
     let refused = host.refused(None, &FX.prompts.probe).await;
@@ -6069,7 +6069,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         ],
     );
     let expected = fill(
-        stops["unchecked"].as_str().unwrap(),
+        TEXT["own_stops"]["unchecked"]["runtime"].as_str().unwrap(),
         &[("runtime", pi.display_name()), ("stop", &stop)],
     );
     host.wait_snap(

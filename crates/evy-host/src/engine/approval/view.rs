@@ -37,6 +37,7 @@ pub(super) struct ApprovalText {
     pub revoke_failed: String,
     pub refresh_failed: String,
     pub turn_errors: TurnErrors,
+    pub own_stops: OwnStops,
     pub runtime_stops: RuntimeStops,
 }
 
@@ -105,20 +106,31 @@ pub(in crate::engine) struct TurnErrors {
     pub buffered_reply_too_large: String,
     pub expired: String,
     pub too_many_questions: String,
-    /// With `{runtime}`.
-    pub unchecked_call: String,
-    /// With `{runtime}`.
-    pub not_attached: String,
 }
 
-/// Why EVY stopped a runtime itself, and how the stop went.
+/// Why EVY stopped a runtime itself.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::engine) struct OwnStops {
+    /// The runtime ran a call no check allowed.
+    pub unchecked: OwnStop,
+    /// Its hook did not attach the session.
+    pub not_attached: OwnStop,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::engine) struct OwnStop {
+    /// How the turn ended, with `{runtime}`.
+    pub turn: String,
+    /// Why the runtime stays stopped, with `{runtime}` and `{stop}`.
+    pub runtime: String,
+}
+
+/// How a stop of a runtime went.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::engine) struct RuntimeStops {
-    /// With `{runtime}` and `{stop}`.
-    pub unchecked: String,
-    /// With `{runtime}` and `{stop}`.
-    pub not_attached: String,
     /// The stop while it runs.
     pub stopping: String,
     pub exited: String,

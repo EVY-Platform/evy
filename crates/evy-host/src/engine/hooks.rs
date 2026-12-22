@@ -33,7 +33,7 @@ use agent_client_protocol_schema::v1::ToolCallStatus;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::approval::{runtime_stops, turn_errors};
+use super::approval::{OwnStop, own_stops, runtime_stops};
 use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
@@ -771,18 +771,17 @@ impl Core {
             "{} ran tool call {id:?}, which EVY did not check",
             self.kind
         );
-        let (error, why) = (&turn_errors().unchecked_call, &runtime_stops().unchecked);
-        self.stop_runtime_itself(&what, error, why);
+        self.stop_runtime_itself(&what, &own_stops().unchecked);
     }
 
     /// Stop the runtime for a reason of EVY's own, `what` happened: revoke the hook's token,
-    /// cancel and end the turn with the `error` template, then stop the connection and the
-    /// adapter. Once that ended the runtime stays failed with the `why` template until the owner
+    /// cancel and end the turn with `why`'s text for it, then stop the connection and the
+    /// adapter. Once that ended the runtime stays failed with `why`'s text for it until the owner
     /// restarts it.
-    pub(super) fn stop_runtime_itself(&mut self, what: &str, error: &str, why: &str) {
+    pub(super) fn stop_runtime_itself(&mut self, what: &str, why: &OwnStop) {
         let kind = self.kind;
         (self.log).warn(Component::Engine, format!("{what}; stopping {kind}"));
-        let error = fill(error, &[("runtime", kind.display_name())]);
+        let error = fill(&why.turn, &[("runtime", kind.display_name())]);
         self.forget_hook();
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
@@ -794,7 +793,7 @@ impl Core {
             cancelled: false,
         });
         let conn = self.take_conn();
-        let why = why.to_owned();
+        let why = why.runtime.clone();
         self.stop(conn, kind, AfterStop::Fail { why });
     }
 

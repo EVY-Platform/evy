@@ -105,16 +105,17 @@ async fn answer(
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
-/// The turn error `name` of `config/contracts/approval-text.json`, naming `kind`.
-pub fn turn_error(name: &str, kind: RuntimeKind) -> String {
-    static ERRORS: LazyLock<serde_json::Value> = LazyLock::new(|| {
+/// How a turn ends when EVY stops `kind` itself for `why` (`own_stops` in
+/// `config/contracts/approval-text.json`).
+pub fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
+    static STOPS: LazyLock<serde_json::Value> = LazyLock::new(|| {
         let text: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../config/contracts/approval-text.json"
         ))
         .unwrap();
-        text["turn_errors"].clone()
+        text["own_stops"].clone()
     });
-    let template = ERRORS[name].as_str().unwrap();
+    let template = STOPS[why]["turn"].as_str().unwrap();
     fill(template, &[("runtime", kind.display_name())])
 }
 

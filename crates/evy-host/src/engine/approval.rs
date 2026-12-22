@@ -66,6 +66,7 @@ use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
 
 mod view;
+pub(super) use view::OwnStop;
 
 #[cfg(test)]
 pub(super) fn force_contracts() {
@@ -75,6 +76,10 @@ use view::TEXT;
 
 pub(super) fn turn_errors() -> &'static view::TurnErrors {
     &TEXT.turn_errors
+}
+
+pub(super) fn own_stops() -> &'static view::OwnStops {
+    &TEXT.own_stops
 }
 
 pub(super) fn runtime_stops() -> &'static view::RuntimeStops {
