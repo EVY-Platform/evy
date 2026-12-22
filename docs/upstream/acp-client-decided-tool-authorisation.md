@@ -61,7 +61,7 @@ Worked example: the wire our host uses today between its hooks and itself, and t
 
 | Today (hook to host, HTTP) | Proposed ACP |
 | --- | --- |
-| `{"version": 2, "verb": "attach", "session_id"}` once per session start; `200 {}` | Not needed: the capability is negotiated at `initialize` and sessions are known from `session/new` and `session/load` |
+| `{"version": 2, "verb": "attach", "session_id"}` once per session start; `200 {}` | Not needed: the capability is negotiated at `initialize` and sessions are known from `session/new` and `session/load`. Today the hook attaches while `session/new` is still in flight, before the Client has the session id, so the Client can only match an attach to its open by order |
 | `{"verb": "check", "session_id", "tool_call_id", "tool", "arguments"}` | Agent to Client request `session/authorize_tool_call` |
 | `200 {"decision": "allow", "operation", "arguments"?, "result": bool}` or `200 {"decision": "deny", "reason"}` | Response `{"outcome": "allow", "rawInput"?}` or `{"outcome": "deny", "reason"}` |
 | `{"verb": "report", "operation", "outcome": "completed" \| "failed", "result"?}` | The terminal `tool_call_update` the Agent already sends, made mandatory |
