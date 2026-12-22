@@ -682,9 +682,8 @@ pub struct PreflightContract {
     /// The variables a hook reads the route's address and its launch's token from.
     pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
-    pub reasons: PreflightReasons,
-    /// What a hook shows the model for each reason a check is denied, by reason word;
-    /// `default` for any other.
+    /// What a hook shows the model for each of EVY's own reasons to deny a check, by its word
+    /// ([`crate::tools::permissions::Denial`]); `default` for any other.
     pub denials: BTreeMap<String, String>,
 }
 
@@ -701,18 +700,6 @@ pub struct HookEnvironment {
 pub struct PreflightEnvelope {
     pub version: String,
     pub verb: String,
-}
-
-/// Why a hook's call is refused before any rule decided it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreflightReasons {
-    /// No turn is streaming, so the call belongs to nothing the owner asked for.
-    pub no_active_turn: String,
-    /// The engine cannot take the call: it is shutting down, or could not look at the file in time.
-    pub unavailable: String,
-    /// The engine took the call and did not answer in time.
-    pub no_answer: String,
 }
 
 impl PreflightContract {
@@ -740,15 +727,15 @@ impl PreflightContract {
             self.envelope.version != self.envelope.verb,
             "the envelope fields must differ"
         );
-        let reasons = [
-            &self.reasons.no_active_turn,
-            &self.reasons.unavailable,
-            &self.reasons.no_answer,
-        ];
+        let words = (crate::tools::permissions::Denial::ALL.iter())
+            .map(|denial| denial.as_str())
+            .chain(["default"]);
         ensure!(
-            reasons.iter().all(|reason| !reason.is_empty())
-                && reasons.iter().collect::<BTreeSet<_>>().len() == reasons.len(),
-            "the refusal reasons must be distinct words"
+            self.denials
+                .keys()
+                .map(String::as_str)
+                .eq(words.collect::<BTreeSet<_>>()),
+            "the denials must name exactly EVY's own reasons and a default"
         );
         Ok(())
     }

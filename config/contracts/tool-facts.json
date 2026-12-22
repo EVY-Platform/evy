@@ -360,22 +360,6 @@
       ]
     }
   },
-  "reasons": {
-    "declined": "declined",
-    "expired": "expired",
-    "cancelled": "cancelled",
-    "withdrawn": "withdrawn",
-    "too_many_questions": "too_many_questions",
-    "unknown_operation": "unknown_operation",
-    "store_unavailable": "store_unavailable",
-    "no_active_turn": "no_active_turn",
-    "not_enabled": "not_enabled",
-    "unknown_session": "unknown_session",
-    "repeated_call": "repeated_call",
-    "changed": "changed",
-    "protected": "protected",
-    "unbound": "unbound"
-  },
   "own_tools": {
     "name": "mcp__{server}__{tool}",
     "separator": "_"

@@ -11,11 +11,6 @@
     "version": "version",
     "verb": "verb"
   },
-  "reasons": {
-    "no_active_turn": "no_active_turn",
-    "unavailable": "unavailable",
-    "no_answer": "no_answer"
-  },
   "denials": {
     "default": "EVY did not allow this step.",
     "declined": "The owner declined this step.",

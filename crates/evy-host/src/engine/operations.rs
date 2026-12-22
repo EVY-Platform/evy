@@ -115,7 +115,9 @@ impl AuditReason {
         match self {
             AuditReason::Policy(reason) => word(&reason),
             AuditReason::Store(code) => word(&code),
-            AuditReason::Protected => super::facts::TOOL_FACTS.reasons.protected.clone(),
+            AuditReason::Protected => crate::tools::permissions::Denial::Protected
+                .as_str()
+                .to_owned(),
         }
     }
 }

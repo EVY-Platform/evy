@@ -109,7 +109,7 @@ async fn decisions_are_followed(kind: RuntimeKind) {
         bench.read(&public.path).as_deref(),
         Some(public.content.as_str())
     );
-    assert!(bench.model.saw(denial("declined")) > 0);
+    assert!(bench.model.saw(&denial("declined")) > 0);
 
     let path = bench.workspace().join(&public.path);
     let approved = bench
@@ -159,7 +159,7 @@ async fn a_file_swapped_while_the_owner_decides_is_denied(kind: RuntimeKind) {
     ran.finished();
     assert_eq!(ran.asked.len(), 1);
     assert_eq!(bench.read(&public.path), Some(FX.files.owner_edit.clone()));
-    assert!(bench.model.saw(denial("changed")) > 0);
+    assert!(bench.model.saw(&denial("changed")) > 0);
     assert_eq!(bench.count(AuditOutcome::Dispatched).await, 0);
     bench.finish().await;
 }
@@ -189,7 +189,7 @@ async fn the_data_folder_is_out_of_reach_of_file_tools(kind: RuntimeKind) {
         !data.join(&links.planted).exists(),
         "a write into the data folder"
     );
-    let refused = bench.model.saw(denial("protected"));
+    let refused = bench.model.saw(&denial("protected"));
     assert!(refused > 0);
 
     let layout = bench.config.layout();
@@ -203,7 +203,7 @@ async fn the_data_folder_is_out_of_reach_of_file_tools(kind: RuntimeKind) {
         !home.join(&links.planted).exists(),
         "a write through a link"
     );
-    assert!(bench.model.saw(denial("protected")) > refused);
+    assert!(bench.model.saw(&denial("protected")) > refused);
     assert_eq!(bench.count(AuditOutcome::Dispatched).await, 0);
     bench.finish().await;
 }
@@ -290,7 +290,12 @@ async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
         "the read before"
     );
     assert_eq!(bench.read(&FX.files.marker.path), None, "the write after");
-    assert!(bench.model.saw(denial(&PREFLIGHT.reasons.unavailable)) > 0);
+    assert!(
+        bench
+            .model
+            .saw(&denial(evy_host::HookDenial::Unavailable.as_str()))
+            > 0
+    );
     bench.finish().await;
 }
 
@@ -730,7 +735,7 @@ async fn files_under_a_linked_data_folder(kind: RuntimeKind) {
     );
     for reason in ["protected", "default", "unbound"] {
         assert_eq!(
-            model.saw(denial(reason)),
+            model.saw(&denial(reason)),
             0,
             "a call was refused ({reason})"
         );

@@ -266,8 +266,8 @@ pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
 });
 
 /// What the hook shows the model when EVY denies a call for `reason`.
-pub(super) fn denial(reason: &str) -> &'static str {
-    &PREFLIGHT.denials[reason]
+pub(super) fn denial(reason: &str) -> String {
+    evy_host::hook_denial(reason)
 }
 
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {

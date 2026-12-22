@@ -178,11 +178,81 @@ pub(crate) enum CheckReply {
 }
 
 impl CheckReply {
-    /// A denial for the reason word `reason`.
-    pub(crate) fn denied(reason: &str) -> CheckReply {
+    /// A denial for `why`.
+    pub(crate) fn denied(why: impl Into<Why>) -> CheckReply {
         CheckReply::Deny {
-            reason: denial(reason),
+            reason: denial(&why.into().word()),
         }
+    }
+}
+
+crate::contracts::wire_enum! {
+    /// A reason of EVY's own to deny a check. `preflight.json`'s `denials` holds the text a hook
+    /// shows the model for each of these words, and for nothing else but its default.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Denial {
+        Declined => "declined",
+        Expired => "expired",
+        Cancelled => "cancelled",
+        Withdrawn => "withdrawn",
+        TooManyQuestions => "too_many_questions",
+        /// No turn is streaming, so the call belongs to nothing the owner asked for.
+        NoActiveTurn => "no_active_turn",
+        /// The engine cannot take the call, or could not look at its file in time.
+        Unavailable => "unavailable",
+        /// The engine took the call and did not answer in time.
+        NoAnswer => "no_answer",
+        /// A tool outside the enabled groups, the browser and EVY's own.
+        NotEnabled => "not_enabled",
+        /// A session EVY did not open on this launch.
+        UnknownSession => "unknown_session",
+        /// An empty tool call id, or one already checked this turn.
+        RepeatedCall => "repeated_call",
+        /// The target changed between the decision and the commit.
+        Changed => "changed",
+        /// A change to EVY's own folder.
+        Protected => "protected",
+        /// An argument no checked path binds.
+        Unbound => "unbound",
+        StoreUnavailable => "store_unavailable",
+        UnknownOperation => "unknown_operation",
+    }
+}
+
+/// Why a check is denied: a reason of EVY's own, a rule of the decision table, or the store's
+/// refusal to record the operation. Each is shown by its word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    Evy(Denial),
+    Policy(crate::engine::policy::Reason),
+    Store(crate::engine::operations::Code),
+}
+
+impl Why {
+    fn word(self) -> String {
+        match self {
+            Why::Evy(denial) => denial.as_str().to_owned(),
+            Why::Policy(reason) => crate::contracts::wire_name(&reason),
+            Why::Store(code) => crate::contracts::wire_name(&code),
+        }
+    }
+}
+
+impl From<Denial> for Why {
+    fn from(denial: Denial) -> Why {
+        Why::Evy(denial)
+    }
+}
+
+impl From<crate::engine::policy::Reason> for Why {
+    fn from(reason: crate::engine::policy::Reason) -> Why {
+        Why::Policy(reason)
+    }
+}
+
+impl From<crate::engine::operations::Code> for Why {
+    fn from(code: crate::engine::operations::Code) -> Why {
+        Why::Store(code)
     }
 }
 
@@ -289,7 +359,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                     reply,
                 })
                 .await
-                .unwrap_or_else(|reason| CheckReply::denied(&reason));
+                .unwrap_or_else(CheckReply::denied);
             Json(answer).into_response()
         }
         Body::Report(request) => {
@@ -312,24 +382,23 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
 
 impl PermissionState {
     /// Hand one call to the engine, once the queue has room, and wait for its answer, all
-    /// within `wait`. `Err` is the reason word there is none: the caller turns it into a
-    /// refusal, never into an answer the engine did not give.
+    /// within `wait`. `Err` is why there is none: the caller turns it into a refusal, never
+    /// into an answer the engine did not give.
     async fn ask<T>(
         &self,
         wait: Duration,
         call: impl FnOnce(oneshot::Sender<T>) -> HookRequest,
-    ) -> Result<T, String> {
+    ) -> Result<T, Denial> {
         let (reply, answer) = oneshot::channel();
         // Dropping `answer` here, or with this whole future when the hook hangs up, is what
         // closes the engine's reply handle.
         let asked = async {
             if self.requests.send(call(reply)).await.is_err() {
-                return Err(PREFLIGHT.reasons.unavailable.clone());
+                return Err(Denial::Unavailable);
             }
-            (answer.await.ok()).ok_or_else(|| PREFLIGHT.reasons.no_answer.clone())
+            (answer.await.ok()).ok_or(Denial::NoAnswer)
         };
-        (tokio::time::timeout(wait, asked).await)
-            .unwrap_or_else(|_| Err(PREFLIGHT.reasons.no_answer.clone()))
+        (tokio::time::timeout(wait, asked).await).unwrap_or(Err(Denial::NoAnswer))
     }
 }
 

@@ -365,9 +365,12 @@ async fn outside_a_turn_every_call_reaches_the_engine_stamped_with_no_turn() {
         panic!("expected the check");
     };
     assert_eq!(stamp.turn, None);
-    let outside = &PREFLIGHT.reasons.no_active_turn;
+    let outside = Denial::NoActiveTurn;
     reply.send(CheckReply::denied(outside)).unwrap();
-    assert_eq!(call.await.unwrap(), (StatusCode::OK, denied(outside)));
+    assert_eq!(
+        call.await.unwrap(),
+        (StatusCode::OK, denied(outside.as_str()))
+    );
 
     let call = tokio::spawn(answer_of(&h, &fx().report));
     let Some(HookRequest::Report { reply, request, .. }) = h.engine.recv().await else {
@@ -403,10 +406,13 @@ async fn a_full_queue_holds_a_call_and_a_stopped_engine_is_a_refusal() {
     else {
         panic!("expected the report that waited");
     };
-    let busy = &PREFLIGHT.reasons.unavailable;
+    let busy = Denial::Unavailable;
     reply.send(CheckReply::denied(busy)).unwrap();
     recorded.send(ReportReply::Recorded).unwrap();
-    assert_eq!(first.await.unwrap(), (StatusCode::OK, denied(busy)));
+    assert_eq!(
+        first.await.unwrap(),
+        (StatusCode::OK, denied(busy.as_str()))
+    );
     assert_eq!(second.await.unwrap(), (StatusCode::OK, json!({})));
 
     let waiting = tokio::spawn(answer_of(&h, &fx().check));
@@ -419,11 +425,11 @@ async fn a_full_queue_holds_a_call_and_a_stopped_engine_is_a_refusal() {
     ));
     assert_eq!(
         waiting.await.unwrap(),
-        (StatusCode::OK, denied(&PREFLIGHT.reasons.no_answer))
+        (StatusCode::OK, denied(Denial::NoAnswer.as_str()))
     );
     assert_eq!(
         h.send(&fx().check).await,
-        (StatusCode::OK, denied(&PREFLIGHT.reasons.unavailable))
+        (StatusCode::OK, denied(Denial::Unavailable.as_str()))
     );
     assert_eq!(h.send(&fx().attach).await.0, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -441,7 +447,7 @@ async fn no_answer_in_time_is_a_denial_and_the_engine_sees_the_hook_leave() {
     };
     assert_eq!(
         call.await.unwrap(),
-        (StatusCode::OK, denied(&PREFLIGHT.reasons.no_answer))
+        (StatusCode::OK, denied(Denial::NoAnswer.as_str()))
     );
     reply.closed().await;
     assert!(reply.is_closed());
@@ -506,7 +512,9 @@ async fn a_scripted_engine_attaches_checks_and_records_one_operation() {
         panic!("expected the check");
     };
     reply
-        .send(CheckReply::denied(replies.deny["reason"].as_str().unwrap()))
+        .send(CheckReply::Deny {
+            reason: denial(replies.deny["reason"].as_str().unwrap()),
+        })
         .unwrap();
     let (status, body) = call.await.unwrap();
     assert_eq!(status, StatusCode::OK);
@@ -595,7 +603,9 @@ async fn the_route_replays_the_hooks_wire_fixture() {
                     let answer = (status == Some(StatusCode::OK.as_u16().into()))
                         .then(|| host_answer(body))
                         .flatten();
-                    let sent = answer.clone().unwrap_or_else(|| CheckReply::denied(name));
+                    let sent = answer.clone().unwrap_or_else(|| CheckReply::Deny {
+                        reason: denial(name),
+                    });
                     reply.send(sent).unwrap();
                     answer.map(|_| (StatusCode::OK, body.clone()))
                 }

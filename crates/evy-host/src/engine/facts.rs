@@ -31,6 +31,7 @@ use super::policy::{
 };
 use crate::contracts::fill;
 use crate::runtime::RuntimeKind;
+use crate::tools::permissions::Denial;
 #[cfg(test)]
 pub(crate) use observe::observe;
 pub(crate) use observe::{
@@ -51,7 +52,6 @@ pub(crate) struct ToolFacts {
     pub shell: ShellRules,
     pub browser: BrowserRules,
     /// The reason words the engine answers a hook with, besides the decision table's.
-    pub reasons: Reasons,
     pub own_tools: OwnTools,
     pub native_questions: NativeQuestions,
 }
@@ -194,31 +194,6 @@ pub(crate) struct PageList {
     pub suffixes: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Reasons {
-    pub declined: String,
-    pub expired: String,
-    pub cancelled: String,
-    pub withdrawn: String,
-    pub too_many_questions: String,
-    pub unknown_operation: String,
-    pub store_unavailable: String,
-    pub no_active_turn: String,
-    /// A tool outside the enabled groups, the browser and EVY's own.
-    pub not_enabled: String,
-    /// A session EVY did not create on this launch.
-    pub unknown_session: String,
-    /// An empty tool call id, or one already checked this turn.
-    pub repeated_call: String,
-    /// The target changed between the decision and the commit.
-    pub changed: String,
-    /// A change to EVY's own folder.
-    pub protected: String,
-    /// An argument no checked path binds.
-    pub unbound: String,
-}
-
 impl ToolFacts {
     pub(super) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
@@ -283,8 +258,8 @@ pub(crate) struct Derived {
     pub query: Option<PageQuery>,
     /// The file a file tool acts on, as the host found it.
     pub target: Option<Target>,
-    /// Why the call is refused before any rule (a word of [`Reasons`]).
-    pub refusal: Option<String>,
+    /// Why the call is refused before any rule.
+    pub refusal: Option<Denial>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -428,7 +403,7 @@ fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Der
         Observation::File(target) => target,
         Observation::Unbound => {
             return Derived {
-                refusal: Some(TOOL_FACTS.reasons.unbound.clone()),
+                refusal: Some(Denial::Unbound),
                 ..unresolved(Route::File, Shown::Unknown)
             };
         }
@@ -461,7 +436,7 @@ fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Der
     }
     Derived {
         target: Some(target.clone()),
-        refusal: (target.protected).then(|| TOOL_FACTS.reasons.protected.clone()),
+        refusal: (target.protected).then_some(Denial::Protected),
         ..Derived::of(facts, shown)
     }
 }

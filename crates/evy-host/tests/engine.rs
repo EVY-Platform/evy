@@ -17,6 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use evy_host::HookDenial;
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
@@ -388,7 +389,7 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let late = hook.check("late", write).await;
-    assert!(denied(&late, &PREFLIGHT.reasons.unavailable), "{late}");
+    assert!(denied(&late, HookDenial::Unavailable.as_str()), "{late}");
     let again = hook.check("late", write).await;
     assert!(denied(&again, reason("repeated_call")), "{again}");
     pi.release_reply(&hook.session).unwrap();
@@ -3791,7 +3792,7 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     // Outside a turn a check is denied before the engine hears anything.
     let (status, reply) = host.ask_hook(&WIRE["check"]).await;
     assert_eq!(status, 200);
-    assert!(denied(&reply, &PREFLIGHT.reasons.no_active_turn), "{reply}");
+    assert!(denied(&reply, HookDenial::NoActiveTurn.as_str()), "{reply}");
     // An outcome the engine did not record is an error, never an empty success.
     let (status, _) = host.ask_hook(&WIRE["report"]).await;
     assert_ne!(status, 200);
@@ -3927,18 +3928,15 @@ fn wanted_result() -> Value {
     limits["tools"]["max_result_bytes"].clone()
 }
 
-static REASONS: LazyLock<Value> = LazyLock::new(|| {
-    let facts: Value =
-        serde_json::from_str(include_str!("../../../config/contracts/tool-facts.json")).unwrap();
-    facts["reasons"].clone()
-});
-
 static TEXT: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/contracts/approval-text.json")).unwrap()
 });
 
 fn reason(name: &str) -> &'static str {
-    REASONS[name].as_str().unwrap()
+    (HookDenial::ALL.into_iter())
+        .map(HookDenial::as_str)
+        .find(|word| *word == name)
+        .unwrap()
 }
 
 /// A policy reason's word in the audit (`vocabulary.reasons` in `config/contracts/permissions.json`).
@@ -5205,7 +5203,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
     let late = hook.check("late", write).await;
-    assert!(denied(&late, &PREFLIGHT.reasons.no_active_turn), "{late}");
+    assert!(denied(&late, HookDenial::NoActiveTurn.as_str()), "{late}");
     host.shutdown().await;
 }
 

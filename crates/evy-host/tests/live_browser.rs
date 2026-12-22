@@ -13,7 +13,6 @@
 use std::sync::Arc;
 
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
-use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
@@ -514,7 +513,8 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     let (_, asked) = approved_turn(&mut host, Some(chat), &prompt).await;
     assert_eq!(asked, 0, "a question with EVY unreachable");
     assert_eq!(sites.counts().bank_requests, opened, "an unreachable route");
-    assert!(model.saw(&PREFLIGHT.denials[&PREFLIGHT.reasons.unavailable]) > 0);
+    let unavailable = evy_host::hook_denial(evy_host::HookDenial::Unavailable.as_str());
+    assert!(model.saw(&unavailable) > 0);
     shut_down(host).await;
     runtimes.assert_none_left().await;
     throwaway.stop().await;

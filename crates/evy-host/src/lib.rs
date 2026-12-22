@@ -25,7 +25,7 @@ pub use engine::intent::benchmark as intent_benchmark;
 
 /// What a hook shows the model for a denial's reason word (`tests/engine.rs`).
 #[cfg(feature = "test-support")]
-pub use tools::permissions::denial as hook_denial;
+pub use tools::permissions::{Denial as HookDenial, denial as hook_denial};
 
 /// Version shown in the debug panel (`HostSnapshot::app_version`).
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

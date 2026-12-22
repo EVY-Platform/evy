@@ -98,7 +98,7 @@ async fn answer(
         return axum::Json(serde_json::json!({})).into_response();
     }
     if verb == Some(check) {
-        let reason = &PREFLIGHT.denials[&PREFLIGHT.reasons.no_active_turn];
+        let reason = evy_host::hook_denial(evy_host::HookDenial::NoActiveTurn.as_str());
         return axum::Json(serde_json::json!({"decision": "deny", "reason": reason}))
             .into_response();
     }

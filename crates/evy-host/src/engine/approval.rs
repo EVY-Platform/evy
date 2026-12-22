@@ -63,7 +63,7 @@ use crate::config::Component;
 use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest, Stamp};
+use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
 
 mod view;
 
@@ -516,24 +516,23 @@ impl Core {
         let tools = self.config.settings.tools();
         let margin = self.config.settings.engine().approvals.reply_margin;
         let deadline = self.clock.now() + tools.check_wait - margin;
-        let reasons = &TOOL_FACTS.reasons;
-        let deny = |reply: oneshot::Sender<CheckReply>, reason: &str| {
+        let deny = |reply: oneshot::Sender<CheckReply>, reason: Denial| {
             let _ = reply.send(CheckReply::denied(reason));
         };
         if reply.is_closed() {
             return;
         }
         let Some(generation) = stamp.turn.filter(|_| self.hook_is(stamp)) else {
-            return deny(reply, &reasons.no_active_turn);
+            return deny(reply, Denial::NoActiveTurn);
         };
         if self.live_context(generation, &request.session_id).is_none() {
             let other_session = (self.turn.as_ref())
                 .and_then(super::turn::Turn::streaming_session)
                 .is_some_and(|session| session != request.session_id);
             let reason = if other_session {
-                &reasons.unknown_session
+                Denial::UnknownSession
             } else {
-                &reasons.no_active_turn
+                Denial::NoActiveTurn
             };
             return deny(reply, reason);
         }
@@ -545,13 +544,13 @@ impl Core {
         };
         let fresh = turn.calls.check(&request.tool_call_id) && !request.tool_call_id.is_empty();
         if !fresh || unreported {
-            return deny(reply, &reasons.repeated_call);
+            return deny(reply, Denial::RepeatedCall);
         }
         if facts::OWN_TOOLS.contains(&request.tool) {
             return self.allow_own(&request, reply);
         }
         if !launched.enabled.contains(&request.tool) {
-            return deny(reply, &reasons.not_enabled);
+            return deny(reply, Denial::NotEnabled);
         }
         let paths = launched.paths.clone();
         let look = match facts::Look::of(paths.runtime, &request.tool, &request.arguments) {
@@ -608,7 +607,7 @@ impl Core {
         };
         let looked = looking.remove(at);
         let Some(observed) = observed else {
-            let unavailable = CheckReply::denied(&crate::contracts::PREFLIGHT.reasons.unavailable);
+            let unavailable = CheckReply::denied(Denial::Unavailable);
             let _ = looked.reply.send(unavailable);
             return;
         };
@@ -630,21 +629,20 @@ impl Core {
         deadline: Instant,
         reply: oneshot::Sender<CheckReply>,
     ) {
-        let reasons = &TOOL_FACTS.reasons;
-        let deny = |reply: oneshot::Sender<CheckReply>, reason: &str| {
+        let deny = |reply: oneshot::Sender<CheckReply>, reason: Denial| {
             let _ = reply.send(CheckReply::denied(reason));
         };
         if reply.is_closed() {
             return;
         }
         if deadline <= self.clock.now() {
-            return deny(reply, &reasons.expired);
+            return deny(reply, Denial::Expired);
         }
         let (Some(context), Some(paths)) = (
             self.live_context(generation, &request.session_id),
             self.path_context(),
         ) else {
-            return deny(reply, &reasons.no_active_turn);
+            return deny(reply, Denial::NoActiveTurn);
         };
         let runtime = context.runtime;
         let no_pages = facts::Pages::default();
@@ -673,7 +671,7 @@ impl Core {
                     Component::Engine,
                     format!("{} from {runtime} refused: {e:#}", request.tool),
                 );
-                return deny(reply, &reasons.unknown_operation);
+                return deny(reply, Denial::UnknownOperation);
             }
         };
         let assessment = policy::assess(&op);
@@ -686,11 +684,11 @@ impl Core {
                 AuditReason::Protected,
             );
             self.audit(&op, &refused);
-            return deny(reply, &reason);
+            return deny(reply, reason);
         }
         let Some(sent) = sent else {
             // A command that cannot carry the owner's environment and the mark does not run.
-            return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
+            return deny(reply, Denial::Unavailable);
         };
         let id = op.id().to_owned();
         let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
@@ -864,7 +862,7 @@ impl Core {
             return false;
         }
         if entry.deadline <= self.clock.now() {
-            self.close_operation(id, &TOOL_FACTS.reasons.expired, None);
+            self.close_operation(id, Denial::Expired, None);
             return false;
         }
         true
@@ -937,7 +935,7 @@ impl Core {
                 };
                 self.close_operation(
                     id,
-                    &wire_name(&reason),
+                    reason,
                     Some(Audit::decided(
                         category,
                         source,
@@ -948,7 +946,7 @@ impl Core {
             }
             Decision::Pause(reason) => self.close_operation(
                 id,
-                &wire_name(&reason),
+                reason,
                 Some(Audit::decided(
                     category,
                     Source::Policy,
@@ -973,7 +971,7 @@ impl Core {
                 self.begin_operation(id, &authority, store_ok);
             }
             Decision::Ask(_) if !store_ok => {
-                self.close_operation(id, &TOOL_FACTS.reasons.store_unavailable, None);
+                self.close_operation(id, Denial::StoreUnavailable, None);
             }
             Decision::Ask(checks) => self.ask_operation(id, checks, authority),
         }
@@ -996,7 +994,8 @@ impl Core {
         self.ask_next(id);
     }
 
-    fn close_operation(&mut self, id: &str, reason: &str, audit: Option<Audit>) {
+    fn close_operation(&mut self, id: &str, why: impl Into<Why>, audit: Option<Audit>) {
+        let why = why.into();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1004,12 +1003,12 @@ impl Core {
             return;
         };
         if let Some(write) = &mut turn.write_verification
-            && reason == TOOL_FACTS.reasons.declined
+            && why == Why::Evy(Denial::Declined)
             && write.matches(&entry.op, entry.rule)
         {
             write.declined = true;
         }
-        let _ = entry.reply.send(CheckReply::denied(reason));
+        let _ = entry.reply.send(CheckReply::denied(why));
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
         }
@@ -1081,10 +1080,10 @@ impl Core {
         };
         let (authority, store_ok) = (authority.clone(), *store_ok);
         if !current || Some(entry.op.context().connection) != connection {
-            return self.close_operation(operation, &TOOL_FACTS.reasons.cancelled, None);
+            return self.close_operation(operation, Denial::Cancelled, None);
         }
         if !unchanged {
-            return self.close_operation(operation, &TOOL_FACTS.reasons.changed, None);
+            return self.close_operation(operation, Denial::Changed, None);
         }
         self.commit_operation(operation, &authority, store_ok);
     }
@@ -1099,7 +1098,6 @@ impl Core {
         if !self.check_waiting(id) {
             return;
         }
-        let reasons = &TOOL_FACTS.reasons;
         let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
@@ -1132,20 +1130,20 @@ impl Core {
                 {
                     self.log.warn(Component::Engine, format!("{e}"));
                 }
-                let reason = match refusal {
-                    Refusal::Refused(code) => wire_name(&code),
+                let reason: Why = match refusal {
+                    Refusal::Refused(code) => code.into(),
                     Refusal::Unavailable(e) => {
                         self.log.warn(Component::Engine, format!("{e}"));
-                        reasons.store_unavailable.clone()
+                        Denial::StoreUnavailable.into()
                     }
                 };
-                return self.close_operation(id, &reason, None);
+                return self.close_operation(id, reason, None);
             }
             None => None,
         };
         if permit.is_none() && !authority.is_empty() {
             // Protected work needs a durable record of its authority.
-            self.close_operation(id, &reasons.store_unavailable, None);
+            self.close_operation(id, Denial::StoreUnavailable, None);
             return;
         }
         self.dispatch(id, permit.as_ref());
@@ -1467,11 +1465,10 @@ impl Core {
         if !self.check_waiting(id) {
             return;
         }
-        let reasons = &TOOL_FACTS.reasons;
         if decision == OwnerDecision::Decline {
             self.close_operation(
                 id,
-                &reasons.declined,
+                Denial::Declined,
                 Some(Audit::prompted(check, Verdict::Denied)),
             );
             return;
@@ -1845,7 +1842,7 @@ impl Core {
         );
         self.stop_over_questions(
             &TEXT.turn_errors.too_many_questions,
-            &TOOL_FACTS.reasons.too_many_questions,
+            Denial::TooManyQuestions,
             Code::Cancelled,
         );
     }
@@ -1866,12 +1863,12 @@ impl Core {
         );
         self.stop_over_questions(
             &TEXT.turn_errors.expired,
-            &TOOL_FACTS.reasons.expired,
+            Denial::Expired,
             Code::AuthorityExpired,
         );
     }
 
-    fn stop_over_questions(&mut self, error: &str, reason: &str, code: Code) {
+    fn stop_over_questions(&mut self, error: &str, reason: Denial, code: Code) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
             turn.approvals
@@ -1910,7 +1907,7 @@ impl Core {
                 .map(|g| g.assessment.category.clone());
             self.close_operation(
                 &id,
-                &TOOL_FACTS.reasons.withdrawn,
+                Denial::Withdrawn,
                 category.map(|category| {
                     Audit::decided(
                         category,
@@ -1926,10 +1923,10 @@ impl Core {
     /// Stop issuing grants: every waiting check is denied and every native request answered
     /// `cancelled`. Called when the turn is cancelled or ends.
     pub(super) fn cancel_approvals(&mut self) {
-        self.retire_approvals(&TOOL_FACTS.reasons.cancelled, Code::Cancelled);
+        self.retire_approvals(Denial::Cancelled, Code::Cancelled);
     }
 
-    fn retire_approvals(&mut self, reason: &str, code: Code) {
+    fn retire_approvals(&mut self, reason: Denial, code: Code) {
         let conn = self.running().map(|r| r.conn.clone());
         let Some(turn) = self.turn.as_mut() else {
             return;
