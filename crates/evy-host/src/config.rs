@@ -801,7 +801,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
 /// this value is dropped or the process dies.
 #[derive(Debug)]
 pub struct HostLock {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -820,7 +820,7 @@ impl HostLock {
             .with_context(|| format!("opening {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => Ok(HostLock {
-                _file: file,
+                file,
                 path: path.to_path_buf(),
             }),
             Err(std::fs::TryLockError::WouldBlock) => bail!(
@@ -835,6 +835,14 @@ impl HostLock {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for HostLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child being spawned holds a copy of it until it execs.
+        // If this fails, closing still releases the lock once that child has started.
+        let _ = self.file.unlock();
     }
 }
 
@@ -1141,6 +1149,16 @@ mod tests {
         drop(first);
         let again = l.lock().unwrap();
         assert_eq!(again.path(), l.lock_file());
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_child_still_holds_a_copy_of_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DataLayout::new(tmp.path());
+        let first = l.lock().unwrap();
+        let _copy = first.file.try_clone().unwrap();
+        drop(first);
+        l.lock().unwrap();
     }
 
     #[test]
