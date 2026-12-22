@@ -21,8 +21,8 @@ use serde_json::{Map, Value, json};
 use crate::config::{ModelSettings, ToolSettings};
 use crate::contracts::SESSIONS;
 use crate::runtime::RuntimeKind;
-use crate::runtime::browser::BrowserServer;
-use crate::runtime::native_tools::{self, ToolGroup};
+use crate::runtime::browser::LaunchGroups;
+use crate::runtime::native_tools;
 use crate::tools::ToolEndpoint;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
@@ -296,26 +296,11 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     Ok(())
 }
 
-/// What one launch turns on in a runtime: the tool groups that resolved, and the browser's MCP
-/// server when the browser group is among them.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct NativeTools<'a> {
-    pub groups: &'a [ToolGroup],
-    pub browser: Option<&'a BrowserServer>,
-}
-
-impl NativeTools<'_> {
-    fn browser(&self) -> Option<&BrowserServer> {
-        self.browser
-            .filter(|_| self.groups.contains(&ToolGroup::Browser))
-    }
-}
-
 /// Pi's profile, loading the hook at `hook`.
 pub(crate) fn render_pi(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
-    native: NativeTools<'_>,
+    launch: &LaunchGroups,
     hook: &std::path::Path,
 ) -> Result<PiProfile> {
     let t = &*TEMPLATES;
@@ -331,7 +316,7 @@ pub(crate) fn render_pi(
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
-    settings["defaultTools"] = json!(native_tools::builtin_tools(RuntimeKind::Pi, native.groups));
+    settings["defaultTools"] = json!(native_tools::builtin_tools(RuntimeKind::Pi, &launch.groups));
     settings["extensions"]
         .as_array_mut()
         .expect("checked at load")
@@ -346,7 +331,7 @@ pub(crate) fn render_pi(
         })
         .into_iter()
         .collect();
-    if let Some(browser) = native.browser() {
+    if let Some(browser) = &launch.browser {
         let mut server = t.pi_mcp.clone();
         server["command"] = json!(browser.command);
         server["args"] = json!(browser.args);
@@ -366,7 +351,7 @@ pub(crate) fn render_pi(
 pub(crate) fn render_hermes(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
-    native: NativeTools<'_>,
+    launch: &LaunchGroups,
     timing: &ToolSettings,
 ) -> Result<String> {
     let mut config = TEMPLATES.hermes.clone();
@@ -382,7 +367,7 @@ pub(crate) fn render_hermes(
         .as_array_mut()
         .expect("checked at load")
         .extend(
-            native_tools::hermes_toolsets(native.groups)
+            native_tools::hermes_toolsets(&launch.groups)
                 .into_iter()
                 .map(Value::from),
         );
@@ -407,7 +392,7 @@ pub(crate) fn render_hermes(
         }});
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
-    if let Some(server) = native.browser() {
+    if let Some(server) = &launch.browser {
         config["platform_toolsets"]["acp"]
             .as_array_mut()
             .expect("checked at load")
@@ -428,6 +413,7 @@ pub(crate) fn render_hermes(
 mod tests {
     use super::*;
     use crate::config::{Environment, Os, Settings};
+    use crate::runtime::native_tools::ToolGroup;
 
     #[derive(serde::Deserialize)]
     struct Case {
@@ -485,14 +471,14 @@ mod tests {
 
     /// The profiles with no native tool group on.
     fn plain_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiProfile> {
-        render_pi(model, tools, NativeTools::default(), &fixture().hook)
+        render_pi(model, tools, &LaunchGroups::default(), &fixture().hook)
     }
 
     fn plain_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<String> {
         render_hermes(
             model,
             tools,
-            NativeTools::default(),
+            &LaunchGroups::default(),
             &Settings::defaults().tools(),
         )
     }
@@ -579,23 +565,23 @@ mod tests {
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     }
 
-    /// With the browser group on, both runtimes name the browser's server beside EVY's and start
-    /// it; without the group, or without a server, neither does.
+    /// With a browser server, both runtimes name it beside EVY's and start it; without one,
+    /// neither does.
     #[test]
-    fn the_browser_server_is_named_only_with_its_group() {
+    fn the_browser_server_is_named_only_when_the_launch_has_one() {
         let tools = ToolEndpoint::fixture();
         let settings = Settings::defaults();
         let timing = settings.tools();
         let hook = fixture().hook;
         let dir = tempfile::tempdir().unwrap();
         let server = crate::runtime::browser::fixture_server(dir.path());
-        let groups = [ToolGroup::Files, ToolGroup::Browser];
-        let on = NativeTools {
-            groups: &groups,
-            browser: Some(&server),
+        let groups = vec![ToolGroup::Files, ToolGroup::Browser];
+        let on = LaunchGroups {
+            groups: groups.clone(),
+            browser: Some(server.clone()),
         };
         let hermes =
-            parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
+            parse_yaml(&render_hermes(settings.model(), Some(&tools), &on, &timing).unwrap());
         let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
         assert_eq!(acp.last().unwrap(), &json!(server.name));
         let entry = &hermes["mcp_servers"][&server.name];
@@ -604,7 +590,7 @@ mod tests {
         assert_eq!(entry["env"], json!(server.env));
         assert!(hermes["mcp_servers"][tools.server_name()].is_object());
 
-        let pi = render_pi(settings.model(), Some(&tools), on, &hook).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), &on, &hook).unwrap();
         let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
         let entry = &mcp["mcpServers"][&server.name];
         assert_eq!(entry["command"], json!(server.command));
@@ -613,28 +599,21 @@ mod tests {
         assert_eq!(entry["exposure"], TEMPLATES.pi_mcp["exposure"]);
         assert!(mcp["mcpServers"][tools.server_name()].is_object());
 
-        for off in [
-            NativeTools {
-                groups: &[ToolGroup::Files],
-                browser: Some(&server),
-            },
-            NativeTools {
-                groups: &groups,
-                browser: None,
-            },
-        ] {
-            let hermes =
-                parse_yaml(&render_hermes(settings.model(), Some(&tools), off, &timing).unwrap());
-            assert!(hermes["mcp_servers"].get(&server.name).is_none());
-            assert!(
-                !hermes["platform_toolsets"]["acp"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(server.name))
-            );
-            let pi = render_pi(settings.model(), Some(&tools), off, &hook).unwrap();
-            assert!(!pi.mcp_json.contains(&server.name));
-        }
+        let off = LaunchGroups {
+            groups,
+            browser: None,
+        };
+        let hermes =
+            parse_yaml(&render_hermes(settings.model(), Some(&tools), &off, &timing).unwrap());
+        assert!(hermes["mcp_servers"].get(&server.name).is_none());
+        assert!(
+            !hermes["platform_toolsets"]["acp"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(server.name))
+        );
+        let pi = render_pi(settings.model(), Some(&tools), &off, &hook).unwrap();
+        assert!(!pi.mcp_json.contains(&server.name));
     }
 
     /// Every profile loads EVY's hook, whatever is on: Pi names the extension and discovers no
@@ -646,13 +625,12 @@ mod tests {
         let tools = ToolEndpoint::fixture();
         let settings = Settings::defaults();
         let timing = settings.tools();
-        let groups = [ToolGroup::Files, ToolGroup::Browser];
-        let on = NativeTools {
-            groups: &groups,
+        let on = LaunchGroups {
+            groups: vec![ToolGroup::Files, ToolGroup::Browser],
             browser: None,
         };
-        for native in [NativeTools::default(), on] {
-            let pi = render_pi(settings.model(), Some(&tools), native, &f.hook).unwrap();
+        for launch in [&LaunchGroups::default(), &on] {
+            let pi = render_pi(settings.model(), Some(&tools), launch, &f.hook).unwrap();
             let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
             let extensions = pi_settings["extensions"].as_array().unwrap();
             assert_eq!(extensions.last().unwrap(), &json!(f.hook.to_str().unwrap()));
@@ -661,7 +639,7 @@ mod tests {
                 "{extensions:?}"
             );
             let hermes = parse_yaml(
-                &render_hermes(settings.model(), Some(&tools), native, &timing).unwrap(),
+                &render_hermes(settings.model(), Some(&tools), launch, &timing).unwrap(),
             );
             assert_eq!(
                 hermes["plugins"]["enabled"],
@@ -673,7 +651,7 @@ mod tests {
             );
             assert_eq!(hermes[&native_tools::hermes().allowlist_key], json!([]));
         }
-        let pi = render_pi(settings.model(), Some(&tools), on, &f.hook).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), &on, &f.hook).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         assert_eq!(pi_settings["defaultTools"], f.native_tools.pi_default_tools);
         assert_eq!(
@@ -681,7 +659,7 @@ mod tests {
             plain_pi(settings.model(), Some(&tools)).unwrap().mcp_json
         );
         let hermes =
-            parse_yaml(&render_hermes(settings.model(), Some(&tools), on, &timing).unwrap());
+            parse_yaml(&render_hermes(settings.model(), Some(&tools), &on, &timing).unwrap());
         assert_eq!(
             hermes["platform_toolsets"]["acp"],
             f.native_tools.hermes_acp

@@ -434,10 +434,18 @@ pub(crate) async fn ensure(
 }
 
 /// The groups one launch activates, and the browser server when the browser group is among them.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct LaunchGroups {
     pub groups: Vec<ToolGroup>,
     pub browser: Option<BrowserServer>,
+}
+
+impl LaunchGroups {
+    pub(crate) fn first_step(&self) -> Option<FirstStep> {
+        self.browser
+            .as_ref()
+            .map(|server| server.first_step.clone())
+    }
 }
 
 /// What `prepare` resolved, kept for the `start` that follows it, so a launch looks for the

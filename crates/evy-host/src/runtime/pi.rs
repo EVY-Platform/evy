@@ -158,8 +158,12 @@ impl PiAdapter {
         let commands =
             CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
                 .marked(self.command_marks().create()?);
-        let first_step = self.write_config(launch)?;
-        Ok((self.spec(installed, Some(hook))?, commands, first_step))
+        self.write_config(launch)?;
+        Ok((
+            self.spec(installed, Some(hook))?,
+            commands,
+            launch.first_step(),
+        ))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -264,8 +268,7 @@ impl PiAdapter {
     }
 
     /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch`.
-    /// Returns the browser's first-time step when its tools are on.
-    fn write_config(&self, launch: &LaunchGroups) -> Result<Option<FirstStep>> {
+    fn write_config(&self, launch: &LaunchGroups) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -276,11 +279,7 @@ impl PiAdapter {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let hook = native_tools::write_pi_hook(&self.layout)?;
-        let native = profiles::NativeTools {
-            groups: &launch.groups,
-            browser: launch.browser.as_ref(),
-        };
-        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), native, &hook)?;
+        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), launch, &hook)?;
         write_atomic(
             &agent.join(&PI_SESSION.layout.models),
             profile.models_json.as_bytes(),
@@ -299,10 +298,7 @@ impl PiAdapter {
             &agent.join(&PI_SESSION.layout.system_prompt),
             profile.system_md.as_bytes(),
         )?;
-        Ok(launch
-            .browser
-            .as_ref()
-            .map(|server| server.first_step.clone()))
+        Ok(())
     }
 
     async fn end_group(&self) {
@@ -793,13 +789,9 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         // No browser server is installed here, so EVY's is the only one.
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(
-            &a.model,
-            Some(&endpoint),
-            profiles::NativeTools::default(),
-            &hook,
-        )
-        .unwrap();
+        let expected =
+            profiles::render_pi(&a.model, Some(&endpoint), &LaunchGroups::default(), &hook)
+                .unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -821,12 +813,12 @@ mod tests {
         let groups: Vec<ToolGroup> = (a.groups.iter().copied())
             .filter(|g| *g != ToolGroup::Browser)
             .collect();
-        let native = profiles::NativeTools {
-            groups: &groups,
+        let launch = LaunchGroups {
+            groups,
             browser: None,
         };
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(&a.model, None, native, &hook).unwrap();
+        let expected = profiles::render_pi(&a.model, None, &launch, &hook).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md

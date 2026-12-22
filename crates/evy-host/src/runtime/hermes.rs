@@ -223,8 +223,12 @@ impl HermesAdapter {
             LAUNCH.env.keys(),
         )
         .marked(native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
-        let first_step = self.write_files(launch)?;
-        Ok((self.specs(installed, Some(hook))?, commands, first_step))
+        self.write_files(launch)?;
+        Ok((
+            self.specs(installed, Some(hook))?,
+            commands,
+            launch.first_step(),
+        ))
     }
 
     /// `hermes gateway run` and `hermes -p evy acp`, both with `hook`'s address and token (`None`
@@ -296,28 +300,21 @@ impl HermesAdapter {
 
     /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
     /// Overwrites both every time, so EVY's copy and settings always win. The groups are
-    /// `launch`'s; the browser's first-time step is returned when its tools are on.
-    fn write_files(&self, launch: &LaunchGroups) -> Result<Option<FirstStep>> {
+    /// `launch`'s.
+    fn write_files(&self, launch: &LaunchGroups) -> Result<()> {
         for dir in [self.workspace(), self.locks_dir()] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
-        let native = profiles::NativeTools {
-            groups: &launch.groups,
-            browser: launch.browser.as_ref(),
-        };
         let config =
-            profiles::render_hermes(&self.model, self.tools.as_ref(), native, &self.timing)?;
+            profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
         if self.tools.is_some() {
             // Holds this launch's tool credential: owner-only.
             write_atomic_private(&self.config_path(), config.as_bytes())?;
         } else {
             write_atomic(&self.config_path(), config.as_bytes())?;
         }
-        Ok(launch
-            .browser
-            .as_ref()
-            .map(|server| server.first_step.clone()))
+        Ok(())
     }
 
     /// One readiness attempt: start `hermes -p evy acp` in the gateway's group and require
@@ -1098,11 +1095,11 @@ mod tests {
         let groups: Vec<ToolGroup> = (a.groups.iter().copied())
             .filter(|g| *g != ToolGroup::Browser)
             .collect();
-        let native = profiles::NativeTools {
-            groups: &groups,
+        let launch = LaunchGroups {
+            groups,
             browser: None,
         };
-        profiles::render_hermes(&a.model, tools, native, &a.timing).unwrap()
+        profiles::render_hermes(&a.model, tools, &launch, &a.timing).unwrap()
     }
 
     fn at(template: &str, installed: &Installed) -> PathBuf {
