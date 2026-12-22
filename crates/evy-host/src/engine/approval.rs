@@ -437,6 +437,10 @@ pub(super) fn open_permissions(
     Some(store)
 }
 
+fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<Why>) {
+    let _ = reply.send(CheckReply::denied(why));
+}
+
 impl Core {
     fn owner(&self) -> String {
         TOOL_FACTS.owner.clone()
@@ -530,9 +534,6 @@ impl Core {
         reply: oneshot::Sender<CheckReply>,
     ) {
         let deadline = self.clock.now() + self.approval_timeout();
-        let deny = |reply: oneshot::Sender<CheckReply>, reason: Denial| {
-            let _ = reply.send(CheckReply::denied(reason));
-        };
         if reply.is_closed() {
             return;
         }
@@ -614,9 +615,7 @@ impl Core {
         };
         let looked = looking.remove(at);
         let Some(observed) = observed else {
-            let unavailable = CheckReply::denied(Denial::Unavailable);
-            let _ = looked.reply.send(unavailable);
-            return;
+            return deny(looked.reply, Denial::Unavailable);
         };
         self.checked(
             generation,
@@ -638,9 +637,6 @@ impl Core {
         deadline: Instant,
         reply: oneshot::Sender<CheckReply>,
     ) {
-        let deny = |reply: oneshot::Sender<CheckReply>, reason: Denial| {
-            let _ = reply.send(CheckReply::denied(reason));
-        };
         if reply.is_closed() {
             return;
         }
@@ -711,10 +707,7 @@ impl Core {
             target,
             sent,
             deadline,
-            expires_at_ms: self.clock.now_ms()
-                + deadline
-                    .saturating_duration_since(self.clock.now())
-                    .as_millis() as i64,
+            expires_at_ms: self.clock.ms_at(deadline),
             reply,
             state: OpState::Held,
         });
@@ -987,7 +980,7 @@ impl Core {
         {
             write.declined = true;
         }
-        let _ = entry.reply.send(CheckReply::denied(why));
+        deny(entry.reply, why);
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
         }
@@ -1909,7 +1902,7 @@ impl Core {
             }
         }
         for looked in approvals.looking.drain(..) {
-            let _ = looked.reply.send(CheckReply::denied(reason));
+            deny(looked.reply, reason);
         }
         let closing: Vec<(String, Category)> = (approvals.ops.iter())
             .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))

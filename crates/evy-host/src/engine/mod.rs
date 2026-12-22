@@ -1300,7 +1300,7 @@ impl Core {
         self.runtime = Runtime::Starting {
             op,
             why,
-            step: prepare.then(|| format!("preparing {kind}…")),
+            step: prepare.then(|| preparing(kind)),
         };
 
         let target = self.adapter(kind);
@@ -1564,7 +1564,7 @@ impl Core {
                     },
                 ..
             } => RuntimeState::Preparing {
-                step: format!("preparing {kind}…"),
+                step: preparing(*kind),
             },
             Runtime::Stopping { .. } => RuntimeState::Starting,
             Runtime::Starting { step: Some(s), .. } => RuntimeState::Preparing { step: s.clone() },
@@ -1780,6 +1780,11 @@ async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
         Some(rx) => rx.changed().await.is_ok(),
         None => std::future::pending().await,
     }
+}
+
+/// The step the owner is shown until `kind`'s own preparation names one.
+fn preparing(kind: RuntimeKind) -> String {
+    format!("preparing {kind}…")
 }
 
 fn panic_message(panic: &(dyn Any + Send)) -> String {

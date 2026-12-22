@@ -1446,19 +1446,12 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
-#[expect(
-    clippy::string_slice,
-    reason = "the loop above stops on a char boundary"
-)]
+#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
+    format!("{}…", &s[..s.floor_char_boundary(max)])
 }
 
 fn initialize_request() -> InitializeRequest {

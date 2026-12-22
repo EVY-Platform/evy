@@ -453,19 +453,10 @@ impl PageNamer for OllamaExtractor {
 
 /// The user turn of a naming: the address line, then the title line, each value cut to
 /// `max_bytes` at a character boundary.
-#[expect(
-    clippy::string_slice,
-    reason = "the loop above stops on a char boundary"
-)]
+#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     let u = &PAGE_SUBJECT.user;
-    let cut = |text: &str| -> String {
-        let mut end = text.len().min(max_bytes);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text[..end].to_owned()
-    };
+    let cut = |text: &str| text[..text.floor_char_boundary(max_bytes)].to_owned();
     let title = page
         .title
         .as_deref()

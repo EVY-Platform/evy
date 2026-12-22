@@ -13,7 +13,6 @@ use crate::api::{
     OwnerDecision,
 };
 use crate::contracts::fill;
-use crate::record::now_ms;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -166,19 +165,12 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
     }
 }
 
-#[expect(
-    clippy::string_slice,
-    reason = "the loop above stops on a char boundary"
-)]
+#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 fn clip(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
+    (text[..text.floor_char_boundary(max)].to_owned(), true)
 }
 
 impl Core {
@@ -388,10 +380,7 @@ impl Core {
             details,
             details_clipped: clipped,
             choices,
-            expires_at_ms: now_ms()
-                + deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis() as i64,
+            expires_at_ms: self.clock.ms_at(deadline),
         }
     }
 }

@@ -51,6 +51,11 @@ impl Clock {
         record::now_ms().saturating_add(ahead)
     }
 
+    /// Unix time in milliseconds at `deadline`: now's once it has passed.
+    pub(super) fn ms_at(&self, deadline: Instant) -> i64 {
+        self.now_ms() + deadline.saturating_duration_since(self.now()).as_millis() as i64
+    }
+
     /// Resolves once `deadline` has passed on this clock (`None`: never), or as soon as the
     /// clock is moved: the caller reads its deadlines again.
     pub(super) async fn wait(&mut self, deadline: Option<Instant>) {
