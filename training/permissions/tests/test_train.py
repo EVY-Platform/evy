@@ -50,6 +50,7 @@ def make_row(index, **overrides):
 
 def manifest_for(rows):
     return {
+        "withheld": {},
         "rows": {
             row["id"]: {
                 "split": row["split"],
@@ -59,7 +60,7 @@ def manifest_for(rows):
                 "origin": row["origin"],
             }
             for row in rows
-        }
+        },
     }
 
 
