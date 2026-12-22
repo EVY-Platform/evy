@@ -19,7 +19,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use support::approval_probe::{Fault, Hooked, PROBE, ProxySlot, RouteProxy};
-use support::live::{Dir, Ran, host_config, run_turn, shut_down, wait_until_ready, workspace};
+use support::live::{
+    APPROVAL_TEXT, Dir, Ran, host_config, run_turn, shut_down, wait_until_ready, workspace,
+};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
@@ -241,11 +243,14 @@ pub(super) struct Wording {
 }
 
 pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
-    let text: Value = serde_json::from_str(include_str!(
-        "../../../../config/contracts/approval-text.json"
-    ))
-    .unwrap();
-    let words = |pointer: &str| text.pointer(pointer).unwrap().as_str().unwrap().to_owned();
+    let words = |pointer: &str| {
+        APPROVAL_TEXT
+            .pointer(pointer)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
     Wording {
         native_edit: words("/native/edit/question"),
         native_command: words("/native/execute/question"),

@@ -54,7 +54,7 @@ use support::engine_events::{
     TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
 };
 use support::integrity;
-use support::live::own_stop_error;
+use support::live::{APPROVAL_TEXT, own_stop_error};
 use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -366,8 +366,7 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     pi.hold_replies(&fx.split);
     let write = call("workspace_write");
     let path = publish_fake_write(pi, write);
-    let limits: Value = serde_json::from_str(include_str!("../../../config/limits.json")).unwrap();
-    let max = limits["tools"]["max_observed_bytes"].as_u64().unwrap();
+    let max = LIMITS["tools"]["max_observed_bytes"].as_u64().unwrap();
     std::fs::write(&path, vec![0; usize::try_from(max).unwrap()]).unwrap();
     let opts = Opts {
         settings: Some(
@@ -594,7 +593,7 @@ async fn write_verification_bounds_the_message_buffer() {
     assert_unverified(
         &host,
         &reply,
-        TEXT["turn_errors"]["buffered_reply_too_large"]
+        APPROVAL_TEXT["turn_errors"]["buffered_reply_too_large"]
             .as_str()
             .unwrap(),
     );
@@ -3899,13 +3898,11 @@ async fn two_engines_keep_their_own_operational_settings() {
 /// How much of a browser step's result the host asks a runtime to report:
 /// `config/limits.json`'s `tools.max_result_bytes`.
 fn wanted_result() -> Value {
-    let limits: Value = serde_json::from_str(include_str!("../../../config/limits.json")).unwrap();
-    limits["tools"]["max_result_bytes"].clone()
+    LIMITS["tools"]["max_result_bytes"].clone()
 }
 
-static TEXT: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../config/contracts/approval-text.json")).unwrap()
-});
+static LIMITS: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../../../config/limits.json")).unwrap());
 
 fn reason(name: &str) -> &'static str {
     (HookDenial::ALL.into_iter())
@@ -4388,7 +4385,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert_eq!(
         host.revoke(first).await,
         RevokeOutcome::Failed {
-            message: TEXT["revoke_failed"].as_str().unwrap().to_owned(),
+            message: APPROVAL_TEXT["revoke_failed"].as_str().unwrap().to_owned(),
         }
     );
     assert_eq!(host.snap().grants, grants);
@@ -4404,7 +4401,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert_eq!(
         host.revoke(first).await,
         RevokeOutcome::RefreshFailed {
-            message: TEXT["refresh_failed"].as_str().unwrap().to_owned(),
+            message: APPROVAL_TEXT["refresh_failed"].as_str().unwrap().to_owned(),
         }
     );
     host.wait_snap("only the confirmed withdrawal disappears", |s| {
@@ -5162,7 +5159,7 @@ async fn approval_two_questions_share_the_checks_deadline() {
     let result = host.finish(&chat).await;
     assert_eq!(
         result.error.as_deref(),
-        TEXT["turn_errors"]["expired"].as_str()
+        APPROVAL_TEXT["turn_errors"]["expired"].as_str()
     );
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
@@ -5346,7 +5343,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
     assert!(question.scheduled);
     host.clock.advance(FX.approvals.short.approval_timeout_ms);
     let failed = host.wait_event(|e| is_turn_end(e, &chat)).await;
-    let expired = TEXT["turn_errors"]["expired"].as_str().unwrap();
+    let expired = APPROVAL_TEXT["turn_errors"]["expired"].as_str().unwrap();
     assert!(
         matches!(&failed, Event::TurnFailed { error, cancelled: false, .. } if error == expired),
         "{failed:?}"
@@ -5369,7 +5366,9 @@ async fn approval_too_many_questions_stop_the_turn_and_grant_nothing() {
     host.questions(1).await;
     let second = hook.ask("form", call("mail_send"));
     let failed = host.finish(&chat).await;
-    let too_many = TEXT["turn_errors"]["too_many_questions"].as_str().unwrap();
+    let too_many = APPROVAL_TEXT["turn_errors"]["too_many_questions"]
+        .as_str()
+        .unwrap();
     assert_eq!(failed.error.as_deref(), Some(too_many));
     assert!(!failed.cancelled);
     for waiting in [first, second] {
@@ -5560,7 +5559,7 @@ async fn approval_an_unverified_check_cannot_share_a_native_question_even_with_t
     let reply = host.finish(&chat).await;
     assert_eq!(
         reply.error.as_deref(),
-        TEXT["turn_errors"]["too_many_questions"].as_str()
+        APPROVAL_TEXT["turn_errors"]["too_many_questions"].as_str()
     );
     assert!(denied(
         &waiting.await.unwrap().unwrap(),
@@ -5602,7 +5601,9 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
     let bogus = json!({"operation": chat});
     assert!(hook.report(&bogus).await.is_none());
     let failed = host.finish(&chat).await;
-    let too_many = TEXT["turn_errors"]["too_many_questions"].as_str().unwrap();
+    let too_many = APPROVAL_TEXT["turn_errors"]["too_many_questions"]
+        .as_str()
+        .unwrap();
     assert_eq!(failed.error.as_deref(), Some(too_many));
     assert!(!failed.cancelled && failed.turn_id.is_none(), "{failed:?}");
     assert!(host.turn_ids(&chat).is_empty());
@@ -5648,9 +5649,9 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
 
 /// The text the runtime is stopped with, once its stop ended in `stop`.
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
-    let stops = &TEXT["runtime_stops"];
+    let stops = &APPROVAL_TEXT["runtime_stops"];
     let stop = stops[stop].as_str().unwrap();
-    let why = TEXT["own_stops"][why]["runtime"].as_str().unwrap();
+    let why = APPROVAL_TEXT["own_stops"][why]["runtime"].as_str().unwrap();
     fill(why, &[("runtime", kind.display_name()), ("stop", stop)])
 }
 
@@ -6029,7 +6030,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         assert!(once.swap(true, Ordering::SeqCst), "{panic}");
     });
     host.prompt(None, &unchecked).await;
-    let unknown = TEXT["runtime_stops"]["unknown"].as_str().unwrap();
+    let unknown = APPROVAL_TEXT["runtime_stops"]["unknown"].as_str().unwrap();
     let state = host
         .wait_snap("the stop ended", |s| {
             matches!(s.runtime.state, RuntimeState::Failed { .. })
@@ -6048,7 +6049,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     fixture.fakes.pi.leave_running_on_next_stop(left.clone());
     host.prompt(None, &unchecked).await;
     let ids: Vec<String> = left.iter().map(u32::to_string).collect();
-    let stops = &TEXT["runtime_stops"];
+    let stops = &APPROVAL_TEXT["runtime_stops"];
     let stop = fill(
         stops["left_running"].as_str().unwrap(),
         &[
@@ -6057,7 +6058,9 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         ],
     );
     let expected = fill(
-        TEXT["own_stops"]["unchecked"]["runtime"].as_str().unwrap(),
+        APPROVAL_TEXT["own_stops"]["unchecked"]["runtime"]
+            .as_str()
+            .unwrap(),
         &[("runtime", pi.display_name()), ("stop", &stop)],
     );
     host.wait_snap(

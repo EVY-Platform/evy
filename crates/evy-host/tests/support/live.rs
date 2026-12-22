@@ -108,17 +108,18 @@ async fn answer(
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
+/// `config/contracts/approval-text.json`: every text the owner reads about a permission.
+pub static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    fixture(
+        "approval-text.json",
+        include_str!("../../../../config/contracts/approval-text.json"),
+    )
+});
+
 /// How a turn ends when EVY stops `kind` itself for `why` (`own_stops` in
 /// `config/contracts/approval-text.json`).
 pub fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
-    static STOPS: LazyLock<serde_json::Value> = LazyLock::new(|| {
-        let text: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../config/contracts/approval-text.json"
-        ))
-        .unwrap();
-        text["own_stops"].clone()
-    });
-    let template = STOPS[why]["turn"].as_str().unwrap();
+    let template = APPROVAL_TEXT["own_stops"][why]["turn"].as_str().unwrap();
     fill(template, &[("runtime", kind.display_name())])
 }
 
