@@ -599,10 +599,6 @@ fn start_inner<T>(
     Ok((handle, extra))
 }
 
-struct Running {
-    conn: Arc<AcpConnection>,
-}
-
 enum Runtime {
     Stopped,
     /// `op`'s task ends a connection and stops the runtime `kind` ([`Core::stop`]); `then`
@@ -619,7 +615,7 @@ enum Runtime {
         why: StartReason,
         step: Option<String>,
     },
-    Running(Running),
+    Running(Arc<AcpConnection>),
     Backoff {
         until: Instant,
     },
@@ -938,7 +934,7 @@ impl Core {
     }
 
     async fn next_input(&mut self) -> Input {
-        let conn = self.running().map(|r| r.conn.clone());
+        let conn = self.conn().cloned();
         let deadline = self.next_deadline();
         let (stream, waiting) = match self.turn.as_mut() {
             Some(turn) => turn.watch(),
@@ -1172,9 +1168,10 @@ impl Core {
         self.adapters[&kind].clone()
     }
 
-    fn running(&self) -> Option<&Running> {
+    /// The connection in `Running`.
+    fn conn(&self) -> Option<&Arc<AcpConnection>> {
         match &self.runtime {
-            Runtime::Running(r) => Some(r),
+            Runtime::Running(conn) => Some(conn),
             _ => None,
         }
     }
@@ -1189,7 +1186,7 @@ impl Core {
     fn take_conn(&mut self) -> Option<Arc<AcpConnection>> {
         self.forget_hook();
         match std::mem::replace(&mut self.runtime, Runtime::Stopped) {
-            Runtime::Running(r) => Some(r.conn),
+            Runtime::Running(conn) => Some(conn),
             _ => None,
         }
     }
@@ -1415,15 +1412,13 @@ impl Core {
         );
         self.snap.runtime.agent = Some(info);
         self.snap.runtime.started_at_ms = Some(self.clock.now_ms());
-        self.runtime = Runtime::Running(Running {
-            conn: Arc::new(conn),
-        });
+        self.runtime = Runtime::Running(Arc::new(conn));
     }
 
     /// The current connection exited. Only the connection in `Running` is watched, so this is
     /// never a planned stop.
     fn on_conn_closed(&mut self, conn_id: u64, reason: &str) {
-        if self.running().is_none_or(|r| r.conn.id() != conn_id) {
+        if self.conn().is_none_or(|conn| conn.id() != conn_id) {
             return;
         }
         let kind = self.kind;

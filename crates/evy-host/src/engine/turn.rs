@@ -399,11 +399,7 @@ impl Core {
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
         let base_hash = Store::history_hash(&base);
-        let conn = self
-            .running()
-            .expect("admission checked Running")
-            .conn
-            .clone();
+        let conn = self.conn().expect("admission checked Running").clone();
         let plan = plan_session(row.as_ref(), &base, &base_hash, |session| {
             (self.launched.as_ref()).is_some_and(|launched| launched.has_loaded(session))
         });
@@ -600,7 +596,7 @@ impl Core {
     }
 
     fn prompt_session(&mut self, session_id: String) {
-        let Some(conn) = self.running().map(|r| r.conn.clone()) else {
+        let Some(conn) = self.conn().cloned() else {
             self.finish_turn(TurnEnd::Failed {
                 error: "EVY stopped before answering.".to_owned(),
                 cancelled: false,
@@ -868,7 +864,7 @@ impl Core {
     }
 
     pub(super) fn cancel_turn(&mut self) {
-        let conn = self.running().map(|r| r.conn.clone());
+        let conn = self.conn().cloned();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };

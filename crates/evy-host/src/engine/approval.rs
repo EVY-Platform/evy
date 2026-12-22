@@ -484,7 +484,7 @@ impl Core {
     fn live_context(&self, generation: u64, session: &str) -> Option<TurnContext> {
         let turn = self.turn.as_ref()?;
         let session_id = turn.streaming_session()?;
-        let connection = self.running()?.conn.id();
+        let connection = self.conn()?.id();
         let live = turn.generation == generation
             && session_id == session
             && !turn.cancelling
@@ -1059,7 +1059,7 @@ impl Core {
     /// The target of `operation` was read again: commit it if nothing changed and the call is
     /// still the turn's, on the same connection, and still waiting.
     pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {
-        let connection = self.running().map(|r| r.conn.id());
+        let connection = self.conn().map(|conn| conn.id());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1305,7 +1305,7 @@ impl Core {
 
     pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
         let max = self.config.settings.engine().approvals.limits.max_pending;
-        let conn = self.running().map(|r| r.conn.clone());
+        let conn = self.conn().cloned();
         let key = request.key.clone();
         let answer = |reply: PermissionReply| {
             if let Some(conn) = &conn {
@@ -1449,8 +1449,8 @@ impl Core {
                     _ => refusal,
                 };
                 let delivered = self
-                    .running()
-                    .is_some_and(|runtime| runtime.conn.resolve_permission(&key, reply).is_ok());
+                    .conn()
+                    .is_some_and(|conn| conn.resolve_permission(&key, reply).is_ok());
                 if !delivered && let Some(turn) = &mut self.turn {
                     // A queued click can race the runtime withdrawing its request.
                     turn.approvals.interrupted = true;
@@ -1752,7 +1752,7 @@ impl Core {
     /// ordinary policy in force. The call is cancelled when the turn is retired, and a result
     /// that arrives afterwards is ignored.
     fn begin_intent(&mut self) {
-        let conn_id = self.running().map(|r| r.conn.id());
+        let conn_id = self.conn().map(|conn| conn.id());
         let timeout = self.config.settings.engine().intent.timeout;
         let extractor = self.intent.clone();
         let Some(turn) = self.turn.as_mut() else {
@@ -1793,7 +1793,7 @@ impl Core {
         conn_id: Option<u64>,
         result: Result<(OwnerInput, Candidates), String>,
     ) {
-        let current = self.running().map(|r| r.conn.id());
+        let current = self.conn().map(|conn| conn.id());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1925,7 +1925,7 @@ impl Core {
     }
 
     fn retire_approvals(&mut self, reason: Denial, code: Code) {
-        let conn = self.running().map(|r| r.conn.clone());
+        let conn = self.conn().cloned();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
