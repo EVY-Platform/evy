@@ -131,6 +131,11 @@
     "gateway_args": [
       "gateway",
       "run"
+    ],
+    "acp_args": [
+      "-p",
+      "evy",
+      "acp"
     ]
   },
   "fake_bin": {
