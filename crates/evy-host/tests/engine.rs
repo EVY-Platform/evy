@@ -24,7 +24,7 @@ use evy_host::api::{
     HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection,
     RevokeOutcome, RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
 };
-use evy_host::config::operational::millis;
+use evy_host::config::operational::{Operational, millis};
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
 use evy_host::engine::{
@@ -319,13 +319,9 @@ async fn write_verification_waits_for_the_hash_of_a_reported_write() {
                 write_hash_gate: Some(held.gate.clone()),
                 ..EngineHooks::default()
             },
-            settings: Some(
-                evy_host::config::Settings::defaults_with(|o| {
-                    o.timing.tools.observe_wait = wait;
-                })
-                .unwrap(),
-            ),
-            ..Opts::default()
+            ..Opts::tuned(|o| {
+                o.timing.tools.observe_wait = wait;
+            })
         };
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
         let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
@@ -368,15 +364,9 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     let path = publish_fake_write(pi, write);
     let max = LIMITS["tools"]["max_observed_bytes"].as_u64().unwrap();
     std::fs::write(&path, vec![0; usize::try_from(max).unwrap()]).unwrap();
-    let opts = Opts {
-        settings: Some(
-            evy_host::config::Settings::defaults_with(|o| {
-                o.timing.tools.observe_wait = FX.approvals.short.look_wait_ms;
-            })
-            .unwrap(),
-        ),
-        ..Opts::default()
-    };
+    let opts = Opts::tuned(|o| {
+        o.timing.tools.observe_wait = FX.approvals.short.look_wait_ms;
+    });
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let late = hook.check("late", write).await;
@@ -572,15 +562,9 @@ async fn write_verification_bounds_the_message_buffer() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.hold_replies(&fx.split);
-    let opts = Opts {
-        settings: Some(
-            evy_host::config::Settings::defaults_with(|o| {
-                o.limits.engine.buffered_reply_bytes = fx.done.len();
-            })
-            .unwrap(),
-        ),
-        ..Opts::default()
-    };
+    let opts = Opts::tuned(|o| {
+        o.limits.engine.buffered_reply_bytes = fx.done.len();
+    });
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
     let write = call("workspace_write");
@@ -1024,6 +1008,15 @@ impl HostFixture {
         Host::ready(&self.dir, &self.fakes, Opts::default()).await
     }
 
+    /// [`Self::ready`] on `kind` instead of the default runtime.
+    async fn ready_on(&self, kind: RuntimeKind) -> Host {
+        let opts = Opts {
+            runtime: Some(kind),
+            ..Opts::default()
+        };
+        Host::ready(&self.dir, &self.fakes, opts).await
+    }
+
     fn assert_intact(&self) {
         assert_intact(&self.dir);
     }
@@ -1055,6 +1048,16 @@ struct Opts {
     classifier: Option<ClassifierScript>,
     /// Load the packaged classifier with the native library from this folder instead.
     packaged_classifier: Option<PathBuf>,
+}
+
+impl Opts {
+    /// The packaged settings as `adjust` changes them.
+    fn tuned(adjust: impl FnOnce(&mut Operational)) -> Opts {
+        Opts {
+            settings: Some(evy_host::config::Settings::defaults_with(adjust).unwrap()),
+            ..Opts::default()
+        }
+    }
 }
 
 impl Default for Opts {
@@ -2808,14 +2811,9 @@ async fn restart_during_session_setup_stops_the_old_agent() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     // The held agent does not read its closed input, so the stop ends with the grace.
-    let settings = evy_host::config::Settings::defaults_with(|o| {
+    let opts = Opts::tuned(|o| {
         o.timing.engine.stop_grace = TIMING.settle();
-    })
-    .unwrap();
-    let opts = Opts {
-        settings: Some(settings),
-        ..Opts::default()
-    };
+    });
     let mut host = Host::ready(&fixture.dir, fakes, opts).await;
     let old_pid = fakes.pi.agent_pid().unwrap();
     fakes.pi.hold_sessions().unwrap();
@@ -4134,14 +4132,13 @@ async fn approval_host(opts: Opts) -> (HostFixture, Host) {
     (fixture, host)
 }
 
-fn short_approvals() -> evy_host::config::Settings {
+fn short_approvals() -> Opts {
     let short = &FX.approvals.short;
-    evy_host::config::Settings::defaults_with(|o| {
+    Opts::tuned(|o| {
         o.timing.approvals.timeout = short.approval_timeout_ms;
         o.timing.intent.timeout = short.intent_timeout_ms;
         o.timing.page_subject.timeout = short.page_subject_timeout_ms;
     })
-    .unwrap()
 }
 
 /// The scripted page namer: each fixture site's subject, by the address's site; the slow site
@@ -4585,11 +4582,7 @@ fn recovered_rows(records: &PermissionRecords) -> usize {
 /// goes ahead without a question and is recorded as not established. Only a named subject asks.
 #[tokio::test]
 async fn approval_a_page_the_model_cannot_name_goes_ahead() {
-    let opts = Opts {
-        settings: Some(short_approvals()),
-        ..Opts::default()
-    };
-    let (fixture, mut host) = approval_host(opts).await;
+    let (fixture, mut host) = approval_host(short_approvals()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let pages = [
         "unknown_page",
@@ -4797,9 +4790,8 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
     ];
     for (why, script) in failures {
         let opts = Opts {
-            settings: Some(short_approvals()),
             intent: Some(script),
-            ..Opts::default()
+            ..short_approvals()
         };
         let (_fixture, mut host) = approval_host(opts).await;
         let (chat, hook) = host.streaming_request(case).await;
@@ -5125,11 +5117,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
 
 #[tokio::test]
 async fn approval_two_questions_share_the_checks_deadline() {
-    let opts = Opts {
-        settings: Some(short_approvals()),
-        ..Opts::default()
-    };
-    let (_fixture, mut host) = approval_host(opts).await;
+    let (_fixture, mut host) = approval_host(short_approvals()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     hook.list_pages("list").await;
     let waiting = hook.ask("form", call("mail_send"));
@@ -5215,14 +5203,9 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
 /// oldest allowed call is forgotten: its report is not recorded, the newer one's is.
 #[tokio::test]
 async fn approval_only_the_newest_unreported_calls_are_remembered() {
-    let settings = evy_host::config::Settings::defaults_with(|o| {
+    let opts = Opts::tuned(|o| {
         o.limits.tools.max_unreported_calls = 1;
-    })
-    .unwrap();
-    let opts = Opts {
-        settings: Some(settings),
-        ..Opts::default()
-    };
+    });
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let read = call("workspace_read");
@@ -5240,11 +5223,7 @@ async fn approval_only_the_newest_unreported_calls_are_remembered() {
 /// recorded whenever it comes in the turn's launch.
 #[tokio::test]
 async fn approval_an_allow_does_not_expire_and_a_later_check_gets_its_full_time() {
-    let opts = Opts {
-        settings: Some(short_approvals()),
-        ..Opts::default()
-    };
-    let (_fixture, mut host) = approval_host(opts).await;
+    let (_fixture, mut host) = approval_host(short_approvals()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let write = call("workspace_write");
     let permitted = hook.check("write", write).await;
@@ -5318,9 +5297,8 @@ async fn approval_shutdown_while_a_question_waits_permits_nothing() {
 async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() {
     let (script, intent_calls) = counted_intent(|_| None);
     let opts = Opts {
-        settings: Some(short_approvals()),
         intent: Some(script),
-        ..Opts::default()
+        ..short_approvals()
     };
     let (fixture, mut host) = approval_host(opts).await;
     let chat = scheduled_turn(&mut host).await.conversation_id;
@@ -5837,14 +5815,9 @@ async fn hooks_a_stopped_open_leaves_nothing_and_the_chat_opens_again() {
 #[tokio::test]
 async fn hooks_attaches_are_kept_only_for_open_or_admitted_sessions() {
     let fixture = HostFixture::new();
-    let settings = evy_host::config::Settings::defaults_with(|o| {
+    let opts = Opts::tuned(|o| {
         o.limits.tools.max_attached_sessions = 1;
-    })
-    .unwrap();
-    let opts = Opts {
-        settings: Some(settings),
-        ..Opts::default()
-    };
+    });
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let attach = json!({
         "version": WIRE["attach"]["version"],
@@ -5875,11 +5848,7 @@ async fn hooks_an_unchecked_tool_call_stops_the_runtime() {
         (RuntimeKind::Hermes, &keywords.unchecked_call),
     ] {
         let fixture = HostFixture::new();
-        let opts = Opts {
-            runtime: Some(kind),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = fixture.ready_on(kind).await;
         let reply = host.prompt(None, keyword).await;
         assert_eq!(
             reply.error.as_deref(),
@@ -5920,11 +5889,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
         (pi, &[&s.check, &s.start, &s.start, &s.fail][..]),
     ] {
         let fixture = HostFixture::new();
-        let opts = Opts {
-            runtime: Some(kind),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = fixture.ready_on(kind).await;
         let reply = host.prompt(None, &hook_steps(steps)).await;
         assert_eq!(
             reply.error.as_deref(),
@@ -5936,11 +5901,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
     }
 
     let fixture = HostFixture::new();
-    let opts = Opts {
-        runtime: Some(pi),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = fixture.ready_on(pi).await;
     let refused = hook_steps(&[&s.check_empty, &s.start_empty]);
     let reply = host.prompt(None, &refused).await;
     assert_eq!(reply.ok(), FAKE.replies.echo(&refused));
@@ -5948,11 +5909,7 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
     host.shutdown().await;
 
     let fixture = HostFixture::new();
-    let opts = Opts {
-        runtime: Some(hermes),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = fixture.ready_on(hermes).await;
     let chat = host
         .begin(None, &hook_steps(&[&s.wait_cancel, &s.start]))
         .await;
@@ -6082,11 +6039,7 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
 async fn hooks_a_checked_call_runs_and_the_turn_commits() {
     for kind in RuntimeKind::ALL {
         let fixture = HostFixture::new();
-        let opts = Opts {
-            runtime: Some(kind),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = fixture.ready_on(kind).await;
         let reply = host.prompt(None, &FAKE.keywords.checked_call).await;
         let allow = WIRE["replies"]["allow"]["decision"].as_str().unwrap();
         assert_eq!(reply.ok(), FAKE.replies.checked(allow), "{kind}");
@@ -6106,11 +6059,7 @@ async fn hooks_a_checked_call_runs_and_the_turn_commits() {
 #[tokio::test]
 async fn hooks_a_runtime_question_about_another_command_is_the_owners() {
     let fixture = HostFixture::new();
-    let opts = Opts {
-        runtime: Some(RuntimeKind::Hermes),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
     let (p, replies) = (&FAKE.permission, &FAKE.replies);
     let chat = host
         .begin(None, &FAKE.keywords.checked_question_other)
@@ -6148,11 +6097,7 @@ async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
         ),
     ] {
         let fixture = HostFixture::new();
-        let opts = Opts {
-            runtime: Some(RuntimeKind::Hermes),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
         let chat = host.begin(None, &hook_steps(steps)).await;
         let question = host.questions(1).await;
         host.answer(&question, OwnerDecision::Decline);
@@ -6233,11 +6178,7 @@ async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_o
         let fixture = HostFixture::new();
         fixture.fakes.pi.hold_turns().unwrap();
         fixture.fakes.hermes.hold_turns().unwrap();
-        let opts = Opts {
-            runtime: Some(kind),
-            ..Opts::default()
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = fixture.ready_on(kind).await;
         // Events reach `seen` as the turn's end is awaited, so each count follows a stop.
         let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
         step.report(&hook, kind, "completed", completed, &unreachable)
@@ -6280,11 +6221,7 @@ async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
         .as_str()
         .unwrap();
     let fixture = HostFixture::new();
-    let opts = Opts {
-        runtime: Some(hermes),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut host = fixture.ready_on(hermes).await;
     let steps = hook_steps(&[&s.check_command, &s.ask_command, &s.ask_command]);
     let chat = host.begin(None, &steps).await;
     let question = host.questions(1).await;
