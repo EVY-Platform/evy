@@ -100,7 +100,8 @@ use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::Record;
 use crate::runtime::{
-    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime, profiles,
+    HermesAdapter, LeftRunning, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind,
+    StartedRuntime, profiles,
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
@@ -604,13 +605,12 @@ struct Running {
 
 enum Runtime {
     Stopped,
-    /// EVY stops the runtime for a reason of its own ([`Core::stop_runtime_itself`]): `op`'s
-    /// task ends the connection and the adapter. Nothing starts until it ended (`restart`
-    /// records a restart asked for meanwhile).
-    Halting {
+    /// `op`'s task ends a connection and stops the runtime `kind` ([`Core::stop`]); `then`
+    /// follows once it ended. Nothing starts before.
+    Stopping {
         op: u64,
-        why: String,
-        restart: bool,
+        kind: RuntimeKind,
+        then: AfterStop,
     },
     /// A launch task is running (optionally stopping a previous connection, then preparing
     /// and/or starting). `step` is `Some` while preparing.
@@ -640,10 +640,18 @@ enum StartReason {
     RollBack,
 }
 
-struct Launch {
-    /// Shut this connection down gracefully (if any), then `stop()` that runtime's adapter.
-    stop: Option<(Option<Arc<AcpConnection>>, RuntimeKind)>,
-    prepare: bool,
+/// What follows a stop.
+enum AfterStop {
+    /// The runtime stays failed for a reason of EVY's own ([`Core::stop_runtime_itself`]), told
+    /// with how the stop went.
+    Fail { why: String },
+    /// `kind` starts, prepared first when `prepare`. A stop that failed starts nothing in a
+    /// switch: the old runtime may still be running.
+    Start {
+        kind: RuntimeKind,
+        reason: StartReason,
+        prepare: bool,
+    },
 }
 
 #[allow(
@@ -713,13 +721,13 @@ enum TaskMsg {
         key: String,
         verified: bool,
     },
-    /// A stop EVY made itself ([`Core::stop_runtime_itself`]) ended.
-    StoppedItself {
+    /// The stop `op` ([`Core::stop`]) ended.
+    Stopped {
         op: u64,
-        kind: RuntimeKind,
         /// `None` when how the connection ended is unknown.
         stopped: Option<crate::acp::Stopped>,
-        left: crate::runtime::LeftRunning,
+        left: LeftRunning,
+        /// Why stopping the runtime failed.
         cleanup: Option<String>,
     },
 }
@@ -925,14 +933,7 @@ impl Core {
         self.model_rx = Some(model);
         self.check_model_context();
 
-        self.launch(
-            self.selected,
-            StartReason::Initial,
-            Launch {
-                stop: None,
-                prepare: true,
-            },
-        );
+        self.launch(self.selected, StartReason::Initial, true);
         self.recover_schedules();
     }
 
@@ -1085,13 +1086,12 @@ impl Core {
                 key,
                 verified,
             } => self.on_write_hashed(generation, &key, verified),
-            TaskMsg::StoppedItself {
+            TaskMsg::Stopped {
                 op,
-                kind,
                 stopped,
                 left,
                 cleanup,
-            } => self.on_stopped_itself(op, kind, stopped, &left, cleanup),
+            } => self.on_stopped(op, stopped, &left, cleanup),
         }
     }
 
@@ -1120,14 +1120,7 @@ impl Core {
                 Component::Engine,
                 format!("restarting {} after it stopped", self.kind),
             );
-            self.launch(
-                self.kind,
-                StartReason::Supervised,
-                Launch {
-                    stop: None,
-                    prepare: false,
-                },
-            );
+            self.launch(self.kind, StartReason::Supervised, false);
         }
         if let Some(deadline) = self.closing
             && deadline <= now
@@ -1201,8 +1194,8 @@ impl Core {
         }
     }
 
-    fn launch(&mut self, kind: RuntimeKind, why: StartReason, launch: Launch) {
-        let op = self.next_op();
+    /// The snapshot shows `kind` about to start, with nothing known of its run yet.
+    fn show_starting(&mut self, kind: RuntimeKind) {
         if kind != self.kind {
             self.kind = kind;
             self.snap.runtime.description = Some(self.adapter(kind).describe());
@@ -1213,37 +1206,111 @@ impl Core {
         status.context_used = None;
         status.context_size = None;
         status.started_at_ms = None;
+    }
+
+    /// Ends `conn` (when there is one) and stops `kind`'s adapter in a task of its own; `then`
+    /// follows once that ended ([`Core::on_stopped`]).
+    fn stop(&mut self, conn: Option<Arc<AcpConnection>>, kind: RuntimeKind, then: AfterStop) {
+        let op = self.next_op();
+        match &then {
+            AfterStop::Start { kind, .. } => self.show_starting(*kind),
+            AfterStop::Fail { .. } => {
+                self.snap.runtime.agent = None;
+                self.snap.runtime.started_at_ms = None;
+            }
+        }
+        self.runtime = Runtime::Stopping { op, kind, then };
+        let adapter = self.adapter(kind);
+        let grace = self.config.settings.engine().stop_grace;
+        self.spawn_task(
+            async move {
+                let stopped = match conn {
+                    Some(conn) => Some(conn.shutdown(grace).await),
+                    None => None,
+                };
+                let (left, cleanup) = match adapter.stop().await {
+                    Ok(left) => (left, None),
+                    Err(e) => (LeftRunning::default(), Some(format!("{e:#}"))),
+                };
+                TaskMsg::Stopped {
+                    op,
+                    stopped,
+                    left,
+                    cleanup,
+                }
+            },
+            move |panic| TaskMsg::Stopped {
+                op,
+                stopped: None,
+                left: LeftRunning::default(),
+                cleanup: Some(panic),
+            },
+        );
+    }
+
+    /// The stop `op` ended: what was to follow it does.
+    fn on_stopped(
+        &mut self,
+        op: u64,
+        stopped: Option<crate::acp::Stopped>,
+        left: &LeftRunning,
+        cleanup: Option<String>,
+    ) {
+        if !matches!(self.runtime, Runtime::Stopping { op: current, .. } if current == op) {
+            return;
+        }
+        let Runtime::Stopping {
+            kind: stopped_kind,
+            then,
+            ..
+        } = std::mem::replace(&mut self.runtime, Runtime::Stopped)
+        else {
+            return;
+        };
+        match then {
+            AfterStop::Fail { why } => {
+                let text = self.stopped_text(&why, &hooks::how_it_stopped(stopped, left, cleanup));
+                self.log.warn(Component::Engine, text.clone());
+                self.runtime = Runtime::Failed { error: text };
+            }
+            AfterStop::Start {
+                kind,
+                reason,
+                prepare,
+            } => match cleanup {
+                // A switch must not start the target while the old runtime may still be
+                // running: the selection would move to the target and quitting would stop only
+                // the target.
+                Some(e) if reason == StartReason::Switch => {
+                    self.on_switch_started(Err(anyhow!("stopping {stopped_kind}: {e}")));
+                }
+                cleanup => {
+                    if let Some(e) = cleanup {
+                        let line = format!("stopping {stopped_kind}: {e}");
+                        self.log.warn(Component::Engine, line);
+                    }
+                    self.launch(kind, reason, prepare);
+                }
+            },
+        }
+    }
+
+    /// Starts `kind` (prepared first when `prepare`) in a task of its own.
+    fn launch(&mut self, kind: RuntimeKind, why: StartReason, prepare: bool) {
+        let op = self.next_op();
+        self.show_starting(kind);
         self.runtime = Runtime::Starting {
             op,
             why,
-            step: launch.prepare.then(|| format!("preparing {kind}…")),
+            step: prepare.then(|| format!("preparing {kind}…")),
         };
 
         let target = self.adapter(kind);
         self.forget_hook();
         let hook = self.issue_hook(kind);
-        let stop = launch.stop.map(|(conn, k)| (conn, self.adapter(k)));
-        // A switch must not start the target while the old runtime may still be running: the
-        // selection would move to the target and quitting would stop only the target.
-        let stop_must_succeed = why == StartReason::Switch;
-        let prepare = launch.prepare;
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
-        let stop_grace = self.config.settings.engine().stop_grace;
         let work = async move {
-            if let Some((conn, adapter)) = stop {
-                if let Some(conn) = conn {
-                    conn.shutdown(stop_grace).await;
-                }
-                if let Err(e) = adapter.stop().await {
-                    let stopped = adapter.kind();
-                    if stop_must_succeed {
-                        let result = Err(e.context(format!("stopping {stopped}")));
-                        return TaskMsg::Started { op, result };
-                    }
-                    log.warn(Component::Engine, format!("stopping {stopped}: {e:#}"));
-                }
-            }
             if prepare {
                 let progress_tx = tx.clone();
                 let progress = ProgressSink::new(move |step| {
@@ -1436,15 +1503,22 @@ impl Core {
             );
             return;
         }
-        if let Runtime::Halting { restart, .. } = &mut self.runtime {
-            *restart = true;
+        let kind = self.kind;
+        let restart = AfterStop::Start {
+            kind,
+            reason: StartReason::Manual,
+            prepare: true,
+        };
+        self.restart_failures = 0;
+        self.snap.runtime.restart_count = 0;
+        if let Runtime::Stopping { then, .. } = &mut self.runtime {
+            *then = restart;
             self.log.info(
                 Component::Engine,
-                format!("restarting {} once its stop ended", self.kind),
+                format!("restarting {kind} once its stop ended"),
             );
             return;
         }
-        let kind = self.kind;
         self.log
             .info(Component::Engine, format!("restarting {kind} on request"));
         if self.turn.is_some() {
@@ -1454,22 +1528,29 @@ impl Core {
                 cancelled: true,
             });
         }
-        self.restart_failures = 0;
-        self.snap.runtime.restart_count = 0;
         let conn = self.take_conn();
-        self.launch(
-            kind,
-            StartReason::Manual,
-            Launch {
-                stop: Some((conn, kind)),
-                prepare: true,
-            },
-        );
+        self.stop(conn, kind, restart);
     }
 
     fn runtime_state(&self) -> RuntimeState {
         match &self.runtime {
-            Runtime::Stopped | Runtime::Halting { .. } => RuntimeState::Stopped,
+            Runtime::Stopped
+            | Runtime::Stopping {
+                then: AfterStop::Fail { .. },
+                ..
+            } => RuntimeState::Stopped,
+            Runtime::Stopping {
+                then:
+                    AfterStop::Start {
+                        kind,
+                        prepare: true,
+                        ..
+                    },
+                ..
+            } => RuntimeState::Preparing {
+                step: format!("preparing {kind}…"),
+            },
+            Runtime::Stopping { .. } => RuntimeState::Starting,
             Runtime::Starting { step: Some(s), .. } => RuntimeState::Preparing { step: s.clone() },
             Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
                 RuntimeState::Starting

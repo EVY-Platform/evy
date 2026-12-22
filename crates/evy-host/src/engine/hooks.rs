@@ -39,11 +39,11 @@ use super::grants::NewGrant;
 use super::operations;
 use super::policy::Operation;
 use super::turn::TurnEnd;
-use super::{Core, Runtime, TaskMsg};
+use super::{AfterStop, Core, TaskMsg};
 use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
 use crate::config::Component;
-use crate::contracts::wire_name;
+use crate::contracts::{fill, wire_name};
 use crate::runtime::browser::FirstStep;
 use crate::runtime::{LeftRunning, RuntimeKind, commands};
 use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
@@ -775,118 +775,70 @@ impl Core {
     }
 
     fn stop_unchecked(&mut self, id: &str) {
-        let kind = self.kind;
-        self.log.warn(
-            Component::Engine,
-            format!("{kind} ran tool call {id:?}, which EVY did not check; stopping {kind}"),
+        let what = format!(
+            "{} ran tool call {id:?}, which EVY did not check",
+            self.kind
         );
-        let error = (turn_errors().unchecked_call).replace("{runtime}", kind.display_name());
-        self.stop_runtime_itself(&error, &runtime_stops().unchecked);
+        let (error, why) = (&turn_errors().unchecked_call, &runtime_stops().unchecked);
+        self.stop_runtime_itself(&what, error, why);
     }
 
-    /// Stop the runtime for a reason of EVY's own: revoke the hook's token, cancel and end the
-    /// turn with `error`, then stop the connection and the adapter. Once that ended the runtime
-    /// stays failed with `why` until the owner restarts it.
-    pub(super) fn stop_runtime_itself(&mut self, error: &str, why: &str) {
+    /// Stop the runtime for a reason of EVY's own, `what` happened: revoke the hook's token,
+    /// cancel and end the turn with the `error` template, then stop the connection and the
+    /// adapter. Once that ended the runtime stays failed with the `why` template until the owner
+    /// restarts it.
+    pub(super) fn stop_runtime_itself(&mut self, what: &str, error: &str, why: &str) {
         let kind = self.kind;
+        (self.log).warn(Component::Engine, format!("{what}; stopping {kind}"));
+        let error = fill(error, &[("runtime", kind.display_name())]);
         self.forget_hook();
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
-            turn.approvals.end_error = Some(error.to_owned());
+            turn.approvals.end_error = Some(error.clone());
         }
         self.cancel_turn();
         self.finish_turn(TurnEnd::Failed {
-            error: error.to_owned(),
+            error,
             cancelled: false,
         });
         let conn = self.take_conn();
-        self.snap.runtime.agent = None;
-        self.snap.runtime.started_at_ms = None;
-        let op = self.next_op();
-        self.runtime = Runtime::Halting {
-            op,
-            why: why.to_owned(),
-            restart: false,
-        };
-        let adapter = self.adapter(kind);
-        let grace = self.config.settings.engine().stop_grace;
-        self.spawn_task(
-            async move {
-                let stopped = match conn {
-                    Some(conn) => Some(conn.shutdown(grace).await),
-                    None => None,
-                };
-                let (left, cleanup) = match adapter.stop().await {
-                    Ok(left) => (left, None),
-                    Err(e) => (LeftRunning::default(), Some(format!("{e:#}"))),
-                };
-                TaskMsg::StoppedItself {
-                    op,
-                    kind,
-                    stopped,
-                    left,
-                    cleanup,
-                }
-            },
-            move |panic| TaskMsg::StoppedItself {
-                op,
-                kind,
-                stopped: None,
-                left: LeftRunning::default(),
-                cleanup: Some(panic),
-            },
-        );
+        let why = why.to_owned();
+        self.stop(conn, kind, AfterStop::Fail { why });
     }
 
     /// The text of a stop EVY made itself for `why`, with how it went (`stop`).
     pub(super) fn stopped_text(&self, why: &str, stop: &str) -> String {
-        why.replace("{runtime}", self.kind.display_name())
-            .replace("{stop}", stop)
-    }
-
-    /// How the stop `op` went: exited, killed or unknown, what its commands left running, and
-    /// whether cleaning up failed. Then the runtime stays failed, or starts again when the owner
-    /// asked for that meanwhile.
-    pub(super) fn on_stopped_itself(
-        &mut self,
-        op: u64,
-        kind: RuntimeKind,
-        stopped: Option<Stopped>,
-        left: &LeftRunning,
-        cleanup: Option<String>,
-    ) {
-        let Runtime::Halting {
-            op: current,
+        fill(
             why,
-            restart,
-        } = &self.runtime
-        else {
-            return;
-        };
-        if *current != op || kind != self.kind {
-            return;
-        }
-        let (why, restart) = (why.clone(), *restart);
-        let stops = runtime_stops();
-        let mut stop = match stopped {
-            Some(Stopped::Killed) => stops.killed.clone(),
-            Some(Stopped::Exited) => stops.exited.clone(),
-            None => stops.unknown.clone(),
-        };
-        if !left.0.is_empty() {
-            let ids: Vec<String> = left.0.iter().map(u32::to_string).collect();
-            stop = (stops.left_running.replace("{stop}", &stop)).replace("{ids}", &ids.join(", "));
-        }
-        if let Some(error) = cleanup {
-            stop = (stops.cleanup_failed.replace("{stop}", &stop)).replace("{error}", &error);
-        }
-        let text = self.stopped_text(&why, &stop);
-        self.log.warn(Component::Engine, text.clone());
-        self.runtime = Runtime::Failed { error: text };
-        if restart {
-            self.restart_runtime();
-        }
+            &[("runtime", self.kind.display_name()), ("stop", stop)],
+        )
     }
+}
+
+/// How a stop went: exited, killed or unknown, what its commands left running, and whether
+/// cleaning up failed.
+pub(super) fn how_it_stopped(
+    stopped: Option<Stopped>,
+    left: &LeftRunning,
+    cleanup: Option<String>,
+) -> String {
+    let stops = runtime_stops();
+    let mut stop = match stopped {
+        Some(Stopped::Killed) => stops.killed.clone(),
+        Some(Stopped::Exited) => stops.exited.clone(),
+        None => stops.unknown.clone(),
+    };
+    if !left.0.is_empty() {
+        let ids: Vec<String> = left.0.iter().map(u32::to_string).collect();
+        stop = fill(
+            &stops.left_running,
+            &[("stop", &stop), ("ids", &ids.join(", "))],
+        );
+    }
+    if let Some(error) = cleanup {
+        stop = fill(&stops.cleanup_failed, &[("stop", &stop), ("error", &error)]);
+    }
+    stop
 }
 
 /// The id of the tool activity entry that shows the owner the browser's first-time step. No

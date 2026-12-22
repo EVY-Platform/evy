@@ -53,6 +53,7 @@ use support::engine_events::{
     TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
 };
 use support::integrity;
+use support::live::turn_error;
 use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -5715,18 +5716,8 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
     let stops = &TEXT["runtime_stops"];
     let stop = stops[stop].as_str().unwrap();
-    stops[why]
-        .as_str()
-        .unwrap()
-        .replace("{runtime}", kind.display_name())
-        .replace("{stop}", stop)
-}
-
-fn turn_error(name: &str, kind: RuntimeKind) -> String {
-    TEXT["turn_errors"][name]
-        .as_str()
-        .unwrap()
-        .replace("{runtime}", kind.display_name())
+    let why = stops[why].as_str().unwrap();
+    fill(why, &[("runtime", kind.display_name()), ("stop", stop)])
 }
 
 /// The runtime EVY stopped for `why` stays failed until the owner restarts it, and the launch's
@@ -6055,7 +6046,8 @@ async fn hooks_each_occurrence_of_a_call_needs_its_own_check() {
 }
 
 /// A stop EVY makes itself is not reported failed until it ended, a restart
-/// asked for meanwhile waits for it, a stop whose end was not seen says so, the owner is told
+/// asked for meanwhile waits for it and does not stop the runtime again, a stop whose end was
+/// not seen says so, the owner is told
 /// what the runtime's commands left running (while any other stop only logs it and carries on),
 /// and a launch that failed to start leaves no token behind.
 #[tokio::test]
@@ -6070,12 +6062,17 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
         reply.error.as_deref(),
         Some(turn_error("unchecked_call", pi).as_str())
     );
-    host.send(Command::RestartRuntime);
     let stopping = runtime_stop("unchecked", pi, "stopping");
     let refused = host.refused(None, &FX.prompts.probe).await;
     assert!(refused.ends_with(&stopping), "{refused}");
     assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
     let starts = fixture.fakes.pi.starts();
+    host.send(Command::RestartRuntime);
+    host.wait_snap("the restart waits for the stop", |s| {
+        matches!(s.runtime.state, RuntimeState::Preparing { .. })
+    })
+    .await;
+    assert_eq!(fixture.fakes.pi.starts(), starts);
     gate.notify_one();
     host.wait_snap("restarted after the stop", |s| {
         s.runtime.state == RuntimeState::Ready
@@ -6084,8 +6081,8 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     assert_eq!(fixture.fakes.pi.starts(), starts + 1);
     assert_eq!(
         fixture.fakes.pi.stops(),
-        2,
-        "the self-stop, then the restart's"
+        1,
+        "the self-stop only: the restart does not stop it again"
     );
     host.shutdown().await;
 
@@ -6118,12 +6115,17 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     host.prompt(None, &unchecked).await;
     let ids: Vec<String> = left.iter().map(u32::to_string).collect();
     let stops = &TEXT["runtime_stops"];
-    let stop = (stops["left_running"].as_str().unwrap())
-        .replace("{stop}", stops["exited"].as_str().unwrap())
-        .replace("{ids}", &ids.join(", "));
-    let expected = (stops["unchecked"].as_str().unwrap())
-        .replace("{runtime}", pi.display_name())
-        .replace("{stop}", &stop);
+    let stop = fill(
+        stops["left_running"].as_str().unwrap(),
+        &[
+            ("stop", stops["exited"].as_str().unwrap()),
+            ("ids", &ids.join(", ")),
+        ],
+    );
+    let expected = fill(
+        stops["unchecked"].as_str().unwrap(),
+        &[("runtime", pi.display_name()), ("stop", &stop)],
+    );
     host.wait_snap(
         "the stop named what was left",
         |s| matches!(&s.runtime.state, RuntimeState::Failed { error } if *error == expected),

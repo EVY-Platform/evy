@@ -869,7 +869,7 @@ sequenceDiagram
     E->>H: prepare installs Hermes if missing and writes config
     H-->>E: prepared
     Note over E: Drain. New prompts are refused. The active turn finishes or is cancelled
-    Note over E,H: Start. One launch task
+    Note over E,H: Start. A stop task, then a launch task
     E->>P: shut down the ACP connection, then stop
     E->>H: start
     H-->>E: new ACP connection

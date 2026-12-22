@@ -29,6 +29,7 @@ use super::intent::PageQuestion;
 use super::policy::{
     Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
+use crate::contracts::fill;
 use crate::runtime::RuntimeKind;
 #[cfg(test)]
 pub(crate) use observe::observe;
@@ -240,7 +241,12 @@ pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     };
     let server = clean(&crate::contracts::MCP.server_name);
     (crate::contracts::MCP.tools.iter())
-        .map(|tool| (own.name.replace("{server}", &server)).replace("{tool}", &clean(&tool.name)))
+        .map(|tool| {
+            fill(
+                &own.name,
+                &[("server", &server), ("tool", &clean(&tool.name))],
+            )
+        })
         .collect()
 });
 

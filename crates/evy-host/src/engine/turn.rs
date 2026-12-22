@@ -348,7 +348,10 @@ impl Core {
         match &self.runtime {
             Runtime::Running(_) => None,
             Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
-            Runtime::Halting { why, .. } => Some(format!(
+            Runtime::Stopping {
+                then: super::AfterStop::Fail { why },
+                ..
+            } => Some(format!(
                 "EVY can't answer right now: {}",
                 self.stopped_text(why, &runtime_stops().stopping)
             )),
@@ -587,12 +590,11 @@ impl Core {
         self.stop_not_attached(&why);
     }
 
-    /// The runtime would run a session EVY does not decide the steps of: it is stopped.
-    fn stop_not_attached(&mut self, why: &str) {
-        let kind = self.kind;
-        (self.log).warn(Component::Engine, format!("{why}; stopping {kind}"));
-        let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
-        self.stop_runtime_itself(&error, &runtime_stops().not_attached);
+    /// The runtime would run a session EVY does not decide the steps of (`what`): it is
+    /// stopped.
+    fn stop_not_attached(&mut self, what: &str) {
+        let (error, why) = (&turn_errors().not_attached, &runtime_stops().not_attached);
+        self.stop_runtime_itself(what, error, why);
     }
 
     fn prompt_session(&mut self, session_id: String) {

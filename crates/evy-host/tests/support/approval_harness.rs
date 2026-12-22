@@ -251,9 +251,6 @@ pub(super) struct Wording {
     /// Hermes' own questions about an edit and a command, as the owner would see them.
     pub(super) native_edit: String,
     pub(super) native_command: String,
-    /// A turn stopped because the runtime ran a step EVY did not check, or never attached.
-    pub(super) unchecked: String,
-    pub(super) not_attached: String,
 }
 
 pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
@@ -265,19 +262,12 @@ pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
     Wording {
         native_edit: words("/native/edit/question"),
         native_command: words("/native/execute/question"),
-        unchecked: words("/turn_errors/unchecked_call"),
-        not_attached: words("/turn_errors/not_attached"),
     }
 });
 
 /// What the hook shows the model when EVY denies a call for `reason`.
 pub(super) fn denial(reason: &str) -> &'static str {
     &PREFLIGHT.denials[reason]
-}
-
-/// A turn error with the runtime's name filled in.
-pub(super) fn turn_error(text: &str, kind: RuntimeKind) -> String {
-    text.replace("{runtime}", kind.display_name())
 }
 
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {

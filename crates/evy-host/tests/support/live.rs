@@ -12,7 +12,7 @@ use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{Command, LogLevel, LogLine, RuntimeState, ToolActivity};
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES};
+use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
@@ -103,6 +103,19 @@ async fn answer(
             .into_response();
     }
     StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+/// The turn error `name` of `config/contracts/approval-text.json`, naming `kind`.
+pub fn turn_error(name: &str, kind: RuntimeKind) -> String {
+    static ERRORS: LazyLock<serde_json::Value> = LazyLock::new(|| {
+        let text: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../config/contracts/approval-text.json"
+        ))
+        .unwrap();
+        text["turn_errors"].clone()
+    });
+    let template = ERRORS[name].as_str().unwrap();
+    fill(template, &[("runtime", kind.display_name())])
 }
 
 /// Parses an embedded test fixture; only a broken fixture can fail.

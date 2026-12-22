@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | Prepare | Target `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
 //! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded: [`Core::finish_turn`] has run). The user can still cancel it. |
-//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it, then `start()` the target — all in one launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
+//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it in one stop task, then `start()` the target in a launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
 //!
 //! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`). A failed
@@ -15,7 +15,7 @@
 
 use anyhow::Result;
 
-use super::{Core, Launch, Runtime, StartReason, TaskMsg};
+use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
 use crate::config::Component;
 use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
@@ -165,7 +165,7 @@ impl Core {
             || self.turn.is_some()
             || matches!(
                 self.runtime,
-                Runtime::Starting { .. } | Runtime::Halting { .. }
+                Runtime::Starting { .. } | Runtime::Stopping { .. }
             )
         {
             return;
@@ -179,14 +179,12 @@ impl Core {
             format!("stopping {from} and starting {to}"),
         );
         let conn = self.take_conn();
-        self.launch(
-            to,
-            StartReason::Switch,
-            Launch {
-                stop: Some((conn, from)),
-                prepare: false,
-            },
-        );
+        let start = AfterStop::Start {
+            kind: to,
+            reason: StartReason::Switch,
+            prepare: false,
+        };
+        self.stop(conn, from, start);
     }
 
     pub(super) fn on_switch_started(&mut self, result: Result<StartedRuntime>) {
@@ -242,14 +240,12 @@ impl Core {
         );
         s.step = SwitchStep::RollBack;
         s.error = Some(error);
-        self.launch(
-            from,
-            StartReason::RollBack,
-            Launch {
-                stop: Some((target_conn, to)),
-                prepare: false,
-            },
-        );
+        let start = AfterStop::Start {
+            kind: from,
+            reason: StartReason::RollBack,
+            prepare: false,
+        };
+        self.stop(target_conn, to, start);
     }
 
     pub(super) fn on_rollback_started(&mut self, result: Result<StartedRuntime>) {
