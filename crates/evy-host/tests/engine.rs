@@ -246,10 +246,7 @@ async fn write_verification_follows_the_latest_write_of_the_file() {
         publish_fake_write(pi, write);
         assert!(hook.report(&first).await.is_some());
         // The file exists now: writing it again is the owner's choice.
-        let waiting = hook.ask(later, call);
-        let question = host.questions(1).await;
-        host.answer(&question, OwnerDecision::Approve);
-        let second = waiting.await.unwrap().unwrap();
+        let second = host.approve(&hook, later, call).await;
         assert!(allowed(&second), "{second}");
         assert!(hook.report_with(&second, outcome, None).await.is_some());
         pi.release_reply(&hook.session).unwrap();
@@ -289,10 +286,7 @@ async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverif
     });
     held.wait_held().await;
     // The file exists now: writing it again is the owner's choice.
-    let waiting = hook.ask("second", write);
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Approve);
-    let second = waiting.await.unwrap().unwrap();
+    let second = host.approve(&hook, "second", write).await;
     assert!(allowed(&second), "{second}");
     held.release_one();
     assert!(reported.await.unwrap().is_some());
@@ -4099,6 +4093,14 @@ impl Host {
         });
     }
 
+    /// Checks a call that asks the owner once, approves it and returns the hook's answer.
+    async fn approve(&mut self, hook: &Hook, call_id: &str, call: &Value) -> Value {
+        let waiting = hook.ask(call_id, call);
+        let question = self.questions(1).await;
+        self.answer(&question, OwnerDecision::Approve);
+        waiting.await.unwrap().expect("an answer")
+    }
+
     async fn stop(&mut self, chat: &str) -> TurnReply {
         self.send(Command::CancelTurn);
         self.finish(chat).await
@@ -5231,10 +5233,8 @@ async fn approval_an_allow_does_not_expire_and_a_later_check_gets_its_full_time(
     host.clock.advance(FX.approvals.short.approval_timeout_ms);
     assert!(hook.report(&permitted).await.is_some());
     // A request made after the clock moved still gets its full time.
-    let waiting = hook.ask("page", call("mail_page"));
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Approve);
-    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    let late = host.approve(&hook, "page", call("mail_page")).await;
+    assert!(allowed(&late), "{late}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
