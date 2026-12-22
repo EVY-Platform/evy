@@ -1,4 +1,4 @@
-//! Host-to-host sync over Iroh (owner: Task 4).
+//! Host-to-host sync over Iroh.
 //!
 //! - ALPN `contracts::SYNC.alpn`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.

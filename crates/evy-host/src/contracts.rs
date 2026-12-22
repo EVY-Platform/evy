@@ -1,6 +1,6 @@
-//! Fixed protocol and storage contracts: values that must be identical on every machine and
-//! across versions (wire identifiers, error codes, frame bounds, record and session formats, SQL
-//! schema). None is an environment setting.
+//! Fixed protocol and storage contracts: values that must be identical on every machine (wire
+//! identifiers, error codes, frame bounds, record and session formats, SQL schema). None is an
+//! environment setting.
 //!
 //! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
 //! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
@@ -866,7 +866,7 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
-    /// JSON array of allowlisted peer host IDs.
+    /// The host's name.
     pub name: String,
 }
 
@@ -1216,7 +1216,7 @@ pub(crate) struct PermissionFeaturesContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FeatureField {
     pub name: String,
-    /// Only categorical inputs exist today; deserialising rejects any other type.
+    /// Every input is categorical; deserialising rejects any other type.
     #[serde(rename = "type")]
     pub kind: FeatureKind,
     #[allow(dead_code, reason = "provenance, audited by the training pipeline")]

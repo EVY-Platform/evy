@@ -1,4 +1,4 @@
-//! Local model manager: the shared Ollama service (owner: Task 3).
+//! Local model manager: the shared Ollama service.
 //!
 //! - Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it.
 //! - The origin, model, context and timings come from [`crate::config::Settings`]

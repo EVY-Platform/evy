@@ -1,4 +1,4 @@
-//! Two `SyncService`s in one process, no relays, static addresses on loopback (owner: Task 4).
+//! Two `SyncService`s in one process, no relays, static addresses on loopback.
 //!
 //! Every host has its own temp `Store` and secret key; addresses come from `bound_addrs()` and
 //! are handed to the other side with `add_static_addrs`. Waits poll with the shared test defaults

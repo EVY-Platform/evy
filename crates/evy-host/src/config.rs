@@ -940,8 +940,8 @@ mod tests {
         host_name: String,
         paths: LayoutPaths,
         created_root: String,
-        /// Octal permission bits of the permission directory, and of one left too open by an
-        /// earlier run.
+        /// Octal permission bits of the permission directory, and looser ones that
+        /// `create_dirs` resets.
         private_dir_mode: String,
         loose_dir_mode: String,
     }

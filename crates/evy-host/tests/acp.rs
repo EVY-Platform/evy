@@ -1,4 +1,4 @@
-//! ACP client against `evy-fake-agent` (owner: Task 2).
+//! ACP client against `evy-fake-agent`.
 //!
 //! Every test spawns the real fake agent binary (`env!("CARGO_BIN_EXE_evy-fake-agent")`) over
 //! stdio, so the client's wire format is checked by the agent's typed schema parsing too.

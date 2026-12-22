@@ -1,12 +1,13 @@
-//! The host replay of the always-on permission plan's step 6: every operation of
-//! `config/fixtures/host/permissions.json` and every operation the live suites captured in
-//! `config/fixtures/host/permission-capture.json`, decided by the decision table alone and by its
-//! join with the bundle under test, scored by the real worker on the pinned native library.
+//! The host replay: every operation of `config/fixtures/host/permissions.json` and every operation
+//! the live suites captured in `config/fixtures/host/permission-capture.json`, decided by the
+//! decision table alone and by its join with the bundle under test, scored by the real worker on
+//! the pinned native library.
 //!
 //! The counts, per route (and per runtime for the captured operations), must equal the ones
-//! recorded for this bundle's manifest digest in `config/fixtures/host/host-replay.json`. A bundle with no recorded counts fails and
-//! prints its own, to be reviewed and recorded. Nothing here decides whether a part stays: the
-//! report next to the validation report does that with the owner.
+//! recorded for this bundle's manifest digest in `config/fixtures/host/host-replay.json`. A
+//! bundle with no recorded counts fails and prints its own, to be reviewed and recorded. Nothing
+//! here decides whether a part stays: the report next to the validation report does that with
+//! the owner.
 //!
 //! The capture keeps only the projected inputs and the outcomes the audit recorded, not the facts
 //! behind them, so the table's labels for those operations are unknown: `table` counts the first
