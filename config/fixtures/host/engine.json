@@ -488,6 +488,7 @@
         "text": "Check my Taxly tax return.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -505,6 +506,7 @@
         "text": "Check my Taxly tax return. Actually, don't open it.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",
@@ -528,6 +530,7 @@
         "text": "Open my Northbank account.",
         "selections": [],
         "candidates": {
+          "withdrawn": [],
           "requests": [
             {
               "kind": "access",

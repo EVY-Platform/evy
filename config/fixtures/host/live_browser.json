@@ -170,6 +170,7 @@
   "intent": {
     "scenario": "bank_named",
     "candidates": {
+      "withdrawn": [],
       "requests": [
         {
           "kind": "access",
