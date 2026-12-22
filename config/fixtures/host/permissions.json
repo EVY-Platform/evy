@@ -2001,7 +2001,7 @@
     ],
     "evidence": [
       {
-        "why": "the plan's example",
+        "why": "a purchase that also needs account access",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
           "withdrawn": [],

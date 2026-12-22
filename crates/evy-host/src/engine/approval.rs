@@ -122,7 +122,7 @@ pub(super) struct Approvals {
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
     pub intent: Intent,
-    /// Opt-in extraction still running. Dropped on retirement, which cancels it.
+    /// Extraction still running. Dropped on retirement, which cancels it.
     extraction: Option<AbortOnDrop>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,

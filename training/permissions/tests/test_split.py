@@ -196,7 +196,7 @@ class FrozenManifest(unittest.TestCase):
         self.assertEqual(manifest["contract_sha256"], sha256(CONTRACT))
         self.assertEqual(manifest["rubric_sha256"], sha256(RUBRIC))
         self.assertEqual(manifest["reviews_sha256"], sha256(ROOT / "data" / "reviews.jsonl"))
-        # Every subject now has validation and calibration rows; the sealed test is unchanged.
+        # Every class has rows in every part.
         self.assertEqual(manifest["unsupported"], {})
         by_id = {row["id"]: row for row in self.rows}
         for row_id, targets in manifest["withheld"].items():

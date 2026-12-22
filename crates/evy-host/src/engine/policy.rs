@@ -1783,9 +1783,9 @@ pub(crate) mod tests {
         remember: bool,
     }
 
-    /// Equivalent effects through different routes. Nothing in a command's text names a sensitive
-    /// file today, so a shell operation with sensitive facts comes from these fixture facts, not
-    /// from a real command; a later step lets a classifier add such checks to real commands.
+    /// Equivalent effects through different routes. The facts EVY derives from a command never
+    /// name a sensitive file, so a shell operation with sensitive facts comes from these fixture
+    /// facts, not from a real command.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct Routes {

@@ -2,7 +2,7 @@
 //!
 //! An adapter owns everything runtime-specific: installs, processes, config files, history import.
 //! The engine owns the ACP connection it gets back from [`RuntimeAdapter::start`] and decides when
-//! to create, load or import native sessions (see the plan, section 3).
+//! to create, load or import native sessions.
 
 pub mod browser;
 pub(crate) mod commands;
