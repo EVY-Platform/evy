@@ -47,9 +47,9 @@ use crate::api::LogSink;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
-use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
+use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint, ToolGroup};
+use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -97,11 +97,7 @@ pub struct PiAdapter {
     acp: AcpSettings,
     installer: Installer,
     tools: Option<ToolEndpoint>,
-    groups: Vec<ToolGroup>,
-    /// The browser the browser tools attach to, when not the owner's own.
-    browser: Option<BrowserChoice>,
-    /// What the last `prepare` resolved, for the `start` that follows it.
-    prepared: Prepared,
+    native: NativeLaunch,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
     /// lines.
     log: Mutex<LogSink>,
@@ -119,9 +115,7 @@ impl PiAdapter {
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
             tools: None,
-            groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
-            browser: config.browser.clone(),
-            prepared: Prepared::default(),
+            native: NativeLaunch::new(RuntimeKind::Pi, config),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
         }
@@ -148,12 +142,6 @@ impl PiAdapter {
 
     fn installed(&self) -> Result<Installed> {
         self.installer.locate(install::packaged(RuntimeKind::Pi)?)
-    }
-
-    /// The groups this launch activates ([`browser::launch_groups`]).
-    async fn resolve(&self, log: &LogSink) -> Result<LaunchGroups> {
-        let (groups, choice) = (&self.groups, self.browser.as_ref());
-        browser::resolve(RuntimeKind::Pi, groups, &self.installer, choice, log).await
     }
 
     fn launch_from(
@@ -405,17 +393,11 @@ impl RuntimeAdapter for PiAdapter {
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
         // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = browser::ensure(
-            &self.groups,
-            &self.installer,
-            self.browser.as_ref(),
-            progress,
-        )
-        .await;
+        let _ = self.native.ensure(&self.installer, progress).await;
         progress.report("writing Pi settings…");
-        let launch = self.resolve(&self.log()).await?;
-        self.write_config(&launch)?;
-        self.prepared.keep(launch);
+        let groups = self.native.resolve(&self.installer, &self.log()).await?;
+        self.write_config(&groups)?;
+        self.native.keep(groups);
         Ok(())
     }
 
@@ -428,10 +410,7 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let groups = match self.prepared.take() {
-            Some(groups) => groups,
-            None => self.resolve(&log).await?,
-        };
+        let groups = self.native.for_start(&self.installer, &log).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let launch = self.launch_from(&installed, &hook, &groups)?;
         log.info(
@@ -553,16 +532,14 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::runtime::native_tools::ToolGroup;
     use serde_json::json;
 
     use crate::contracts::fill;
 
     impl PiAdapter {
-        /// What `prepare` would resolve for a launch, without logging why.
         fn launch_now(&self) -> LaunchGroups {
-            let (groups, choice) = (&self.groups, self.browser.as_ref());
-            let log = LogSink::discard();
-            browser::launch_groups(RuntimeKind::Pi, groups, &self.installer, choice, &log)
+            self.native.now(&self.installer)
         }
     }
 
@@ -822,7 +799,7 @@ mod tests {
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
         // No browser server is installed here: the browser group stays off.
-        let groups: Vec<ToolGroup> = (a.groups.iter().copied())
+        let groups: Vec<ToolGroup> = (a.native.groups.iter().copied())
             .filter(|g| *g != ToolGroup::Browser)
             .collect();
         let launch = LaunchGroups {

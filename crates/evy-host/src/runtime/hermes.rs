@@ -58,9 +58,9 @@ use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
-use crate::runtime::browser::{self, BrowserChoice, FirstStep, LaunchGroups, Prepared};
+use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint, ToolGroup};
+use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -157,11 +157,7 @@ pub struct HermesAdapter {
     acp: AcpSettings,
     installer: Installer,
     tools: Option<ToolEndpoint>,
-    groups: Vec<ToolGroup>,
-    /// The browser the browser tools attach to, when not the owner's own.
-    browser: Option<BrowserChoice>,
-    /// What the last `prepare` resolved, for the `start` that follows it.
-    prepared: Prepared,
+    native: NativeLaunch,
     timing: ToolSettings,
     gateway: tokio::sync::Mutex<Option<Gateway>>,
     /// The sink handed to the last `start` or `cleanup`, for `stop` log lines.
@@ -179,9 +175,7 @@ impl HermesAdapter {
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.hermes().clone(),
             tools: None,
-            groups: config.settings.native_tools(RuntimeKind::Hermes).to_vec(),
-            browser: config.browser.clone(),
-            prepared: Prepared::default(),
+            native: NativeLaunch::new(RuntimeKind::Hermes, config),
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
             log: std::sync::Mutex::new(LogSink::discard()),
@@ -210,12 +204,6 @@ impl HermesAdapter {
     fn installed(&self) -> Result<Installed> {
         self.installer
             .locate(install::packaged(RuntimeKind::Hermes)?)
-    }
-
-    /// The groups this launch activates ([`browser::launch_groups`]).
-    async fn resolve(&self, log: &LogSink) -> Result<LaunchGroups> {
-        let (groups, choice) = (&self.groups, self.browser.as_ref());
-        browser::resolve(RuntimeKind::Hermes, groups, &self.installer, choice, log).await
     }
 
     fn launch_from(
@@ -603,17 +591,11 @@ impl RuntimeAdapter for HermesAdapter {
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
             .await?;
         // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = browser::ensure(
-            &self.groups,
-            &self.installer,
-            self.browser.as_ref(),
-            progress,
-        )
-        .await;
+        let _ = self.native.ensure(&self.installer, progress).await;
         progress.report("writing Hermes config…");
-        let launch = self.resolve(&self.log()).await?;
-        self.write_files(&launch)?;
-        self.prepared.keep(launch);
+        let groups = self.native.resolve(&self.installer, &self.log()).await?;
+        self.write_files(&groups)?;
+        self.native.keep(groups);
         Ok(())
     }
 
@@ -627,10 +609,7 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let groups = match self.prepared.take() {
-            Some(groups) => groups,
-            None => self.resolve(&log).await?,
-        };
+        let groups = self.native.for_start(&self.installer, &log).await?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
         let launch = self.launch_from(&installed, &hook, &groups)?;
@@ -857,14 +836,12 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::runtime::native_tools::ToolGroup;
     use evy_test_support::timing::TIMING;
 
     impl HermesAdapter {
-        /// What `prepare` would resolve for a launch, without logging why.
         fn launch_now(&self) -> LaunchGroups {
-            let (groups, choice) = (&self.groups, self.browser.as_ref());
-            let log = LogSink::discard();
-            browser::launch_groups(RuntimeKind::Hermes, groups, &self.installer, choice, &log)
+            self.native.now(&self.installer)
         }
     }
 
@@ -1098,7 +1075,7 @@ mod tests {
 
     /// The profile `a` writes when no browser server is installed (the browser group stays off).
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
-        let groups: Vec<ToolGroup> = (a.groups.iter().copied())
+        let groups: Vec<ToolGroup> = (a.native.groups.iter().copied())
             .filter(|g| *g != ToolGroup::Browser)
             .collect();
         let launch = LaunchGroups {
