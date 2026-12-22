@@ -65,14 +65,6 @@ pub(crate) struct NativeQuestions {
     pub arguments: String,
 }
 
-/// How Hermes wraps a tool's result: `{"<result>": ...}` or `{"<error>": ...}`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ResultEnvelope {
-    pub result: String,
-    pub error: String,
-}
-
 /// How a runtime names a tool of EVY's own MCP server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,7 +164,6 @@ pub(crate) struct BrowserRules {
     /// word) → the decision table resource a page of that subject is.
     pub subjects: BTreeMap<String, String>,
     pub page_list: PageList,
-    pub result_envelope: ResultEnvelope,
 }
 
 /// How the server's replies list the open pages: after `heading`, one line per page,

@@ -64,6 +64,8 @@ pub struct FakeResource {
     pub unknown: FakeUnknown,
     pub permission: FakePermission,
     pub hook: FakeHook,
+    /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
+    pub streams: std::collections::BTreeMap<RuntimeKind, crate::contracts::StreamFacts>,
 }
 
 /// What the agent's stand-in hook checks and runs.
@@ -685,6 +687,10 @@ impl RuntimeAdapter for FakeAdapter {
 
     fn file_home(&self) -> Option<PathBuf> {
         None
+    }
+
+    fn stream(&self) -> &'static crate::contracts::StreamFacts {
+        &FAKE.streams[&self.kind]
     }
 
     fn describe(&self) -> RuntimeDescription {

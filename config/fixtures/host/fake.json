@@ -178,5 +178,22 @@
       "started": "in_progress",
       "finished": "completed"
     }
+  },
+  "streams": {
+    "pi": {
+      "ran": "completion",
+      "hides_empty_id_ends": true,
+      "open_dies_without_hook": true,
+      "result_envelope": null
+    },
+    "hermes": {
+      "ran": "start",
+      "hides_empty_id_ends": false,
+      "open_dies_without_hook": false,
+      "result_envelope": {
+        "result": "result",
+        "error": "error"
+      }
+    }
   }
 }

@@ -363,6 +363,10 @@ impl RuntimeAdapter for PiAdapter {
         Some(self.layout.pi_home())
     }
 
+    fn stream(&self) -> &'static crate::contracts::StreamFacts {
+        &crate::contracts::RUNTIMES.streams[&RuntimeKind::Pi]
+    }
+
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Pi).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));

@@ -352,10 +352,6 @@
         " isolatedContext=",
         " webauthn="
       ]
-    },
-    "result_envelope": {
-      "result": "result",
-      "error": "error"
     }
   },
   "reasons": {

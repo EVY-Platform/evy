@@ -146,6 +146,10 @@ impl RuntimeAdapter for Hooked {
         self.inner.describe()
     }
 
+    fn stream(&self) -> &'static evy_host::contracts::StreamFacts {
+        self.inner.stream()
+    }
+
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         self.inner.prepare(progress).await
     }

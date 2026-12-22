@@ -576,6 +576,10 @@ impl RuntimeAdapter for HermesAdapter {
         policy::owner_home(self.installer.host())
     }
 
+    fn stream(&self) -> &'static crate::contracts::StreamFacts {
+        &crate::contracts::RUNTIMES.streams[&RuntimeKind::Hermes]
+    }
+
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Hermes).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));

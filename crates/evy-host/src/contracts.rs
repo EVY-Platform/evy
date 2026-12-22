@@ -1010,6 +1010,41 @@ pub struct RuntimesContract {
     /// Guidance for an explicit workspace write, prepended only to the live prompt.
     pub workspace_write: String,
     pub tool_history: ToolHistory,
+    /// What each runtime's ACP stream and session open show.
+    pub streams: BTreeMap<RuntimeKind, StreamFacts>,
+}
+
+/// What a runtime's ACP stream and session open show. The engine reads these, never the
+/// runtime's name; an adapter states its own ([`crate::runtime::RuntimeAdapter::stream`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamFacts {
+    /// The stream event that shows an occurrence of a call ran, one for each allowed call.
+    pub ran: Ran,
+    /// The end of a call with an empty id never shows: one still open when the turn ends, with
+    /// more starts than checks, ran unchecked.
+    pub hides_empty_id_ends: bool,
+    /// A session open that dies before the hook attached means the hook did not load.
+    pub open_dies_without_hook: bool,
+    /// The object a browser tool's result text comes in, when it comes in one.
+    pub result_envelope: Option<ResultEnvelope>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ran {
+    /// Its start: the runtime starts only what its hook let through.
+    Start,
+    /// Its completion: the runtime reports every call it ran completed.
+    Completion,
+}
+
+/// `{"<result>": ...}` or `{"<error>": ...}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultEnvelope {
+    pub result: String,
+    pub error: String,
 }
 
 /// How a turn's recorded tool calls read in imported history. The record goes after the owner's
@@ -1036,6 +1071,10 @@ impl RuntimesContract {
     fn validate(&self) -> Result<()> {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
+            ensure!(
+                self.streams.contains_key(&kind),
+                "no stream facts for {kind:?}"
+            );
         }
         placeholders(&self.workspace_write, &["path"])?;
         let history = &self.tool_history;

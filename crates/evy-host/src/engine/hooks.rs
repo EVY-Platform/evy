@@ -34,7 +34,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::approval::{runtime_stops, turn_errors};
-use super::facts::{self, TOOL_FACTS, ToolRule};
+use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
 use super::policy::Operation;
@@ -43,7 +43,7 @@ use super::{AfterStop, Core, TaskMsg};
 use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
 use crate::config::Component;
-use crate::contracts::{fill, wire_name};
+use crate::contracts::{Ran, ResultEnvelope, StreamFacts, fill, wire_name};
 use crate::runtime::browser::FirstStep;
 use crate::runtime::{LeftRunning, RuntimeKind, commands};
 use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
@@ -56,6 +56,8 @@ pub(super) struct Launched {
     pub paths: Arc<facts::PathContext>,
     /// The native tools it turned on.
     pub enabled: BTreeSet<String>,
+    /// What its runtime's stream and session open show.
+    pub stream: &'static StreamFacts,
     /// The sessions loaded in this connection, each admitted by an open its hook attached for,
     /// oldest first. Bounded by `tools.max_attached_sessions`.
     pub sessions: Vec<Session>,
@@ -257,16 +259,9 @@ impl ToolCalls {
         self.0.entry(id.to_owned()).or_default().allows += 1;
     }
 
-    /// Counts one stream event for `id`; whether it shows an occurrence no allow covers.
-    /// Hermes starts only what its hook let through, one start per allow. Pi reports every
-    /// call it ran completed, one per allow.
-    fn saw(
-        &mut self,
-        runtime: RuntimeKind,
-        id: &str,
-        started: bool,
-        end: Option<ToolCallStatus>,
-    ) -> bool {
+    /// Counts one stream event for `id`; whether it shows an occurrence no allow covers: one
+    /// `ran` shows each occurrence.
+    fn saw(&mut self, ran: Ran, id: &str, started: bool, end: Option<ToolCallStatus>) -> bool {
         let calls = self.0.entry(id.to_owned()).or_default();
         calls.starts += usize::from(started);
         if matches!(
@@ -276,14 +271,14 @@ impl ToolCalls {
             calls.ended += 1;
         }
         calls.completed += usize::from(end == Some(ToolCallStatus::Completed));
-        match runtime {
-            RuntimeKind::Hermes => started && calls.starts > calls.allows,
-            RuntimeKind::Pi => calls.completed > calls.allows,
+        match ran {
+            Ran::Start => started && calls.starts > calls.allows,
+            Ran::Completion => calls.completed > calls.allows,
         }
     }
 
-    /// A call still open with more starts than checks: pi-acp hides the end of a call with an
-    /// empty id, so only its start shows.
+    /// A call still open with more starts than checks, on a stream that hides the end of a
+    /// call with an empty id, so only its start shows.
     fn open_unchecked(&self) -> Option<&str> {
         (self.0.iter())
             .find(|(_, c)| c.starts > c.ended && c.starts > c.checks)
@@ -328,6 +323,7 @@ impl Core {
         let groups = self.config.settings.native_tools(kind);
         self.launched = Some(Launched {
             number,
+            stream: adapter.stream(),
             paths: Arc::new(paths),
             enabled: crate::runtime::policy::tools(kind, groups)
                 .into_iter()
@@ -527,9 +523,9 @@ impl Core {
         let current = self.hook_is(stamp);
         let found = (self.launched.as_mut().filter(|_| current)).and_then(|hook| {
             let at = hook.calls.iter().position(|c| c.key == request.operation)?;
-            Some((hook.paths.runtime, hook.calls.remove(at)))
+            Some((hook.stream, hook.calls.remove(at)))
         });
-        let Some((runtime, call)) = found else {
+        let Some((stream, call)) = found else {
             let _ = reply.send(ReportReply::NotRecorded);
             return;
         };
@@ -547,7 +543,8 @@ impl Core {
         self.save_staged(&allowed.staged);
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
             let listing = lists_pages.then_some((call.session.as_str(), call.key.as_str()));
-            self.learn_from_browser(runtime, call.generation, listing, request);
+            let envelope = stream.result_envelope.as_ref();
+            self.learn_from_browser(envelope, call.generation, listing, request);
         }
         let expected = (self.turn.as_mut())
             .filter(|turn| turn.generation == call.generation)
@@ -589,7 +586,7 @@ impl Core {
     /// failed, whether the server could not reach the browser.
     fn learn_from_browser(
         &mut self,
-        runtime: RuntimeKind,
+        envelope: Option<&ResultEnvelope>,
         generation: u64,
         listing: Option<(&str, &str)>,
         request: &ReportRequest,
@@ -599,13 +596,13 @@ impl Core {
         let completed = request.outcome == Outcome::Completed;
         if let Some((session, key)) = listing {
             let whole = result.filter(|_| completed && !request.truncated);
-            let text = whole.and_then(|result| listing_text(runtime, result));
+            let text = whole.and_then(|result| listing_text(envelope, result));
             self.receive_listing(session, key, text.as_deref());
         }
         if !completed {
             let text = match result {
                 Some(result) if request.truncated => Some(result.to_owned()),
-                Some(result) => failure_text(runtime, result),
+                Some(result) => failure_text(envelope, result),
                 None => None,
             };
             self.show_first_step(generation, text.as_deref());
@@ -653,6 +650,12 @@ impl Core {
             input: None,
             output: None,
         });
+    }
+
+    /// Whether a session open of this launch that dies before its hook attached means the hook
+    /// did not load.
+    pub(super) fn open_dies_without_hook(&self) -> bool {
+        (self.launched.as_ref()).is_some_and(|hook| hook.stream.open_dies_without_hook)
     }
 
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
@@ -719,8 +722,9 @@ impl Core {
                 *state = CallState::Ended;
             }
         }
-        if let Some(turn) = self.turn.as_mut()
-            && turn.calls.saw(turn.runtime, &activity.id, started, end)
+        let ran = self.launched.as_ref().map(|hook| hook.stream.ran);
+        if let (Some(turn), Some(ran)) = (self.turn.as_mut(), ran)
+            && turn.calls.saw(ran, &activity.id, started, end)
         {
             self.stop_unchecked(&activity.id);
         }
@@ -761,13 +765,12 @@ impl Core {
         request
     }
 
-    /// A Pi turn that ends normally with a call still open that was never checked.
+    /// A turn that ends normally with a call still open that was never checked, on a stream
+    /// that hides the end of a call with an empty id.
     pub(super) fn unchecked_at_end(&mut self) -> bool {
-        let pi = self
-            .turn
-            .as_ref()
-            .filter(|turn| turn.runtime == RuntimeKind::Pi);
-        let Some(id) = pi.and_then(|turn| turn.calls.open_unchecked().map(str::to_owned)) else {
+        let hides = (self.launched.as_ref()).is_some_and(|hook| hook.stream.hides_empty_id_ends);
+        let turn = self.turn.as_ref().filter(|_| hides);
+        let Some(id) = turn.and_then(|turn| turn.calls.open_unchecked().map(str::to_owned)) else {
             return false;
         };
         self.stop_unchecked(&id);
@@ -845,25 +848,23 @@ pub(super) fn how_it_stopped(
 /// runtime's tool call id has this form.
 pub(crate) const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
 
-/// The text of a browser listing's result: Pi's as it is, Hermes' only when its envelope holds
-/// nothing but a text result.
-fn listing_text(runtime: RuntimeKind, result: &str) -> Option<String> {
-    if runtime == RuntimeKind::Pi {
+/// The text of a browser listing's result: as it is without an envelope, else only when the
+/// envelope holds nothing but a text result.
+fn listing_text(envelope: Option<&ResultEnvelope>, result: &str) -> Option<String> {
+    let Some(envelope) = envelope else {
         return Some(result.to_owned());
-    }
-    let envelope = &TOOL_FACTS.browser.result_envelope;
+    };
     let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
     let only = parsed.get(&envelope.result).filter(|_| parsed.len() == 1)?;
     only.as_str().map(str::to_owned)
 }
 
-/// The text of a failed browser step's result: Pi's as it is, Hermes' error from inside its
-/// envelope, or its result when there is none.
-fn failure_text(runtime: RuntimeKind, result: &str) -> Option<String> {
-    if runtime == RuntimeKind::Pi {
+/// The text of a failed browser step's result: as it is without an envelope, else the error
+/// from inside the envelope, or its result when there is none.
+fn failure_text(envelope: Option<&ResultEnvelope>, result: &str) -> Option<String> {
+    let Some(envelope) = envelope else {
         return Some(result.to_owned());
-    }
-    let envelope = &TOOL_FACTS.browser.result_envelope;
+    };
     let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
     let value = (parsed.get(&envelope.error)).or_else(|| parsed.get(&envelope.result))?;
     Some(
@@ -970,22 +971,22 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_is_read_from_inside_hermes_envelope_only() {
+    fn a_listing_is_read_from_inside_an_envelope_only() {
         let fixture: Fixture = serde_json::from_str(include_str!(
             "../../../../config/fixtures/host/tool-facts.json"
         ))
         .unwrap();
         let list = fixture.open_pages.as_str();
-        let envelope = &TOOL_FACTS.browser.result_envelope;
+        let hermes = crate::contracts::RUNTIMES.streams[&RuntimeKind::Hermes]
+            .result_envelope
+            .as_ref();
+        let envelope = hermes.expect("Hermes wraps a result");
         let field = |key: &str, value: Value| {
             Value::Object([(key.to_owned(), value)].into_iter().collect())
         };
         let wrapped = field(&envelope.result, list.into()).to_string();
-        assert_eq!(
-            listing_text(RuntimeKind::Hermes, &wrapped).as_deref(),
-            Some(list)
-        );
-        assert_eq!(listing_text(RuntimeKind::Pi, list).as_deref(), Some(list));
+        assert_eq!(listing_text(hermes, &wrapped).as_deref(), Some(list));
+        assert_eq!(listing_text(None, list).as_deref(), Some(list));
         let mut both = field(&envelope.result, list.into());
         both[&envelope.error] = list.into();
         for unreadable in [
@@ -994,13 +995,10 @@ mod tests {
             field(&envelope.result, serde_json::json!([list])).to_string(),
             list.to_owned(),
         ] {
-            assert_eq!(listing_text(RuntimeKind::Hermes, &unreadable), None);
+            assert_eq!(listing_text(hermes, &unreadable), None);
         }
         // A failure's text is its error, which a listing never reads.
         let failed = field(&envelope.error, list.into()).to_string();
-        assert_eq!(
-            failure_text(RuntimeKind::Hermes, &failed).as_deref(),
-            Some(list)
-        );
+        assert_eq!(failure_text(hermes, &failed).as_deref(), Some(list));
     }
 }

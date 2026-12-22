@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::{LogSink, ToolActivity};
-use crate::contracts::{RUNTIMES, fill};
+use crate::contracts::{RUNTIMES, StreamFacts, fill};
 use crate::record::TurnBody;
 
 #[cfg(feature = "test-support")]
@@ -295,6 +295,9 @@ pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
 
     fn describe(&self) -> RuntimeDescription;
+
+    /// What its ACP stream and session open show.
+    fn stream(&self) -> &'static StreamFacts;
 
     /// Where the runtime's file tools expand `~` on its next start, when EVY can be sure of it.
     /// `None` leaves every `~` path unresolved.

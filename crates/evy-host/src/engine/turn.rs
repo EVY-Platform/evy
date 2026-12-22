@@ -503,7 +503,7 @@ impl Core {
         let attached = self.open_attached();
         let ready = match result {
             Ok(ready) => ready,
-            Err(failed) if failed.died && !attached && self.kind == RuntimeKind::Pi => {
+            Err(failed) if failed.died && !attached && self.open_dies_without_hook() => {
                 let e = failed.error;
                 return self.stop_not_attached(&format!(
                     "{} failed opening the session before its hook attached ({e:#})",

@@ -6275,16 +6275,14 @@ impl FirstStep {
     }
 
     fn result(kind: RuntimeKind, failed: bool, text: &str) -> String {
-        match kind {
-            RuntimeKind::Pi => text.to_owned(),
-            RuntimeKind::Hermes => {
-                let facts: Value =
-                    serde_json::from_str(include_str!("../../../config/contracts/tool-facts.json"))
-                        .unwrap();
-                let envelope = &facts["browser"]["result_envelope"];
-                let key = envelope[if failed { "error" } else { "result" }]
-                    .as_str()
-                    .unwrap();
+        match &FAKE.streams[&kind].result_envelope {
+            None => text.to_owned(),
+            Some(envelope) => {
+                let key = if failed {
+                    &envelope.error
+                } else {
+                    &envelope.result
+                };
                 json!({ key: text }).to_string()
             }
         }
