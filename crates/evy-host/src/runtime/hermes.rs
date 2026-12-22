@@ -234,11 +234,7 @@ impl HermesAdapter {
     ) -> Result<HermesLaunchSpecs> {
         let hermes = hermes_program(installed)?;
         let mut env = self.environment(installed)?;
-        env.extend(
-            (hook.into_iter())
-                .flat_map(HookEndpoint::env)
-                .map(|(name, value)| (name.into(), value.into())),
-        );
+        env.extend(HookEndpoint::launch_env(hook));
         let spec = |args: Vec<String>| LaunchSpec {
             program: hermes.clone(),
             args,
@@ -852,10 +848,6 @@ mod tests {
     use super::*;
     use evy_test_support::timing::TIMING;
 
-    fn hook_endpoint() -> HookEndpoint {
-        HookEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
-    }
-
     /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1254,7 +1246,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap()
             .0;
         let bin = at(&l.bin, &installed);
@@ -1467,7 +1459,7 @@ mod tests {
         );
 
         let (log, mut lines) = LogSink::channel();
-        let result = a.start(log, hook_endpoint()).await;
+        let result = a.start(log, HookEndpoint::fixture()).await;
         // The gateway's process group, as the start announced it.
         let group: u32 = std::iter::from_fn(|| lines.try_recv().ok())
             .find_map(|line| {
@@ -1513,7 +1505,7 @@ mod tests {
         );
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
         let (specs, ..) = crashed
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
@@ -1605,7 +1597,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let specs = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap()
             .0;
         let recorded_acp: Vec<String> =
@@ -1638,7 +1630,7 @@ mod tests {
     #[test]
     fn every_launch_runs_the_plain_gateway_with_the_plugin_and_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
-        let hook = hook_endpoint();
+        let hook = HookEndpoint::fixture();
         let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let settings = crate::config::Settings::defaults()
@@ -1690,10 +1682,14 @@ mod tests {
         std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
         std::fs::write(&plugins, "").unwrap();
         assert!(
-            a.launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            a.launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
                 .is_err()
         );
-        assert!(a.start(LogSink::discard(), hook_endpoint()).await.is_err());
+        assert!(
+            a.start(LogSink::discard(), HookEndpoint::fixture())
+                .await
+                .is_err()
+        );
         assert!(a.gateway.lock().await.is_none());
         assert!(!a.record_path().exists());
     }
@@ -1706,7 +1702,7 @@ mod tests {
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
         let (specs, commands, _) = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap();
         assert_eq!(
             commands.set.get(&FX.launch.kept_home),
@@ -1715,7 +1711,7 @@ mod tests {
         for (name, _) in &specs.gateway.env {
             let name = name.to_str().unwrap();
             let launched = LAUNCH.env.contains_key(name)
-                || hook_endpoint().env().iter().any(|(n, _)| n == name);
+                || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
             if launched && !commands.set.contains_key(name) {
                 assert!(
                     commands.unset.iter().any(|u| u == name)

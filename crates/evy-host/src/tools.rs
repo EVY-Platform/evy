@@ -17,7 +17,7 @@ use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use self::permissions::{PermissionEndpoint, PermissionReceiver, PermissionState};
+use self::permissions::{PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
@@ -25,6 +25,7 @@ use crate::engine::Clock;
 use crate::engine::facts::PathContext;
 use crate::record::secret;
 use crate::runtime::RuntimeKind;
+use crate::runtime::policy::HookEndpoint;
 use crate::schedule::ScheduleStatus;
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
@@ -249,7 +250,7 @@ impl ToolServer {
 
     /// A fresh token for one launch of `paths.runtime`'s hook. The token of any earlier launch
     /// stops opening the route at once.
-    pub(crate) fn issue_hook(&self, paths: PathContext, clock: Clock) -> (u64, PermissionEndpoint) {
+    pub(crate) fn issue_hook(&self, paths: PathContext, clock: Clock) -> (u64, HookEndpoint) {
         let mut hooks = self.hooks.lock().expect("hook lock");
         hooks.issued += 1;
         let launch = hooks.issued;
@@ -262,10 +263,7 @@ impl ToolServer {
             paths,
             clock,
         });
-        (
-            launch,
-            PermissionEndpoint::new(permission_url(self.local).into(), token),
-        )
+        (launch, HookEndpoint::new(permission_url(self.local), token))
     }
 
     /// The route's URL and the current launch's `Authorization` header, when one holds a token.

@@ -733,9 +733,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
             .arg("--runtime")
             .arg(self.kind.as_str());
-        let environment = &crate::contracts::PREFLIGHT.environment;
-        cmd.env(&environment.url, hook.url())
-            .env(&environment.token, hook.token());
+        cmd.envs(hook.env());
         {
             let knobs = self.knobs();
             if knobs.end_turn_after_cancel {

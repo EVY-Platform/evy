@@ -225,57 +225,6 @@ pub(crate) enum ReportReply {
 }
 
 #[derive(Clone)]
-pub(crate) struct PermissionEndpoint {
-    url: String,
-    token: String,
-}
-
-impl PermissionEndpoint {
-    pub(super) fn new(url: String, token: String) -> Self {
-        Self { url, token }
-    }
-
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub(crate) fn token(&self) -> &str {
-        &self.token
-    }
-
-    #[cfg(test)]
-    pub(crate) fn authorization(&self) -> String {
-        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
-    }
-
-    /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
-    #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
-        Self::from_fixture("current")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rotated_fixture() -> Self {
-        Self::from_fixture("rotated")
-    }
-
-    #[cfg(test)]
-    fn from_fixture(which: &str) -> Self {
-        let f: Value =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
-                .expect("tools fixture");
-        let f = &f["permissions"];
-        Self {
-            url: f["url"].as_str().expect("fixture url").to_owned(),
-            token: f["tokens"][which]
-                .as_str()
-                .expect("fixture token")
-                .to_owned(),
-        }
-    }
-}
-
-#[derive(Clone)]
 pub(super) struct PermissionState {
     pub tools: ToolSettings,
     /// The launch whose hook may call. Never the MCP credentials.

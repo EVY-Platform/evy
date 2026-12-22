@@ -10,6 +10,7 @@ use crate::config::operational::millis;
 use crate::contracts::{MCP, RPC};
 use crate::engine::Clock;
 use crate::engine::facts::PathContext;
+use crate::runtime::policy::HookEndpoint;
 use crate::tools::{ToolRequest, ToolServer};
 
 /// `config/fixtures/host/tools.json`.
@@ -20,7 +21,7 @@ struct ToolsFixture {
     permissions: Fixture,
 }
 
-/// Its `permissions` section (`url` and `tokens` feed [`PermissionEndpoint::fixture`]).
+/// Its `permissions` section (`url` and `tokens` feed [`HookEndpoint::fixture`]).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -116,7 +117,7 @@ struct Harness {
     tools: mpsc::Receiver<ToolRequest>,
     engine: PermissionReceiver,
     client: reqwest::Client,
-    hook: PermissionEndpoint,
+    hook: HookEndpoint,
     launch: u64,
     workspace: tempfile::TempDir,
 }
@@ -204,8 +205,8 @@ fn denied(reason: &str) -> Value {
 
 #[test]
 fn the_fixture_endpoint_is_on_the_private_route_with_its_own_credential() {
-    let current = PermissionEndpoint::fixture();
-    let rotated = PermissionEndpoint::rotated_fixture();
+    let current = HookEndpoint::fixture();
+    let rotated = HookEndpoint::rotated_fixture();
     assert_eq!(current.url(), fx().url);
     assert!(current.url().ends_with(PREFLIGHT.route.as_str()));
     assert_ne!(current.url(), crate::tools::ToolEndpoint::fixture().url());

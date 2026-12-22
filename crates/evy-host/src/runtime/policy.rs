@@ -43,7 +43,6 @@ use crate::contracts::PREFLIGHT;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
-use crate::tools::permissions::PermissionEndpoint;
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
@@ -316,6 +315,43 @@ impl HookEndpoint {
             (names.token.clone(), self.token.clone()),
         ]
     }
+
+    /// [`Self::env`] of `hook`, if any, as a launch's environment takes it.
+    pub(crate) fn launch_env(
+        hook: Option<&Self>,
+    ) -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
+        (hook.into_iter())
+            .flat_map(HookEndpoint::env)
+            .map(|(name, value)| (name.into(), value.into()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn authorization(&self) -> String {
+        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
+    }
+
+    /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::from_fixture("current")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rotated_fixture() -> Self {
+        Self::from_fixture("rotated")
+    }
+
+    #[cfg(test)]
+    fn from_fixture(which: &str) -> Self {
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
+                .expect("tools fixture");
+        let f = &f["permissions"];
+        Self::new(
+            f["url"].as_str().expect("fixture url"),
+            f["tokens"][which].as_str().expect("fixture token"),
+        )
+    }
 }
 
 impl fmt::Debug for HookEndpoint {
@@ -323,12 +359,6 @@ impl fmt::Debug for HookEndpoint {
         f.debug_struct("HookEndpoint")
             .field("url", &self.url)
             .finish_non_exhaustive()
-    }
-}
-
-impl From<PermissionEndpoint> for HookEndpoint {
-    fn from(endpoint: PermissionEndpoint) -> Self {
-        HookEndpoint::new(endpoint.url(), endpoint.token())
     }
 }
 
@@ -631,7 +661,7 @@ mod tests {
 
     #[test]
     fn the_endpoint_debug_hides_the_credential() {
-        let endpoint = HookEndpoint::from(PermissionEndpoint::fixture());
+        let endpoint = HookEndpoint::fixture();
         assert!(!format!("{endpoint:?}").contains(endpoint.token()));
         let env = endpoint.env();
         assert_eq!(

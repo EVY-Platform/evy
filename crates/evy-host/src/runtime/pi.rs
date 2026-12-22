@@ -164,11 +164,7 @@ impl PiAdapter {
             &LAUNCH.env,
             &extra,
         )?;
-        env.extend(
-            (hook.into_iter())
-                .flat_map(HookEndpoint::env)
-                .map(|(name, value)| (name.into(), value.into())),
-        );
+        env.extend(HookEndpoint::launch_env(hook));
         Ok(LaunchSpec {
             program: installed.path(&LAUNCH.program, &extra)?,
             args: LAUNCH
@@ -537,10 +533,6 @@ mod tests {
 
     use crate::contracts::fill;
 
-    fn hook_endpoint() -> HookEndpoint {
-        HookEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture())
-    }
-
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -709,7 +701,7 @@ mod tests {
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
         let (spec, ..) = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap();
         let install = installed.dir().to_str().unwrap();
         let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
@@ -750,7 +742,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (a, _) = launching(tmp.path());
         let error = a
-            .start(LogSink::discard(), hook_endpoint())
+            .start(LogSink::discard(), HookEndpoint::fixture())
             .await
             .err()
             .unwrap();
@@ -939,7 +931,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(plain.agent_dir().join(file)).unwrap())
                 .unwrap()
         };
-        let hook = hook_endpoint();
+        let hook = HookEndpoint::fixture();
         let log = LogSink::discard();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
@@ -971,11 +963,15 @@ mod tests {
         let (a, installed) = launching(tmp.path());
         std::fs::write(a.layout.hooks_dir(), "").unwrap();
         let error = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
-        assert!(a.start(LogSink::discard(), hook_endpoint()).await.is_err());
+        assert!(
+            a.start(LogSink::discard(), HookEndpoint::fixture())
+                .await
+                .is_err()
+        );
         assert!(a.group.lock().unwrap().is_none());
     }
 
@@ -986,7 +982,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (a, installed) = launching(tmp.path());
         let (spec, commands, _) = a
-            .launch_from(&installed, &hook_endpoint(), &LogSink::discard())
+            .launch_from(&installed, &HookEndpoint::fixture(), &LogSink::discard())
             .unwrap();
         assert_eq!(
             commands.set.get("HOME").map(String::as_str),
@@ -995,7 +991,7 @@ mod tests {
         for (name, _) in &spec.env {
             let name = name.to_str().unwrap();
             let launched = LAUNCH.env.contains_key(name)
-                || hook_endpoint().env().iter().any(|(n, _)| n == name);
+                || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
             if launched && !commands.set.contains_key(name) {
                 assert!(commands.unset.iter().any(|u| u == name), "{name}");
             }

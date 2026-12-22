@@ -262,10 +262,7 @@ fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
 impl Core {
     /// A fresh token for `kind`'s hook on the launch that starts now. Whatever an earlier
     /// launch's hook still had in flight reaches nothing.
-    pub(super) fn issue_hook(
-        &mut self,
-        kind: RuntimeKind,
-    ) -> crate::tools::permissions::PermissionEndpoint {
+    pub(super) fn issue_hook(&mut self, kind: RuntimeKind) -> crate::runtime::policy::HookEndpoint {
         let mut paths = self.path_context(kind);
         paths.workspace = facts::pin_workspace(&paths.cwd);
         let workspace = paths.workspace.clone();

@@ -1244,7 +1244,7 @@ impl Core {
                 let _ = tx.send(TaskMsg::Prepared { op });
             }
             let result = target
-                .start(log, crate::runtime::policy::HookEndpoint::from(hook))
+                .start(log, hook)
                 .await
                 .with_context(|| format!("starting {kind}"));
             TaskMsg::Started { op, result }
