@@ -1,4 +1,4 @@
-"""EVY's hook for Hermes (protocol version 2, examples in ``config/fixtures/hooks/wire.json``).
+"""EVY's hook for Hermes (examples in ``config/fixtures/hooks/wire.json``).
 
 It tells EVY when a session opens, asks EVY before every tool call and obeys the answer, and reports
 how an allowed call ended. Hermes runs the tools itself. The hook knows no tool names, paths or
@@ -32,7 +32,7 @@ _allowed: dict[tuple[str, str], tuple[str, int]] = {}
 def _send(body):
     request = urllib.request.Request(
         _URL,
-        data=json.dumps({"version": 2, **body}).encode(),
+        data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {_TOKEN}", "Content-Type": "application/json"},
         method="POST",
     )

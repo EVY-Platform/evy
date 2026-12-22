@@ -434,7 +434,6 @@ impl Agent {
         self.args.runtime?;
         let url = self.args.hook_url.as_ref().filter(|url| !url.is_empty())?;
         let token = self.args.hook_token.as_ref()?;
-        body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
         body[&PREFLIGHT.envelope.verb] = verb.into();
         (hook_post(&HookEndpoint::new(url, token), &body).await)
             .inspect_err(|e| eprintln!("evy-fake-agent: the hook route did not answer: {e}"))

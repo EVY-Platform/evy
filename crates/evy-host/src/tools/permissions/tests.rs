@@ -78,7 +78,6 @@ fn fx() -> &'static Fixture {
 /// `config/fixtures/hooks/wire.json`: the protocol as both hooks speak it.
 #[derive(Deserialize)]
 struct Wire {
-    version: u32,
     path: String,
     environment: BTreeMap<String, String>,
     cases: Vec<WireCase>,
@@ -201,7 +200,6 @@ fn denied(reason: &str) -> Value {
 
 #[test]
 fn the_hooks_speak_this_protocol() {
-    assert_eq!(WIRE.version, PREFLIGHT.version);
     assert_eq!(WIRE.path, PREFLIGHT.route);
     let environment = &PREFLIGHT.environment;
     assert_eq!(
@@ -355,7 +353,7 @@ async fn a_body_that_does_not_arrive_in_time_is_refused() {
 }
 
 #[tokio::test]
-async fn a_malformed_request_or_another_version_is_refused() {
+async fn a_malformed_request_is_refused() {
     let mut h = Harness::start().in_turn();
     assert!(!fx().malformed.is_empty());
     for (what, body) in &fx().malformed {
@@ -363,16 +361,7 @@ async fn a_malformed_request_or_another_version_is_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}");
         assert_eq!(answer, Value::Null, "{what}");
     }
-    let status = StatusCode::BAD_REQUEST;
-    let mut logged = h.logged();
-    logged.sort();
-    assert_eq!(
-        logged,
-        [
-            refusal(status, "malformed"),
-            refusal(status, "other_version")
-        ]
-    );
+    assert_eq!(h.logged(), [refusal(StatusCode::BAD_REQUEST, "malformed")]);
     assert!(h.engine.try_recv().is_err());
 }
 

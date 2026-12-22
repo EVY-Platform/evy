@@ -1,6 +1,5 @@
 {
-  "about": "Protocol version 2 between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error, blocked or cancelled. Hermes calls its post hook for calls that never ran too (blocked, cancelled), and only ok and error are reported; Pi fires no tool result for a call that did not run, so its suite only checks that such a step sends nothing, and Pi's isError is error. An allow's result is how many bytes of the result text the report carries (0 for none); a longer text is cut at a character's start and the report says truncated. A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
-  "version": 2,
+  "about": "The protocol between the runtime hooks (runtimes/pi/evy-hook.ts, runtimes/hermes/evy) and the host's permission route. Both hook suites replay every case against a stub of the route, and the host's route test parses the same requests and answers. An event is runtime-neutral: each suite turns it into its runtime's hook call. A step without a request sends nothing. An answer is a status with a JSON body, a status with raw text, or \"unreachable\" (the connection closes without an answer). A tool result's status is ok, error, blocked or cancelled. Hermes calls its post hook for calls that never ran too (blocked, cancelled), and only ok and error are reported; Pi fires no tool result for a call that did not run, so its suite only checks that such a step sends nothing, and Pi's isError is error. An allow's result is how many bytes of the result text the report carries (0 for none); a longer text is cut at a character's start and the report says truncated. A tool call's expect is what the runtime does with it: pass, with the arguments the tool runs with, or block, with the text the model sees. Session starts and tool results never change what the runtime does; stderr says whether the hook writes a line about a failure. Every case that loads the hook checks that the token is gone from the environment afterwards.",
   "path": "/permissions",
   "environment": { "url": "EVY_HOOK_URL", "token": "EVY_HOOK_TOKEN" },
   "token": "wire-fixture-token",
@@ -24,7 +23,7 @@
       "steps": [
         {
           "event": { "kind": "session_start", "session_id": "ses-1" },
-          "request": { "version": 2, "verb": "attach", "session_id": "ses-1" },
+          "request": { "verb": "attach", "session_id": "ses-1" },
           "answer": { "status": 200, "body": {} }
         }
       ]
@@ -34,7 +33,7 @@
       "steps": [
         {
           "event": { "kind": "session_start", "session_id": "ses-1" },
-          "request": { "version": 2, "verb": "attach", "session_id": "ses-1" },
+          "request": { "verb": "attach", "session_id": "ses-1" },
           "answer": { "status": 403, "body": {} },
           "stderr": true
         }
@@ -52,7 +51,6 @@
             "arguments": { "command": "ls", "timeout": 30 }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -84,7 +82,6 @@
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -108,7 +105,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -132,7 +128,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -156,7 +151,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -180,7 +174,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -204,7 +197,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -228,7 +220,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -252,7 +243,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -276,7 +266,6 @@
             "arguments": { "command": "ls" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -303,7 +292,6 @@
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -322,7 +310,7 @@
             "status": "ok",
             "text": "Wrote 6 bytes to notes.txt"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-7", "outcome": "completed" },
+          "request": { "verb": "report", "operation": "op-7", "outcome": "completed" },
           "answer": { "status": 200, "body": {} }
         }
       ]
@@ -339,7 +327,6 @@
             "arguments": { "command": "exit 3" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -358,7 +345,7 @@
             "status": "error",
             "text": "Command exited with code 3"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-8", "outcome": "failed" },
+          "request": { "verb": "report", "operation": "op-8", "outcome": "failed" },
           "answer": { "status": 200, "body": {} }
         }
       ]
@@ -375,7 +362,6 @@
             "arguments": {}
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -395,7 +381,6 @@
             "text": "1: https://example.test/ [selected]"
           },
           "request": {
-            "version": 2,
             "verb": "report",
             "operation": "op-9",
             "outcome": "completed",
@@ -417,7 +402,6 @@
             "arguments": { "path": "notes.txt", "content": "hello\n" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -436,7 +420,7 @@
             "status": "ok",
             "text": "Wrote 6 bytes to notes.txt"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-7", "outcome": "completed" },
+          "request": { "verb": "report", "operation": "op-7", "outcome": "completed" },
           "answer": "unreachable",
           "stderr": true
         }
@@ -454,7 +438,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -473,7 +456,7 @@
             "status": "ok",
             "text": "hello"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-3", "outcome": "completed" },
+          "request": { "verb": "report", "operation": "op-3", "outcome": "completed" },
           "answer": { "status": 200, "body": {} }
         },
         {
@@ -501,7 +484,6 @@
             "arguments": { "path": "notes.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "",
@@ -528,7 +510,6 @@
             "arguments": { "path": "a.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -547,7 +528,6 @@
             "arguments": { "path": "b.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -588,7 +568,7 @@
             "status": "ok",
             "text": "a"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-a", "outcome": "completed" },
+          "request": { "verb": "report", "operation": "op-a", "outcome": "completed" },
           "answer": { "status": 200, "body": {} }
         }
       ]
@@ -605,7 +585,6 @@
             "arguments": { "path": "a.txt" }
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -635,7 +614,7 @@
             "status": "ok",
             "text": "a"
           },
-          "request": { "version": 2, "verb": "report", "operation": "op-a", "outcome": "completed" },
+          "request": { "verb": "report", "operation": "op-a", "outcome": "completed" },
           "answer": { "status": 200, "body": {} }
         }
       ]
@@ -652,7 +631,6 @@
             "arguments": {}
           },
           "request": {
-            "version": 2,
             "verb": "check",
             "session_id": "ses-1",
             "tool_call_id": "call-1",
@@ -672,7 +650,6 @@
             "text": "ab\u20accd"
           },
           "request": {
-            "version": 2,
             "verb": "report",
             "operation": "op-9",
             "outcome": "completed",

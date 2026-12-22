@@ -37,12 +37,10 @@
     "short_wait_ms": 200,
     "small_queue": 1,
     "attach": {
-      "version": 2,
       "verb": "attach",
       "session_id": "session-1"
     },
     "check": {
-      "version": 2,
       "verb": "check",
       "session_id": "session-1",
       "tool_call_id": "call-1",
@@ -52,7 +50,6 @@
       }
     },
     "file_check": {
-      "version": 2,
       "verb": "check",
       "session_id": "session-1",
       "tool_call_id": "call-2",
@@ -63,14 +60,12 @@
       }
     },
     "report": {
-      "version": 2,
       "verb": "report",
       "operation": "operation-1",
       "outcome": "completed",
       "result": "1: https://example.test/ [selected]"
     },
     "failed_report": {
-      "version": 2,
       "verb": "report",
       "operation": "operation-1",
       "outcome": "failed"
@@ -86,46 +81,30 @@
     },
     "malformed": {
       "not_json": "{",
-      "no_version": {
-        "verb": "report",
-        "operation": "operation-1",
-        "outcome": "completed"
-      },
-      "first_version": {
-        "version": 1,
-        "verb": "report",
-        "operation": "operation-1",
-        "outcome": "completed"
-      },
       "no_verb": {
-        "version": 2,
         "operation": "operation-1",
         "outcome": "completed"
       },
       "unknown_verb": {
-        "version": 2,
-        "verb": "prepare",
+        "verb": "ask",
         "session_id": "session-1",
         "tool_call_id": "call-1",
         "tool": "read",
         "arguments": {}
       },
       "unknown_field": {
-        "version": 2,
         "verb": "report",
         "operation": "operation-1",
         "outcome": "completed",
         "grant": true
       },
       "missing_field": {
-        "version": 2,
         "verb": "check",
         "session_id": "session-1",
         "tool": "read",
         "arguments": {}
       },
       "a_check_with_a_folder": {
-        "version": 2,
         "verb": "check",
         "session_id": "session-1",
         "tool_call_id": "call-1",
@@ -134,7 +113,6 @@
         "cwd": "/workspace"
       },
       "unknown_outcome": {
-        "version": 2,
         "verb": "report",
         "operation": "operation-1",
         "outcome": "unknown"

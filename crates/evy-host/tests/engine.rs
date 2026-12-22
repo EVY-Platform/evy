@@ -3994,7 +3994,6 @@ impl Hook {
 
     fn check_body(&self, call_id: &str, call: &Value) -> Value {
         json!({
-            "version": WIRE["check"]["version"],
             "verb": WIRE["check"]["verb"],
             "session_id": self.session,
             "tool_call_id": call_id,
@@ -4028,7 +4027,6 @@ impl Hook {
         result: Option<&str>,
     ) -> Option<Value> {
         let mut body = json!({
-            "version": WIRE["report"]["version"],
             "verb": WIRE["report"]["verb"],
             "operation": allow["operation"],
             "outcome": outcome,
@@ -5750,7 +5748,6 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     let session = opened_session(&mut host, None).await;
     assert!(!fixture.fakes.pi.prompted().contains(&session));
     let attach = json!({
-        "version": WIRE["attach"]["version"],
         "verb": WIRE["attach"]["verb"],
         "session_id": session,
     });
@@ -5898,7 +5895,6 @@ async fn hooks_attaches_are_kept_only_for_open_or_admitted_sessions() {
     });
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let attach = json!({
-        "version": WIRE["attach"]["version"],
         "verb": WIRE["attach"]["verb"],
         "session_id": FX.prompts.greeting,
     });
@@ -6728,7 +6724,6 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
     assert!(allowed(&cut), "{cut}");
     let reported = hook
         .send(json!({
-            "version": WIRE["report"]["version"],
             "verb": WIRE["report"]["verb"],
             "operation": cut["operation"],
             "outcome": outcome,

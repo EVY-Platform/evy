@@ -677,8 +677,6 @@ impl McpContract {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightContract {
-    /// The protocol version every request states. Any other version is refused.
-    pub version: u32,
     pub scheme: String,
     pub route: String,
     pub authorization_scheme: String,
@@ -697,11 +695,10 @@ pub struct HookEnvironment {
     pub token: String,
 }
 
-/// The fields beside a request's own that every request carries.
+/// The field beside a request's own that every request carries.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightEnvelope {
-    pub version: String,
     pub verb: String,
 }
 
@@ -727,10 +724,6 @@ impl PreflightContract {
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
-        );
-        ensure!(
-            self.envelope.version != self.envelope.verb,
-            "the envelope fields must differ"
         );
         let words = (crate::tools::permissions::Denial::ALL.iter())
             .map(|denial| denial.as_str())

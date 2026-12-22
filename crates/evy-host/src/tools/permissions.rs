@@ -5,10 +5,10 @@
 //!   list, it answers none of MCP's methods and the MCP credential does not open it. The hook's
 //!   token is issued for one launch of one runtime ([`super::ToolServer::issue_hook`]); the next
 //!   launch, or a revocation, ends it at once. A request with an `Origin` header, a wrong token,
-//!   an oversized or slow body, another protocol version, an unknown verb or an unknown field is
-//!   refused with an HTTP error and reaches nothing.
-//! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol
-//!   version and its verb beside its own fields:
+//!   an oversized or slow body, an unknown verb or an unknown field is refused with an
+//!   HTTP error and reaches nothing.
+//! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming its verb
+//!   beside its own fields:
 //!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
 //!      attached on this launch.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
@@ -309,23 +309,10 @@ enum Body {
 }
 
 impl Body {
-    /// Only one request of this protocol version, exactly as declared. `Err` is the reason word
-    /// for anything else.
-    fn parse(body: &[u8]) -> Result<Body, &'static str> {
-        let malformed = Err("malformed");
-        let Ok(mut fields) = serde_json::from_slice::<Map<String, Value>>(body) else {
-            return malformed;
-        };
-        let version = fields.remove(&PREFLIGHT.envelope.version);
-        if version.is_none_or(|version| version != PREFLIGHT.version) {
-            return Err("other_version");
-        }
-        Body::of(fields).map_or(malformed, Ok)
-    }
-
-    fn of(mut fields: Map<String, Value>) -> Option<Body> {
-        let envelope = &PREFLIGHT.envelope;
-        let verb = Verb::deserialize(fields.remove(&envelope.verb)?).ok()?;
+    /// Only one request, exactly as declared.
+    fn parse(body: &[u8]) -> Option<Body> {
+        let mut fields: Map<String, Value> = serde_json::from_slice(body).ok()?;
+        let verb = Verb::deserialize(fields.remove(&PREFLIGHT.envelope.verb)?).ok()?;
         Some(match verb {
             Verb::Attach => Body::Attach(AttachRequest::deserialize(fields).ok()?),
             Verb::Check => Body::Check(CheckRequest::deserialize(fields).ok()?),
@@ -344,14 +331,11 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
         Ok(body) => body,
         Err(refused) => return state.refuse(&refused),
     };
-    let call = match Body::parse(&body) {
-        Ok(call) => call,
-        Err(why) => {
-            return state.refuse(&Refused {
-                status: StatusCode::BAD_REQUEST,
-                why,
-            });
-        }
+    let Some(call) = Body::parse(&body) else {
+        return state.refuse(&Refused {
+            status: StatusCode::BAD_REQUEST,
+            why: "malformed",
+        });
     };
     match call {
         Body::Attach(AttachRequest { session_id }) => {

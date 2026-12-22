@@ -1,6 +1,6 @@
-// EVY's hook for Pi (protocol version 2, examples in config/fixtures/hooks/wire.json). It tells EVY
-// when a session starts, asks EVY before every tool call and obeys the answer, and reports how an
-// allowed call ended. Pi runs the tools itself. The hook knows no tool names, paths or rules, and
+// EVY's hook for Pi (examples in config/fixtures/hooks/wire.json). It tells EVY when a session
+// starts, asks EVY before every tool call and obeys the answer, and reports how an allowed call
+// ended. Pi runs the tools itself. The hook knows no tool names, paths or rules, and
 // does not confine, stage or rewrite anything: EVY decides, and sends any replacement arguments.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -70,7 +70,7 @@ export default function (pi: ExtensionAPI) {
 		const response = await fetch(url, {
 			method: "POST",
 			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-			body: JSON.stringify({ version: 2, ...body }),
+			body: JSON.stringify(body),
 			signal,
 		});
 		return { status: response.status, text: await response.text() };
