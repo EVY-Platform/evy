@@ -229,7 +229,7 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Allowed on `authority`; its target is being read again before the allow is sent.
+    /// Allowed on `authority`: a changed file is read again first, then the allow is sent.
     Committing {
         authority: Vec<(Kind, Authority)>,
         store_ok: bool,
@@ -966,7 +966,7 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, &authority, store_ok);
+                self.begin_operation(id, authority, store_ok);
             }
             Decision::Ask(_) if !store_ok => {
                 self.close_operation(id, Denial::StoreUnavailable, None);
@@ -1016,10 +1016,8 @@ impl Core {
     /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
     /// off the loop and within `tools.observe_wait`: unless it finds the same target in that
     /// time, nothing is dispatched.
-    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
-        let committing = (self.turn.as_ref().and_then(|t| t.approvals.op(id)))
-            .is_some_and(|entry| matches!(entry.state, OpState::Committing { .. }));
-        if committing || !self.check_waiting(id) {
+    fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
+        if !self.check_waiting(id) {
             return;
         }
         let (Some(paths), Some(turn)) = (self.path_context(), self.turn.as_mut()) else {
@@ -1029,12 +1027,12 @@ impl Core {
         let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        let Some(target) = entry.target.clone().filter(|t| t.version.is_some()) else {
-            return self.commit_operation(id, authority, store_ok);
-        };
         entry.state = OpState::Committing {
-            authority: authority.to_vec(),
+            authority,
             store_ok,
+        };
+        let Some(target) = entry.target.clone().filter(|t| t.version.is_some()) else {
+            return self.commit_operation(id);
         };
         self.drop_questions_of(id);
         let operation = id.to_owned();
@@ -1069,34 +1067,36 @@ impl Core {
         let Some(entry) = turn.approvals.op(operation) else {
             return;
         };
-        let OpState::Committing {
-            authority,
-            store_ok,
-        } = &entry.state
-        else {
+        if !matches!(entry.state, OpState::Committing { .. }) {
             return;
-        };
-        let (authority, store_ok) = (authority.clone(), *store_ok);
+        }
         if !current || Some(entry.op.context().connection) != connection {
             return self.close_operation(operation, Denial::Cancelled, None);
         }
         if !unchanged {
             return self.close_operation(operation, Denial::Changed, None);
         }
-        self.commit_operation(operation, &authority, store_ok);
+        self.commit_operation(operation);
     }
 
-    /// Record `id` as checked and dispatched on `authority` in back-to-back store transactions,
+    /// Record `id` as checked and dispatched on its authority in back-to-back store transactions,
     /// then allow it once under a fresh key.
     ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
     /// allow leaves the operation dispatched, so it ends unknown.
-    fn commit_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
+    fn commit_operation(&mut self, id: &str) {
         if !self.check_waiting(id) {
             return;
         }
         let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
+            return;
+        };
+        let OpState::Committing {
+            authority,
+            store_ok,
+        } = &entry.state
+        else {
             return;
         };
         let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
@@ -1105,7 +1105,7 @@ impl Core {
             .collect();
         let now_ms = self.clock.now_ms();
         let begun = match self.store() {
-            Some(store) if store_ok => Some(
+            Some(store) if *store_ok => Some(
                 store
                     .begin_checked(
                         &entry.op,
@@ -1520,7 +1520,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, &authority, self.store().is_some()),
+            Some(authority) => self.begin_operation(id, authority, self.store().is_some()),
             None => self.ask_next(id),
         }
     }
