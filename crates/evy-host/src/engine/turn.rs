@@ -74,8 +74,6 @@ pub(super) struct Turn {
     pub approvals: Approvals,
     /// The tool calls the stream showed, to find one no check allowed.
     pub calls: ToolCalls,
-    /// The owner was shown the browser's first-time step in this turn.
-    pub first_step_shown: bool,
 }
 
 pub(super) enum TurnPhase {
@@ -95,6 +93,14 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
+    /// The session whose prompt is streaming.
+    pub(super) fn streaming_session(&self) -> Option<&str> {
+        match &self.phase {
+            TurnPhase::Streaming { session_id, .. } => Some(session_id),
+            _ => None,
+        }
+    }
+
     /// Whether EVY hashes the file of the expected write's report.
     fn hashing(&self) -> bool {
         (self.write_verification.as_ref()).is_some_and(|write| write.write.hashing())
@@ -449,7 +455,6 @@ impl Core {
             last_change: None,
             approvals: Approvals::default(),
             calls: ToolCalls::default(),
-            first_step_shown: false,
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
@@ -808,7 +813,7 @@ impl Core {
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
+        let Some(session_id) = turn.streaming_session() else {
             return;
         };
         let completed_at_ms = self.clock.now_ms().max(turn.started_at_ms);
@@ -904,6 +909,7 @@ impl Core {
             return;
         };
         self.tool_server.publish(|stamp| stamp.turn = None);
+        self.end_calls_of(turn.generation);
         let conversation_id = turn.conversation_id;
         let prompted = matches!(turn.phase, TurnPhase::Streaming { .. });
         match end {

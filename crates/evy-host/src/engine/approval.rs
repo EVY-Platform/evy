@@ -46,7 +46,7 @@ use tokio::time::Instant;
 use super::Core;
 use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
 use super::grants::{GrantId, NewGrant, PermissionStore};
-use super::hooks::{Allowed, CallState};
+use super::hooks::{Allowed, CallState, Detail, Sent};
 use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
 use super::operations::{
@@ -56,7 +56,6 @@ use super::policy::{
     self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason,
     Recurrence, Ruling, TaskSource, TurnContext,
 };
-use super::turn::TurnPhase;
 use super::write_verification::Expected;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
@@ -201,12 +200,11 @@ struct CheckedOp {
     /// What the local classifier said, once it answered in time.
     prediction: Option<policy::Prediction>,
     shown: Shown,
+    rule: Option<&'static ToolRule>,
     /// The file a file tool acts on, as the host read it before deciding.
     target: Option<facts::Target>,
-    /// The arguments the allow overwrites: the checked absolute path, the prefixed command.
-    replaced: Option<serde_json::Map<String, serde_json::Value>>,
-    /// The text put before a command ([`crate::runtime::commands`]).
-    prefix: Option<String>,
+    /// What the allow sends in place of the model's arguments.
+    sent: Sent,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
@@ -260,7 +258,7 @@ struct Question {
 /// Whether a runtime question about an edit of `tool` with `arguments` and `diff` names `call`:
 /// the checked tool, arguments and path, replacing the text EVY read.
 fn edit_asked_about(
-    call: &Allowed,
+    call: &Detail,
     tool: &str,
     arguments: &serde_json::Value,
     diff: &crate::acp::NativeDiff,
@@ -317,12 +315,6 @@ pub(super) fn selection(selected: PromptSelection) -> Option<Selection> {
         terms,
     })
 }
-
-/// The arguments an allow overwrites, and the prefix a command got.
-type Replacement = (
-    Option<serde_json::Map<String, serde_json::Value>>,
-    Option<String>,
-);
 
 impl Audit {
     fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
@@ -491,9 +483,7 @@ impl Core {
 
     fn live_context(&self, generation: u64, session: &str) -> Option<TurnContext> {
         let turn = self.turn.as_ref()?;
-        let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
-            return None;
-        };
+        let session_id = turn.streaming_session()?;
         let connection = self.running()?.conn.id();
         let live = turn.generation == generation
             && session_id == session
@@ -504,7 +494,7 @@ impl Core {
             host: self.host_id.clone(),
             runtime: turn.runtime,
             connection,
-            session: session_id.clone(),
+            session: session_id.to_owned(),
             generation,
             source: if turn.scheduled.is_some() {
                 TaskSource::Scheduled
@@ -537,10 +527,9 @@ impl Core {
             return deny(reply, &reasons.no_active_turn);
         };
         if self.live_context(generation, &request.session_id).is_none() {
-            let other_session = (self.turn.as_ref()).is_some_and(|turn| {
-                matches!(&turn.phase, TurnPhase::Streaming { session_id, .. }
-                    if *session_id != request.session_id)
-            });
+            let other_session = (self.turn.as_ref())
+                .and_then(super::turn::Turn::streaming_session)
+                .is_some_and(|session| session != request.session_id);
             let reason = if other_session {
                 &reasons.unknown_session
             } else {
@@ -675,7 +664,7 @@ impl Core {
             &self.page_subjects,
         );
         let rule = TOOL_FACTS.rule(runtime, &request.tool);
-        let replacement = self.replacement(rule, &request.arguments, target.as_ref());
+        let sent = self.sent(rule, &request.arguments, target.as_ref());
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op.located_outside(outside),
@@ -699,7 +688,7 @@ impl Core {
             self.audit(&op, &refused);
             return deny(reply, &reason);
         }
-        let Some((replaced, prefix)) = replacement else {
+        let Some(sent) = sent else {
             // A command that cannot carry the owner's environment and the mark does not run.
             return deny(reply, &crate::contracts::PREFLIGHT.reasons.unavailable);
         };
@@ -718,9 +707,9 @@ impl Core {
             tool: request.tool,
             tool_call_id: request.tool_call_id,
             shown,
+            rule,
             target,
-            replaced,
-            prefix,
+            sent,
             deadline,
             expires_at_ms: self.clock.now_ms()
                 + deadline
@@ -736,32 +725,29 @@ impl Core {
         self.decide_if_ready(&id);
     }
 
-    /// The arguments an allow overwrites and the prefix a command gets: `None` when a command
-    /// cannot carry them.
-    fn replacement(
+    /// What an allow sends in place of the model's arguments: the checked absolute path, the
+    /// command after this launch's prefix. `None` when a command cannot carry the prefix.
+    fn sent(
         &self,
         rule: Option<&ToolRule>,
         arguments: &serde_json::Value,
         target: Option<&facts::Target>,
-    ) -> Option<Replacement> {
+    ) -> Option<Sent> {
         match (rule, target) {
-            (Some(ToolRule::File { path, .. }), Some(target)) => {
-                let replaced = serde_json::Map::from_iter([(
-                    path.clone(),
-                    serde_json::Value::String(target.path.clone()),
-                )]);
-                Some((Some(replaced), None))
-            }
+            (Some(ToolRule::File { path, .. }), Some(target)) => Some(Sent::File {
+                field: path.clone(),
+                path: target.path.clone(),
+            }),
             (Some(ToolRule::Shell { command, .. }), _) => {
                 let text = arguments.get(command).and_then(serde_json::Value::as_str)?;
                 let prefix = self.launched.as_ref()?.command_prefix.clone()?;
-                let replaced = serde_json::Map::from_iter([(
-                    command.clone(),
-                    serde_json::Value::String(crate::runtime::commands::prefixed(&prefix, text)),
-                )]);
-                Some((Some(replaced), Some(prefix)))
+                Some(Sent::Command {
+                    field: command.clone(),
+                    sent: crate::runtime::commands::prefixed(&prefix, text),
+                    prefix,
+                })
             }
-            _ => Some((None, None)),
+            _ => Some(Sent::AsWritten),
         }
     }
 
@@ -1019,7 +1005,7 @@ impl Core {
         };
         if let Some(write) = &mut turn.write_verification
             && reason == TOOL_FACTS.reasons.declined
-            && write.matches(&entry.op, &entry.tool)
+            && write.matches(&entry.op, entry.rule)
         {
             write.declined = true;
         }
@@ -1173,21 +1159,21 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Some(mut entry) = turn.approvals.take(id) else {
+        let Some(entry) = turn.approvals.take(id) else {
             return;
         };
         turn.calls.allow(&entry.tool_call_id);
+        let rule = entry.rule;
         // The turn's latest whole-file write of the requested file is the one it expects.
         let writes = (turn.write_verification.as_mut())
-            .filter(|write| write.matches(&entry.op, &entry.tool))
+            .filter(|write| write.matches(&entry.op, rule))
             .and_then(|write| {
                 write.write = Expected::Allowed {
                     key: key.clone(),
                     hashing: false,
                 };
-                super::hooks::written(&entry.op, &entry.tool)
+                super::hooks::written(&entry.op, rule)
             });
-        let rule = TOOL_FACTS.rule(entry.op.runtime(), &entry.tool);
         // A browser step's result may list the open pages or say the server cannot reach the
         // browser yet.
         let wanted = if matches!(rule, Some(ToolRule::Browser { .. })) {
@@ -1195,34 +1181,37 @@ impl Core {
         } else {
             0
         };
+        let replaced = entry.sent.arguments();
         let allow = CheckReply::Allow {
             operation: key.clone(),
-            arguments: entry.replaced.clone(),
+            arguments: replaced.clone(),
             result: wanted,
         };
-        let mut arguments = entry.op.parameters().clone();
-        if let (Some(fields), Some(replaced)) = (arguments.as_object_mut(), entry.replaced) {
+        let (generation, session) = {
+            let context = entry.op.context();
+            (context.generation, context.session.clone())
+        };
+        let mut arguments = entry.op.into_parameters();
+        if let (Some(fields), Some(replaced)) = (arguments.as_object_mut(), replaced) {
             fields.extend(replaced);
         }
-        let context = entry.op.context();
         let call = super::hooks::Call {
             key,
-            generation: context.generation,
-            session: context.session.clone(),
+            generation,
+            session,
             tool_call_id: entry.tool_call_id,
             allowed: Some(Allowed {
-                operation: permit
-                    .map_or(id, DispatchPermit::idempotency_key)
-                    .to_owned(),
-                recorded: permit.is_some(),
-                staged: std::mem::take(&mut entry.staged),
-                runtime: entry.op.runtime(),
-                tool: entry.tool,
-                arguments,
-                target: entry.target,
-                prefix: entry.prefix,
-                writes,
+                recorded: permit.map(|permit| permit.idempotency_key().to_owned()),
+                staged: entry.staged,
+                rule,
                 state: CallState::Running,
+                detail: Some(Detail {
+                    tool: entry.tool,
+                    arguments,
+                    target: entry.target,
+                    sent: entry.sent,
+                    writes,
+                }),
             }),
         };
         self.drop_questions_of(id);
@@ -1333,7 +1322,7 @@ impl Core {
         let Some(turn) = self.turn.as_ref() else {
             return answer(PermissionReply::Cancelled);
         };
-        let live = matches!(&turn.phase, TurnPhase::Streaming { session_id, .. } if *session_id == request.session_id)
+        let live = turn.streaming_session() == Some(request.session_id.as_str())
             && !turn.cancelling
             && self.closing.is_none();
         if !live {
@@ -1384,32 +1373,34 @@ impl Core {
             .zip(raw.get(&words.arguments));
         let running = self
             .turn_calls()
-            .map(|(_, call)| call)
-            .filter(|call| call.state != CallState::Ended);
-        let mut candidates: Vec<&mut Allowed> = match (command, edit, request.diffs.as_slice()) {
-            (Some(command), _, _) => {
-                let commands: Vec<&mut Allowed> =
-                    running.filter(|call| call.command().is_some()).collect();
-                let [only] = commands.as_slice() else {
-                    return false;
-                };
-                if only.command().is_none_or(|(_, _, sent)| sent != command) {
-                    return false;
+            .map(|(_, state, detail)| (state, detail))
+            .filter(|(state, _)| **state != CallState::Ended);
+        let mut candidates: Vec<(&mut CallState, &Detail)> =
+            match (command, edit, request.diffs.as_slice()) {
+                (Some(command), _, _) => {
+                    let commands: Vec<_> = running
+                        .filter(|(_, call)| call.command().is_some())
+                        .collect();
+                    let [(_, only)] = commands.as_slice() else {
+                        return false;
+                    };
+                    if only.command().is_none_or(|(_, sent)| sent != command) {
+                        return false;
+                    }
+                    commands
                 }
-                commands
-            }
-            (None, Some((tool, arguments)), [diff]) => running
-                .filter(|call| edit_asked_about(call, tool, arguments, diff))
-                .collect(),
-            _ => return false,
-        };
-        let [only] = candidates.as_mut_slice() else {
+                (None, Some((tool, arguments)), [diff]) => running
+                    .filter(|(_, call)| edit_asked_about(call, tool, arguments, diff))
+                    .collect(),
+                _ => return false,
+            };
+        let [(state, _)] = candidates.as_mut_slice() else {
             return false;
         };
-        if only.state != CallState::Running {
+        if **state != CallState::Running {
             return false;
         }
-        only.state = CallState::Questioned;
+        **state = CallState::Questioned;
         true
     }
 

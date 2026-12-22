@@ -57,9 +57,24 @@ pub(crate) fn prefixed(prefix: &str, command: &str) -> String {
     format!("{prefix}{command}")
 }
 
-/// What the owner is shown of `text`: without `prefix` only when it starts with exactly it.
-pub(crate) fn shown<'a>(text: &'a str, prefix: &str) -> &'a str {
-    text.strip_prefix(prefix).unwrap_or(text)
+/// The command the model wrote, of `sent`, the command run after `prefix`.
+pub(crate) fn original<'a>(sent: &'a str, prefix: &str) -> &'a str {
+    sent.strip_prefix(prefix).unwrap_or(sent)
+}
+
+/// What the owner is shown of `text`, which may show `sent`, the command run after `prefix`:
+/// without `prefix` where it starts with exactly it, and with the command the model wrote
+/// wherever it quotes `sent` exactly. `None` when it does neither.
+pub(crate) fn shown(text: &str, prefix: &str, sent: &str) -> Option<String> {
+    let stripped = text.strip_prefix(prefix);
+    if stripped.is_none() && !text.contains(sent) {
+        return None;
+    }
+    Some(
+        stripped
+            .unwrap_or(text)
+            .replace(sent, original(sent, prefix)),
+    )
 }
 
 fn plain_name(name: &str) -> bool {
@@ -216,10 +231,12 @@ mod tests {
         let command = "echo 'a\nb'";
         let sent = prefixed(&prefix, command);
         assert!(sent.ends_with(&format!("\n{command}")));
-        assert_eq!(shown(&sent, &prefix), command);
+        assert_eq!(shown(&sent, &prefix, &sent).as_deref(), Some(command));
+        let quoted = format!("$ {sent}");
+        assert_eq!(shown(&quoted, &prefix, &sent), Some(format!("$ {command}")));
         let other = prefix.replacen("export", "export X=1", 1);
         let lookalike = prefixed(&other, command);
-        assert_eq!(shown(&lookalike, &prefix), lookalike);
+        assert_eq!(shown(&lookalike, &prefix, &sent), None);
     }
 
     #[test]

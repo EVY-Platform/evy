@@ -38,14 +38,14 @@ use super::facts::{self, TOOL_FACTS, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
 use super::policy::Operation;
-use super::turn::{TurnEnd, TurnPhase};
+use super::turn::TurnEnd;
 use super::{Core, Runtime, TaskMsg};
 use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
 use crate::config::Component;
 use crate::contracts::wire_name;
 use crate::runtime::browser::FirstStep;
-use crate::runtime::{LeftRunning, RuntimeKind};
+use crate::runtime::{LeftRunning, RuntimeKind, commands};
 use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
 
 /// The launch whose runtime is running or starting, as its hook sees it.
@@ -69,6 +69,16 @@ pub(super) struct Launched {
     pub command_prefix: Option<String>,
     /// What the owner does once so this launch's browser server can attach.
     pub first_step: Option<FirstStep>,
+}
+
+impl Launched {
+    fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
 }
 
 /// One ACP open: the attempt the route's requests are compared with, and the sessions whose
@@ -99,23 +109,57 @@ pub(super) struct Call {
 
 /// What EVY allowed a call of the runtime's own tools to do.
 pub(super) struct Allowed {
-    /// The operation's id in the store.
-    pub operation: String,
-    /// Recorded in the store (not memory only).
-    pub recorded: bool,
+    /// The operation's id in the store, when it was recorded there (not memory only).
+    pub recorded: Option<String>,
     /// Saved when the report proves the hook received the allow.
     pub staged: Vec<NewGrant>,
-    pub runtime: RuntimeKind,
+    pub rule: Option<&'static ToolRule>,
+    pub state: CallState,
+    /// What only the call's own turn uses: dropped when that turn ends.
+    pub detail: Option<Detail>,
+}
+
+/// What the turn of an allowed call uses of it: to show it, to let a runtime question use its
+/// allow and to verify a write.
+pub(super) struct Detail {
     pub tool: String,
     /// The arguments the call runs with: the model's, with EVY's replacements.
     pub arguments: Value,
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
-    /// The text put before a command.
-    pub prefix: Option<String>,
+    pub sent: Sent,
     /// The hash of the content of the turn's expected write, when it is that write.
     pub writes: Option<String>,
-    pub state: CallState,
+}
+
+/// What EVY sent in place of what the model wrote.
+pub(super) enum Sent {
+    /// A command with EVY's prefix before it: the argument holding it, the prefix and the
+    /// command as sent.
+    Command {
+        field: String,
+        prefix: String,
+        sent: String,
+    },
+    /// A file tool's path, as the file EVY checked: the argument holding it and that path.
+    File { field: String, path: String },
+    /// The arguments as the model wrote them.
+    AsWritten,
+}
+
+impl Sent {
+    /// The arguments the allow overwrites.
+    pub(super) fn arguments(&self) -> Option<serde_json::Map<String, Value>> {
+        let (field, value) = match self {
+            Sent::Command { field, sent, .. } => (field, sent),
+            Sent::File { field, path } => (field, path),
+            Sent::AsWritten => return None,
+        };
+        Some(serde_json::Map::from_iter([(
+            field.clone(),
+            Value::String(value.clone()),
+        )]))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,56 +171,58 @@ pub(super) enum CallState {
     Ended,
 }
 
-impl Allowed {
-    /// For a command EVY put its prefix before: the argument holding it, the prefix and the
-    /// command as sent.
-    pub(super) fn command(&self) -> Option<(&str, &str, &str)> {
-        let Some(ToolRule::Shell { command, .. }) = TOOL_FACTS.rule(self.runtime, &self.tool)
-        else {
-            return None;
-        };
-        let sent = self.arguments.get(command)?.as_str()?;
-        Some((command, self.prefix.as_deref()?, sent))
+impl Detail {
+    /// For a command EVY put its prefix before: the prefix and the command as sent.
+    pub(super) fn command(&self) -> Option<(&str, &str)> {
+        match &self.sent {
+            Sent::Command { prefix, sent, .. } => Some((prefix, sent)),
+            _ => None,
+        }
     }
 
     /// What the owner is shown of `activity`, an update of this call: its command without the
-    /// prefix EVY put before it (only where the command argument starts with it, or where a
-    /// text quotes the exact command sent, and then also as its title), and the file a file
-    /// tool acts on as EVY checked it, without a change shown for another path.
+    /// prefix EVY put before it ([`commands::shown`], and where a text shows it, also as its
+    /// title), and the file a file tool acts on as EVY checked it, without a change shown for
+    /// another path.
     fn shown(&self, mut activity: ToolActivity) -> ToolActivity {
-        if let Some((field, prefix, sent)) = self.command() {
-            let original = crate::runtime::commands::shown(sent, prefix);
-            let mut quoted = None;
-            if let Some(Value::String(text)) =
-                activity.input.as_mut().and_then(|i| i.get_mut(field))
-                && let Some(own) = text.strip_prefix(prefix)
-            {
-                *text = own.to_owned();
-                quoted = Some(text.clone());
-            }
-            let items = activity.output.as_mut().and_then(Value::as_array_mut);
-            for item in items.into_iter().flatten() {
-                if let Some(Value::String(text)) = item.pointer_mut("/content/text")
-                    && text.contains(sent)
+        match &self.sent {
+            Sent::Command {
+                field,
+                prefix,
+                sent,
+            } => {
+                let mut quoted = None;
+                if let Some(Value::String(text)) =
+                    activity.input.as_mut().and_then(|i| i.get_mut(field))
+                    && let Some(own) = commands::shown(text, prefix, sent)
                 {
-                    *text = text.replace(sent, original);
-                    quoted.get_or_insert_with(|| original.to_owned());
+                    *text = own;
+                    quoted = Some(text.clone());
+                }
+                let items = activity.output.as_mut().and_then(Value::as_array_mut);
+                for item in items.into_iter().flatten() {
+                    if let Some(Value::String(text)) = item.pointer_mut("/content/text")
+                        && let Some(own) = commands::shown(text, prefix, sent)
+                    {
+                        *text = own;
+                        quoted.get_or_insert_with(|| commands::original(sent, prefix).to_owned());
+                    }
+                }
+                if activity.title.is_some() && quoted.is_some() {
+                    activity.title = quoted;
                 }
             }
-            if activity.title.is_some() && quoted.is_some() {
-                activity.title = quoted;
+            Sent::File { field, path } => {
+                if let Some(named) = activity.input.as_mut().and_then(|i| i.get_mut(field))
+                    && named.is_string()
+                {
+                    *named = path.clone().into();
+                }
+                if let Some(items) = activity.output.as_mut().and_then(Value::as_array_mut) {
+                    items.retain(|item| item.get("path").is_none_or(|p| *p == **path));
+                }
             }
-        } else if let Some(ToolRule::File { path, .. }) = TOOL_FACTS.rule(self.runtime, &self.tool)
-            && let Some(target) = &self.target
-        {
-            if let Some(named) = activity.input.as_mut().and_then(|i| i.get_mut(path))
-                && named.is_string()
-            {
-                *named = target.path.clone().into();
-            }
-            if let Some(items) = activity.output.as_mut().and_then(Value::as_array_mut) {
-                items.retain(|item| item.get("path").is_none_or(|p| *p == *target.path));
-            }
+            Sent::AsWritten => {}
         }
         activity
     }
@@ -245,12 +291,12 @@ impl ToolCalls {
     }
 }
 
-/// The hash of the whole content of `op`, a write of `tool`.
-pub(super) fn written(op: &Operation, tool: &str) -> Option<String> {
+/// The hash of the whole content of `op`, a write of a tool under `rule`.
+pub(super) fn written(op: &Operation, rule: Option<&ToolRule>) -> Option<String> {
     let Some(ToolRule::File {
         content: Some(content),
         ..
-    }) = TOOL_FACTS.rule(op.runtime(), tool)
+    }) = rule
     else {
         return None;
     };
@@ -309,14 +355,14 @@ impl Core {
         };
         let lists = (call.allowed.as_ref()).is_some_and(|allowed| {
             matches!(
-                TOOL_FACTS.rule(allowed.runtime, &allowed.tool),
+                allowed.rule,
                 Some(ToolRule::Browser {
                     lists_pages: true,
                     ..
                 })
             )
         });
-        if lists && let Some(session) = hook.sessions.iter_mut().find(|s| s.id == call.session) {
+        if lists && let Some(session) = hook.session_mut(&call.session) {
             session.pages = facts::Pages::default();
             session.listing = Some(call.key.clone());
         }
@@ -324,6 +370,19 @@ impl Core {
             hook.calls.remove(0);
         }
         hook.calls.push(call);
+    }
+
+    /// The turn `generation` ended: its unreported calls keep only what their reports need.
+    pub(super) fn end_calls_of(&mut self, generation: u64) {
+        let calls = self
+            .launched
+            .iter_mut()
+            .flat_map(|hook| hook.calls.iter_mut());
+        for call in calls.filter(|call| call.generation == generation) {
+            if let Some(allowed) = &mut call.allowed {
+                allowed.detail = None;
+            }
+        }
     }
 
     /// Whether `session`'s call `tool_call_id` was allowed on this launch and has not been
@@ -334,19 +393,21 @@ impl Core {
         })
     }
 
-    /// The calls the live turn allowed in its session, by tool call id.
-    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = (&str, &mut Allowed)> {
-        let live = self.turn.as_ref().and_then(|turn| match &turn.phase {
-            TurnPhase::Streaming { session_id, .. } => Some((turn.generation, session_id.clone())),
-            _ => None,
-        });
+    /// The calls the live turn allowed in its session: tool call id, state and detail.
+    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = (&str, &mut CallState, &Detail)> {
+        let live = (self.turn.as_ref())
+            .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
         (self.launched.as_mut().map(|hook| hook.calls.iter_mut()))
             .into_iter()
             .flatten()
             .filter(move |call| {
                 (live.as_ref()).is_some_and(|(g, s)| call.generation == *g && call.session == *s)
             })
-            .filter_map(|call| Some((call.tool_call_id.as_str(), call.allowed.as_mut()?)))
+            .filter_map(|call| {
+                let allowed = call.allowed.as_mut()?;
+                let detail = allowed.detail.as_ref()?;
+                Some((call.tool_call_id.as_str(), &mut allowed.state, detail))
+            })
     }
 
     pub(super) fn hook_is(&self, stamp: Stamp) -> bool {
@@ -364,7 +425,7 @@ impl Core {
         let max = self.config.settings.tools().limits.max_attached_sessions;
         let current = self.hook_is(stamp);
         let counted = (self.launched.as_mut().filter(|_| current)).is_some_and(|hook| {
-            if hook.sessions.iter().any(|s| s.id == session_id) {
+            if hook.session(session_id).is_some() {
                 return true;
             }
             match &mut hook.opening {
@@ -415,7 +476,7 @@ impl Core {
     }
 
     pub(super) fn session_loaded(&self, session: &str) -> bool {
-        (self.launched.as_ref()).is_some_and(|hook| hook.sessions.iter().any(|s| s.id == session))
+        (self.launched.as_ref()).is_some_and(|hook| hook.session(session).is_some())
     }
 
     /// Whether `session` is loaded in this connection, or now admitted because its hook
@@ -425,7 +486,7 @@ impl Core {
         let Some(hook) = self.launched.as_mut() else {
             return false;
         };
-        if hook.sessions.iter().any(|s| s.id == session) {
+        if hook.session(session).is_some() {
             return true;
         }
         if !(hook.opening.as_ref()).is_some_and(|open| open.attached.contains(session)) {
@@ -466,9 +527,9 @@ impl Core {
         let current = self.hook_is(stamp);
         let found = (self.launched.as_mut().filter(|_| current)).and_then(|hook| {
             let at = hook.calls.iter().position(|c| c.key == request.operation)?;
-            Some(hook.calls.remove(at))
+            Some((hook.paths.runtime, hook.calls.remove(at)))
         });
-        let Some(call) = found else {
+        let Some((runtime, call)) = found else {
             let _ = reply.send(ReportReply::NotRecorded);
             return;
         };
@@ -477,60 +538,81 @@ impl Core {
             return;
         };
         let completed = request.outcome == Outcome::Completed;
-        if allowed.recorded {
-            let outcome = if completed {
-                operations::Outcome::Completed { provider_ref: None }
-            } else {
-                // A failure the hook reports may still have had an effect.
-                operations::Outcome::Failed { no_effect: false }
-            };
-            let recorded = match self.permissions.as_ref() {
-                Some(store) => store
-                    .record_outcome(&allowed.operation, &outcome, self.clock.now_ms())
-                    .map_err(|e| e.to_string()),
-                None => Err("the permission store is unavailable".to_owned()),
-            };
-            if let Err(e) = recorded {
-                self.log.warn(
-                    Component::Engine,
-                    format!(
-                        "outcome of operation {} not recorded: {e}",
-                        allowed.operation
-                    ),
-                );
-                let _ = reply.send(ReportReply::NotRecorded);
-                return;
-            }
+        if let Some(operation) = &allowed.recorded
+            && !self.record_outcome(operation, completed)
+        {
+            let _ = reply.send(ReportReply::NotRecorded);
+            return;
         }
         self.save_staged(&allowed.staged);
-        let max = self.config.settings.tools().limits.max_result_bytes;
-        let result = request.result.as_deref().filter(|r| r.len() <= max);
-        if let Some(ToolRule::Browser { lists_pages, .. }) =
-            TOOL_FACTS.rule(allowed.runtime, &allowed.tool)
-        {
-            if *lists_pages {
-                let whole = result.filter(|_| completed && !request.truncated);
-                let listing = whole.and_then(|result| result_text(allowed.runtime, result, true));
-                self.receive_listing(&call.session, &call.key, listing.as_deref());
-            }
-            if !completed {
-                let text = match result {
-                    Some(result) if request.truncated => Some(result.to_owned()),
-                    Some(result) => result_text(allowed.runtime, result, false),
-                    None => None,
-                };
-                self.show_first_step(call.generation, text.as_deref());
-            }
+        if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
+            let listing = lists_pages.then_some((call.session.as_str(), call.key.as_str()));
+            self.learn_from_browser(runtime, call.generation, listing, request);
         }
         let expected = (self.turn.as_mut())
             .filter(|turn| turn.generation == call.generation)
             .and_then(|turn| turn.write_verification.as_mut())
             .is_some_and(|write| completed && write.write.hash(&call.key));
-        if let (Some(sha), Some(target), true) = (allowed.writes, allowed.target, expected) {
-            let written = (call.generation, call.key);
-            self.hash_write(written, (target, sha), reply);
+        let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
+        match written {
+            Some((target, sha)) if expected => {
+                self.hash_write((call.generation, call.key), (target, sha), reply);
+            }
+            _ => {
+                let _ = reply.send(ReportReply::Recorded);
+            }
+        }
+    }
+
+    /// Records the outcome the hook reported for the operation `operation`: whether it was
+    /// recorded.
+    fn record_outcome(&self, operation: &str, completed: bool) -> bool {
+        let outcome = if completed {
+            operations::Outcome::Completed { provider_ref: None }
         } else {
-            let _ = reply.send(ReportReply::Recorded);
+            // A failure the hook reports may still have had an effect.
+            operations::Outcome::Failed { no_effect: false }
+        };
+        let recorded = match self.permissions.as_ref() {
+            Some(store) => store
+                .record_outcome(operation, &outcome, self.clock.now_ms())
+                .map_err(|e| e.to_string()),
+            None => Err("the permission store is unavailable".to_owned()),
+        };
+        if let Err(e) = &recorded {
+            self.log.warn(
+                Component::Engine,
+                format!("outcome of operation {operation} not recorded: {e}"),
+            );
+        }
+        recorded.is_ok()
+    }
+
+    /// What the report of a browser step of the turn `generation` says: the open pages of its
+    /// session when it is the `listing` (session and key) and lists them whole, and, when it
+    /// failed, whether the server could not reach the browser.
+    fn learn_from_browser(
+        &mut self,
+        runtime: RuntimeKind,
+        generation: u64,
+        listing: Option<(&str, &str)>,
+        request: &ReportRequest,
+    ) {
+        let max = self.config.settings.tools().limits.max_result_bytes;
+        let result = request.result.as_deref().filter(|r| r.len() <= max);
+        let completed = request.outcome == Outcome::Completed;
+        if let Some((session, key)) = listing {
+            let whole = result.filter(|_| completed && !request.truncated);
+            let text = whole.and_then(|result| listing_text(runtime, result));
+            self.receive_listing(session, key, text.as_deref());
+        }
+        if !completed {
+            let text = match result {
+                Some(result) if request.truncated => Some(result.to_owned()),
+                Some(result) => failure_text(runtime, result),
+                None => None,
+            };
+            self.show_first_step(generation, text.as_deref());
         }
     }
 
@@ -539,7 +621,7 @@ impl Core {
     /// list leaves no page known.
     fn receive_listing(&mut self, session: &str, key: &str, listing: Option<&str>) {
         let Some(known) = (self.launched.as_mut())
-            .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == session))
+            .and_then(|hook| hook.session_mut(session))
             .filter(|s| s.listing.as_deref() == Some(key))
         else {
             return;
@@ -564,13 +646,10 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if turn.generation != generation
-            || turn.first_step_shown
-            || !text.is_some_and(|text| step.needed_for(text))
-        {
+        let shown = (turn.tool_activity.iter()).any(|shown| shown.id == FIRST_STEP_ACTIVITY);
+        if turn.generation != generation || shown || !text.is_some_and(|t| step.needed_for(t)) {
             return;
         }
-        turn.first_step_shown = true;
         self.show_tool_activity(ToolActivity {
             id: FIRST_STEP_ACTIVITY.to_owned(),
             title: Some(step.text),
@@ -581,8 +660,7 @@ impl Core {
     }
 
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
-        let hook = self.launched.as_ref()?;
-        Some(&hook.sessions.iter().find(|s| s.id == session)?.pages)
+        Some(&self.launched.as_ref()?.session(session)?.pages)
     }
 
     /// EVY hashes the file of the turn's expected write itself, off the loop, within
@@ -645,8 +723,8 @@ impl Core {
             end,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
         ) {
-            for (_, call) in self.turn_calls().filter(|(id, _)| *id == activity.id) {
-                call.state = CallState::Ended;
+            for (_, state, _) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
+                *state = CallState::Ended;
             }
         }
         if let Some(turn) = self.turn.as_mut()
@@ -662,8 +740,8 @@ impl Core {
     /// bounded.
     fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;
-        let shaped = match self.turn_calls().find(|(id, _)| *id == activity.id) {
-            Some((_, call)) => call.shown(activity),
+        let shaped = match self.turn_calls().find(|(id, ..)| *id == activity.id) {
+            Some((.., detail)) => detail.shown(activity),
             None => activity,
         };
         ToolActivity {
@@ -677,16 +755,16 @@ impl Core {
     /// What the owner is shown of a runtime question: each command the live turn allowed in
     /// its session, where the question quotes it as sent, without the prefix EVY put before it.
     pub(super) fn shown_question(&mut self, mut request: PermissionRequest) -> PermissionRequest {
-        let commands: Vec<(String, String)> = (self.turn_calls())
-            .filter_map(|(_, call)| {
-                let (_, prefix, sent) = call.command()?;
-                let original = crate::runtime::commands::shown(sent, prefix);
-                Some((sent.to_owned(), original.to_owned()))
+        let sent: Vec<(String, String)> = (self.turn_calls())
+            .filter_map(|(.., detail)| {
+                let (prefix, sent) = detail.command()?;
+                Some((prefix.to_owned(), sent.to_owned()))
             })
             .collect();
-        for (sent, original) in commands {
-            request.title = (request.title).map(|title| title.replace(&sent, &original));
-            request.preview = request.preview.replace(&sent, &original);
+        for (prefix, sent) in sent {
+            let shown = |text: String| commands::shown(&text, &prefix, &sent).unwrap_or(text);
+            request.title = request.title.map(shown);
+            request.preview = shown(request.preview);
         }
         request
     }
@@ -823,19 +901,26 @@ impl Core {
 /// runtime's tool call id has this form.
 pub(crate) const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
 
-/// The text of a browser tool's result: Pi's as it is, Hermes' from inside its envelope. A
-/// `completed` result has one only when the envelope holds nothing but a text result; a failed
-/// one reads the error, or the result when there is none.
-fn result_text(runtime: RuntimeKind, result: &str, completed: bool) -> Option<String> {
+/// The text of a browser listing's result: Pi's as it is, Hermes' only when its envelope holds
+/// nothing but a text result.
+fn listing_text(runtime: RuntimeKind, result: &str) -> Option<String> {
     if runtime == RuntimeKind::Pi {
         return Some(result.to_owned());
     }
     let envelope = &TOOL_FACTS.browser.result_envelope;
     let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
-    if completed {
-        let only = parsed.get(&envelope.result).filter(|_| parsed.len() == 1)?;
-        return only.as_str().map(str::to_owned);
+    let only = parsed.get(&envelope.result).filter(|_| parsed.len() == 1)?;
+    only.as_str().map(str::to_owned)
+}
+
+/// The text of a failed browser step's result: Pi's as it is, Hermes' error from inside its
+/// envelope, or its result when there is none.
+fn failure_text(runtime: RuntimeKind, result: &str) -> Option<String> {
+    if runtime == RuntimeKind::Pi {
+        return Some(result.to_owned());
     }
+    let envelope = &TOOL_FACTS.browser.result_envelope;
+    let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
     let value = (parsed.get(&envelope.error)).or_else(|| parsed.get(&envelope.result))?;
     Some(
         value
@@ -850,28 +935,13 @@ mod tests {
 
     use super::*;
 
-    fn allowed(
-        tool: &str,
-        arguments: Value,
-        target: Option<&str>,
-        prefix: Option<&str>,
-    ) -> Allowed {
-        Allowed {
-            operation: String::new(),
-            recorded: false,
-            staged: Vec::new(),
-            runtime: RuntimeKind::Pi,
+    fn detail(tool: &str, arguments: Value, sent: Sent) -> Detail {
+        Detail {
             tool: tool.to_owned(),
             arguments,
-            target: target.map(|path| facts::Target {
-                path: path.to_owned(),
-                version: None,
-                outside: false,
-                protected: false,
-            }),
-            prefix: prefix.map(str::to_owned),
+            target: None,
+            sent,
             writes: None,
-            state: CallState::Running,
         }
     }
 
@@ -896,7 +966,15 @@ mod tests {
     fn a_command_is_shown_without_the_prefix_only_where_it_was_put() {
         let prefix = "export EVY=1; ";
         let sent = format!("{prefix}ls notes");
-        let call = allowed("bash", json!({"command": sent}), None, Some(prefix));
+        let call = detail(
+            "bash",
+            json!({"command": sent}),
+            Sent::Command {
+                field: "command".to_owned(),
+                prefix: prefix.to_owned(),
+                sent: sent.clone(),
+            },
+        );
         let literal = format!("echo '{prefix}' said {prefix}");
         let shown = call.shown(activity(
             &format!("bash: {sent}"),
@@ -923,11 +1001,13 @@ mod tests {
     fn a_file_tool_is_shown_with_the_path_evy_checked() {
         let checked = "/workspace/notes/plan.txt";
         let spelled = "notes/../notes/plan.txt";
-        let call = allowed(
+        let call = detail(
             "write",
-            json!({"path": spelled, "content": "plan"}),
-            Some(checked),
-            None,
+            json!({"path": checked, "content": "plan"}),
+            Sent::File {
+                field: "path".to_owned(),
+                path: checked.to_owned(),
+            },
         );
         let diff = |path: &str| json!({"type": "diff", "path": path, "newText": "plan"});
         let shown = call.shown(activity(
@@ -958,13 +1038,10 @@ mod tests {
         };
         let wrapped = field(&envelope.result, list.into()).to_string();
         assert_eq!(
-            result_text(RuntimeKind::Hermes, &wrapped, true).as_deref(),
+            listing_text(RuntimeKind::Hermes, &wrapped).as_deref(),
             Some(list)
         );
-        assert_eq!(
-            result_text(RuntimeKind::Pi, list, true).as_deref(),
-            Some(list)
-        );
+        assert_eq!(listing_text(RuntimeKind::Pi, list).as_deref(), Some(list));
         let mut both = field(&envelope.result, list.into());
         both[&envelope.error] = list.into();
         for unreadable in [
@@ -973,12 +1050,12 @@ mod tests {
             field(&envelope.result, serde_json::json!([list])).to_string(),
             list.to_owned(),
         ] {
-            assert_eq!(result_text(RuntimeKind::Hermes, &unreadable, true), None);
+            assert_eq!(listing_text(RuntimeKind::Hermes, &unreadable), None);
         }
         // A failure's text is its error, which a listing never reads.
         let failed = field(&envelope.error, list.into()).to_string();
         assert_eq!(
-            result_text(RuntimeKind::Hermes, &failed, false).as_deref(),
+            failure_text(RuntimeKind::Hermes, &failed).as_deref(),
             Some(list)
         );
     }

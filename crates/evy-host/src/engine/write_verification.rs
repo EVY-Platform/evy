@@ -3,7 +3,7 @@
 //! This classification guides the runtime and delays reply delivery. The hook's check still
 //! decides whether the operation may run, and its report gives the outcome.
 
-use super::facts::{self, TOOL_FACTS, ToolRule};
+use super::facts::{self, ToolRule};
 use super::policy::{EffectKind, Operation};
 
 pub(super) struct WriteVerification {
@@ -57,11 +57,12 @@ impl WriteVerification {
         prompt
     }
 
-    pub fn matches(&self, op: &Operation, tool: &str) -> bool {
+    /// Whether `op`, a call of a tool under `rule`, is a whole-file write of the target.
+    pub fn matches(&self, op: &Operation, rule: Option<&ToolRule>) -> bool {
         // A whole-file write can be classified as an edit when a version already exists.
         // Match the native tool's contract and the bound document independently of that effect.
         matches!(
-            TOOL_FACTS.rule(op.runtime(), tool),
+            rule,
             Some(ToolRule::File {
                 effect: EffectKind::Create,
                 ..

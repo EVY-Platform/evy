@@ -289,6 +289,19 @@ pub(crate) struct PageQuery {
 /// Each site's subject, as the local model named it, for the life of the host process.
 pub(crate) type Subjects = HashMap<String, String>;
 
+impl Derived {
+    /// `facts`, shown as `shown`, with no question, file or refusal.
+    fn of(facts: Facts, shown: Shown) -> Derived {
+        Derived {
+            facts,
+            shown,
+            query: None,
+            target: None,
+            refusal: None,
+        }
+    }
+}
+
 /// Payloads and paths stay out of logs.
 impl fmt::Debug for Derived {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -355,29 +368,24 @@ pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
 
 /// Nothing is established: assessed, it pauses.
 fn unresolved(route: Route, shown: Shown) -> Derived {
-    Derived {
-        query: None,
-        facts: Facts {
-            route,
-            account: None,
-            resource: Resource {
-                nature: None,
-                container: None,
-                visibility: Visibility::Unknown,
-                document: None,
-                domain: None,
-                scope: Scope::Single,
-                names: Vec::new(),
-            },
-            effect: Effect::new(EffectKind::Unknown, None).expect("no terms"),
-            destination: Destination::new(Place::Unknown, None).expect("no identity"),
-            audience: Audience::Unknown,
-            target_version: None,
+    let facts = Facts {
+        route,
+        account: None,
+        resource: Resource {
+            nature: None,
+            container: None,
+            visibility: Visibility::Unknown,
+            document: None,
+            domain: None,
+            scope: Scope::Single,
+            names: Vec::new(),
         },
-        shown,
-        target: None,
-        refusal: None,
-    }
+        effect: Effect::new(EffectKind::Unknown, None).expect("no terms"),
+        destination: Destination::new(Place::Unknown, None).expect("no identity"),
+        audience: Audience::Unknown,
+        target_version: None,
+    };
+    Derived::of(facts, shown)
 }
 
 fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKind) -> Facts {
@@ -408,9 +416,10 @@ fn file(runtime: RuntimeKind, effect: EffectKind, observed: &Observation) -> Der
     let target = match observed {
         Observation::File(target) => target,
         Observation::Unbound => {
-            let mut derived = unresolved(Route::File, Shown::Unknown);
-            derived.refusal = Some(TOOL_FACTS.reasons.unbound.clone());
-            return derived;
+            return Derived {
+                refusal: Some(TOOL_FACTS.reasons.unbound.clone()),
+                ..unresolved(Route::File, Shown::Unknown)
+            };
         }
         Observation::Unresolved { shown } => {
             let shown = Shown::File {
@@ -443,13 +452,9 @@ fn file(runtime: RuntimeKind, effect: EffectKind, observed: &Observation) -> Der
         Some(Version::Missing) | None => {}
     }
     Derived {
-        facts,
-        shown,
-        query: None,
         target: Some(target.clone()),
-        refusal: target
-            .protected
-            .then(|| TOOL_FACTS.reasons.protected.clone()),
+        refusal: (target.protected).then(|| TOOL_FACTS.reasons.protected.clone()),
+        ..Derived::of(facts, shown)
     }
 }
 
@@ -482,26 +487,16 @@ fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
     } else {
         (&rules.unestablished, None)
     };
-    Derived {
-        facts: local(nature, Route::Shell, document, effect),
-        shown: Shown::Command {
-            command: command.to_owned(),
-            folder,
-        },
-        query: None,
-        target: None,
-        refusal: None,
-    }
+    let shown = Shown::Command {
+        command: command.to_owned(),
+        folder,
+    };
+    Derived::of(local(nature, Route::Shell, document, effect), shown)
 }
 
 fn listed(effect: EffectKind) -> Derived {
-    Derived {
-        facts: local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect),
-        shown: Shown::Unknown,
-        query: None,
-        target: None,
-        refusal: None,
-    }
+    let facts = local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect);
+    Derived::of(facts, Shown::Unknown)
 }
 
 /// A step on the page at `address`, whose title is `title` when EVY knows it. Without an
@@ -519,13 +514,8 @@ fn page_facts(
         Some((url, site, title))
     });
     let Some((page, site, title)) = page else {
-        return Derived {
-            facts: local(&rules.unestablished, Route::Browser, None, effect),
-            shown: Shown::Unknown,
-            query: None,
-            target: None,
-            refusal: None,
-        };
+        let facts = local(&rules.unestablished, Route::Browser, None, effect);
+        return Derived::of(facts, Shown::Unknown);
     };
     let subject = subjects.get(&site);
     let nature = page_nature(rules, subject.map(String::as_str));
@@ -550,15 +540,13 @@ fn page_facts(
             title: title.map(str::to_owned),
         },
     });
+    let shown = Shown::Page {
+        site,
+        url: page.as_str().to_owned(),
+    };
     Derived {
-        facts,
-        shown: Shown::Page {
-            site,
-            url: page.as_str().to_owned(),
-        },
         query,
-        target: None,
-        refusal: None,
+        ..Derived::of(facts, shown)
     }
 }
 

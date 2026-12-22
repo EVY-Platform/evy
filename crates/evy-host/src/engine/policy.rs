@@ -633,6 +633,10 @@ impl Operation {
         &self.parameters
     }
 
+    pub(crate) fn into_parameters(self) -> serde_json::Value {
+        self.parameters
+    }
+
     /// SHA-256 (lowercase hex) of the verified facts and the canonical final parameters.
     pub(crate) fn digest(&self) -> &str {
         &self.digest
