@@ -6099,11 +6099,7 @@ async fn hooks_a_checked_call_runs_and_the_turn_commits() {
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
         let reply = host.prompt(None, &FAKE.keywords.checked_call).await;
         let allow = WIRE["replies"]["allow"]["decision"].as_str().unwrap();
-        assert_eq!(
-            reply.ok(),
-            fill(&FAKE.replies.checked, &[("decision", allow)]),
-            "{kind}"
-        );
+        assert_eq!(reply.ok(), FAKE.replies.checked(allow), "{kind}");
         let turns = host.store.turns(&reply.conversation_id).unwrap();
         let called = &FAKE.hook.calls[&kind].tool_call_id;
         assert!(

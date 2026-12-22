@@ -258,7 +258,7 @@ pub struct FakeReplies {
     pub permission_withdrawn: String,
     /// The stderr line for every answered request, which also reaches a cancelled prompt's test.
     pub permission_report: String,
-    /// The `checked_call` reply; `{decision}` is the check's answer.
+    /// The `checked_call` reply ([`FakeReplies::checked`]).
     pub checked: String,
     /// The result a reported call carries when the allow asked for it.
     pub hook_result: String,
@@ -272,6 +272,11 @@ pub struct FakeReplies {
 }
 
 impl FakeReplies {
+    /// `decision` is the check's answer.
+    pub fn checked(&self, decision: &str) -> String {
+        fill(&self.checked, &[("decision", decision)])
+    }
+
     pub fn echo(&self, prompt: &str) -> String {
         fill(&self.echo, &[("prompt", prompt)])
     }

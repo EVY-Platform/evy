@@ -254,6 +254,12 @@ fn notify_update(session_id: &str, update: SessionUpdate) {
     );
 }
 
+/// The tool call `call` starts.
+fn tool_started(session_id: &str, call: ToolCall) {
+    let call = call.status(ToolCallStatus::InProgress);
+    notify_update(session_id, SessionUpdate::ToolCall(call));
+}
+
 /// A status-only update of the tool call `id`.
 fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
     notify_update(
@@ -512,7 +518,7 @@ impl Agent {
         let answer = self.check(session_id, &call.tool_call_id, call).await;
         let decision = answer["decision"].as_str().unwrap_or_default().to_owned();
         let Some(operation) = answer["operation"].as_str() else {
-            return fill(&FAKE.replies.checked, &[("decision", &decision)]);
+            return FAKE.replies.checked(&decision);
         };
         let mut arguments = call.arguments.clone();
         if let (Some(fields), Some(replaced)) =
@@ -520,19 +526,13 @@ impl Agent {
         {
             fields.extend(replaced.clone());
         }
-        notify_update(
-            session_id,
-            SessionUpdate::ToolCall(
-                ToolCall::new(call.tool_call_id.as_str(), call.tool.as_str())
-                    .status(ToolCallStatus::InProgress)
-                    .raw_input(arguments),
-            ),
-        );
+        let started = ToolCall::new(call.tool_call_id.as_str(), call.tool.as_str());
+        tool_started(session_id, started.raw_input(arguments));
         tool_status(session_id, &call.tool_call_id, ToolCallStatus::Completed);
         let wanted = answer["result"].as_u64().is_some_and(|wanted| wanted > 0);
         let result = wanted.then_some(FAKE.replies.hook_result.as_str());
         self.report(operation, result).await;
-        fill(&FAKE.replies.checked, &[("decision", &decision)])
+        FAKE.replies.checked(&decision)
     }
 
     /// Checks the runtime's command; once allowed, asks a question as Hermes does for a command
@@ -543,7 +543,7 @@ impl Agent {
         let answer = self.check(session_id, &call.tool_call_id, call).await;
         let Some(operation) = answer["operation"].as_str() else {
             let decision = answer["decision"].as_str().unwrap_or_default();
-            return fill(&FAKE.replies.checked, &[("decision", decision)]);
+            return FAKE.replies.checked(decision);
         };
         let shown = &FAKE.permission.command;
         let reply = (self.command_question(session_id, &call.tool_call_id, shown)).await;
@@ -582,17 +582,14 @@ impl Agent {
                     // Titled and described as Hermes does: a title of its own rendering of the
                     // command run, on one line, and the command run as text.
                     let rendered = sent.split_whitespace().collect::<Vec<_>>().join(" ");
-                    notify_update(
+                    tool_started(
                         session_id,
-                        SessionUpdate::ToolCall(
-                            ToolCall::new(id, format!("{}: {rendered}", command.tool))
-                                .status(ToolCallStatus::InProgress)
-                                .content(vec![ToolCallContent::from(format!("$ {sent}"))])
-                                .raw_input(json!({
-                                    "command": sent,
-                                    &FAKE.hook.echo_field: sent,
-                                })),
-                        ),
+                        ToolCall::new(id, format!("{}: {rendered}", command.tool))
+                            .content(vec![ToolCallContent::from(format!("$ {sent}"))])
+                            .raw_input(json!({
+                                "command": sent,
+                                &FAKE.hook.echo_field: sent,
+                            })),
                     );
                 }
                 continue;
@@ -616,12 +613,7 @@ impl Agent {
                     allowed.push_back(operation.to_owned());
                 }
             } else if *word == steps.start || *word == steps.start_empty {
-                notify_update(
-                    session_id,
-                    SessionUpdate::ToolCall(
-                        ToolCall::new(id, call.tool.as_str()).status(ToolCallStatus::InProgress),
-                    ),
-                );
+                tool_started(session_id, ToolCall::new(id, call.tool.as_str()));
             } else if *word == steps.fail {
                 tool_status(session_id, id, ToolCallStatus::Failed);
             } else if *word == steps.report {
@@ -676,12 +668,7 @@ impl Agent {
         } else {
             unchecked.tool_call_id.as_str()
         };
-        notify_update(
-            session_id,
-            SessionUpdate::ToolCall(
-                ToolCall::new(id, unchecked.title.as_str()).status(ToolCallStatus::InProgress),
-            ),
-        );
+        tool_started(session_id, ToolCall::new(id, unchecked.title.as_str()));
         if !open {
             tool_status(session_id, id, ToolCallStatus::Completed);
         }
@@ -1110,13 +1097,7 @@ impl Agent {
                 ),
             );
             let reply = self.settle(ask).await;
-            notify_update(
-                session_id,
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    p.card.tool_call.as_str(),
-                    ToolCallUpdateFields::new().status(status(&p.card.finished)),
-                )),
-            );
+            tool_status(session_id, &p.card.tool_call, status(&p.card.finished));
             reply
         } else {
             return None;
