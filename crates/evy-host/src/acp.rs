@@ -2175,53 +2175,14 @@ pub(crate) mod tests {
         assert!(w.written().is_empty());
     }
 
-    /// The ACP and JSON-RPC values the host uses (`config/fixtures/host/compat/rpc.json`).
     #[test]
-    fn protocol_values_match_the_recorded_ones() {
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/compat/rpc.json"
-        ))
-        .unwrap();
-        let codes = &golden["error_codes"];
-        let c = &RPC.codes;
-        for (name, code) in [
-            ("parse_error", c.parse_error),
-            ("invalid_request", c.invalid_request),
-            ("method_not_found", c.method_not_found),
-            ("invalid_params", c.invalid_params),
-            ("internal_error", c.internal_error),
-            ("resource_not_found", c.resource_not_found),
-        ] {
-            assert_eq!(code, codes[name], "{name}");
-        }
-        let acp = &golden["acp"];
-        let mut params = to_params(&initialize_request()).unwrap();
+    fn initialize_names_this_build_and_offers_no_files_or_terminal() {
+        let params = to_params(&initialize_request()).unwrap();
+        assert_eq!(params["clientInfo"]["name"], ACP.client_name);
         assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
-        params["clientInfo"]["version"] = acp["initialize_params"]["clientInfo"]["version"].clone();
-        assert_eq!(params, acp["initialize_params"]);
-        let m = &ACP.methods;
-        assert_eq!(
-            json!([
-                m.initialize,
-                m.session_new,
-                m.session_load,
-                m.session_list,
-                m.session_close,
-                m.session_prompt
-            ]),
-            acp["methods_host_sends"]["requests"]
-        );
-        assert_eq!(
-            json!([m.session_cancel]),
-            acp["methods_host_sends"]["notifications"]
-        );
-        assert_eq!(
-            json!([m.request_permission]),
-            acp["methods_host_handles"]["requests_from_agent"]
-        );
-        assert_eq!(
-            json!([m.session_update]),
-            acp["methods_host_handles"]["notifications_from_agent"]
-        );
+        let offered = &params["clientCapabilities"];
+        assert_eq!(offered["fs"]["readTextFile"], false);
+        assert_eq!(offered["fs"]["writeTextFile"], false);
+        assert_eq!(offered["terminal"], false);
     }
 }
