@@ -295,13 +295,12 @@ impl fmt::Debug for Derived {
 /// `observed` is what [`observe`] found for this call.
 pub(crate) fn derive(
     paths: &PathContext,
-    tool: &str,
+    rule: Option<&ToolRule>,
     arguments: &Value,
     observed: &Observation,
     pages: &Pages,
     subjects: &Subjects,
 ) -> Derived {
-    let rule = TOOL_FACTS.rule(paths.runtime, tool);
     let text = |name: &str| arguments.get(name).and_then(Value::as_str);
     match rule {
         Some(ToolRule::File {
@@ -412,7 +411,6 @@ fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Der
             };
             return unresolved(Route::File, shown);
         }
-        Observation::NotFile => return unresolved(Route::File, Shown::Unknown),
     };
     let shown = Shown::File {
         path: target.path.clone(),
@@ -788,7 +786,7 @@ pub(crate) mod fixture {
         let observed = call.observed(&paths);
         super::derive(
             &paths,
-            &call.tool,
+            super::TOOL_FACTS.rule(runtime, &call.tool),
             &call.arguments,
             &observed,
             pages,
@@ -1003,6 +1001,21 @@ mod tests {
         }
     }
 
+    /// What a call of the browser's `tool` derives.
+    fn browser_step(
+        paths: &PathContext,
+        tool: &str,
+        arguments: &Value,
+        pages: &Pages,
+        subjects: &Subjects,
+    ) -> Derived {
+        let no_file = Observation::Unresolved {
+            shown: String::new(),
+        };
+        let rule = TOOL_FACTS.rule(paths.runtime, tool);
+        derive(paths, rule, arguments, &no_file, pages, subjects)
+    }
+
     fn known(pages: &Pages) -> BTreeMap<String, String> {
         (pages.addresses.iter())
             .map(|(id, address)| (id.to_string(), address.clone()))
@@ -1016,11 +1029,10 @@ mod tests {
         for runtime in RuntimeKind::ALL {
             let mut pages = Pages::default();
             let step_on = |pages: &Pages, page: u64| {
-                derive(
+                browser_step(
                     &fixture_paths(runtime, &FX.workspace),
                     "mcp__chrome_devtools__click",
                     &serde_json::json!({"pageId": page, "uid": "1_4"}),
-                    &Observation::NotFile,
                     pages,
                     &Subjects::new(),
                 )
@@ -1083,11 +1095,10 @@ mod tests {
 
         let paths = fixture_paths(RuntimeKind::Pi, &FX.workspace);
         let step = |subjects: &Subjects| {
-            derive(
+            browser_step(
                 &paths,
                 "mcp__chrome_devtools__take_snapshot",
                 &serde_json::json!({}),
-                &Observation::NotFile,
                 &listed,
                 subjects,
             )
@@ -1149,14 +1160,8 @@ mod tests {
                 let name = format!("{runtime} {}", ruling.name);
                 let paths = fixture_paths(runtime, &FX.workspace);
                 let derive_on = |arguments: &Value| {
-                    let derived = derive(
-                        &paths,
-                        &ruling.tool,
-                        arguments,
-                        &Observation::NotFile,
-                        &pages,
-                        &FX.subjects,
-                    );
+                    let derived =
+                        browser_step(&paths, &ruling.tool, arguments, &pages, &FX.subjects);
                     assert!(derived.query.is_none(), "{name}");
                     let turn = TurnContext {
                         runtime,
@@ -1211,14 +1216,7 @@ mod tests {
                     let site = site(&url).unwrap();
                     let subject = FX.subjects[op.account().unwrap()].clone();
                     subjects.insert(site, subject);
-                    let derived = derive(
-                        &paths,
-                        &ruling.tool,
-                        &moved,
-                        &Observation::NotFile,
-                        &pages,
-                        &subjects,
-                    );
+                    let derived = browser_step(&paths, &ruling.tool, &moved, &pages, &subjects);
                     Operation::new(name.as_str(), op.context().clone(), derived.facts, moved)
                         .unwrap()
                 };

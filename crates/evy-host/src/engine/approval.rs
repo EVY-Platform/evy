@@ -180,6 +180,7 @@ impl Approvals {
 struct Looking {
     key: String,
     request: CheckRequest,
+    rule: Option<&'static ToolRule>,
     deadline: Instant,
     reply: oneshot::Sender<CheckReply>,
     _look: AbortOnDrop,
@@ -550,9 +551,10 @@ impl Core {
             return deny(reply, Denial::NotEnabled);
         }
         let paths = launched.paths.clone();
-        let look = match facts::Look::of(paths.runtime, &request.tool, &request.arguments) {
+        let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
+        let look = match facts::Look::of(rule, &request.arguments) {
             Ok(look) => look,
-            Err(known) => return self.checked(generation, request, &known, deadline, reply),
+            Err(known) => return self.checked(generation, request, rule, &known, deadline, reply),
         };
         let wait = self.config.settings.tools().observe_wait;
         let key = new_id();
@@ -577,6 +579,7 @@ impl Core {
             turn.approvals.looking.push(Looking {
                 key,
                 request,
+                rule,
                 deadline,
                 reply,
                 _look: AbortOnDrop(task),
@@ -612,6 +615,7 @@ impl Core {
         self.checked(
             generation,
             looked.request,
+            looked.rule,
             &observed,
             looked.deadline,
             looked.reply,
@@ -623,6 +627,7 @@ impl Core {
         &mut self,
         generation: u64,
         request: CheckRequest,
+        rule: Option<&'static ToolRule>,
         observed: &Observation,
         deadline: Instant,
         reply: oneshot::Sender<CheckReply>,
@@ -653,13 +658,12 @@ impl Core {
             refusal,
         } = facts::derive(
             &launched.paths,
-            &request.tool,
+            rule,
             &request.arguments,
             observed,
             pages,
             &self.page_subjects,
         );
-        let rule = TOOL_FACTS.rule(runtime, &request.tool);
         let sent = self.sent(rule, &request.arguments, target.as_ref());
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {

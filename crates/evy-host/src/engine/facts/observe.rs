@@ -47,12 +47,11 @@ pub(crate) struct PathContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Observation {
-    /// Not a file tool.
-    NotFile,
     /// An argument Hermes would act on that no checked path binds (a V4A patch body, another
     /// profile's files).
     Unbound,
-    /// The target cannot be established: what the call named, as given.
+    /// No target is established: what the call named, as given, and nothing for a tool that is
+    /// not a file tool.
     Unresolved {
         shown: String,
     },
@@ -103,22 +102,18 @@ pub(crate) struct Look {
 }
 
 impl Look {
-    /// What `tool`'s call with `arguments` names on `runtime`: `Err` with what the arguments
-    /// already establish when no look at the file system is needed.
-    pub(crate) fn of(
-        runtime: RuntimeKind,
-        tool: &str,
-        arguments: &Value,
-    ) -> Result<Look, Observation> {
+    /// What a call with `arguments` of the tool under `rule` names: `Err` with what the
+    /// arguments already establish when no look at the file system is needed.
+    pub(crate) fn of(rule: Option<&ToolRule>, arguments: &Value) -> Result<Look, Observation> {
         let Some(ToolRule::File {
             effect,
             path,
             default_path,
             unbound,
             ..
-        }) = TOOL_FACTS.rule(runtime, tool)
+        }) = rule
         else {
-            return Err(Observation::NotFile);
+            return Err(unresolved(""));
         };
         if (unbound.iter()).any(|name| arguments.get(name).is_some_and(|v| !v.is_null())) {
             return Err(Observation::Unbound);
@@ -148,7 +143,8 @@ impl Look {
 /// What a call of `tool` with `arguments` names on disk. Reads the file system.
 #[cfg(test)]
 pub(crate) fn observe(tool: &str, arguments: &Value, paths: &PathContext) -> Observation {
-    Look::of(paths.runtime, tool, arguments).map_or_else(|known| known, |look| look.observe(paths))
+    let rule = TOOL_FACTS.rule(paths.runtime, tool);
+    Look::of(rule, arguments).map_or_else(|known| known, |look| look.observe(paths))
 }
 
 /// `read` off the engine loop, if it ends within `wait`.
