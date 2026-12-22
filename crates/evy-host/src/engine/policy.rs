@@ -637,6 +637,7 @@ impl Operation {
     }
 
     /// SHA-256 (lowercase hex) of the verified facts and the canonical final parameters.
+    #[cfg(test)]
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }

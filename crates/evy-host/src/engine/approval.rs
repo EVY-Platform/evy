@@ -8,8 +8,8 @@
 //!   answer, the classifier's timeout or the end of the turn) and joins the two answers
 //!   ([`policy::join`]), matches it against what the owner asked for in this turn (each match
 //!   is consumed once), looks up saved grants and decides. Each (session, call id) is checked
-//!   once per turn. An allow begins and claims the operation in the store back to back, so it
-//!   is dispatched the moment it is answered; routine work with no authority to record stays
+//!   once per turn. Before an allow is answered, one store transaction checks its saved
+//!   grants again and records it as dispatched; routine work with no authority to record stays
 //!   in memory. A mutation's target is observed again just before that, and a changed file is
 //!   denied. A deny is recorded and answered at once; a question holds the check until the
 //!   owner answers, the question expires, the hook hangs up, or the turn is stopped, switched
@@ -416,7 +416,7 @@ pub(super) fn open_permissions(
             );
         })
         .ok()?;
-    let recovered = store
+    let unknown = store
         .recover(now_ms)
         .inspect_err(|e| {
             log.error(
@@ -425,13 +425,10 @@ pub(super) fn open_permissions(
             );
         })
         .ok()?;
-    if recovered.expired != 0 || recovered.unknown != 0 {
+    if unknown != 0 {
         log.info(
             Component::Engine,
-            format!(
-                "recovered permissions: {} expired, {} unknown",
-                recovered.expired, recovered.unknown
-            ),
+            format!("recovered permissions: {unknown} unknown"),
         );
     }
     Some(store)
@@ -1080,7 +1077,6 @@ impl Core {
                 &entry.assessment.category,
                 authority,
                 &checks,
-                store.policy_version(),
                 now_ms,
             )),
             _ => None,

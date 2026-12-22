@@ -620,8 +620,7 @@ impl Core {
         let outcome = if completed {
             operations::Outcome::Completed { provider_ref: None }
         } else {
-            // A failure the hook reports may still have had an effect.
-            operations::Outcome::Failed { no_effect: false }
+            operations::Outcome::Failed
         };
         let recorded = match self.permissions.as_ref() {
             Some(store) => store

@@ -49,7 +49,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
-use evy_test_support::faults::{Write, WriteFault};
+use evy_test_support::faults::{self, Write, WriteFault};
 use support::engine_events::{
     TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
 };
@@ -5222,11 +5222,12 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     // Allowed and never reported: the host dies while it runs.
     let in_flight = hook.check("in-flight", write).await;
     assert!(allowed(&in_flight), "{in_flight}");
-    // The step was inserted when the write that dispatches it fails: the insert is undone too.
-    let fault = WriteFault::on(&db, "operations", &[Write::UpdateOf("state")]);
+    // The insert fails the commit below; the update fails the next start's recovery.
+    let writes = [Write::Insert, Write::UpdateOf("state")];
+    let fault = WriteFault::on(&db, "operations", &writes);
     let failed = hook.check("failed", write).await;
     assert!(denied(&failed, reason("store_unavailable")), "{failed}");
-    host.wait_logged("commit of operation ").await;
+    host.wait_logged(faults::MESSAGE).await;
     let refused = (host.seen.iter())
         .find_map(|event| match event {
             Event::Log(line) => line.message.strip_prefix("commit of operation "),
@@ -5236,7 +5237,6 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
         .map(|(id, _)| id.to_owned())
         .expect("the failed commit's operation");
     let only_in_flight = |records: &PermissionRecords| {
-        assert!(in_state(records, "pending").is_empty());
         let [id] =
             (in_state(records, "dispatching").try_into()).expect("one dispatching operation");
         id
@@ -5249,6 +5249,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
 
     // Opening succeeds. Only the recovery transaction fails.
     let mut host = fixture.ready().await;
+    host.wait_logged(faults::MESSAGE).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let protected = hook.check("page", call("mail_page")).await;
     assert!(

@@ -500,12 +500,10 @@ impl PermissionStoreContract {
     }
 }
 
-pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
     AuditOutcome::Requested,
     AuditOutcome::Allowed,
     AuditOutcome::Denied,
-    AuditOutcome::Expired,
-    AuditOutcome::Cancelled,
     AuditOutcome::Revoked,
     AuditOutcome::Dispatched,
     AuditOutcome::Completed,

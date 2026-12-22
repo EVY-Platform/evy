@@ -37,10 +37,8 @@ CREATE TABLE operations (
     generation INTEGER NOT NULL,
     kind TEXT NOT NULL,
     category TEXT NOT NULL,
-    digest TEXT NOT NULL,
     policy_version INTEGER NOT NULL,
     state TEXT NOT NULL,
-    no_effect INTEGER NOT NULL,
     provider_ref TEXT,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
@@ -54,12 +52,9 @@ CREATE TABLE authorities (
     kind TEXT NOT NULL,
     source TEXT NOT NULL,
     grant_id TEXT REFERENCES grants(id),
-    expires_at_ms INTEGER,
-    spent INTEGER NOT NULL,
     check_source TEXT,
     PRIMARY KEY (operation, kind)
 ) STRICT;
-CREATE INDEX authorities_by_grant ON authorities(grant_id) WHERE grant_id IS NOT NULL;
 CREATE TABLE audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts_ms INTEGER NOT NULL,

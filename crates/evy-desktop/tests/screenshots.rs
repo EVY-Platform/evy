@@ -1247,9 +1247,9 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
         ),
         (
             200,
-            AuditOutcome::Expired,
+            AuditOutcome::Revoked,
             "bank balance",
-            "A question about my bank balance timed out.",
+            "I withdrew EVY's access to my bank balance.",
         ),
     ]
     .into_iter()

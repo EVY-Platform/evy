@@ -15,8 +15,8 @@
 //!   narrowed to an account, a document, folder or site, and one effect. A high-risk approval is
 //!   never stored as a grant. It counts for the configured lifetime from `issued_at_ms`; saving
 //!   it again after that records a new grant and leaves the old id expired. Revoking a grant, or
-//!   disconnecting its account, takes effect in the same transaction for every operation still
-//!   waiting on it.
+//!   disconnecting its account, counts for every operation not yet dispatched: the dispatch
+//!   checks each grant again in its own transaction.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -102,8 +102,6 @@ pub(crate) struct PermissionStore {
     conn: Mutex<Connection>,
     path: PathBuf,
     settings: PermissionSettings,
-    /// The decision table version operations must still be decided under at dispatch.
-    policy_version: u32,
 }
 
 impl std::fmt::Debug for PermissionStore {
@@ -158,16 +156,11 @@ impl PermissionStore {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             settings: settings.clone(),
-            policy_version: PERMISSIONS.policy_version,
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
-    }
-
-    pub(crate) fn policy_version(&self) -> u32 {
-        self.policy_version
     }
 
     pub(super) fn settings(&self) -> &PermissionSettings {
@@ -221,17 +214,10 @@ impl PermissionStore {
         if new.is_empty() {
             return Ok(Vec::new());
         }
-        let policy_version = self.policy_version;
         let ids = self.transact(|tx| {
             let mut ids = Vec::with_capacity(new.len());
             for grant in new {
-                ids.push(insert_grant(
-                    tx,
-                    grant,
-                    policy_version,
-                    now_ms,
-                    self.grant_lifetime_ms(),
-                )?);
+                ids.push(insert_grant(tx, grant, now_ms, self.grant_lifetime_ms())?);
             }
             Ok(ids)
         })?;
@@ -289,10 +275,8 @@ impl PermissionStore {
         Ok((self.list(owner, host, now_ms)?.iter()).map(view).collect())
     }
 
-    /// Withdraw a grant. Every operation still waiting on it is invalidated in the same
-    /// transaction. Returns whether the grant was in force.
+    /// Withdraw a grant: no later dispatch can rely on it. Returns whether it was in force.
     pub(crate) fn revoke(&self, id: &GrantId, now_ms: i64) -> Result<bool, StoreUnavailable> {
-        let policy_version = self.policy_version;
         self.audited(|tx| {
             let Some((kind, category)) = tx
                 .query_row(
@@ -315,16 +299,15 @@ impl PermissionStore {
                 category: &category,
                 code: Code::GrantRevoked,
             };
-            ended.record(tx, now_ms, policy_version)?;
+            ended.record(tx, now_ms)?;
             Ok(true)
         })
     }
 
-    /// The owner disconnected `account`: every grant for it stops counting, and every
-    /// operation waiting on one is invalidated. Returns how many grants were in force.
+    /// The owner disconnected `account`: every grant for it stops counting. Returns
+    /// how many were in force.
     #[cfg(test)]
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
-        let policy_version = self.policy_version;
         self.audited(|tx| {
             let grants: Vec<(String, String, String)> = {
                 let mut stmt = tx.prepare_cached(
@@ -347,15 +330,10 @@ impl PermissionStore {
                     category,
                     code: Code::AccountDisconnected,
                 };
-                ended.record(tx, now_ms, policy_version)?;
+                ended.record(tx, now_ms)?;
             }
             Ok(grants.len())
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_policy_version(&mut self, version: u32) {
-        self.policy_version = version;
     }
 }
 
@@ -399,7 +377,7 @@ struct Ended<'a> {
 }
 
 impl Ended<'_> {
-    fn record(&self, tx: &Transaction<'_>, now_ms: i64, policy_version: u32) -> anyhow::Result<()> {
+    fn record(&self, tx: &Transaction<'_>, now_ms: i64) -> anyhow::Result<()> {
         operations::append(
             tx,
             &operations::Row {
@@ -409,15 +387,14 @@ impl Ended<'_> {
                 generation: None,
                 kind: Some(self.kind),
                 category: self.category,
-                policy_version,
+                policy_version: PERMISSIONS.policy_version,
                 source: Source::OwnerRequest,
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
                 check: None,
                 outside: false,
             },
-        )?;
-        operations::invalidate_by_grant(tx, self.id, self.code, now_ms)
+        )
     }
 }
 
@@ -425,7 +402,6 @@ impl Ended<'_> {
 fn insert_grant(
     tx: &Transaction<'_>,
     new: &NewGrant,
-    policy_version: u32,
     now_ms: i64,
     lifetime_ms: i64,
 ) -> anyhow::Result<String> {
@@ -478,7 +454,7 @@ fn insert_grant(
             new.kind.as_str(),
             selector,
             operation,
-            policy_version,
+            PERMISSIONS.policy_version,
             now_ms,
             now_ms.saturating_add(lifetime_ms)
         ],
@@ -737,7 +713,7 @@ pub(super) mod tests {
         pub secret_marker: String,
         /// The fewest audit events a pruning test keeps.
         pub audit_rows: usize,
-        /// How often a revocation races a claim.
+        /// How often a revocation races a dispatch.
         pub race_rounds: usize,
         pub migration: Migration,
         pub corrupt: String,
@@ -1219,14 +1195,9 @@ pub(super) mod tests {
         assert!(checks.iter().all(|c| c.kind != Kind::Access));
 
         let as_action = [(Kind::Action, Authority::Grant(read))];
-        let begun = store.begin(
-            &edit,
-            &assessment.category,
-            &as_action,
-            store.policy_version(),
-            FX.now_ms,
-        );
-        assert_eq!(refused(begun), Code::GrantMismatch);
+        let dispatched = store.dispatch(&edit, &assessment.category, &as_action, &[], FX.now_ms);
+        assert_eq!(refused(dispatched), Code::GrantMismatch);
+        assert_eq!(store.state(edit.id()).unwrap(), None);
     }
 
     #[test]
@@ -1254,17 +1225,9 @@ pub(super) mod tests {
         let id = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
         let send = op("send-1", "send");
         let category = assess(&send).category;
-        store
-            .begin(
-                &send,
-                &category,
-                &[(Kind::Action, Authority::Grant(id))],
-                store.policy_version(),
-                FX.now_ms,
-            )
-            .unwrap();
+        let authority = [(Kind::Action, Authority::Grant(id))];
         let permit = store
-            .claim_dispatch(send.id(), send.digest(), FX.now_ms)
+            .dispatch(&send, &category, &authority, &[], FX.now_ms)
             .unwrap();
         store
             .record_outcome(

@@ -349,8 +349,7 @@ pub struct GrantView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum RevokeOutcome {
-    /// It was in force and is withdrawn. Operations still waiting on it were invalidated in that
-    /// same commit.
+    /// It was in force and is withdrawn. A step that still relies on it is refused at dispatch.
     Revoked,
     Absent,
     /// The withdrawal did not commit. The permission may still be in force.
@@ -368,8 +367,7 @@ pub enum AuditOutcome {
     Requested,
     Allowed,
     Denied,
-    Expired,
-    Cancelled,
+    /// The owner withdrew a saved permission.
     Revoked,
     Dispatched,
     Completed,
