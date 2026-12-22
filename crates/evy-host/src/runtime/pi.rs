@@ -74,6 +74,13 @@ struct PiLaunch {
     record: String,
 }
 
+/// What one start runs, and what the engine learns of it.
+struct Launch {
+    spec: LaunchSpec,
+    command_prefix: Option<String>,
+    first_step: Option<FirstStep>,
+}
+
 static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
     install::launch_section(install::recipe(RuntimeKind::Pi))
         .expect("packaged Pi launch section is valid")
@@ -153,17 +160,22 @@ impl PiAdapter {
         &self,
         installed: &Installed,
         hook: &HookEndpoint,
-        launch: &LaunchGroups,
-    ) -> Result<(LaunchSpec, CommandEnvironment, Option<FirstStep>)> {
-        let commands =
-            CommandEnvironment::owner(RuntimeKind::Pi, self.installer.host(), LAUNCH.env.keys())
-                .marked(self.command_marks().create()?);
-        self.write_config(launch)?;
-        Ok((
-            self.spec(installed, Some(hook))?,
-            commands,
-            launch.first_step(),
-        ))
+        groups: &LaunchGroups,
+    ) -> Result<Launch> {
+        let commands = self.command_environment()?;
+        self.write_config(groups)?;
+        Ok(Launch {
+            spec: self.spec(installed, Some(hook))?,
+            command_prefix: super::commands::prefix(&commands),
+            first_step: groups.first_step(),
+        })
+    }
+
+    /// What a command of one launch runs with, under a mark of its own.
+    fn command_environment(&self) -> Result<CommandEnvironment> {
+        let host = self.installer.host();
+        let mark = self.command_marks().create()?;
+        Ok(CommandEnvironment::owner(RuntimeKind::Pi, host, LAUNCH.env.keys()).marked(mark))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -416,17 +428,17 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let launch = match self.prepared.take() {
-            Some(launch) => launch,
+        let groups = match self.prepared.take() {
+            Some(groups) => groups,
             None => self.resolve(&log).await?,
         };
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let (spec, commands, first_step) = self.launch_from(&installed, &hook, &launch)?;
+        let launch = self.launch_from(&installed, &hook, &groups)?;
         log.info(
             RuntimeKind::Pi.as_str(),
-            format!("starting {}", spec.describe()),
+            format!("starting {}", launch.spec.describe()),
         );
-        let (conn, info) = AcpConnection::spawn(spec.command(), log.clone(), &self.acp)
+        let (conn, info) = AcpConnection::spawn(launch.spec.command(), log.clone(), &self.acp)
             .await
             .context("starting Pi")?;
         if let Some(pid) = conn.pid() {
@@ -447,8 +459,8 @@ impl RuntimeAdapter for PiAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: super::commands::prefix(&commands),
-            first_step,
+            command_prefix: launch.command_prefix,
+            first_step: launch.first_step,
         })
     }
 
@@ -721,7 +733,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.launch;
         let (a, installed) = launching(tmp.path());
-        let (spec, ..) = a
+        let Launch { spec, .. } = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
         let install = installed.dir().to_str().unwrap();
@@ -949,7 +961,7 @@ mod tests {
         let hook = HookEndpoint::fixture();
         for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
             let a = with_groups(tmp.path(), &plain, groups);
-            let (spec, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
+            let Launch { spec, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
             }
@@ -986,14 +998,16 @@ mod tests {
     fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
         let tmp = tempfile::tempdir().unwrap();
         let (a, installed) = launching(tmp.path());
-        let (spec, commands, _) = a
+        let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
+        assert!(launch.command_prefix.is_some());
+        let commands = a.command_environment().unwrap();
         assert_eq!(
             commands.set.get("HOME").map(String::as_str),
             FX.launch.host_env.get("HOME").map(String::as_str)
         );
-        for (name, _) in &spec.env {
+        for (name, _) in &launch.spec.env {
             let name = name.to_str().unwrap();
             let launched = LAUNCH.env.contains_key(name)
                 || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
@@ -1006,6 +1020,5 @@ mod tests {
         assert!(!commands.unset_prefixes.is_empty());
         let mark = commands.mark.as_ref().unwrap();
         assert_eq!(mark.variable, a.command_marks().variable);
-        assert!(crate::runtime::commands::prefix(&commands).is_some());
     }
 }

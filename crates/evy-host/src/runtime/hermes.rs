@@ -132,6 +132,13 @@ struct HermesLaunchSpecs {
     acp: LaunchSpec,
 }
 
+/// What one start runs, and what the engine learns of it.
+struct Launch {
+    specs: HermesLaunchSpecs,
+    command_prefix: Option<String>,
+    first_step: Option<FirstStep>,
+}
+
 #[derive(Debug)]
 struct Gateway {
     child: tokio::process::Child,
@@ -215,20 +222,22 @@ impl HermesAdapter {
         &self,
         installed: &Installed,
         hook: &HookEndpoint,
-        launch: &LaunchGroups,
-    ) -> Result<(HermesLaunchSpecs, CommandEnvironment, Option<FirstStep>)> {
-        let commands = CommandEnvironment::owner(
-            RuntimeKind::Hermes,
-            self.installer.host(),
-            LAUNCH.env.keys(),
-        )
-        .marked(native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?);
-        self.write_files(launch)?;
-        Ok((
-            self.specs(installed, Some(hook))?,
-            commands,
-            launch.first_step(),
-        ))
+        groups: &LaunchGroups,
+    ) -> Result<Launch> {
+        let commands = self.command_environment()?;
+        self.write_files(groups)?;
+        Ok(Launch {
+            specs: self.specs(installed, Some(hook))?,
+            command_prefix: super::commands::prefix(&commands),
+            first_step: groups.first_step(),
+        })
+    }
+
+    /// What a command of one launch runs with, under a mark of its own.
+    fn command_environment(&self) -> Result<CommandEnvironment> {
+        let host = self.installer.host();
+        let mark = native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?;
+        Ok(CommandEnvironment::owner(RuntimeKind::Hermes, host, LAUNCH.env.keys()).marked(mark))
     }
 
     /// `hermes gateway run` and `hermes -p evy acp`, both with `hook`'s address and token (`None`
@@ -618,15 +627,15 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let launch = match self.prepared.take() {
-            Some(launch) => launch,
+        let groups = match self.prepared.take() {
+            Some(groups) => groups,
             None => self.resolve(&log).await?,
         };
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
-        let (specs, commands, first_step) = self.launch_from(&installed, &hook, &launch)?;
+        let launch = self.launch_from(&installed, &hook, &groups)?;
         let started = Instant::now();
-        let gateway = self.run_gateway(&specs.gateway, &installed)?;
+        let gateway = self.run_gateway(&launch.specs.gateway, &installed)?;
         let group = gateway.group;
         *self.gateway.lock().await = Some(gateway);
         log.info(
@@ -639,7 +648,7 @@ impl RuntimeAdapter for HermesAdapter {
             self.lifecycle.ready_timeout,
             self.lifecycle.ready_retry,
             &log,
-            || self.connect(&specs.acp, group, &log),
+            || self.connect(&launch.specs.acp, group, &log),
             || async {
                 let status = self
                     .gateway
@@ -665,8 +674,8 @@ impl RuntimeAdapter for HermesAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: super::commands::prefix(&commands),
-            first_step,
+            command_prefix: launch.command_prefix,
+            first_step: launch.first_step,
         })
     }
 
@@ -1254,7 +1263,7 @@ mod tests {
         let specs = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
-            .0;
+            .specs;
         let bin = at(&l.bin, &installed);
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.args, l.gateway_args);
@@ -1510,7 +1519,7 @@ mod tests {
             &[("TMPDIR", temporary.path())],
         );
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
-        let (specs, ..) = crashed
+        let Launch { specs, .. } = crashed
             .launch_from(&installed, &HookEndpoint::fixture(), &crashed.launch_now())
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
@@ -1605,7 +1614,7 @@ mod tests {
         let specs = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
-            .0;
+            .specs;
         let recorded_acp: Vec<String> =
             serde_json::from_value(golden["acp_exec_spec"]["argv"].clone()).unwrap();
         assert_eq!(
@@ -1642,7 +1651,7 @@ mod tests {
                 .unwrap();
             let a = hosted(tmp.path(), settings, &[]);
             let installed = seeded(&a, "", "");
-            let (specs, ..) = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
+            let Launch { specs, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             let bin = at(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
@@ -1689,14 +1698,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
-        let (specs, commands, _) = a
+        let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
+        assert!(launch.command_prefix.is_some());
+        let commands = a.command_environment().unwrap();
         assert_eq!(
             commands.set.get(&FX.launch.kept_home),
             FX.launch.host_env.get(&FX.launch.kept_home)
         );
-        for (name, _) in &specs.gateway.env {
+        for (name, _) in &launch.specs.gateway.env {
             let name = name.to_str().unwrap();
             let launched = LAUNCH.env.contains_key(name)
                 || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
@@ -1720,6 +1731,5 @@ mod tests {
             mark.variable,
             native_tools::command_marks(&a.layout, RuntimeKind::Hermes).variable
         );
-        assert!(crate::runtime::commands::prefix(&commands).is_some());
     }
 }
