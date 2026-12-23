@@ -13,8 +13,6 @@
 //!
 //! [`Engine::start_observed_wrapped`]: evy_host::engine::Engine::start_observed_wrapped
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

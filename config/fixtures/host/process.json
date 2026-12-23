@@ -8,14 +8,5 @@
   "poll_ms": 20,
   "settle_ms": 500,
   "unreadable_looks": 3,
-  "record": "process.json",
-  "mark": {
-    "variable": "EVY_COMMAND_MARK_TEST",
-    "file": "commands.mark"
-  },
-  "child_sleep_ms": 600000,
-  "pid": "child.pid",
-  "background": "/bin/sleep 600 > /dev/null 2>&1 & echo $! > {pid}",
-  "drops_mark": "(exec {descriptor}<&-; exec env -u {variable} /bin/sh -c 'echo $$ > {pid}; exec /bin/sleep 600') > /dev/null 2>&1 & wait",
-  "marked_child": "runtime::process::tests::marked_child"
+  "record": "process.json"
 }

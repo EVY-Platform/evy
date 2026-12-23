@@ -25,7 +25,7 @@ use support::live::{Dir, own_stop_error};
 
 #[path = "support/approval_harness.rs"]
 mod harness;
-#[allow(
+#[expect(
     dead_code,
     reason = "each binary uses a different part of the test helpers"
 )]
@@ -680,12 +680,12 @@ async fn pi_files_under_a_linked_data_folder() {
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
     use evy_host::engine::{Engine, EngineHandle};
+    use evy_test_support::processes::RuntimeGuard;
+    use evy_test_support::timing::TIMING;
     use support::live::{
         Dir, assert_audited, host_config, send_prompt, shut_down, wait_until_ready, workspace,
     };
-    use support::processes::RuntimeGuard;
     use support::scripted_model::ModelFixture;
-    use support::timing::TIMING;
 
     /// Until the turn ends; whether it was cancelled.
     async fn turn_end(host: &mut EngineHandle) -> bool {

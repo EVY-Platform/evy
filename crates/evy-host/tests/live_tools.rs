@@ -31,15 +31,15 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-#[allow(dead_code, reason = "each test binary uses a different part")]
+#[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
+use evy_test_support::processes::RuntimeGuard;
+use evy_test_support::timing::TIMING;
 use support::live::{
     Dir, HookRoute, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down,
     wait_until_ready,
 };
-use support::processes::RuntimeGuard;
 use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn};
-use support::timing::TIMING;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

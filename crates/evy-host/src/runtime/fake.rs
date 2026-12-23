@@ -1,6 +1,6 @@
 //! Fake adapter for tests: spawns `evy-fake-agent` as the ACP child.
 //!
-//! # Import file format (shared with `src/bin/evy-fake-agent.rs`)
+//! # Import file format (shared with `src/bin/evy-fake-agent/main.rs`)
 //!
 //! A session lives in `<state-dir>/<session_id>.json`:
 //!

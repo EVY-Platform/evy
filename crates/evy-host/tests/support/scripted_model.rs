@@ -8,8 +8,6 @@
 //! ignored the override is counted. A test that checks for such requests fails if the port was
 //! taken: quit Ollama, and run the tests one at a time (`--test-threads=1`).
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};

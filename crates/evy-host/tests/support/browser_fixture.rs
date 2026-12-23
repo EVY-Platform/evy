@@ -13,8 +13,6 @@
 //!
 //! Pages, paths, programs and flags are `config/fixtures/host/live_browser.json`.
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,11 +23,12 @@ use axum::extract::State;
 use axum::response::Html;
 use axum::routing::{get, post};
 use evy_host::runtime_names::{Browser, BrowserChoice, BrowserTarget};
+use evy_test_support::processes::kill;
+use evy_test_support::timing::TIMING;
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;
-
-use crate::support::timing::TIMING;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -316,7 +315,6 @@ impl ThrowawayBrowser {
         processes_naming(&self.profile)
     }
 
-    #[expect(unsafe_code, reason = "libc::kill FFI call")]
     pub async fn stop(mut self) {
         self.end();
         let deadline = tokio::time::Instant::now() + TIMING.timeout();
@@ -331,8 +329,7 @@ impl ThrowawayBrowser {
             );
             for line in &left {
                 if let Some(pid) = line.split_whitespace().next().and_then(|p| p.parse().ok()) {
-                    // SAFETY: `kill` signals one process; no memory is involved.
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    kill(pid);
                 }
             }
             tokio::time::sleep(TIMING.poll()).await;
@@ -351,18 +348,15 @@ impl ThrowawayBrowser {
         assert!(!self.profile.exists());
     }
 
-    #[expect(unsafe_code, reason = "libc::kill FFI calls")]
     fn end(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let group = child.id() as libc::pid_t;
-            // SAFETY: `kill` with a negative pid signals that process group; no memory is involved.
-            unsafe { libc::kill(-group, libc::SIGTERM) };
+            let group = Pid::from_child(&child);
+            let _ = kill_process_group(group, Signal::TERM);
             let deadline = std::time::Instant::now() + TIMING.timeout();
             while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
                 std::thread::sleep(TIMING.poll());
             }
-            // SAFETY: as above.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = kill_process_group(group, Signal::KILL);
             let _ = child.wait();
         }
     }

@@ -47,14 +47,17 @@ pub(super) struct Asked {
     pub details_budget: usize,
 }
 
-/// The question about `op`, which `tool` asked to run and whose verified target is `shown`.
-pub(super) fn check_view(
-    asked: Asked,
+/// How the question about `check` of `op` is worded: its text, the values that fill it, and the
+/// facts shown beside it.
+fn wording(
     op: &Operation,
-    tool: &str,
     shown: &Shown,
     check: &Check,
-) -> ApprovalView {
+) -> (
+    &'static QuestionText,
+    Vec<(&'static str, String)>,
+    Vec<ApprovalFact>,
+) {
     let text = &*TEXT;
     let labels = &text.labels;
     // An unknown subject is worded by the one the classifier predicted, where it named one.
@@ -65,53 +68,64 @@ pub(super) fn check_view(
         label: label.to_owned(),
         value,
     };
-    let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
-        match (shown, check.kind) {
-            // A page names its subject and its site; the step itself is in the details.
-            (Shown::Page { site, url }, kind) => (
-                match kind {
-                    Kind::Access => &text.questions.page,
-                    Kind::Action => &text.questions.page_action,
-                },
-                vec![("subject", subject), ("site", site.clone())],
-                vec![
-                    fact(&labels.site, site.clone()),
-                    fact(&labels.page, url.clone()),
-                ],
-            ),
-            (Shown::File { path }, Kind::Action) if op.target_version().is_some() => {
-                let file = file_name(path).to_owned();
-                (
-                    &text.questions.overwrite,
-                    vec![("file", file)],
-                    vec![fact(&labels.file, path.clone())],
-                )
-            }
-            // A command asks only what its resource needs, in the same words as any other
-            // tool, with the exact command and folder beside the question.
-            (Shown::Command { command, folder }, kind) => (
-                match kind {
-                    Kind::Access => &text.questions.access,
-                    Kind::Action => &text.questions.action,
-                },
-                vec![("subject", subject)],
-                vec![
-                    fact(&labels.command, command.clone()),
-                    fact(&labels.folder, folder.clone()),
-                ],
-            ),
-            (shown, kind) => {
-                let effect = match shown {
-                    Shown::File { path } => vec![fact(&labels.file, path.clone())],
-                    _ => Vec::new(),
-                };
-                let template = match kind {
-                    Kind::Access => &text.questions.access,
-                    Kind::Action => &text.questions.action,
-                };
-                (template, vec![("subject", subject)], effect)
-            }
-        };
+    match (shown, check.kind) {
+        // A page names its subject and its site; the step itself is in the details.
+        (Shown::Page { site, url }, kind) => (
+            match kind {
+                Kind::Access => &text.questions.page,
+                Kind::Action => &text.questions.page_action,
+            },
+            vec![("subject", subject), ("site", site.clone())],
+            vec![
+                fact(&labels.site, site.clone()),
+                fact(&labels.page, url.clone()),
+            ],
+        ),
+        (Shown::File { path }, Kind::Action) if op.target_version().is_some() => {
+            let file = file_name(path).to_owned();
+            (
+                &text.questions.overwrite,
+                vec![("file", file)],
+                vec![fact(&labels.file, path.clone())],
+            )
+        }
+        // A command asks only what its resource needs, in the same words as any other
+        // tool, with the exact command and folder beside the question.
+        (Shown::Command { command, folder }, kind) => (
+            match kind {
+                Kind::Access => &text.questions.access,
+                Kind::Action => &text.questions.action,
+            },
+            vec![("subject", subject)],
+            vec![
+                fact(&labels.command, command.clone()),
+                fact(&labels.folder, folder.clone()),
+            ],
+        ),
+        (shown, kind) => {
+            let effect = match shown {
+                Shown::File { path } => vec![fact(&labels.file, path.clone())],
+                _ => Vec::new(),
+            };
+            let template = match kind {
+                Kind::Access => &text.questions.access,
+                Kind::Action => &text.questions.action,
+            };
+            (template, vec![("subject", subject)], effect)
+        }
+    }
+}
+
+/// The question about `op`, which `tool` asked to run and whose verified target is `shown`.
+pub(super) fn check_view(
+    asked: Asked,
+    op: &Operation,
+    tool: &str,
+    shown: &Shown,
+    check: &Check,
+) -> ApprovalView {
+    let text = &*TEXT;
+    let (template, values, effect) = wording(op, shown, check);
     let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let arguments = serde_json::to_string_pretty(op.parameters()).unwrap_or_default();
     let header = fill(

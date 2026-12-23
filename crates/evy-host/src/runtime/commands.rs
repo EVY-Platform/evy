@@ -1,7 +1,7 @@
 //! The text of Pi's `shellCommandPrefix` setting (`commands.pi_setting`), which Pi's bash tool
 //! puts before every command, joined by one newline: the command then runs with the owner's
 //! `HOME` and `PATH`, without Pi's own variables, and carrying this launch's mark
-//! ([`super::process`]), which lets Pi's stop end what the command leaves running. Pi applies it
+//! ([`super::marks`]), which lets Pi's stop end what the command leaves running. Pi applies it
 //! after EVY's hook and the ACP event, so those only ever carry the model's own command.
 //!
 //! Every value is one shell word, and every step ends the command (status 126) when it fails,
@@ -12,8 +12,8 @@
 
 use anyhow::{Result, ensure};
 
+use super::marks::shell_word;
 use super::native_tools::CommandEnvironment;
-use super::process::shell_word;
 
 /// What goes before a command under `environment`, without the newline Pi puts after it.
 pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
@@ -58,7 +58,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::runtime::process::MarkPlace;
+    use crate::runtime::marks::MarkPlace;
 
     fn environment(dir: &std::path::Path) -> CommandEnvironment {
         let mark = MarkPlace {

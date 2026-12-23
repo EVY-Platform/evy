@@ -2,14 +2,14 @@
 //! fixture, a scripted model that plays it, and a bench that drives the real engine with the
 //! real runtimes and their hooks, answering each question the owner gets.
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use super::support;
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime_names::{RuntimeKind, ToolGroup};
+use evy_test_support::processes::RuntimeGuard;
+use evy_test_support::timing::TIMING;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -21,9 +21,7 @@ use support::live::{
     APPROVAL_TEXT, Dir, Ran, assert_audited, host_config, permission_history, run_turn, shut_down,
     wait_until_ready, workspace,
 };
-use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
-use support::timing::TIMING;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

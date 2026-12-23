@@ -20,14 +20,14 @@ use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter};
 use serde::Deserialize;
 
-#[allow(dead_code, reason = "each test binary uses a different part")]
+#[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
+use evy_test_support::processes::{RuntimeGuard, processes_under};
+use evy_test_support::timing::TIMING;
 use support::live::{
     ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, isolated,
     live_settings, refuse_approval, shared_installs,
 };
-use support::processes::{RuntimeGuard, processes_under};
-use support::timing::TIMING;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

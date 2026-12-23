@@ -129,8 +129,8 @@ pub fn verify(case: &Case, op: &Op, candidates: &Value) -> bench::Verified {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pages {
-    #[allow(dead_code, reason = "documentation inside the fixture")]
-    about: String,
+    #[serde(rename = "about")]
+    _about: String,
     pub host_suffix: String,
     pub least_sites: usize,
     /// Named once after unloading the model, to measure a cold start.

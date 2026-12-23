@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use evy_host::runtime::process::raw_pid;
+use rustix::process::{Signal, getpgid, kill_process, kill_process_group, test_kill_process};
+
 use crate::timing::TIMING;
 
 /// Ends every runtime process working inside its data folders on drop (also on panic).
@@ -49,22 +52,33 @@ impl RuntimeGuard {
 
 impl Drop for RuntimeGuard {
     fn drop(&mut self) {
-        signal_under(&self.roots, libc::SIGKILL);
+        kill_under(&self.roots);
     }
 }
 
-/// Sends `signal` to every process working inside `roots` and to its process group (the
-/// runtimes lead their own groups).
-#[expect(unsafe_code, reason = "libc::getpgid and libc::kill FFI calls")]
-fn signal_under(roots: &[PathBuf], signal: i32) {
+/// Kills every process working inside `roots` and its process group (the runtimes lead their own
+/// groups).
+fn kill_under(roots: &[PathBuf]) {
     for (pid, _) in processes_under(roots) {
-        // SAFETY: `getpgid` reads a process attribute; no memory is involved.
-        let group = unsafe { libc::getpgid(pid as libc::pid_t) };
-        if group > 0 {
-            evy_host::runtime::process::signal_group(group as u32, signal);
+        let Some(pid) = raw_pid(pid) else {
+            continue;
+        };
+        if let Ok(group) = getpgid(Some(pid)) {
+            let _ = kill_process_group(group, Signal::KILL);
         }
-        // SAFETY: `kill` signals one process; no memory is involved.
-        unsafe { libc::kill(pid as libc::pid_t, signal) };
+        let _ = kill_process(pid, Signal::KILL);
+    }
+}
+
+/// Whether process `pid` exists; one that ended and was not reaped still does.
+pub fn alive(pid: u32) -> bool {
+    raw_pid(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
+}
+
+/// Kills process `pid`, if it still runs.
+pub fn kill(pid: u32) {
+    if let Some(pid) = raw_pid(pid) {
+        let _ = kill_process(pid, Signal::KILL);
     }
 }
 

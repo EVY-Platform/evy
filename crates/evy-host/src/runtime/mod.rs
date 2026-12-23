@@ -12,6 +12,7 @@ pub mod fake;
 pub(crate) mod files;
 pub mod hermes;
 pub mod install;
+pub mod marks;
 pub mod native_tools;
 pub mod pi;
 pub mod pi_session;
@@ -224,7 +225,7 @@ mod tests {
 
     impl Drop for KillsGroup {
         fn drop(&mut self) {
-            process::signal_group(self.0, libc::SIGKILL);
+            process::signal_group(self.0, rustix::process::Signal::KILL);
         }
     }
 

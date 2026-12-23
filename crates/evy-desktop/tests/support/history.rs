@@ -7,7 +7,7 @@
 //! [`FakeHistory::release`] (from the store as it is at that moment) or [`FakeHistory::fail`].
 //! Only this module reads the store; the views see channel replies only.
 
-#![allow(dead_code, reason = "each harness uses a different part")]
+#![expect(dead_code, reason = "each harness uses a different part")]
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

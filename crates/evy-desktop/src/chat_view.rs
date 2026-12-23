@@ -1,5 +1,6 @@
 //! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
-//! messages and the composer, and the header opens the permissions panel (see the `approval` module).
+//! messages and the composer, and the header opens the permissions panel. This module holds the
+//! chat's state and the composer; `header`, `transcript`, `approval` and `permissions` draw the rest.
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
@@ -10,39 +11,37 @@
 use std::collections::HashSet;
 
 use evy_host::api::{
-    ChunkKind, ClassifierStatus, Command, ConversationHistory, ConversationTurn, Event,
-    HistoryRequest, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep, ToolStatus,
-    ToolView,
+    ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
+    PeerStatus, RuntimeState, SwitchStep, ToolView,
 };
 use evy_host::runtime_names::RuntimeKind;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
-    text::TextView,
     v_flex,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
+mod header;
+mod permissions;
+mod transcript;
 
 pub use approval::{ApprovalPrompt, ApprovalQuestion, choice_id};
+pub use transcript::Row;
 
-use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
-use crate::format::short_id;
 use crate::history::{self, Requests};
-use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
+use crate::settings::{AppAction, DesktopSettings, current};
 
 fn content_max_width(settings: &DesktopSettings) -> Pixels {
     px(settings.layout.content_max_width)
@@ -52,34 +51,6 @@ fn debug_hint(settings: &DesktopSettings) -> String {
     settings
         .shortcut_hint(AppAction::ToggleDebugPanel)
         .unwrap_or_default()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    Mine {
-        key: SharedString,
-        text: SharedString,
-        scheduled: bool,
-    },
-    /// A stored reply. `from` is the origin host's name when it came from another host.
-    Reply {
-        key: SharedString,
-        text: SharedString,
-        runtime: RuntimeKind,
-        from: Option<SharedString>,
-        tools: Vec<ToolView>,
-    },
-    /// The reply being streamed for the active turn. `replying` is false once it stopped or
-    /// failed (the partial text stays, without the in-progress tag).
-    Streaming {
-        text: SharedString,
-        runtime: RuntimeKind,
-        thinking: bool,
-        replying: bool,
-        tools: Vec<ToolView>,
-    },
-    /// Something went wrong with the active turn (not stored).
-    Notice { text: SharedString, error: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +129,7 @@ pub struct ChatView {
     /// How many of `rows`, from the start, show saved and pending turns; the active reply's follow.
     saved_rows: usize,
     approvals: approval::Approvals,
+    permissions: permissions::Permissions,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -214,6 +186,7 @@ impl ChatView {
             rows: Vec::new(),
             saved_rows: 0,
             approvals: approval::Approvals::default(),
+            permissions: permissions::Permissions::default(),
             scroller,
             composer,
             _subscriptions: subscriptions,
@@ -303,117 +276,6 @@ impl ChatView {
             )),
         };
         reason.map(Into::into)
-    }
-
-    pub fn status_line(&self) -> SharedString {
-        if self.engine == EngineLink::Closing {
-            return "Closing…".into();
-        }
-        if self.engine == EngineLink::Gone {
-            return "EVY closed".into();
-        }
-        let s = &self.snapshot;
-        if let Some(switch) = &s.switch {
-            let to = switch.to;
-            let text = match (&switch.error, switch.step) {
-                (Some(error), _) => {
-                    format!("Couldn't switch to {to}: {error}. Still on {}", switch.from)
-                }
-                (None, SwitchStep::Prepare) => match &s.runtime.state {
-                    RuntimeState::Preparing { step } => format!("Preparing {to}: {step}"),
-                    _ => format!("Preparing {to}…"),
-                },
-                (None, SwitchStep::Drain) => {
-                    format!("Switching to {to} after this reply…")
-                }
-                (None, SwitchStep::Start | SwitchStep::Commit) => format!("Switching to {to}…"),
-                (None, SwitchStep::RollBack) => {
-                    format!("Couldn't switch to {to}. Going back to {}…", switch.from)
-                }
-            };
-            return text.into();
-        }
-        let runtime = s.runtime.kind;
-        let text = match &s.runtime.state {
-            RuntimeState::Stopped => format!("{runtime} is stopped"),
-            RuntimeState::Preparing { step } => format!("Preparing {runtime}: {step}"),
-            RuntimeState::Starting => format!("Starting {runtime}…"),
-            RuntimeState::Ready | RuntimeState::Busy => match &s.model.state {
-                ModelState::Ready | ModelState::Checking => {
-                    if s.active_turn.as_ref().is_some_and(|turn| turn.scheduled) {
-                        format!("Running scheduled prompt · {}", s.model.model)
-                    } else if matches!(s.runtime.state, RuntimeState::Busy) {
-                        format!("Replying · {}", s.model.model)
-                    } else {
-                        format!("Ready · {}", s.model.model)
-                    }
-                }
-                ModelState::Starting => "Starting the local model…".into(),
-                ModelState::Pulling {
-                    completed: Some(done),
-                    total: Some(total),
-                    ..
-                } if *total > 0 => format!(
-                    "Downloading {}: {}%",
-                    s.model.model,
-                    done.saturating_mul(100) / total
-                ),
-                ModelState::Pulling { .. } => format!("Downloading {}…", s.model.model),
-                ModelState::Failed(e) => e.clone(),
-            },
-            RuntimeState::Draining => "Finishing the current reply…".into(),
-            RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
-        };
-        // Until EVY can read what I ask for, my words cannot spare me a question.
-        let text = match &s.runtime.state {
-            RuntimeState::Ready | RuntimeState::Busy if !s.model.reads_requests() => {
-                if s.model.local {
-                    format!("{text} · EVY may ask me more often until the model is ready")
-                } else {
-                    format!(
-                        "{text} · EVY may ask me more often while the model is on another computer"
-                    )
-                }
-            }
-            _ => text,
-        };
-        // EVY's own second look at each step could not start: its rules decide alone.
-        let text = match (&s.runtime.state, &s.classifier) {
-            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Unavailable(_)) => {
-                format!("{text} · EVY is checking each step with its rules alone")
-            }
-            _ => text,
-        };
-        text.into()
-    }
-
-    fn status_color(&self) -> Hsla {
-        let t = &self.settings.theme;
-        let s = &self.snapshot;
-        if self.engine == EngineLink::Closing {
-            return t.palette.yellow;
-        }
-        if self.engine == EngineLink::Gone {
-            return t.palette.subtle_foreground;
-        }
-        match &s.switch {
-            Some(sw) if sw.error.is_some() => return t.palette.red,
-            // The status line says "Preparing/Switching to …": not ready, whatever the old
-            // runtime's state.
-            Some(_) => return t.palette.yellow,
-            None => {}
-        }
-        match &s.runtime.state {
-            RuntimeState::Ready => match s.model.state {
-                ModelState::Failed(_) => t.palette.red,
-                ModelState::Ready | ModelState::Checking => t.palette.green,
-                _ => t.palette.yellow,
-            },
-            RuntimeState::Busy => t.palette.accent,
-            RuntimeState::Failed { .. } => t.palette.red,
-            RuntimeState::Stopped => t.palette.subtle_foreground,
-            _ => t.palette.yellow,
-        }
     }
 
     fn can_send(&self) -> bool {
@@ -721,21 +583,11 @@ impl ChatView {
         cx.notify();
     }
 
-    fn switch_runtime(&mut self, kind: RuntimeKind, cx: &mut Context<Self>) {
-        if self.switcher_locked() || self.snapshot.selected_runtime == kind {
-            return;
-        }
-        let _ = self.commands.send(Command::SwitchRuntime(kind));
+    /// After a snapshot, opening a chat, the engine stopping or the window closing.
+    fn sync_approvals(&mut self, cx: &mut Context<Self>) {
+        self.sync_permissions();
+        self.sync_question(cx);
         cx.notify();
-    }
-
-    fn switcher_locked(&self) -> bool {
-        self.engine == EngineLink::Closing
-            || self
-                .snapshot
-                .switch
-                .as_ref()
-                .is_some_and(|s| s.error.is_none())
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -819,207 +671,6 @@ impl ChatView {
         cx.notify();
     }
 
-    fn host_label(&self, origin: &str) -> Option<SharedString> {
-        if origin == self.snapshot.host_id {
-            return None;
-        }
-        let name = self
-            .snapshot
-            .peers
-            .iter()
-            .find(|p| p.id == origin)
-            .and_then(|p| p.name.clone())
-            .unwrap_or_else(|| short_id(origin).to_string());
-        Some(name.into())
-    }
-
-    /// Every row, and how many of them show saved and pending turns.
-    fn compute_rows(&self) -> (Vec<Row>, usize) {
-        let mut rows = Vec::new();
-        for t in &self.turns {
-            rows.extend(turn_rows(t, self.host_label(&t.origin)));
-        }
-        for p in &self.pending {
-            rows.extend(turn_rows(p, None));
-        }
-        let saved = rows.len();
-        rows.extend(self.active_rows());
-        (rows, saved)
-    }
-
-    fn active_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if let Some(active) = self.visible_active() {
-            rows.push(Row::Mine {
-                key: "mine-active".into(),
-                text: active.user_text.clone().into(),
-                scheduled: active.scheduled,
-            });
-            if !active.text.is_empty() || !active.tools.is_empty() || active.failure.is_none() {
-                rows.push(Row::Streaming {
-                    text: active.text.clone().into(),
-                    runtime: active.runtime,
-                    thinking: active.thinking,
-                    replying: active.failure.is_none(),
-                    tools: active.tools.clone(),
-                });
-            }
-            if let Some((error, cancelled)) = &active.failure {
-                rows.push(Row::Notice {
-                    text: if *cancelled {
-                        "I stopped this reply.".into()
-                    } else {
-                        format!("EVY couldn't finish this reply: {error}").into()
-                    },
-                    error: !cancelled,
-                });
-            }
-        }
-        rows
-    }
-
-    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let (rows, saved) = self.compute_rows();
-        self.saved_rows = saved;
-        self.replace_rows_from(0, rows, cx);
-    }
-
-    fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
-        let tail = self.active_rows();
-        self.replace_rows_from(self.saved_rows, tail, cx);
-    }
-
-    /// Replace the rows from `start` on with `tail` and splice only what changed into the
-    /// scroller, so streaming text remeasures one row and the list keeps following the tail.
-    fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
-        let common = start
-            + self.rows[start..]
-                .iter()
-                .zip(&tail)
-                .take_while(|(a, b)| a == b)
-                .count();
-        let old_len = self.rows.len();
-        self.rows.truncate(start);
-        self.rows.extend(tail);
-        let new_len = self.rows.len();
-        if common == old_len && common == new_len {
-            return;
-        }
-        self.scroller.update(cx, |s, cx| {
-            assert_eq!(
-                s.item_count(),
-                old_len,
-                "the scroller holds one item for each row"
-            );
-            let spliced = s.splice(common..old_len, new_len - common, cx);
-            assert!(spliced, "the scroller took the changed rows");
-        });
-        cx.notify();
-    }
-
-    fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
-        let Some((row, last)) = view.upgrade().and_then(|v| {
-            let rows = &v.read(cx).rows;
-            rows.get(ix).cloned().map(|r| (r, ix + 1 == rows.len()))
-        }) else {
-            return div().into_any_element();
-        };
-        let settings = current(cx);
-        let t = &settings.theme;
-        let body = match row {
-            Row::Mine {
-                key,
-                text,
-                scheduled,
-            } => h_flex()
-                .w_full()
-                .justify_end()
-                .pt(t.spacing.xxxl)
-                .child(
-                    v_flex()
-                        .id(SharedString::from(format!("transcript-{ix}")))
-                        .test_support()
-                        .block_mouse_except_scroll()
-                        .max_w(relative(settings.chat.bubble_max_width_fraction))
-                        .px(t.spacing.xl)
-                        .py(t.spacing.lg)
-                        .rounded(t.radii.large)
-                        .bg(t.palette.bubble)
-                        .border(t.border_width)
-                        .border_color(t.palette.border_strong)
-                        .text_size(t.text.message)
-                        .line_height(t.line_heights.message)
-                        .text_color(t.palette.foreground)
-                        .when(scheduled, |el| {
-                            el.child(
-                                div()
-                                    .text_size(t.text.small)
-                                    .text_color(t.palette.muted_foreground)
-                                    .child("Scheduled prompt"),
-                            )
-                        })
-                        .child(SelectableText::new(key, text)),
-                )
-                .into_any_element(),
-            Row::Reply {
-                key,
-                text,
-                runtime,
-                from,
-                tools,
-            } => reply_column(t, ix, &tools)
-                .child(reply_text(t, key, text))
-                .child(reply_tag(t, runtime, from, false))
-                .into_any_element(),
-            Row::Streaming {
-                text,
-                runtime,
-                thinking,
-                replying,
-                tools,
-            } => reply_column(t, ix, &tools)
-                .when(text.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(t.text.message)
-                            .text_color(t.palette.muted_foreground)
-                            .child(if thinking { "Thinking…" } else { "…" }),
-                    )
-                })
-                .when(!text.is_empty(), |el| {
-                    el.child(reply_text(t, "reply-streaming".into(), text))
-                })
-                .child(reply_tag(t, runtime, None, replying))
-                .into_any_element(),
-            Row::Notice { text, error } => div()
-                .id(SharedString::from(format!("transcript-{ix}")))
-                .test_support()
-                .block_mouse_except_scroll()
-                .w_full()
-                .pt(t.spacing.lg)
-                .text_size(t.text.small)
-                .text_color(if error {
-                    t.palette.red
-                } else {
-                    t.palette.muted_foreground
-                })
-                .child(text)
-                .into_any_element(),
-        };
-        h_flex()
-            .w_full()
-            .justify_center()
-            .px(t.spacing.xxxl)
-            .when(last, |el| el.pb(t.spacing.xxxl))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(content_max_width(settings))
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
     fn render_missed_schedule(&self) -> Option<impl IntoElement> {
         let missed = &self.snapshot.missed_schedules;
         let group = missed
@@ -1084,161 +735,6 @@ impl ChatView {
                         )),
                 ),
         )
-    }
-
-    /// Which runtime the switcher paints as current. During a rollback that has not
-    /// published its error yet, that is the one EVY is going back to.
-    fn switcher_shown(&self) -> RuntimeKind {
-        match self.snapshot.switch.as_ref() {
-            Some(switch) if switch.error.is_none() && switch.step == SwitchStep::RollBack => {
-                switch.from
-            }
-            Some(switch) if switch.error.is_none() => switch.to,
-            _ => self.snapshot.selected_runtime,
-        }
-    }
-
-    fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.switcher_shown();
-        let locked = self.switcher_locked();
-        let settings = self.settings;
-        let t = &settings.theme;
-        h_flex()
-            .id("runtime-switcher")
-            .block_mouse_except_scroll()
-            .p(t.spacing.xs)
-            .gap(t.spacing.xxs)
-            .rounded(t.radii.medium)
-            .bg(t.palette.panel)
-            .border(t.border_width)
-            .border_color(t.palette.border_strong)
-            .children(RuntimeKind::ALL.into_iter().map(|kind| {
-                let selected = kind == shown;
-                div()
-                    .id(SharedString::from(format!("runtime-{}", kind.as_str())))
-                    .px(t.control.padding_x)
-                    .h(settings.chat.switcher_segment_height)
-                    .flex()
-                    .items_center()
-                    .rounded(t.radii.small)
-                    .text_size(t.text.small)
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(selected, |el| {
-                        el.bg(t.palette.selected).text_color(t.palette.foreground)
-                    })
-                    .when(!selected, |el| {
-                        el.text_color(t.palette.muted_foreground)
-                            .when(!locked, |el| {
-                                el.cursor_pointer()
-                                    .hover(|s| s.text_color(t.palette.secondary_foreground))
-                            })
-                    })
-                    .aria_selected(selected)
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch_runtime(kind, cx)))
-                    .child(kind.display_name())
-                    .test_support()
-            }))
-    }
-
-    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = &self.settings.theme;
-        h_flex()
-            .id("chat-header")
-            .test_support()
-            .titlebar_strip(window, cx)
-            .px(t.spacing.xl)
-            .gap(t.spacing.lg)
-            .border_b(t.border_width)
-            .border_color(t.palette.border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(t.spacing.xxs)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(t.text.normal)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.palette.foreground)
-                            .child(self.title()),
-                    )
-                    .child(
-                        h_flex()
-                            .id("status-line")
-                            .gap(t.spacing.md)
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(t.status_dot)
-                                    .rounded_full()
-                                    .bg(self.status_color()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(t.text.small)
-                                    .text_color(t.palette.muted_foreground)
-                                    .child(self.status_line()),
-                            ),
-                    ),
-            )
-            .child(self.render_switcher(cx))
-            .child(
-                div()
-                    .id("toggle-permissions")
-                    .block_mouse_except_scroll()
-                    .px(t.control.padding_x)
-                    .h(t.control.height)
-                    .flex()
-                    .items_center()
-                    .rounded(t.radii.medium)
-                    .border(t.border_width)
-                    .border_color(t.palette.border_strong)
-                    .text_size(t.text.small)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .when(self.permissions_open(), |el| {
-                        el.bg(t.palette.selected).text_color(t.palette.foreground)
-                    })
-                    .when(!self.permissions_open(), |el| {
-                        el.bg(t.palette.panel)
-                            .text_color(t.palette.muted_foreground)
-                            .hover(|s| s.text_color(t.palette.secondary_foreground))
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_permissions(cx)))
-                    .child("Permissions")
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .id("toggle-debug")
-                    .block_mouse_except_scroll()
-                    .px(t.control.padding_x)
-                    .h(t.control.height)
-                    .flex()
-                    .items_center()
-                    .rounded(t.radii.medium)
-                    .border(t.border_width)
-                    .border_color(t.palette.border_strong)
-                    .text_size(t.text.small)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .when(self.debug_open, |el| {
-                        el.bg(t.palette.selected).text_color(t.palette.foreground)
-                    })
-                    .when(!self.debug_open, |el| {
-                        el.bg(t.palette.panel)
-                            .text_color(t.palette.muted_foreground)
-                            .hover(|s| s.text_color(t.palette.secondary_foreground))
-                    })
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleDebugPanel), cx);
-                    })
-                    .child(format!("Debug {}", debug_hint(self.settings)))
-                    .test_support(),
-            )
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1370,68 +866,8 @@ impl ChatView {
     }
 }
 
-/// A saved (or pending) turn's two rows: my message and the reply, `from` another host if set.
-fn turn_rows(t: &ConversationTurn, from: Option<SharedString>) -> [Row; 2] {
-    [
-        Row::Mine {
-            key: format!("mine-{}", t.id).into(),
-            text: t.user_text.clone().into(),
-            scheduled: t.scheduled,
-        },
-        Row::Reply {
-            key: format!("reply-{}", t.id).into(),
-            text: t.assistant_text.clone().into(),
-            runtime: t.runtime,
-            from,
-            tools: t.tool_activity.clone(),
-        },
-    ]
-}
-
 fn peer_name(p: &PeerStatus) -> (&str, Option<&str>) {
     (&p.id, p.name.as_deref())
-}
-
-fn reply_text(t: &ThemeSettings, key: SharedString, text: SharedString) -> impl IntoElement {
-    div()
-        .w_full()
-        .text_size(t.text.message)
-        .line_height(t.line_heights.message)
-        .text_color(t.palette.foreground)
-        .child(TextView::markdown(key, text).selectable(true))
-}
-
-fn reply_tag(
-    t: &ThemeSettings,
-    runtime: RuntimeKind,
-    from: Option<SharedString>,
-    streaming: bool,
-) -> impl IntoElement {
-    let pill = |text: SharedString| {
-        div()
-            .px(t.spacing.md)
-            .py(t.spacing.xxs)
-            .rounded(t.radii.small)
-            .bg(t.palette.elevated)
-            .border(t.border_width)
-            .border_color(t.palette.border)
-            .text_color(t.palette.muted_foreground)
-            .child(text)
-    };
-    h_flex()
-        .gap(t.spacing.sm)
-        .text_size(t.text.small)
-        .child(pill(runtime.display_name().into()))
-        .when_some(from, |el, from| {
-            el.child(pill(format!("from {from}").into()))
-        })
-        .when(streaming, |el| {
-            el.child(
-                div()
-                    .text_color(t.palette.subtle_foreground)
-                    .child("replying…"),
-            )
-        })
 }
 
 impl Render for ChatView {
@@ -1483,33 +919,4 @@ impl Render for ChatView {
             .children(self.render_approval(cx))
             .child(self.render_composer(cx))
     }
-}
-
-fn reply_column(
-    t: &'static ThemeSettings,
-    ix: usize,
-    tools: &[ToolView],
-) -> impl IntoElement + ParentElement {
-    v_flex()
-        .id(SharedString::from(format!("transcript-{ix}")))
-        .test_support()
-        .block_mouse_except_scroll()
-        .w_full()
-        .pt(t.spacing.xl)
-        .gap(t.spacing.lg)
-        .children(tools.iter().map(|activity| tool_status(t, activity)))
-}
-
-fn tool_status(t: &ThemeSettings, activity: &ToolView) -> impl IntoElement {
-    let name = activity.title.as_deref().unwrap_or("Tool");
-    let status = match activity.status {
-        ToolStatus::Queued => "queued",
-        ToolStatus::Running => "running",
-        ToolStatus::Completed => "completed",
-        ToolStatus::Failed => "failed",
-    };
-    div()
-        .text_size(t.text.small)
-        .text_color(t.palette.muted_foreground)
-        .child(format!("{name} · {status}"))
 }

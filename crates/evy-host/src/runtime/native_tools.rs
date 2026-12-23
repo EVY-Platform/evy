@@ -18,7 +18,7 @@
 //!
 //! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
 //! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
-//! running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
+//! running ([`marks::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
 //! `shellCommandPrefix` setting (`runtime::commands`) gives a command the owner's environment and
 //! the mark. Hermes has the owner's `HOME` already: its commands inherit its launch environment,
 //! with the mark, `HERMES_*` and the runtime's `PATH`.
@@ -34,7 +34,7 @@ use crate::config::DataLayout;
 use crate::contracts::{PREFLIGHT, load};
 use crate::runtime::files::write_atomic_private;
 use crate::runtime::install::HostEnvironment;
-use crate::runtime::process::{self, CommandMark};
+use crate::runtime::marks::{self, CommandMark};
 use crate::runtime_names::{RuntimeKind, ToolGroup};
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
@@ -84,7 +84,7 @@ struct CommandRules {
     /// that name never reach Pi (the toolchain's allow-list).
     pi_prefixes: Vec<String>,
     pi_setting: String,
-    /// How EVY recognises what a command leaves running ([`process::MarkPlace`]).
+    /// How EVY recognises what a command leaves running ([`marks::MarkPlace`]).
     mark: MarkRules,
 }
 
@@ -126,14 +126,14 @@ struct HermesPlugin {
     max_hook_timeout_s: u64,
 }
 
-pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
+pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> marks::MarkPlace {
     command_marks_in(&layout.runtime_dir(kind))
 }
 
 /// The mark of commands a runtime whose folder is `dir` runs.
-pub(crate) fn command_marks_in(dir: &Path) -> process::MarkPlace {
+pub(crate) fn command_marks_in(dir: &Path) -> marks::MarkPlace {
     let rules = &CATALOG.commands.mark;
-    process::MarkPlace {
+    marks::MarkPlace {
         path: dir.join(&rules.file),
         variable: rules.variable.clone(),
     }

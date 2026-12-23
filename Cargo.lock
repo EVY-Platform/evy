@@ -2265,8 +2265,8 @@ name = "evy-test-support"
 version = "0.1.0"
 dependencies = [
  "evy-host",
- "libc",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sysinfo 0.40.5",
