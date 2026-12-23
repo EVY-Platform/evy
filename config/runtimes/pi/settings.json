@@ -12,7 +12,7 @@
   "cacheWarming": "off",
   "compaction": {
     "enabled": true,
-    "reserveTokens": 4096,
+    "reserveTokens": 6144,
     "keepRecentTokens": 8000
   },
   "retry": {

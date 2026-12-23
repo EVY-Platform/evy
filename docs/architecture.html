@@ -1065,7 +1065,7 @@ sequenceDiagram
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>
-    <li><strong>Context.</strong> <code>EVY_OLLAMA_CONTEXT_LENGTH</code> defaults to 65,536 tokens and must allow at least 64,000 for Hermes. Pi uses the same window unless <code>EVY_PI_CONTEXT_LENGTH</code> sets a smaller one. Validation checks Pi’s output and compaction budgets.</li>
+    <li><strong>Context.</strong> <code>EVY_OLLAMA_CONTEXT_LENGTH</code> defaults to 65,536 tokens and must allow at least 64,000 for Hermes. Pi uses the same window unless <code>EVY_PI_CONTEXT_LENGTH</code> sets a smaller one. Validation checks Pi’s output and compaction budgets. Pi compacts 6,144 tokens before its window is full (<code>compaction.reserveTokens</code>): the 4,096 tokens it always keeps free, plus its 2,048-token reply.</li>
   </ul>
   <figure>
     <div class="scroll">
