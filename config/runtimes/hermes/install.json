@@ -87,19 +87,11 @@
       "PYTHONDONTWRITEBYTECODE": "1"
     },
     "gateway": ["gateway", "run"],
+    "attach": ["-p", "{profile}", "gateway", "attach"],
     "profile": "evy",
     "import_dir": "evy-import",
     "locks": "gateway-locks",
     "log": "hermes-gateway.log",
-    "record": "gateway.json",
-    "control_socket": {
-      "pointer": "gateway.sock.path",
-      "dir_prefix": "hermes-gw-",
-      "socket": "control.sock",
-      "hash_chars": 16,
-      "private_root_prefix": "hgw-",
-      "dir_variables": ["XDG_RUNTIME_DIR", "TMPDIR"],
-      "fallback_dirs": ["/tmp"]
-    }
+    "record": "gateway.json"
   }
 }

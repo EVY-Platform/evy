@@ -508,12 +508,7 @@ impl Core {
         } else {
             operations::Outcome::Failed
         };
-        let recorded = match self.permissions.as_ref() {
-            Some(store) => store
-                .record_outcome(operation, &outcome, self.clock.now_ms())
-                .map_err(|e| e.to_string()),
-            None => Err("the permission store is unavailable".to_owned()),
-        };
+        let recorded = (self.permissions).record_outcome(operation, &outcome, self.clock.now_ms());
         if let Err(e) = &recorded {
             self.log.warn(
                 Component::Engine,

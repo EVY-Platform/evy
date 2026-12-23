@@ -45,6 +45,7 @@ struct Fixture {
     recall: Recall,
     commands: Commands,
     late_reply: LateReply,
+    deaf: Deaf,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +137,8 @@ struct RecallImport {
 struct Commands {
     missing: String,
     exits: String,
+    /// The shell and its flag taking a script.
+    shell: Vec<String>,
     /// A program that never speaks ACP, with its arguments.
     silent: Vec<String>,
     /// A shell that writes its pid to the file named next, runs the agent given after that,
@@ -148,8 +151,6 @@ struct Commands {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LateReply {
-    /// The shell and its flag taking the script.
-    shell: Vec<String>,
     script: String,
     session: String,
     #[serde(rename = "drain_ms", deserialize_with = "millis")]
@@ -158,6 +159,23 @@ struct LateReply {
     within: Duration,
     #[serde(rename = "after_ms", deserialize_with = "millis")]
     after: Duration,
+}
+
+/// A shell agent that answers `initialize`, reads one prompt of
+/// `{session}`, closes its input, streams `{reply}` and goes on with `{then}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deaf {
+    script: String,
+    session: String,
+    reply: String,
+    /// `{then}` for an agent that keeps running with its output open.
+    stays: String,
+    /// `{then}` for an agent that exits shortly after, and the reason that gives.
+    exits: String,
+    exit_reason: String,
+    #[serde(rename = "drain_ms", deserialize_with = "millis")]
+    drain: Duration,
 }
 
 /// The file also holds the `src/acp.rs` unit-test data under `unit`.
@@ -227,6 +245,14 @@ async fn spawn_command(
         .expect("spawn timed out")
         .expect("spawn failed");
     Agent { conn, info, logs }
+}
+
+/// An agent that is a shell script.
+async fn spawn_script(script: &str, settings: &evy_host::config::AcpSettings) -> AcpConnection {
+    let (program, args) = FX.commands.shell.split_first().unwrap();
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).arg(script);
+    spawn_command(cmd, settings).await.conn
 }
 
 /// Reads the stream to its end and checks the contract: exactly one `Done`, last, then closed.
@@ -605,6 +631,18 @@ fn requests(events: &[TurnEvent]) -> Vec<&PermissionRequest> {
         .collect()
 }
 
+fn tool_updates(events: &[TurnEvent]) -> Vec<(&str, Option<&str>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::ToolActivity(activity) => {
+                Some((activity.id.as_str(), activity.status.as_deref()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn withdrawn(events: &[TurnEvent]) -> Vec<&RequestKey> {
     events
         .iter()
@@ -701,6 +739,8 @@ async fn permission_replies_reach_the_agent_exactly_once() {
         let (events, outcome) = collect(rx).await;
         assert_eq!(outcome, TurnOutcome::EndTurn);
         assert_eq!(message_text(&events), answered_once(&expected));
+        // The agent closed the question's card after the answer.
+        assert!(tool_updates(&events).is_empty(), "{events:?}");
         assert!(withdrawn(&events).is_empty(), "{events:?}");
     }
     assert_logs_are_sanitized(&drain(&mut agent.logs));
@@ -769,6 +809,7 @@ async fn permission_unsupported_requests_are_answered_cancelled() {
         let (events, outcome) = collect(a.conn.prompt(&sid, keyword)).await;
         assert_eq!(outcome, TurnOutcome::EndTurn, "{keyword}");
         assert!(requests(&events).is_empty(), "{keyword}: {events:?}");
+        assert!(tool_updates(&events).is_empty(), "{keyword}: {events:?}");
         assert!(withdrawn(&events).is_empty(), "{keyword}: {events:?}");
         assert_eq!(
             message_text(&events),
@@ -1030,8 +1071,9 @@ async fn permission_withdrawn_on_shutdown() {
     assert_eq!(withdrawn(&events), [&request.key], "{events:?}");
 }
 
-/// While a request waits, an update for its own tool call is only the agent's card for the
-/// question and is dropped; a start with that id, and another tool's progress, still arrive.
+/// An update for a request's own tool call is only the agent's card for the question and is
+/// dropped; a start with that id, and another tool's progress, still arrive. Once started, that
+/// id is a real tool call: its updates arrive while the question waits and after the answer.
 #[tokio::test]
 async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     let dir = tempfile::tempdir().unwrap();
@@ -1046,6 +1088,15 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     match &started {
         TurnEvent::ToolStarted(activity) => assert_eq!(activity.id, p.tool_call),
         other => panic!("expected the start with the question's id, got {other:?}"),
+    }
+    // From then on its updates arrive too, though the question still waits.
+    let running = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    match &running {
+        TurnEvent::ToolActivity(activity) => {
+            assert_eq!(activity.id, p.tool_call);
+            assert_eq!(activity.status.as_deref(), Some(card.started.as_str()));
+        }
+        other => panic!("expected the started call's progress, got {other:?}"),
     }
     // The other tool's start arrives while the request still waits.
     let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
@@ -1062,16 +1113,13 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
         .unwrap();
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    let activity: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            TurnEvent::ToolActivity(activity) => Some((activity.id.as_str(), &activity.status)),
-            _ => None,
-        })
-        .collect();
+    let finished = Some(card.finished.as_str());
     assert_eq!(
-        activity,
-        [(card.tool_call.as_str(), &Some(card.finished.clone()))],
+        tool_updates(&events),
+        [
+            (p.tool_call.as_str(), finished),
+            (card.tool_call.as_str(), finished)
+        ],
         "{events:?}"
     );
     a.conn.shutdown(t()).await;
@@ -1154,6 +1202,17 @@ fn process_exists(pid: i32) -> bool {
     // SAFETY: signal 0 only checks for existence; a zombie still exists, so this also proves
     // the child was reaped.
     unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits for the child to be gone; `what` names the end it must not outlive.
+async fn assert_exits(pid: i32, what: &str) {
+    timeout(FX.timeouts.exit_bound, async {
+        while process_exists(pid) {
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("child {pid} outlived {what}"));
 }
 
 fn read_pid(state_dir: &Path) -> i32 {
@@ -1241,13 +1300,7 @@ async fn shutdown_kills_a_child_that_closed_its_output_but_runs_on() {
     let pid = read_pid_file(&pid_file);
     let _held = conn.clone();
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
-    timeout(FX.timeouts.exit_bound, async {
-        while process_exists(pid) {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("child {pid} outlived the stop"));
+    assert_exits(pid, "the stop").await;
 }
 
 #[tokio::test]
@@ -1311,10 +1364,7 @@ async fn late_session(
             ("session", &late.session),
         ],
     );
-    let (program, args) = late.shell.split_first().unwrap();
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args).arg(script);
-    let conn = spawn_command(cmd, settings).await.conn;
+    let conn = spawn_script(&script, settings).await;
     let result = timeout(t(), conn.new_session(&FX.cwd))
         .await
         .expect("session/new stalled");
@@ -1337,4 +1387,56 @@ async fn output_after_exit_is_read_only_within_the_drain_window() {
     assert_eq!(late_session(late.within, acp).await.unwrap(), late.session);
     let err = late_session(late.after, acp).await.unwrap_err();
     assert!(format!("{err:#}").contains("exited"), "{err:#}");
+}
+
+/// A prompt the agent read is waiting when a later write to the agent fails. Both requests fail
+/// with one reason, which this returns with the connection.
+async fn write_to_a_deaf_agent(then: &str) -> (AcpConnection, String) {
+    let deaf = &FX.deaf;
+    let settings =
+        evy_host::config::Settings::defaults_with(|o| o.timing.acp.drain_after_exit = deaf.drain)
+            .unwrap();
+    let script = fill(
+        &deaf.script,
+        &[
+            ("session", &deaf.session),
+            ("reply", &deaf.reply),
+            ("then", then),
+        ],
+    );
+    let conn = spawn_script(&script, &settings.engine().acp).await;
+
+    let mut rx = conn.prompt(&deaf.session, &FX.prompts.hi);
+    // Sent once the input is closed, so the next write cannot succeed.
+    let first = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(first, TurnEvent::MessageChunk(deaf.reply.clone()));
+    let err = timeout(t(), conn.new_session(&FX.cwd))
+        .await
+        .expect("the request that could not be written stalled")
+        .unwrap_err();
+    let (_, outcome) = collect(rx).await;
+    let reason = timeout(t(), conn.closed()).await.unwrap();
+    assert!(format!("{err:#}").contains(&reason), "{err:#}");
+    assert!(
+        matches!(&outcome, TurnOutcome::Failed(why) if why.contains(&reason)),
+        "{outcome:?}"
+    );
+    (conn, reason)
+}
+
+#[tokio::test]
+async fn failed_write_closes_the_connection_of_an_agent_that_runs_on() {
+    let (conn, reason) = write_to_a_deaf_agent(&FX.deaf.stays).await;
+    let pid = i32::try_from(conn.pid().unwrap()).unwrap();
+    assert!(process_exists(pid), "the agent was meant to stay alive");
+    assert!(reason.contains("writing to the agent failed"), "{reason}");
+    assert!(conn.new_session(&FX.cwd).await.is_err());
+    drop(conn);
+    assert_exits(pid, "its connection").await;
+}
+
+#[tokio::test]
+async fn failed_write_does_not_hide_the_exit_code() {
+    let (_conn, reason) = write_to_a_deaf_agent(&FX.deaf.exits).await;
+    assert_eq!(reason, FX.deaf.exit_reason);
 }

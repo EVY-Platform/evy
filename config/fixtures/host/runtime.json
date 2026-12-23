@@ -12,6 +12,7 @@
     "reported": "installing Pi…",
     "discarded": "dropped"
   },
+  "group_announced": " (process ",
   "tool_history": {
     "turn": {
       "id": "turn-1",

@@ -938,11 +938,12 @@ mod tests {
         assert!(known(&table.browser.nature));
         assert!(known(&table.browser.unestablished));
         let subjects = &table.browser.subjects;
+        let vocabulary = &crate::contracts::PERMISSIONS.vocabulary;
         assert_eq!(
             subjects.keys().cloned().collect::<BTreeSet<_>>(),
-            crate::contracts::PAGE_SUBJECT.subjects()
+            vocabulary.subjects()
         );
-        let unknown = &crate::contracts::PERMISSIONS.vocabulary.unknown_category;
+        let unknown = &vocabulary.unknown_category;
         for (subject, nature) in subjects {
             let rule = &crate::contracts::PERMISSIONS.resources[nature];
             if subject == unknown {

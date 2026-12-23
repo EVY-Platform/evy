@@ -6,7 +6,8 @@
 //! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
 //!
-//! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
+//! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails, has the
+//! wrong size or shows too few colours to hold any text ([`check_drawn`]).
 //!
 //! With `EVY_LIVE=1` it also renders a live scene set from two **real** engines (real Pi and
 //! Hermes on this machine, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
@@ -14,10 +15,11 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_host::acp::AgentInfo;
@@ -54,6 +56,9 @@ struct Fixture {
     windows: Windows,
     /// Where the permission scenes go, relative to the repository root.
     approvals_dir: PathBuf,
+    /// Fewer distinct colours than this means nothing was drawn: smoothed text alone gives every
+    /// scene hundreds, an empty window or bare panels a handful.
+    min_colours: usize,
     host_rank: HostRankSample,
     debug_scroll_to_end: f32,
     peer_direct_addr: String,
@@ -138,10 +143,11 @@ fn ferry() -> &'static str {
     &FX.ids.ferry_conversation
 }
 
-/// `EVY_LIVE`, resolved through the host settings like every other switch.
-fn live_scenes_enabled() -> bool {
+/// `EVY_LIVE`, resolved through the host settings like every other switch. Settings that do not
+/// resolve are an error, not a reason to skip the live scenes.
+fn live_scenes_enabled() -> Result<bool> {
     evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
-        .is_ok_and(|settings| settings.live_scenes())
+        .map(|settings| settings.live_scenes())
 }
 
 fn main() {
@@ -232,13 +238,18 @@ fn main() {
             }
         }
     }
-    if live_scenes_enabled() {
-        if let Err(e) = live::run(&out_dir.join("live")) {
-            failed += 1;
-            eprintln!("screenshots: live scenes failed: {e:#}");
+    match live_scenes_enabled() {
+        Ok(true) => {
+            if let Err(e) = live::run(&out_dir.join("live")) {
+                failed += 1;
+                eprintln!("screenshots: live scenes failed: {e:#}");
+            }
         }
-    } else {
-        println!("screenshots: live scenes skipped (set EVY_LIVE=1)");
+        Ok(false) => println!("screenshots: live scenes skipped (set EVY_LIVE=1)"),
+        Err(e) => {
+            failed += 1;
+            eprintln!("screenshots: cannot tell whether EVY_LIVE is set: {e:#}");
+        }
     }
     if failed > 0 {
         eprintln!("screenshots: {failed} scene(s) failed");
@@ -400,6 +411,13 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         _dir: dir,
     };
     build(&mut scene)?;
+    let viewport = scene
+        .cx
+        .update_window(scene.window, |_, window, _| window.viewport_size())?;
+    ensure!(
+        viewport == size(px(w), px(h)),
+        "the window is {viewport:?}, not {w}x{h}"
+    );
     save_png(&mut scene.cx, scene.window, path)
 }
 
@@ -420,7 +438,44 @@ fn save_png(
     image
         .save(path)
         .with_context(|| format!("writing {}", path.display()))?;
-    Ok((image.width(), image.height()))
+    // Checked after it is written, so a picture that fails can be looked at.
+    let expected = cx.update_window(window, |_, window, _| {
+        window
+            .viewport_size()
+            .to_device_pixels(window.scale_factor())
+    })?;
+    let expected = (
+        u32::try_from(expected.width.0)?,
+        u32::try_from(expected.height.0)?,
+    );
+    check_drawn(image.dimensions(), image.pixels().map(|p| p.0), expected)?;
+    Ok(image.dimensions())
+}
+
+/// Fails for an image of another size than the window, or one with too few colours to hold text:
+/// blank, or panels without their content.
+fn check_drawn(
+    dimensions: (u32, u32),
+    pixels: impl Iterator<Item = [u8; 4]>,
+    expected: (u32, u32),
+) -> Result<()> {
+    ensure!(
+        dimensions == expected,
+        "the picture is {dimensions:?} pixels, the window {expected:?}"
+    );
+    // Stops at enough colours: hashing every pixel is slow in a debug build.
+    let mut colours = HashSet::new();
+    for pixel in pixels {
+        colours.insert(pixel);
+        if colours.len() >= FX.min_colours {
+            return Ok(());
+        }
+    }
+    bail!(
+        "the picture has {} colours, fewer than {}: nothing was drawn",
+        colours.len(),
+        FX.min_colours
+    )
 }
 
 fn ready<T: 'static>(task: gpui::Task<T>) -> Result<T> {

@@ -19,6 +19,7 @@
     }
   },
   "approvals_dir": "training/permissions/artifacts/approvals/screenshots",
+  "min_colours": 100,
   "host_rank": {
     "rank": {
       "plugged_in": true,

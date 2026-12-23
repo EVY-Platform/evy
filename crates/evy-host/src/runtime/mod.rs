@@ -199,9 +199,7 @@ fn write_atomic_with(
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
+    let tmp = temporary(path);
     let written = (|| -> std::io::Result<()> {
         let mut f = open(&tmp)?;
         f.write_all(bytes)?;
@@ -217,6 +215,19 @@ fn write_atomic_with(
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Where [`write_atomic`] writes `path` first.
+fn temporary(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Makes every [`write_atomic`] of `path` fail, and nothing else: reading or removing it works.
+#[cfg(test)]
+fn block_atomic_write(path: &Path) {
+    std::fs::create_dir_all(temporary(path)).unwrap();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +352,8 @@ mod tests {
         atomic_write: AtomicWrite,
         progress: Progress,
         tool_history: ToolHistoryFixture,
+        /// What precedes the process group in the line a start announces it with.
+        group_announced: String,
     }
 
     #[derive(Deserialize)]
@@ -395,6 +408,41 @@ mod tests {
         ))
         .unwrap()
     });
+
+    /// `template` with `{install}` filled in.
+    pub(crate) fn in_install(template: &str, installed: &install::Installed) -> PathBuf {
+        let dir = installed.dir().to_str().unwrap();
+        PathBuf::from(fill(template, &[("install", dir)]))
+    }
+
+    /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
+    pub(crate) struct KillsGroup(pub u32);
+
+    impl Drop for KillsGroup {
+        fn drop(&mut self) {
+            process::signal_group(self.0, libc::SIGKILL);
+        }
+    }
+
+    /// Starts `adapter`: how that went, the process group the start announced, and what was
+    /// logged.
+    pub(crate) async fn started(
+        adapter: &dyn RuntimeAdapter,
+    ) -> (Result<StartedRuntime>, KillsGroup, String) {
+        let (log, mut lines) = LogSink::channel();
+        let hook = native_tools::HookEndpoint::fixture();
+        let result = adapter.start(log, hook).await;
+        let logged: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok())
+            .map(|line| line.message)
+            .collect();
+        let group = (logged.iter())
+            .find_map(|line| {
+                let (_, rest) = line.split_once(&FX.group_announced)?;
+                rest.strip_suffix(')')?.parse().ok()
+            })
+            .expect("the start announced its process group");
+        (result, KillsGroup(group), logged.join("\n"))
+    }
 
     #[test]
     fn kind_strings() {

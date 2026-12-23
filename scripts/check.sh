@@ -10,9 +10,9 @@
 # --changed also checks the coverage of the lines this branch changes against the remote's
 # default branch (diff-cover).
 #
-# Tool versions and thresholds come from scripts/versions.env, which CI reads too. The steps CI
-# also runs are scripts of their own (pi-hook-check.sh, python-tests.sh, clippy.sh,
-# changed-lines.sh).
+# Thresholds and the versions of the tools the checks download come from scripts/versions.env,
+# which CI reads too. The tools on PATH are used as installed: CI installs the versions that file
+# names. The steps CI also runs are scripts of their own.
 # A missing tool or a failed download is an error: no check is skipped.
 
 # The check functions are passed to run() by name, which shellcheck cannot follow.
@@ -59,6 +59,10 @@ python_env() {
         -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
 }
 
+screenshots() {
+    cargo llvm-cov --no-report test --workspace --locked --test screenshots
+}
+
 docs() {
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 }
@@ -85,6 +89,7 @@ diff_cover() {
 group_quick() {
     run prek prek run --all-files --show-diff-on-failure &
     run deny cargo deny --locked check &
+    run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
     run python-env python_env
     if passed python-env; then
@@ -104,7 +109,7 @@ group_build() {
 # cargo-llvm-cov's target directory (target/llvm-cov-target), beside the group above.
 group_coverage() {
     run tests tests
-    run screenshots cargo llvm-cov --no-report test --workspace --locked --test screenshots
+    run screenshots screenshots
     run coverage coverage
     if [ "$changed" = 1 ]; then run diff-cover diff_cover; fi
 }
@@ -118,7 +123,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-checks="prek deny python-env python-tests pi-hook clippy doctests shear docs tests screenshots coverage"
+checks="prek deny audit-pins python-env python-tests pi-hook clippy doctests shear docs tests screenshots coverage"
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
 if [ "$changed" = 1 ]; then
     checks="$checks diff-cover"
@@ -170,7 +175,7 @@ report() {
         fi
         warnings=0
         if [ -f "$OUT/$name.log" ]; then
-            warnings=$(grep -c '^warning' "$OUT/$name.log" || true)
+            warnings=$(grep -cE '^(warning|warn:|npm warn)|[A-Za-z]Warning: ' "$OUT/$name.log" || true)
         fi
         printf '%-8s %-19s %3s warnings  %s\n' "$status" "$name" "$warnings" "target/check/$name.log"
     done

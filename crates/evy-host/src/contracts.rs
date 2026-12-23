@@ -246,6 +246,16 @@ pub(crate) struct PermissionVocabulary {
     pub reasons: Vec<Reason>,
 }
 
+impl PermissionVocabulary {
+    /// Every category and the unknown one.
+    pub(crate) fn subjects(&self) -> BTreeSet<String> {
+        (self.categories.iter())
+            .chain([&self.unknown_category])
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ResourceRule {
@@ -452,11 +462,8 @@ impl PermissionStoreContract {
             !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
             "pragmas, the health answer and side files are required"
         );
-        let vocabulary = &PERMISSIONS.vocabulary;
-        let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
-        wanted.insert(&vocabulary.unknown_category);
         ensure!(
-            self.history.subjects.keys().collect::<BTreeSet<_>>() == wanted,
+            (self.history.subjects.keys()).eq(&PERMISSIONS.vocabulary.subjects()),
             "history must name every category and the unknown one"
         );
         for sentence in &self.history.sentences {
@@ -1474,21 +1481,13 @@ impl PageSubjectContract {
         }
     }
 
-    pub(crate) fn subjects(&self) -> BTreeSet<String> {
-        let vocabulary = &PERMISSIONS.vocabulary;
-        (vocabulary.categories.iter())
-            .chain([&vocabulary.unknown_category])
-            .cloned()
-            .collect()
-    }
-
     fn validate(&self) -> Result<()> {
         let chat = self.chat();
         chat.validate("naming", [&self.prompt_version, &self.schema_version])?;
         placeholders(&self.user.address, &["address"])?;
         placeholders(&self.user.title, &["title"])?;
         ensure!(
-            chat.schema_enum("/properties/subject/enum")? == self.subjects(),
+            chat.schema_enum("/properties/subject/enum")? == PERMISSIONS.vocabulary.subjects(),
             "the page subject schema must offer exactly the categories and the unknown word"
         );
         Ok(())

@@ -330,6 +330,34 @@
           "expect": "invalid"
         },
         {
+          "name": "a tool call given as a list",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": [
+              "call-9",
+              "Run a command",
+              "execute",
+              null,
+              {
+                "command": "ls -la"
+              }
+            ],
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
           "name": "an empty tool call id",
           "params": {
             "sessionId": "s1",
@@ -531,6 +559,61 @@
           "expect": "invalid"
         },
         {
+          "name": "a change whose replaced text is not text",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "kind": "edit",
+              "content": [
+                {
+                  "type": "diff",
+                  "path": "/workspace/notes.txt",
+                  "oldText": 5,
+                  "newText": "milk\nbread"
+                }
+              ]
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "a kind that is not text",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": 5
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
           "name": "content that is not text",
           "params": {
             "sessionId": "s1",
@@ -667,6 +750,10 @@
     "commands": {
       "missing": "/nonexistent/evy-agent",
       "exits": "/usr/bin/true",
+      "shell": [
+        "/bin/sh",
+        "-c"
+      ],
       "silent": [
         "/bin/sleep",
         "10"
@@ -679,15 +766,20 @@
       ]
     },
     "late_reply": {
-      "shell": [
-        "/bin/sh",
-        "-c"
-      ],
       "script": "read line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\"\nread line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n(sleep {delay}; printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"{session}\"}}\\n' \"$id\") &\nexit 0",
       "session": "late-session",
       "drain_ms": 600,
       "within_ms": 100,
       "after_ms": 1500
+    },
+    "deaf": {
+      "script": "read line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\"\nread line\nexec 0<&-\nprintf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"{session}\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"{reply}\"}}}}\\n'\n{then}",
+      "session": "deaf-session",
+      "reply": "not listening",
+      "stays": "exec /bin/sleep 10",
+      "exits": "sleep 0.1; exit 3",
+      "exit_reason": "agent exited with code 3",
+      "drain_ms": 600
     }
   }
 }

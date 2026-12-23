@@ -50,7 +50,9 @@ jobs:
           persist-credentials: false
 
       - name: Install prek
-        run: pipx install "prek==0.6.1"
+        run: |
+          . scripts/versions.env
+          pipx install "prek==$PREK_VERSION"
 
       # The cargo hooks run in EVY Formatting and EVY Rust; gitleaks is a local hook only.
       - name: Run hooks
@@ -140,11 +142,18 @@ jobs:
           shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
           components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
+      - name: Read the cargo tool versions
+        id: tools
+        shell: bash
+        run: |
+          . scripts/versions.env
+          echo "list=nextest@$NEXTEST_VERSION,cargo-shear@$CARGO_SHEAR_VERSION,cargo-llvm-cov@$CARGO_LLVM_COV_VERSION" >> "$GITHUB_OUTPUT"
+
       # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
       - name: Install cargo tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: nextest,cargo-shear@1.14.1,cargo-llvm-cov@0.9.4
+          tool: ${{ steps.tools.outputs.list }}
 
       - name: Check available disk space
         run: df -h .
@@ -188,13 +197,6 @@ jobs:
             eval "$coverage_env"
           fi
           cargo test --workspace --locked --test screenshots
-
-      - name: Verify screenshots
-        if: runner.os == 'Linux'
-        run: |
-          for name in empty streaming reply-elsewhere debug-open switching fullscreen-debug scheduling; do
-            test -s "target/screenshots/$name.png" || { echo "Missing $name.png"; exit 1; }
-          done
 
       # Merges the profiles of the tests and the screenshots into lcov.info for the next step.
       # Its paths are absolute; diff-cover maps them to the repository's.
@@ -251,7 +253,7 @@ jobs:
   # locally (README). live_browser is left out: its throwaway browser starts Chrome and Edge from
   # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
   # become a required check; on a pull request that touches nothing it tests, it skips its steps.
-  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs
+  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the three runtime installs
   # under 2 more; a cold Linux build of the test binaries took a minute and a quarter on 10 cores.
   # At three times slower on the runner that is about 25 minutes with nothing cached.
   live-scripted:
@@ -316,7 +318,7 @@ jobs:
           --test live_tools --test live_approvals
           -- --ignored --test-threads=1
 
-      # When nothing was restored: saved even if a test failed, once both installs are complete.
+      # When nothing was restored: saved even if a test failed, once all three installs are complete.
       # A fork's pull request saves nothing, as no run would take its artifact.
       - name: Save the runtime installs
         if: >-

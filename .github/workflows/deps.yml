@@ -1,7 +1,8 @@
 name: Dependencies
 
-# Licences, bans and sources (deny.toml) on every pull request. Advisories run only on dev, daily
-# and by hand: a newly published advisory must not turn an unrelated pull request red.
+# Licences, bans and sources (deny.toml) on every pull request. Advisories, for the crates and for
+# the npm and Python pins (scripts/audit-pins.sh), run only on dev, daily and by hand: a newly
+# published advisory must not turn an unrelated pull request red.
 on:
   pull_request:
     # Same list as ci.yml, so retargeted and ready-for-review pull requests get a result.
@@ -38,10 +39,16 @@ jobs:
           rustup toolchain install --profile minimal --no-self-update
           rustup show active-toolchain
 
+      - name: Read the cargo-deny version
+        id: tools
+        run: |
+          . scripts/versions.env
+          echo "deny=cargo-deny@$CARGO_DENY_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Install cargo-deny
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny@0.22.3
+          tool: ${{ steps.tools.outputs.deny }}
 
       # --locked: fail rather than change Cargo.lock. cargo-deny still downloads the crate
       # sources it reads licences from, and the advisories step the advisory database.
@@ -52,3 +59,9 @@ jobs:
       - name: Advisories
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: cargo deny --locked check advisories
+
+      # The npm packages and Python locks cargo-deny does not see. Exceptions, with their
+      # reasons, are in scripts/advisory-exceptions.json.
+      - name: npm and Python advisories
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: scripts/audit-pins.sh "$RUNNER_TEMP/audit-pins"

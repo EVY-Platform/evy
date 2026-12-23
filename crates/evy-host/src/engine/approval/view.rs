@@ -3,7 +3,7 @@ use super::super::grants::approval_kind;
 use super::super::{
     Core,
     facts::Shown,
-    policy::{Category, Check, Kind, Risk},
+    policy::{Check, Kind, Risk},
     turn::Turn,
 };
 use super::{CheckedOp, allow_once};
@@ -12,7 +12,8 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
-use crate::contracts::fill;
+use crate::contracts::{PERMISSIONS, fill};
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -139,12 +140,28 @@ pub(in crate::engine) struct RuntimeStops {
     pub cleanup_failed: String,
 }
 
+const TEXT_JSON: &str = include_str!("../../../../../config/contracts/approval-text.json");
+
 pub(super) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
-    crate::config::defaults::embedded(
-        "config/contracts/approval-text.json",
-        include_str!("../../../../../config/contracts/approval-text.json"),
+    crate::contracts::load(
+        ("config/contracts/approval-text.json", TEXT_JSON),
+        ApprovalText::validate,
     )
 });
+
+impl ApprovalText {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (self.subjects.keys()).eq(&PERMISSIONS.vocabulary.subjects()),
+            "subjects must name every category and the unknown one"
+        );
+        ensure!(
+            self.subjects.values().all(|words| !words.trim().is_empty()),
+            "every subject needs words"
+        );
+        Ok(())
+    }
+}
 
 fn file_name(path: &str) -> &str {
     Path::new(path)
@@ -201,10 +218,8 @@ impl Core {
         let labels = &text.labels;
         // An unknown subject is worded by the one the classifier predicted, where it named one.
         let worded = check.wording.as_ref().unwrap_or(&check.category);
-        let subject = (text.subjects.get(worded.as_str()))
-            .or_else(|| text.subjects.get(Category::unknown().as_str()))
-            .cloned()
-            .unwrap_or_default();
+        // Every category has one: checked when the text loads.
+        let subject = text.subjects[worded.as_str()].clone();
         let fact = |label: &str, value: String| ApprovalFact {
             label: label.to_owned(),
             value,
@@ -379,5 +394,30 @@ impl Core {
             choices,
             expires_at_ms: self.clock.ms_at(deadline),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A category without words of its own is an error when the text loads, never a vague
+    /// question.
+    #[test]
+    fn every_category_needs_its_own_words() {
+        let with = |change: &dyn Fn(&mut BTreeMap<String, String>)| {
+            let mut text: ApprovalText = serde_json::from_str(TEXT_JSON).unwrap();
+            change(&mut text.subjects);
+            text.validate()
+        };
+        with(&|_| {}).unwrap();
+        for category in PERMISSIONS.vocabulary.subjects() {
+            let missing = with(&|subjects| drop(subjects.remove(&category)));
+            assert!(missing.is_err(), "{category} is missing");
+            let empty = with(&|subjects| drop(subjects.insert(category.clone(), " ".to_owned())));
+            assert!(empty.is_err(), "{category} is empty");
+        }
+        let extra = with(&|subjects| drop(subjects.insert("nothing".to_owned(), "x".to_owned())));
+        assert!(extra.is_err());
     }
 }

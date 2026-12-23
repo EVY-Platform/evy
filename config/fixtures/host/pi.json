@@ -68,6 +68,7 @@
   "launch": {
     "installs": "runtimes/installs",
     "program": "{install}/node/bin/node",
+    "fake_program": "#!/bin/sh\nsleep 600 > /dev/null 2>&1 &\nread -r line\ncp ../process.json recorded\nexit 1\n",
     "args": [
       "{install}/pi-acp/dist/index.js"
     ],

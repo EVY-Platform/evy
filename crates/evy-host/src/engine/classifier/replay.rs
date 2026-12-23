@@ -17,8 +17,8 @@
 //!
 //! Run with `cargo test -p evy-host --lib classifier::replay` after
 //! `scripts/fetch-classifier.sh`. `EVY_TEST_PERMISSION_BUNDLE` replays a candidate bundle.
-//! The measurement of time and memory is ignored by default, and wants a process of its own:
-//! `cargo test -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture`.
+//! The measurement of time and memory is ignored by default, and wants a release build and a process
+//! of its own: `cargo test --release -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -610,10 +610,11 @@ fn peak_kib() -> u64 {
     // SAFETY: getrusage writes only into the struct it is given.
     let usage = unsafe {
         let mut usage = std::mem::zeroed::<libc::rusage>();
-        libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
+        let read = libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
+        assert_eq!(read, 0, "getrusage: {}", std::io::Error::last_os_error());
         usage
     };
-    let peak = u64::try_from(usage.ru_maxrss).unwrap_or_default();
+    let peak = u64::try_from(usage.ru_maxrss).expect("the peak resident set");
     if cfg!(target_os = "macos") {
         peak / 1024
     } else {
@@ -635,12 +636,13 @@ fn resident_kib() -> u64 {
             reason = "libc deprecates the Mach bindings in favour of the mach2 crate"
         )]
         let task = libc::mach_task_self();
-        libc::task_info(
+        let read = libc::task_info(
             task,
             libc::MACH_TASK_BASIC_INFO,
             (&raw mut info).cast(),
             &raw mut count,
         );
+        assert_eq!(read, libc::KERN_SUCCESS, "task_info");
         info
     };
     info.resident_size / 1024
@@ -649,13 +651,13 @@ fn resident_kib() -> u64 {
 /// The current resident set, in KiB: `VmRSS` of `/proc/self/status` elsewhere.
 #[cfg(not(target_os = "macos"))]
 fn resident_kib() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
     (status.lines())
         .find_map(|line| {
             let value = line.strip_prefix("VmRSS:")?;
             value.split_whitespace().next()?.parse().ok()
         })
-        .unwrap_or_default()
+        .expect("VmRSS in /proc/self/status")
 }
 
 fn percentile(sorted: &[Duration], p: usize) -> Duration {
@@ -666,8 +668,10 @@ fn percentile(sorted: &[Duration], p: usize) -> Duration {
 /// The cost of scoring through the host's worker on this machine, against the budgets in
 /// `training/permissions/experiment.json`: cold start (verify, load and parity, as the
 /// engine starts it), warm time added per operation (one `Score::score` call, queue and reply
-/// included) over every operation the replay scores, and the growth of the peak resident set.
-/// Run alone, in its own process, so the peak is this test's.
+/// included) over every operation the replay scores, and the growth of the resident set. Fails
+/// over the budget for the start, the 95th percentile or the memory; the slowest call is only
+/// printed, as one interruption by the system decides it. Run alone, in its own process, so the
+/// memory is this test's, and in a release build, which the budgets are for.
 #[tokio::test]
 #[ignore = "measures time and memory: run alone"]
 async fn classifier_cost() {
@@ -690,6 +694,11 @@ async fn classifier_cost() {
     struct Memory {
         budget_resident_mib: u64,
     }
+    let release = !cfg!(debug_assertions);
+    assert!(
+        release,
+        "the budgets are for a release build: run with --release"
+    );
     let experiment: Experiment = serde_json::from_str(include_str!(
         "../../../../../training/permissions/experiment.json"
     ))
@@ -782,4 +791,25 @@ async fn classifier_cost() {
         grew(scored),
         experiment.memory_budget.budget_resident_mib
     );
+    let budget = &experiment.latency_budget;
+    assert!(
+        ms(cold) <= budget.budget_load_ms,
+        "the cold start took {:.1} ms, over its budget of {} ms",
+        ms(cold),
+        budget.budget_load_ms
+    );
+    assert!(
+        ms(p95) <= budget.budget_ms_per_operation.p95,
+        "the 95th percentile per operation is {:.3} ms, over its budget of {} ms",
+        ms(p95),
+        budget.budget_ms_per_operation.p95
+    );
+    for (when, (resident, _)) in [("the start", loaded), ("scoring", scored)] {
+        let growth = resident.saturating_sub(before.0);
+        assert!(
+            growth <= experiment.memory_budget.budget_resident_mib * 1024,
+            "after {when} the resident set had grown {growth} KiB, over the budget of {} MiB",
+            experiment.memory_budget.budget_resident_mib
+        );
+    }
 }

@@ -679,14 +679,16 @@ pub async fn unload_model(settings: &Settings) {
     let unload = &LIVE.unload;
     let model = settings.model();
     let body = serde_json::json!({ "model": model.id(), "keep_alive": unload.keep_alive });
-    let _ = reqwest::Client::builder()
+    reqwest::Client::builder()
         .no_proxy()
         .build()
         .unwrap()
         .post(format!("{}{}", model.ollama().base(), unload.path))
         .json(&body)
         .send()
-        .await;
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .expect("Ollama unloads the model");
 }
 
 pub fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {

@@ -40,6 +40,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use anyhow::Context as _;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -60,7 +61,7 @@ use super::policy::{
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
-use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
+use crate::contracts::{PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
@@ -390,38 +391,26 @@ impl super::classifier::Score for ScriptedClassifier {
     }
 }
 
-/// Recover before publishing the store to the engine or its history reader.
-/// On failure ordinary work continues and protected steps pause.
+/// Opens the permission store and recovers it before the engine or its history reader sees it. A
+/// failure of either fails the start.
 pub(super) fn open_permissions(
     config: &crate::config::HostConfig,
     log: &crate::api::LogSink,
     now_ms: i64,
-) -> Option<PermissionStore> {
+) -> anyhow::Result<PermissionStore> {
     let settings = &config.settings.engine().permissions;
     let store = PermissionStore::open(&config.layout(), settings)
-        .inspect_err(|e| {
-            log.error(
-                Component::Engine,
-                format!("opening permissions failed, protected steps pause: {e}"),
-            );
-        })
-        .ok()?;
+        .context("opening the permission store")?;
     let unknown = store
         .recover(now_ms)
-        .inspect_err(|e| {
-            log.error(
-                Component::Engine,
-                format!("recovering permissions failed, protected steps pause: {e}"),
-            );
-        })
-        .ok()?;
+        .context("recovering the permission store")?;
     if unknown != 0 {
         log.info(
             Component::Engine,
             format!("recovered permissions: {unknown} unknown"),
         );
     }
-    Some(store)
+    Ok(store)
 }
 
 fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<Why>) {
@@ -437,14 +426,8 @@ impl Core {
         self.config.settings.engine().approvals.timeout
     }
 
-    fn store(&self) -> Option<&PermissionStore> {
-        self.permissions.as_ref()
-    }
-
     fn audit(&self, op: &Operation, event: &Audit) {
-        if let Some(store) = self.store()
-            && let Err(e) = store.record_decision(op, event, self.clock.now_ms())
-        {
+        if let Err(e) = (self.permissions).record_decision(op, event, self.clock.now_ms()) {
             self.log.warn(
                 Component::Engine,
                 format!("recording a permission decision for {}: {e}", op.id()),
@@ -454,19 +437,15 @@ impl Core {
 
     pub(super) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
-        let views = self
-            .store()
-            .map(|store| store.views(&owner, &self.host_id, self.clock.now_ms()));
-        match views {
-            Some(Ok(views)) => self.snap.grants = views,
-            Some(Err(e)) => {
+        match (self.permissions).views(&owner, &self.host_id, self.clock.now_ms()) {
+            Ok(views) => self.snap.grants = views,
+            Err(e) => {
                 self.log.warn(
                     Component::Engine,
                     format!("reading the saved permissions: {e}"),
                 );
                 return false;
             }
-            None => self.snap.grants.clear(),
         }
         true
     }
@@ -761,7 +740,7 @@ impl Core {
     pub(super) fn on_page_subject(&mut self, site: &str, result: Result<String, String>) {
         self.naming.remove(site);
         let result = result.and_then(|subject| {
-            (PAGE_SUBJECT.subjects().contains(&subject))
+            (PERMISSIONS.vocabulary.subjects().contains(&subject))
                 .then_some(subject)
                 .ok_or_else(|| wire_name(&Failure::InvalidReply))
         });
@@ -845,19 +824,16 @@ impl Core {
             }
             _ => Coverage::none(op),
         };
-        let saved = self
-            .store()
-            .map(|s| s.list(&owner, &self.host_id, self.clock.now_ms()));
+        let saved = (self.permissions).list(&owner, &self.host_id, self.clock.now_ms());
         let (saved, store_ok) = match saved {
-            Some(Ok(saved)) => (saved, true),
-            Some(Err(e)) => {
+            Ok(saved) => (saved, true),
+            Err(e) => {
                 self.log.warn(
                     Component::Engine,
                     format!("reading the saved permissions for operation {id}: {e}"),
                 );
                 (Vec::new(), false)
             }
-            None => (Vec::new(), false),
         };
         let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
             saved.into_iter().map(|s| (s.id, s.grant)).unzip();
@@ -906,7 +882,14 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, &authority, store_ok);
+                if store_ok {
+                    self.begin_operation(id, Some(&authority));
+                } else if authority.is_empty() {
+                    self.begin_operation(id, None);
+                } else {
+                    // Protected work needs a durable record of its authority.
+                    self.close_operation(id, Denial::StoreUnavailable, None);
+                }
             }
             Decision::Ask(_) if !store_ok => {
                 self.close_operation(id, Denial::StoreUnavailable, None);
@@ -953,11 +936,14 @@ impl Core {
 
     /// The call is recorded as dispatched before the last look at its file, because the store can
     /// block: nothing EVY waits for may come between that look and the allow.
-    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
+    ///
+    /// Without an `authority` to record, it is routine work the store cannot record.
+    fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
         if !self.check_waiting(id) {
             return;
         }
-        let permit = match self.record_dispatch(id, authority, store_ok) {
+        let recorded = authority.map(|authority| self.record_dispatch(id, authority));
+        let permit = match recorded.transpose() {
             Ok(permit) => permit,
             Err(why) => return self.close_operation(id, why, None),
         };
@@ -1012,8 +998,6 @@ impl Core {
         }
     }
 
-    /// `None` is routine work the store cannot record.
-    ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
     /// allow leaves the operation dispatched, so it ends unknown.
@@ -1021,27 +1005,17 @@ impl Core {
         &self,
         id: &str,
         authority: &[(Kind, Authority)],
-        store_ok: bool,
-    ) -> Result<Option<DispatchPermit>, Why> {
+    ) -> Result<DispatchPermit, Why> {
         let entry = (self.turn.as_ref())
             .and_then(|t| t.approvals.op(id))
             .ok_or(Denial::Cancelled)?;
-        let Some(store) = self.store().filter(|_| store_ok) else {
-            // Protected work needs a durable record of its authority.
-            return if authority.is_empty() {
-                Ok(None)
-            } else {
-                Err(Denial::StoreUnavailable.into())
-            };
-        };
         let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let category = &entry.assessment.category;
-        store
+        self.permissions
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
-            .map(Some)
             .map_err(|refusal| match refusal {
                 Refusal::Refused(code) => {
                     self.log.warn(
@@ -1144,10 +1118,7 @@ impl Core {
         if staged.is_empty() {
             return;
         }
-        let Some(store) = self.store() else {
-            return;
-        };
-        if let Err(e) = store.remember(staged, self.clock.now_ms()) {
+        if let Err(e) = (self.permissions).remember(staged, self.clock.now_ms()) {
             self.log
                 .warn(Component::Engine, format!("permission not saved: {e}"));
             return;
@@ -1411,21 +1382,19 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, &authority, self.store().is_some()),
+            Some(authority) => self.begin_operation(id, Some(&authority)),
             None => self.ask_next(id),
         }
     }
 
     pub(super) fn revoke_grant(&mut self, grant: String) {
         use crate::api::RevokeOutcome;
-        let write = self.store().ok_or(()).and_then(|store| {
-            store
-                .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
-                .map_err(|e| {
-                    self.log
-                        .warn(Component::Engine, format!("withdrawing permission: {e}"));
-                })
-        });
+        let write = (self.permissions)
+            .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
+            .map_err(|e| {
+                self.log
+                    .warn(Component::Engine, format!("withdrawing permission: {e}"));
+            });
         // A committed write confirms removal even if refreshing the other grants fails.
         if write.is_ok() {
             self.snap.grants.retain(|g| g.id != grant);
@@ -1444,7 +1413,7 @@ impl Core {
     }
 
     /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
-    /// if it fails, the decision table alone decides.
+    /// if it fails, steps are decided by the decision table alone (see [`super::classifier`]).
     pub(super) fn start_classifier(&mut self) {
         use super::ClassifierSource;
         use crate::api::ClassifierStatus;

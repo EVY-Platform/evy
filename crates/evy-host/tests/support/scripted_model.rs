@@ -4,8 +4,9 @@
 //!
 //! The server (routes, version, completion envelope and the environment that points EVY at it)
 //! is the `model` section of `config/fixtures/host/live_tools.json`. Ambient Ollama and model
-//! overrides are cleared, and the packaged default Ollama port is held while it is free so a
-//! request that ignored the override would be counted.
+//! overrides are cleared, and the packaged default Ollama port is held so a request that
+//! ignored the override is counted. A test that checks for such requests fails if the port was
+//! taken: quit Ollama, and run the tests one at a time (`--test-threads=1`).
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -171,8 +172,8 @@ pub struct ModelFixture {
     pub state: Arc<FixtureState>,
     /// The host settings, pointing at this fixture.
     pub settings: Settings,
-    /// Holds the packaged default Ollama port when it was free, counting connections to it.
-    sentinel: Option<(Arc<AtomicUsize>, JoinHandle<()>)>,
+    /// Holds the packaged default Ollama port, counting connections to it, or says why it cannot.
+    sentinel: std::io::Result<(Arc<AtomicUsize>, JoinHandle<()>)>,
     task: JoinHandle<()>,
 }
 
@@ -221,15 +222,14 @@ impl ModelFixture {
         }
     }
 
-    /// Hold the packaged default Ollama port when it is free, so a request that ignored the
-    /// override would be seen. An occupied port belongs to a real service: leave it alone.
-    async fn hold_default_port() -> Option<(Arc<AtomicUsize>, JoinHandle<()>)> {
+    /// Hold the packaged default Ollama port, so a request that ignored the override is seen. An
+    /// occupied port belongs to a real service: leave it alone, and
+    /// [`Self::assert_default_port_untouched`] fails.
+    async fn hold_default_port() -> std::io::Result<(Arc<AtomicUsize>, JoinHandle<()>)> {
         let defaults = Settings::defaults();
         let url = defaults.model().ollama().url();
-        let port = url.port_or_known_default()?;
-        let listener = tokio::net::TcpListener::bind((SERVER.listener.ip(), port))
-            .await
-            .ok()?;
+        let port = url.port_or_known_default().expect("Ollama's port");
+        let listener = tokio::net::TcpListener::bind((SERVER.listener.ip(), port)).await?;
         let hits = Arc::new(AtomicUsize::new(0));
         let counter = hits.clone();
         let task = tokio::spawn(async move {
@@ -237,17 +237,20 @@ impl ModelFixture {
                 counter.fetch_add(1, Ordering::SeqCst);
             }
         });
-        Some((hits, task))
+        Ok((hits, task))
     }
 
     pub fn assert_default_port_untouched(&self) {
         match &self.sentinel {
-            Some((hits, _)) => assert_eq!(
+            Ok((hits, _)) => assert_eq!(
                 hits.load(Ordering::SeqCst),
                 0,
                 "a request went to the packaged default Ollama port"
             ),
-            None => eprintln!("the default Ollama port is in use; left it untouched"),
+            Err(e) => panic!(
+                "the packaged default Ollama port could not be watched ({e}): quit Ollama, and run \
+                 the tests with --test-threads=1"
+            ),
         }
     }
 
@@ -291,7 +294,7 @@ impl ModelFixture {
 impl Drop for ModelFixture {
     fn drop(&mut self) {
         self.task.abort();
-        if let Some((_, task)) = &self.sentinel {
+        if let Ok((_, task)) = &self.sentinel {
             task.abort();
         }
     }

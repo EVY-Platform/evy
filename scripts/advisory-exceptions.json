@@ -1,0 +1,23 @@
+[
+  {
+    "audit": "pi",
+    "id": "GHSA-rfgr-cjwv-66j6",
+    "package": "semver",
+    "recorded": "2026-12-24",
+    "reason": "Slow parsing of a hostile version range. Pi 1.8.0 pins semver 7.8.5, and so does the latest Pi, 1.11.0. Pi parses ranges only from the versions of the Pi packages its own settings name, never from a page, a file or the model. Remove once EVY pins a Pi release with semver 7.8.6 or later."
+  },
+  {
+    "audit": "pi",
+    "id": "GHSA-3924-r96c-gp9w",
+    "package": "minimatch",
+    "recorded": "2026-12-24",
+    "reason": "Low severity: a crafted glob escapes the size accounting of minimatch's cache. Pi's find tool passes it globs the model writes, so the worst case is memory growth in the Pi process, which EVY can restart. Pi 1.11.0 (21 December 2026) has minimatch 11.0.13, which is fixed. Remove when the Pi pin moves to it."
+  },
+  {
+    "audit": "training",
+    "id": "CVE-2026-137940",
+    "package": "pillow",
+    "recorded": "2026-12-24",
+    "reason": "A crash in ImageMath on a crafted TIFF. pillow comes in through catboost's plotting (matplotlib); the training scripts never open an image, and EVY does not ship it. No fixed release exists yet (13.0.0 is the latest)."
+  }
+]

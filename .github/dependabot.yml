@@ -11,18 +11,17 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # gpui-kit requires one exact `gpui-pre`, so a gpui-kit update moves it through Cargo.lock.
-      # See the comments in Cargo.toml. `gpui` is the alias; Dependabot names a renamed dependency
-      # by its package.
-      - dependency-name: gpui-pre
+      # gpui-kit requires one exact `gpui`, so only a gpui-kit update may move it, through
+      # Cargo.lock. See the comments in Cargo.toml.
+      - dependency-name: gpui
     groups:
       rust-minor-patch:
         update-types: [minor, patch]
 
-  # The workflows and the composite action; Dependabot looks for action.yml only in the
-  # directories listed.
+  # The workflows and the composite actions; Dependabot looks for action.yml only in the
+  # directories listed, so a new composite action needs its folder here.
   - package-ecosystem: github-actions
-    directories: ["/", "/.github/actions/rust-setup"]
+    directories: ["/", "/.github/actions/runtime-installs", "/.github/actions/rust-setup"]
     schedule:
       interval: weekly
       day: monday

@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); write EVY's hook to `<data>/hooks/` and render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); write the hook and the profile again; start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`) and this launch's hook address and token, as the ACP child; record it in `runtimes/pi/process.json` |
+//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); write the hook and the profile again; start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`) and this launch's hook address and token, as the ACP child; record it in `runtimes/pi/process.json`, then run ACP's `initialize`. A start that fails leaves nothing running |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL; then the same for every process a command left running (marked with this launch's `runtimes/pi/commands.mark`, see [`process::MarkPlace`]) |
@@ -49,7 +49,7 @@ use crate::record::now_ms;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint};
-use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
+use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     native_tools, path_text, pi_session, profiles, valid_session_id, write_atomic,
@@ -410,24 +410,27 @@ impl RuntimeAdapter for PiAdapter {
             RuntimeKind::Pi.as_str(),
             format!("starting {}", launch.spec.describe()),
         );
-        let (conn, info) = AcpConnection::spawn(launch.spec.command(), log.clone(), &self.acp)
-            .await
+        let agent = AcpConnection::launch(launch.spec.command(), log.clone(), &self.acp)
             .context("starting Pi")?;
-        if let Some(pid) = conn.pid() {
-            *self
-                .group
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pid);
-            let marker = path_text(installed.dir())?;
-            if let Err(e) =
-                ProcessRecord::new(pid, marker).and_then(|r| r.write(&self.record_path()))
-            {
-                log.warn(
-                    RuntimeKind::Pi.as_str(),
-                    format!("recording pi-acp failed: {e:#}"),
-                );
-            }
-        }
+        let group = agent.pid().context("pi-acp exited at once")?;
+        *self
+            .group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(group);
+        let started = StartedGroup {
+            kind: RuntimeKind::Pi,
+            name: "pi-acp",
+            group,
+            install: installed.dir(),
+            record: &self.record_path(),
+            log: &log,
+        };
+        let (conn, info) = started
+            .finish(
+                async { agent.initialize().await.context("starting Pi") },
+                self.stop(),
+            )
+            .await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -524,8 +527,11 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::runtime::block_atomic_write;
     use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime::process::ProcessRecord;
+    use crate::runtime::tests::{in_install, started};
     use serde_json::json;
 
     use crate::contracts::fill;
@@ -559,6 +565,9 @@ mod tests {
     struct LaunchCase {
         installs: String,
         program: String,
+        /// In place of `program`: leaves a process running in its group, and exits on the first
+        /// ACP request, having copied its record to `recorded` in the workspace.
+        fake_program: String,
         args: Vec<String>,
         path_first: Vec<String>,
         home: String,
@@ -713,8 +722,7 @@ mod tests {
         let Launch { spec, .. } = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
-        let install = installed.dir().to_str().unwrap();
-        let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
+        let at = |t: &str| in_install(t, &installed);
         assert_eq!(spec.program, at(&l.program));
         let args: Vec<PathBuf> = spec.args.iter().map(PathBuf::from).collect();
         assert_eq!(args, l.args.iter().map(|a| at(a)).collect::<Vec<_>>());
@@ -954,6 +962,51 @@ mod tests {
         let missing = a.native.for_start(&a.installer).await.unwrap_err();
         assert_eq!(format!("{error:#}"), format!("{missing:#}"));
         assert!(a.group.lock().unwrap().is_none());
+    }
+
+    /// `launching`, with the fixture's `fake_program` in place of Node.
+    fn launching_fake(root: &Path) -> PiAdapter {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (a, installed) = launching(root);
+        a.installer
+            .seed(install::packaged(RuntimeKind::Pi).unwrap());
+        crate::runtime::browser::seed_server(&a.installer);
+        let program = in_install(&FX.launch.program, &installed);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, &FX.launch.fake_program).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a
+    }
+
+    /// Without its record a crashed host's pi-acp could not be ended, so the start fails and
+    /// ends it.
+    #[tokio::test]
+    async fn a_pi_that_cannot_be_recorded_fails_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = launching_fake(tmp.path());
+        block_atomic_write(&a.record_path());
+        let (result, group, _) = started(&a).await;
+        let error = format!("{:#}", result.expect_err("the start fails"));
+        assert!(error.contains("recording pi-acp"), "{error}");
+        assert!(!process::group_alive(group.0));
+        assert!(a.group.lock().unwrap().is_none());
+        assert!(!a.record_path().exists());
+    }
+
+    /// pi-acp is on record before it is asked anything, and a failed handshake ends all of its
+    /// group, not only pi-acp.
+    #[tokio::test]
+    async fn a_failed_handshake_leaves_nothing_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = launching_fake(tmp.path());
+        let (result, group, _) = started(&a).await;
+        let error = format!("{:#}", result.expect_err("the start fails"));
+        assert!(error.contains("starting Pi"), "{error}");
+        let recorded = ProcessRecord::read(&a.workspace().join("recorded")).unwrap();
+        assert_eq!(recorded.pid, group.0);
+        assert!(!process::group_alive(group.0));
+        assert!(a.group.lock().unwrap().is_none());
+        assert!(!a.record_path().exists());
     }
 
     /// A hook that cannot be written fails the launch: nothing is started without it.

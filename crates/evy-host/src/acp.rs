@@ -3,20 +3,17 @@
 //! # Design
 //!
 //! A hand-rolled newline-delimited JSON-RPC 2.0 client over the child's stdio. Outgoing messages
-//! are built from the v1 types in `agent-client-protocol-schema`. EVY handles
-//! transport and dispatch because the ordering contract below needs one task that
-//! sees every incoming line in wire order and acts on it before reading the next:
+//! are built from the v1 types in `agent-client-protocol-schema`.
 //!
-//! - In `agent-client-protocol` 5.8, a response is handed to the awaiting task through a oneshot,
-//!   so an update that arrives right after a prompt's response could be pushed into the prompt's
-//!   stream before that task pushes `Done`, or a replay update could be judged after the load
-//!   state was cleared. Here the reader task pushes `Done` itself.
-//! - The crate answers a non-JSON stdout line with a JSON-RPC error written to the agent's stdin.
-//!   Here such a line is logged and skipped.
-//! - Typed prompt results reject unknown stop reasons and typed update handlers drop unknown
-//!   variants; here both are read leniently.
+//! The `agent-client-protocol` crate could keep the wire order too (`on_receiving_result`) and
+//! hand over values its types do not know (`UntypedMessage`). EVY keeps its own client for the
+//! lock the ordering contract below relies on: answering or retiring a permission request and
+//! pushing its prompt's `Done` exclude each other because the client's own requests, the agent's
+//! waiting requests and the order of outgoing lines all change under one lock. The crate keeps
+//! its pending requests and its outgoing queue to itself.
 //!
-//! Tasks: a **writer** owns the child's stdin; a **line reader** owns stdout and forwards raw
+//! Tasks: a **writer** owns the child's stdin and reports a failed write, which closes the
+//! connection even if the agent runs on; a **line reader** owns stdout and forwards raw
 //! lines; the **dispatcher** (the only place that sees wire order) owns the protocol state
 //! transitions; a **waiter** owns the [`tokio::process::Child`] and kills it on request or when
 //! the connection is dropped; a stderr task forwards the child's stderr to the [`LogSink`] line by
@@ -40,8 +37,9 @@
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
 //!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
-//!   While a request waits, `tool_call_update`s for its tool call only mirror the question and
-//!   are dropped; a `tool_call` start with that id still arrives.
+//!   A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
+//!   the question and is dropped, unless a `tool_call` started that id. The start and every
+//!   update after it arrive, whether or not the question still waits.
 //! - A permission request outside a live prompt (no prompt in that session, one being
 //!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
@@ -55,7 +53,7 @@
 
 mod permission;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,9 +197,26 @@ enum Pending {
         tx: mpsc::UnboundedSender<TurnEvent>,
         /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
         cancelled: bool,
+        cards: Cards,
         /// Dropped with the prompt, which ends the task watching for a dropped stream reader.
         watch: Option<oneshot::Sender<()>>,
     },
+}
+
+/// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
+#[derive(Default)]
+struct Cards {
+    /// Named by a permission request, however that was answered.
+    asked: HashSet<String>,
+    /// Announced by a `tool_call`: a real call, even when a question names it too.
+    started: HashSet<String>,
+}
+
+impl Cards {
+    /// Hermes closes the card of a question after its answer, under an id no tool call has.
+    fn only_asked(&self, id: &str) -> bool {
+        self.asked.contains(id) && !self.started.contains(id)
+    }
 }
 
 impl State {
@@ -240,8 +255,7 @@ impl State {
         };
         for request in &retired {
             let answer = permission::cancelled(&request.key.wire_id().to_value());
-            // Fails only once stdin is closed, when nothing can be answered any more.
-            let _ = out.send(Outgoing::Line(answer.to_string()));
+            queue(out, answer.to_string());
             if let Some(tx) = stream {
                 let _ = tx.send(TurnEvent::PermissionWithdrawn(request.key.clone()));
             }
@@ -267,7 +281,7 @@ impl State {
         };
         *cancelled = true;
         if let Ok(line) = cancel_line(session_id) {
-            let _ = out.send(Outgoing::Line(line));
+            queue(out, line);
         }
         self.retire(prompt, out)
     }
@@ -327,16 +341,79 @@ enum Outgoing {
     CloseStdin,
 }
 
+/// Queues `line` for the agent. `false` once the writer ended, because `shutdown` closed stdin or
+/// because a write failed. Callers may ignore that: in both cases the connection is closing, and
+/// the dispatcher then fails whatever is pending ([`Dispatcher::finish`]).
+fn queue(out: &mpsc::UnboundedSender<Outgoing>, line: String) -> bool {
+    out.send(Outgoing::Line(line)).is_ok()
+}
+
+/// An agent process that runs and has not been asked anything yet. Dropping it kills the child.
+pub(crate) struct LaunchedAgent {
+    conn: AcpConnection,
+    program: String,
+}
+
+impl LaunchedAgent {
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.conn.pid()
+    }
+
+    /// Runs `initialize` and checks the protocol version.
+    pub(crate) async fn initialize(self) -> Result<(AcpConnection, AgentInfo)> {
+        let LaunchedAgent { mut conn, program } = self;
+        let timeout = conn.shared.settings.initialize_timeout;
+        let request = initialize_request();
+        let result = match tokio::time::timeout(
+            timeout,
+            conn.call(ACP.methods.initialize, to_params(&request)?),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => bail!("agent {program} did not answer initialize within {timeout:?}"),
+        };
+        let info = parse_initialize(&result)?;
+        if info.protocol_version != u32::from(ACP.protocol_version) {
+            bail!(
+                "agent {program} speaks ACP protocol version {}, EVY needs {}",
+                info.protocol_version,
+                ACP.protocol_version
+            );
+        }
+        conn.capabilities = info.capabilities.clone();
+        conn.log.info(
+            Component::Acp,
+            format!(
+                "connection {}: initialized {} {} (protocol {})",
+                conn.id, info.name, info.version, info.protocol_version
+            ),
+        );
+        Ok((conn, info))
+    }
+}
+
 impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
     /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
     /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
     /// fails or times out.
     pub async fn spawn(
-        mut cmd: tokio::process::Command,
+        cmd: tokio::process::Command,
         log: LogSink,
         settings: &AcpSettings,
     ) -> Result<(AcpConnection, AgentInfo)> {
+        AcpConnection::launch(cmd, log, settings)?
+            .initialize()
+            .await
+    }
+
+    /// The first half of [`AcpConnection::spawn`]: the child runs and has been asked nothing.
+    pub(crate) fn launch(
+        mut cmd: tokio::process::Command,
+        log: LogSink,
+        settings: &AcpSettings,
+    ) -> Result<LaunchedAgent> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -356,9 +433,10 @@ impl AcpConnection {
         let (closed_tx, closed_rx) = watch::channel(None);
         let (kill_tx, kill_rx) = oneshot::channel();
         let (exit_tx, exit_rx) = oneshot::channel();
+        let (write_failed_tx, write_failed_rx) = oneshot::channel();
         let (line_tx, line_rx) = mpsc::unbounded_channel();
 
-        tokio::spawn(write_loop(stdin, out_rx, log.clone()));
+        tokio::spawn(write_loop(stdin, out_rx, write_failed_tx, log.clone()));
         tokio::spawn(read_lines(stdout, line_tx, log.clone()));
         tokio::spawn(forward_stderr(stderr, log.clone()));
         tokio::spawn(wait_child(child, kill_rx, exit_tx));
@@ -369,10 +447,10 @@ impl AcpConnection {
                 log: log.clone(),
                 conn_id: id,
             }
-            .run(line_rx, exit_rx, closed_tx),
+            .run(line_rx, exit_rx, write_failed_rx, closed_tx),
         );
 
-        let mut conn = AcpConnection {
+        let conn = AcpConnection {
             id,
             shared,
             out: out_tx,
@@ -382,37 +460,7 @@ impl AcpConnection {
             capabilities: Value::Null,
             log,
         };
-
-        let request = initialize_request();
-        let result = match tokio::time::timeout(
-            settings.initialize_timeout,
-            conn.call(ACP.methods.initialize, to_params(&request)?),
-        )
-        .await
-        {
-            Ok(result) => result?,
-            Err(_) => bail!(
-                "agent {program} did not answer initialize within {:?}",
-                settings.initialize_timeout
-            ),
-        };
-        let info = parse_initialize(&result)?;
-        if info.protocol_version != u32::from(ACP.protocol_version) {
-            bail!(
-                "agent {program} speaks ACP protocol version {}, EVY needs {}",
-                info.protocol_version,
-                ACP.protocol_version
-            );
-        }
-        conn.capabilities = info.capabilities.clone();
-        conn.log.info(
-            Component::Acp,
-            format!(
-                "connection {id}: initialized {} {} (protocol {})",
-                info.name, info.version, info.protocol_version
-            ),
-        );
-        Ok((conn, info))
+        Ok(LaunchedAgent { conn, program })
     }
 
     /// Unique per connection within the process; tags exit notices so the engine can tell a
@@ -523,6 +571,7 @@ impl AcpConnection {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
             cancelled: false,
+            cards: Cards::default(),
             watch: None,
         };
         if let Err(e) = self.send_request(ACP.methods.session_prompt, params, pending) {
@@ -548,9 +597,8 @@ impl AcpConnection {
         if prompts.is_empty() {
             drop(state);
             match cancel_line(session_id) {
-                // Fails only after stdin was closed.
                 Ok(line) => {
-                    let _ = self.out.send(Outgoing::Line(line));
+                    queue(&self.out, line);
                 }
                 Err(e) => self
                     .log
@@ -606,7 +654,7 @@ impl AcpConnection {
             })?;
             // Queued with the lock held: nothing else can answer this request in between.
             let answer = permission::response(&key.wire_id().to_value(), outcome);
-            if self.out.send(Outgoing::Line(answer.to_string())).is_err() {
+            if !queue(&self.out, answer.to_string()) {
                 return Err(ResolveError::PromptEnded);
             }
             request
@@ -625,7 +673,8 @@ impl AcpConnection {
         Ok(())
     }
 
-    /// Resolves with a human-readable reason when the child exits or the transport closes.
+    /// Resolves with a human-readable reason when the child exits, closes its output or can no
+    /// longer be written to.
     /// Cancel-safe and callable any number of times (the engine `select!`s on it in a loop);
     /// resolves immediately once closed.
     pub async fn closed(&self) -> String {
@@ -713,7 +762,7 @@ impl AcpConnection {
         };
         let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
         request["params"] = params;
-        self.send_line(&request);
+        queue(&self.out, request.to_string());
         Ok(())
     }
 
@@ -721,11 +770,6 @@ impl AcpConnection {
         let (tx, rx) = oneshot::channel();
         self.send_request(method, params, Pending::Call { method, tx })?;
         finish_call(method, rx.await, &self.shared)
-    }
-
-    fn send_line(&self, message: &Value) {
-        // Fails only after stdin was closed; the dispatcher then fails whatever is pending.
-        let _ = self.out.send(Outgoing::Line(message.to_string()));
     }
 }
 
@@ -809,9 +853,12 @@ fn parse_initialize(result: &Value) -> Result<AgentInfo> {
     })
 }
 
+/// Owns the child's stdin. A failed write ends it and is reported through `failed`, which is
+/// dropped unused when stdin is closed on purpose.
 async fn write_loop(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<Outgoing>,
+    failed: oneshot::Sender<String>,
     log: LogSink,
 ) {
     while let Some(message) = rx.recv().await {
@@ -824,7 +871,9 @@ async fn write_loop(
                 }
                 .await;
                 if let Err(e) = written {
-                    log.warn(Component::Acp, format!("writing to the agent failed: {e}"));
+                    let reason = format!("writing to the agent failed: {e}");
+                    log.warn(Component::Acp, reason.clone());
+                    let _ = failed.send(reason);
                     return;
                 }
             }
@@ -908,13 +957,20 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
+    /// Handles the agent's lines until its output ends. Once the agent exited or a write to it
+    /// failed, its output is read for `drain_after_exit` more and then the connection closes. An
+    /// exit names the reason over a failed write, which is often only its first symptom.
     async fn run(
         self,
         mut lines: mpsc::UnboundedReceiver<String>,
         mut exit: oneshot::Receiver<String>,
+        mut write_failed: oneshot::Receiver<String>,
         closed: watch::Sender<Option<String>>,
     ) {
+        let drain_end = || tokio::time::Instant::now() + self.shared.settings.drain_after_exit;
         let mut exit_reason: Option<String> = None;
+        let mut write_error: Option<String> = None;
+        let mut writing = true;
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
         loop {
@@ -926,19 +982,32 @@ impl Dispatcher {
                 },
                 reason = &mut exit, if exit_reason.is_none() => {
                     exit_reason = Some(reason.unwrap_or_else(|_| "agent process lost".to_owned()));
-                    drain_deadline
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + self.shared.settings.drain_after_exit);
+                    drain_deadline.as_mut().reset(drain_end());
                 }
-                () = &mut drain_deadline => break, // exited but stdout held open elsewhere
+                error = &mut write_failed, if writing => {
+                    writing = false;
+                    write_error = error.ok();
+                    if write_error.is_some() && exit_reason.is_none() {
+                        drain_deadline.as_mut().reset(drain_end());
+                    }
+                }
+                // Exited but stdout held open elsewhere, or alive but not reading its input.
+                () = &mut drain_deadline => break,
             }
         }
-        let reason = match exit_reason {
-            Some(reason) => reason,
-            None => match tokio::time::timeout(self.shared.settings.drain_after_exit, exit).await {
-                Ok(Ok(reason)) => reason,
-                _ => "agent closed its output".to_owned(),
-            },
+        let reason = if let Some(reason) = exit_reason {
+            reason
+        } else {
+            if write_error.is_none() {
+                drain_deadline.as_mut().reset(drain_end());
+            }
+            tokio::select! {
+                biased;
+                Ok(reason) = &mut exit => reason,
+                () = &mut drain_deadline => {
+                    write_error.unwrap_or_else(|| "agent closed its output".to_owned())
+                }
+            }
         };
         self.finish(reason, &closed);
     }
@@ -1104,7 +1173,7 @@ impl Dispatcher {
             "id": id,
             "error": {"code": RPC.codes.method_not_found, "message": format!("Method not found: {method}")},
         });
-        let _ = self.out.send(Outgoing::Line(response.to_string()));
+        queue(&self.out, response.to_string());
     }
 
     /// Registers a `session/request_permission` and puts it on its prompt's stream, or answers
@@ -1120,9 +1189,7 @@ impl Dispatcher {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let refuse = || {
-            let _ = self
-                .out
-                .send(Outgoing::Line(permission::cancelled(id).to_string()));
+            queue(&self.out, permission::cancelled(id).to_string());
         };
 
         // Registration, the stream event and retirement share this lock and the prompt's stream.
@@ -1139,6 +1206,11 @@ impl Dispatcher {
             );
             return;
         };
+        if let Some(Pending::Prompt { cards, .. }) = state.pending.get_mut(&prompt)
+            && let Some(asked) = params["toolCall"]["toolCallId"].as_str()
+        {
+            cards.asked.insert(asked.to_owned());
+        }
         let Some(wire_id) = WireId::from_value(id, limits.clip_bytes) else {
             drop(state);
             refuse();
@@ -1256,15 +1328,32 @@ impl Dispatcher {
             state.replay_dropped += 1;
             return;
         }
-        let stream = state.pending.values().find_map(|p| match p {
+        let mut prompt = state.pending.values_mut().find_map(|p| match p {
             Pending::Prompt {
-                session_id: s, tx, ..
-            } if s == session_id => Some(tx),
+                session_id: s,
+                tx,
+                cards,
+                ..
+            } if s == session_id => Some((tx, cards)),
             _ => None,
         });
-        let event = self.classify(kind, &params, &state.inbound);
-        match (stream, event) {
-            (Some(tx), Some(event)) => {
+        if let Some((_, cards)) = &mut prompt
+            && let Some(id) = params["update"]["toolCallId"].as_str()
+        {
+            if kind == "tool_call" {
+                cards.started.insert(id.to_owned());
+            } else if kind == "tool_call_update" && cards.only_asked(id) {
+                // Not progress of a tool: the question is already on the stream.
+                self.log.debug(
+                    Component::Acp,
+                    format!("{kind} mirroring a permission request dropped"),
+                );
+                return;
+            }
+        }
+        let event = self.classify(kind, &params);
+        match (prompt, event) {
+            (Some((tx, _)), Some(event)) => {
                 let _ = tx.send(event);
             }
             (None, Some(_)) => self.log.debug(
@@ -1275,28 +1364,11 @@ impl Dispatcher {
         }
     }
 
-    fn classify(
-        &self,
-        kind: &str,
-        params: &Value,
-        inbound: &permission::Inbound,
-    ) -> Option<TurnEvent> {
+    fn classify(&self, kind: &str, params: &Value) -> Option<TurnEvent> {
         let update = &params["update"];
         match kind {
             "tool_call" | "tool_call_update" => {
                 let id = update.get("toolCallId")?.as_str()?;
-                let session_id = params.get("sessionId").and_then(Value::as_str);
-                if kind == "tool_call_update" && inbound.mirrors(session_id.unwrap_or_default(), id)
-                {
-                    // A card for the question itself, not progress of a tool: the question is
-                    // already on the stream, and the tool has not been allowed to run. A start
-                    // with that id is a tool call all the same.
-                    self.log.debug(
-                        Component::Acp,
-                        format!("{kind} mirroring a waiting permission request dropped"),
-                    );
-                    return None;
-                }
                 // Unbounded until the engine shapes what the owner is shown of it and bounds it.
                 let present = |name: &str| update.get(name).filter(|value| !value.is_null());
                 let activity = ToolActivity {

@@ -1,4 +1,4 @@
 [toolchain]
-# Current GPUI (gpui-pre 0.3.16) needs Rust >= 1.100.
+# Its minor release is also `rust-version` in Cargo.toml.
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]

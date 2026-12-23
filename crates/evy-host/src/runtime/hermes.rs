@@ -5,10 +5,10 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); write EVY's hook plugin to `<hermes-data>/profiles/evy/plugins/evy/` and render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then, within the start timeout and side by side, run `hermes -p evy gateway attach` until it exits 0, and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway; an early `session/new` would make Hermes start a gateway of its own, and none can be sent until the start returns, which takes both). A start that fails leaves nothing running |
 //! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
-//! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
+//! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
 //! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process, and what its commands left running |
 //!
 //! The children's environment is the toolchain's allow-list, the real `HOME` and the launch
@@ -34,7 +34,8 @@
 //! and wait, close stdin, then stop the group. On SIGTERM the gateway exits after about two
 //! seconds with status 1, by design. It opens no TCP port; its control socket is
 //! `$HERMES_HOME/gateway.sock`, or, when that path is too long for a socket,
-//! `hermes-gw-<hash>/control.sock` in a temporary folder, which it leaves behind on SIGTERM.
+//! `hermes-gw-<hash>/control.sock` in a temporary folder. It reuses that folder and leaves it
+//! behind when it stops.
 //! Capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
 
 use std::collections::BTreeMap;
@@ -45,10 +46,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
-use data_encoding::HEXLOWER;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
@@ -61,7 +60,7 @@ use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::native_tools::HookEndpoint;
-use crate::runtime::process::{self, CommandMark, LaunchSpec, ProcessRecord};
+use crate::runtime::process::{self, CommandMark, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     native_tools, path_text, profiles, valid_session_id, write_atomic, write_atomic_private,
@@ -89,6 +88,9 @@ struct HermesLaunch {
     pass: Vec<String>,
     env: BTreeMap<String, String>,
     gateway: Vec<String>,
+    /// Exits 0 only when the running gateway takes a client for `{profile}`; starts nothing. It
+    /// prints a single-use ticket on stdout, a credential.
+    attach: Vec<String>,
     /// The profile EVY manages, below `<data>/profiles/`.
     profile: String,
     /// Below `<data>`: where import files are dropped.
@@ -99,26 +101,6 @@ struct HermesLaunch {
     log: String,
     /// In `runtimes/hermes/`: the running gateway, for cleanup after a crash.
     record: String,
-    control_socket: ControlSocket,
-}
-
-/// Where a gateway whose `$HERMES_HOME/gateway.sock` would be too long puts its socket instead.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ControlSocket {
-    /// In `HERMES_HOME`: names the socket it used.
-    pointer: String,
-    /// `<dir_prefix><hash>`: the socket's folder.
-    dir_prefix: String,
-    socket: String,
-    /// Hex characters of the SHA-256 of `HERMES_HOME` in the folder name.
-    hash_chars: usize,
-    /// A fresh root Hermes makes when the usual folder is taken.
-    private_root_prefix: String,
-    /// The folders it tries, in order, from these variables...
-    dir_variables: Vec<String>,
-    /// ...then these.
-    fallback_dirs: Vec<PathBuf>,
 }
 
 static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
@@ -129,6 +111,7 @@ static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HermesLaunchSpecs {
     gateway: LaunchSpec,
+    attach: LaunchSpec,
     acp: LaunchSpec,
 }
 
@@ -234,7 +217,8 @@ impl HermesAdapter {
         };
         Ok(HermesLaunchSpecs {
             gateway: spec(LAUNCH.gateway.clone()),
-            acp: spec(acp_args()),
+            attach: spec(for_profile(&LAUNCH.attach)),
+            acp: spec(for_profile(&HERMES_SESSION.acp_command[1..])),
         })
     }
 
@@ -302,8 +286,29 @@ impl HermesAdapter {
         Ok(())
     }
 
-    /// One readiness attempt: start `hermes -p evy acp` in the gateway's group and require
-    /// `session/list` to answer.
+    /// One readiness attempt: whether the gateway takes a client. The answer holds a ticket, so
+    /// stdout is never read; a refusal says why on stderr.
+    async fn attach(&self, spec: &LaunchSpec, group: u32) -> Result<()> {
+        let mut command = spec.command();
+        let output = command
+            .process_group(i32::try_from(group).context("a process group out of range")?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .with_context(|| format!("starting {}", spec.describe()))?;
+        ensure!(
+            output.status.success(),
+            "the gateway takes no client yet ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
+    }
+
+    /// Starts `hermes -p evy acp` in the gateway's group and requires `session/list` to answer.
     async fn connect(
         &self,
         spec: &LaunchSpec,
@@ -322,8 +327,8 @@ impl HermesAdapter {
         }
     }
 
-    fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
-        let log_path = self.layout.logs_dir().join(&LAUNCH.log);
+    fn run_gateway(&self, spec: &LaunchSpec) -> Result<Gateway> {
+        let log_path = self.gateway_log();
         std::fs::create_dir_all(self.layout.logs_dir())
             .with_context(|| format!("creating {}", self.layout.logs_dir().display()))?;
         let out = std::fs::OpenOptions::new()
@@ -342,14 +347,68 @@ impl HermesAdapter {
             .spawn()
             .with_context(|| format!("starting {}", spec.describe()))?;
         let group = child.id().context("the Hermes gateway exited at once")?;
-        ProcessRecord::new(group, path_text(installed.dir())?)
-            .and_then(|record| record.write(&self.record_path()))?;
         Ok(Gateway { child, group })
     }
 
+    fn gateway_log(&self) -> PathBuf {
+        self.layout.logs_dir().join(&LAUNCH.log)
+    }
+
+    /// Why the running gateway will never be ready: it stopped.
+    async fn gateway_stopped(&self) -> Option<anyhow::Error> {
+        let status = (self.gateway.lock().await.as_mut()?.child.try_wait())
+            .ok()
+            .flatten()?;
+        Some(anyhow!(
+            "the Hermes gateway stopped ({status}) before it was ready; its output is in {}",
+            self.gateway_log().display()
+        ))
+    }
+
+    /// Waits until the gateway `group` takes clients and, meanwhile, starts ACP once; both have
+    /// until the ready timeout. The first failure drops the other.
+    async fn bring_up(
+        &self,
+        specs: &HermesLaunchSpecs,
+        group: u32,
+        started: Instant,
+        log: &LogSink,
+    ) -> Result<(AcpConnection, AgentInfo)> {
+        let timeout = self.lifecycle.ready_timeout;
+        let connect = async {
+            let connected =
+                tokio::time::timeout_at(started + timeout, self.connect(&specs.acp, group, log))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(anyhow!(
+                            "Hermes' ACP process did not answer within {}s of the start",
+                            timeout.as_secs()
+                        ))
+                    });
+            match connected {
+                Ok(ready) => Ok(ready),
+                Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
+            }
+        };
+        let ((), ready) = tokio::try_join!(
+            // At the deadline, a gateway that takes no client is the error to report.
+            biased;
+            until_ready(
+                started,
+                timeout,
+                self.lifecycle.ready_retry,
+                log,
+                || self.attach(&specs.attach, group),
+                || self.gateway_stopped(),
+            ),
+            connect,
+        )?;
+        Ok(ready)
+    }
+
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then
-    /// SIGKILL), then one a crashed host recorded, and removes what they left behind. A gateway
-    /// stopped this way exits with status 1; that is normal.
+    /// SIGKILL), then one a crashed host recorded. A gateway stopped this way exits with status
+    /// 1; that is normal.
     async fn stop_gateway(&self) -> Result<super::LeftRunning> {
         let gateway = self.gateway.lock().await.take();
         let poll = self.lifecycle.ready_retry;
@@ -375,7 +434,6 @@ impl HermesAdapter {
             poll,
         )
         .await?;
-        self.remove_socket_leftovers();
         // What the commands of that launch left running (a background command).
         native_tools::command_marks(&self.layout, RuntimeKind::Hermes)
             .end_logged(
@@ -386,100 +444,15 @@ impl HermesAdapter {
             )
             .await
     }
-
-    /// Removes the control-socket folders a stopped gateway of this data folder left in a
-    /// temporary folder: the one its pointer names, and the ones its `HERMES_HOME` hashes to.
-    /// Only folders of the current user that hold nothing but the socket are removed.
-    fn remove_socket_leftovers(&self) {
-        let socket = &LAUNCH.control_socket;
-        let data = self.layout.hermes_data();
-        let homes = [data.clone(), profile_dir(&data)];
-        let names: Vec<String> = homes
-            .iter()
-            .map(|home| {
-                format!(
-                    "{}{}",
-                    socket.dir_prefix,
-                    socket_hash(home, socket.hash_chars)
-                )
-            })
-            .collect();
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for (home, name) in homes.iter().zip(&names) {
-            let pointer = home.join(&socket.pointer);
-            if let Ok(text) = std::fs::read_to_string(&pointer)
-                && let Some(parent) = Path::new(text.trim()).parent()
-            {
-                dirs.push(parent.to_path_buf());
-            }
-            let _ = std::fs::remove_file(&pointer);
-            let roots = socket
-                .dir_variables
-                .iter()
-                .filter_map(|variable| self.host_variable(variable))
-                .map(PathBuf::from)
-                .chain(socket.fallback_dirs.iter().cloned());
-            dirs.extend(roots.map(|root| root.join(name)));
-        }
-        for dir in dirs {
-            let named = dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| names.iter().any(|name| name == n));
-            if named && owned_by_us(&dir) {
-                let _ = std::fs::remove_file(dir.join(&socket.socket));
-                if std::fs::remove_dir(&dir).is_ok()
-                    && let Some(root) = dir.parent()
-                    && root
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with(&socket.private_root_prefix))
-                {
-                    let _ = std::fs::remove_dir(root);
-                }
-            }
-        }
-    }
-
-    /// A host variable the children inherit.
-    fn host_variable(&self, name: &str) -> Option<std::ffi::OsString> {
-        self.installer
-            .host()
-            .child(&[], &[], &[])
-            .ok()?
-            .into_iter()
-            .find_map(|(k, v)| (k == name).then_some(v))
-    }
-}
-
-/// The folder-name hash Hermes gives `home`'s control socket.
-fn socket_hash(home: &Path, chars: usize) -> String {
-    let resolved = std::fs::canonicalize(home)
-        .or_else(|_| std::path::absolute(home))
-        .unwrap_or_else(|_| home.to_path_buf());
-    let digest = HEXLOWER.encode(&Sha256::digest(resolved.to_string_lossy().as_bytes()));
-    digest.chars().take(chars).collect()
-}
-
-#[expect(unsafe_code, reason = "libc::getuid FFI call")]
-fn owned_by_us(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: `getuid` has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    path.symlink_metadata()
-        .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid)
 }
 
 fn hermes_program(installed: &Installed) -> Result<PathBuf> {
     Ok(installed.path(&LAUNCH.bin, &[])?.join(&LAUNCH.executable))
 }
 
-/// `hermes -p evy acp` after the program.
-fn acp_args() -> Vec<String> {
-    HERMES_SESSION
-        .acp_command
-        .iter()
-        .skip(1)
+/// `args` with the profile EVY manages.
+fn for_profile(args: &[String]) -> Vec<String> {
+    (args.iter())
         .map(|arg| fill(arg, &[("profile", &LAUNCH.profile)]))
         .collect()
 }
@@ -489,34 +462,33 @@ fn acp_args() -> Vec<String> {
 /// that deadline is cut short, and no attempt starts that could not get `retry` before it.
 /// After each failed attempt `stopped` says why waiting longer is pointless (the gateway
 /// exited), if it is. On tokio's clock.
-async fn until_ready<T, Probe, Stopped>(
+async fn until_ready<Probe, Stopped>(
     started: Instant,
     timeout: Duration,
     retry: Duration,
     log: &LogSink,
     mut probe: impl FnMut() -> Probe,
     mut stopped: impl FnMut() -> Stopped,
-) -> Result<T>
+) -> Result<()>
 where
-    Probe: Future<Output = Result<T>>,
+    Probe: Future<Output = Result<()>>,
     Stopped: Future<Output = Option<anyhow::Error>>,
 {
     let deadline = started + timeout;
     let mut attempts = 0u32;
     loop {
         attempts += 1;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let error = match tokio::time::timeout(remaining, probe()).await {
-            Ok(Ok(ready)) => {
+        let error = match tokio::time::timeout_at(deadline, probe()).await {
+            Ok(Ok(())) => {
                 log.info(
                     RuntimeKind::Hermes.as_str(),
                     format!(
-                        "Hermes ready in {} ms ({attempts} attempt{})",
+                        "Hermes gateway ready in {} ms ({attempts} attempt{})",
                         started.elapsed().as_millis(),
                         if attempts == 1 { "" } else { "s" }
                     ),
                 );
-                return Ok(ready);
+                return Ok(());
             }
             Ok(Err(e)) => e,
             Err(_) => anyhow!("timed out"),
@@ -532,7 +504,7 @@ where
         }
         log.debug(
             RuntimeKind::Hermes.as_str(),
-            format!("ACP not ready yet (attempt {attempts}): {error:#}"),
+            format!("Hermes gateway not ready yet (attempt {attempts}): {error:#}"),
         );
         tokio::time::sleep(retry).await;
     }
@@ -595,42 +567,23 @@ impl RuntimeAdapter for HermesAdapter {
         // (such as a command exception) and restores EVY's copy of the plugin.
         let launch = self.launch_from(&installed, &hook, &groups)?;
         let started = Instant::now();
-        let gateway = self.run_gateway(&launch.specs.gateway, &installed)?;
+        let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;
         *self.gateway.lock().await = Some(gateway);
-        log.info(
-            RuntimeKind::Hermes.as_str(),
-            format!("started the Hermes gateway (process {group}); waiting for ACP"),
-        );
-
-        let ready = until_ready(
-            started,
-            self.lifecycle.ready_timeout,
-            self.lifecycle.ready_retry,
-            &log,
-            || self.connect(&launch.specs.acp, group, &log),
-            || async {
-                let status = self
-                    .gateway
-                    .lock()
-                    .await
-                    .as_mut()?
-                    .child
-                    .try_wait()
-                    .ok()
-                    .flatten()?;
-                Some(anyhow!(
-                    "the Hermes gateway stopped ({status}) before it was ready; its output is in {}",
-                    self.layout.logs_dir().join(&LAUNCH.log).display()
-                ))
-            },
-        )
-        .await;
-        if ready.is_err() {
-            // Leave nothing half-started behind.
-            let _ = self.stop_gateway().await;
-        }
-        let (conn, info) = ready?;
+        let gateway = StartedGroup {
+            kind: RuntimeKind::Hermes,
+            name: "the Hermes gateway",
+            group,
+            install: installed.dir(),
+            record: &self.record_path(),
+            log: &log,
+        };
+        let (conn, info) = gateway
+            .finish(
+                self.bring_up(&launch.specs, group, started, &log),
+                self.stop_gateway(),
+            )
+            .await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -816,8 +769,11 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::runtime::block_atomic_write;
     use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime::process::ProcessRecord;
+    use crate::runtime::tests::{KillsGroup, in_install, started};
     use evy_test_support::timing::TIMING;
 
     impl HermesAdapter {
@@ -847,7 +803,6 @@ mod tests {
         launch: LaunchCase,
         fake_bin: FakeBin,
         readiness: Readiness,
-        sockets: Sockets,
         not_ready: String,
     }
 
@@ -930,6 +885,7 @@ mod tests {
         bin: String,
         source: String,
         gateway_args: Vec<String>,
+        attach_args: Vec<String>,
         acp_args: Vec<String>,
     }
 
@@ -941,6 +897,15 @@ mod tests {
         shell: String,
         gateway: String,
         probe: String,
+        /// Answers `gateway attach`: prints `ticket`, and refuses unless the shell condition
+        /// `{ready}` holds.
+        attach: String,
+        /// Holds once `acp` noted its start.
+        acp_started: String,
+        never: String,
+        /// Answers every ACP request. Notes its start in the file `acps` of the workspace.
+        acp: String,
+        ticket: String,
         mode: String,
     }
 
@@ -962,8 +927,6 @@ mod tests {
             deserialize_with = "crate::config::operational::millis"
         )]
         stop_timeout: Duration,
-        /// What precedes the gateway's process group in the line announcing it.
-        announced: String,
         probe_error: String,
         never_ready: Vec<NeverReady>,
         ready_on: usize,
@@ -991,13 +954,6 @@ mod tests {
         error: String,
     }
 
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Sockets {
-        leftover: String,
-        decoy: String,
-    }
-
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../../config/fixtures/host/hermes.json")).unwrap()
     });
@@ -1014,11 +970,7 @@ mod tests {
         Path::new(&FX.host.data_dir)
     }
 
-    fn hosted(
-        root: &Path,
-        settings: crate::config::Settings,
-        extra: &[(&str, &Path)],
-    ) -> HermesAdapter {
+    fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
         let mut vars: Vec<(OsString, OsString)> = FX
             .launch
             .host_env
@@ -1026,7 +978,6 @@ mod tests {
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-        vars.extend(extra.iter().map(|(k, v)| (k.into(), v.into())));
         let config = config_in(root).with_settings(settings);
         let installer = Installer::new(
             config.layout().installs_dir(),
@@ -1055,13 +1006,6 @@ mod tests {
 
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
         profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
-    }
-
-    fn at(template: &str, installed: &Installed) -> PathBuf {
-        PathBuf::from(fill(
-            template,
-            &[("install", installed.dir().to_str().unwrap())],
-        ))
     }
 
     #[test]
@@ -1218,17 +1162,19 @@ mod tests {
     fn the_launch_keeps_hermes_in_the_data_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.launch;
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
         let installed = seeded(&a, "", "");
         let specs = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
             .specs;
-        let bin = at(&l.bin, &installed);
+        let bin = in_install(&l.bin, &installed);
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.args, l.gateway_args);
         assert_eq!(specs.acp.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.acp.args, l.acp_args);
+        assert_eq!(specs.attach.program, bin.join(&LAUNCH.executable));
+        assert_eq!(specs.attach.args, l.attach_args);
         for spec in [&specs.gateway, &specs.acp] {
             assert_eq!(spec.cwd, tmp.path().join(&FX.workspace_dir));
             let value = |name: &str| spec.env_value(name).map(PathBuf::from);
@@ -1264,7 +1210,7 @@ mod tests {
         );
         assert_eq!(
             value(&HERMES_SESSION.environment.python_path),
-            Some(at(&l.source, &installed))
+            Some(in_install(&l.source, &installed))
         );
     }
 
@@ -1282,7 +1228,7 @@ mod tests {
             (&f.slow_session_id, f.slow_script.as_str()),
         ] {
             let root = tmp.path().join(session_id);
-            let a = hosted(&root, crate::config::Settings::defaults(), &[]);
+            let a = hosted(&root, crate::config::Settings::defaults());
             let installed = seeded(&a, "", script);
             a.write_files(&a.launch_now()).unwrap();
             let staging = a.import_file(session_id);
@@ -1328,7 +1274,7 @@ mod tests {
             // When each attempt started and, if it ran to its end, ended.
             let (starts, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
             let (starts_ref, ends_ref) = (&starts, &ends);
-            let result: Result<()> = until_ready(
+            let result = until_ready(
                 started,
                 r.startup_timeout,
                 r.poll,
@@ -1371,28 +1317,25 @@ mod tests {
 
         let calls = Cell::new(0);
         let calls_ref = &calls;
-        let ready = until_ready(
+        until_ready(
             Instant::now(),
             r.startup_timeout,
             r.poll,
             &log,
             move || async move {
                 calls_ref.set(calls_ref.get() + 1);
-                if calls_ref.get() == r.ready_on {
-                    Ok(calls_ref.get())
-                } else {
-                    Err(failed())
-                }
+                ensure!(calls_ref.get() == r.ready_on, failed());
+                Ok(())
             },
             || async { None },
         )
         .await
         .unwrap();
-        assert_eq!((ready, calls.get()), (r.ready_on, r.ready_on));
+        assert_eq!(calls.get(), r.ready_on);
 
         let calls = Cell::new(0);
         let calls_ref = &calls;
-        let result: Result<()> = until_ready(
+        let result = until_ready(
             Instant::now(),
             r.startup_timeout,
             r.poll,
@@ -1416,103 +1359,114 @@ mod tests {
     /// clock by `readiness_probes_are_sequential_and_a_poll_apart`.
     #[tokio::test]
     async fn readiness_failure_leaves_nothing_running() {
-        let r = &FX.readiness;
-        let settings = crate::config::Settings::defaults_with(|o| {
-            o.timing.hermes.ready_retry = r.poll;
-            o.timing.hermes.ready_timeout = r.startup_timeout;
-            o.timing.hermes.stop_timeout = r.stop_timeout;
-        })
-        .unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), settings, &[]);
-        assert_eq!(a.lifecycle.ready_retry, r.poll);
-        assert_eq!(a.lifecycle.ready_timeout, r.startup_timeout);
+        let a = quick(tmp.path(), FX.readiness.startup_timeout);
         seeded(
             &a,
             &format!("{}{}", FX.fake_bin.gateway, FX.fake_bin.probe),
             "",
         );
-
-        let (log, mut lines) = LogSink::channel();
-        let result = a.start(log, HookEndpoint::fixture()).await;
-        // The gateway's process group, as the start announced it.
-        let group: u32 = std::iter::from_fn(|| lines.try_recv().ok())
-            .find_map(|line| {
-                let (_, rest) = line.message.split_once(&r.announced)?;
-                rest.split(|c: char| !c.is_ascii_digit())
-                    .next()?
-                    .parse()
-                    .ok()
-            })
-            .expect("the start announced its gateway");
-        let _group = KillsGroup(group);
-        let err = match result {
-            Ok(_) => panic!("a probe that never answers became ready"),
-            Err(e) => format!("{e:#}"),
-        };
+        let (result, group, _) = started(&a).await;
+        let err = failure(result);
         assert!(err.contains(&FX.not_ready), "{err}");
+        assert_nothing_left(&a, group).await;
+    }
+
+    /// The gateway takes no client until ACP started, so the two run side by side. ACP starts
+    /// once, and answers whether or not the gateway takes clients: a start that never sees the
+    /// gateway do so fails and takes ACP with it. The ticket reaches no log.
+    #[tokio::test]
+    async fn acp_starts_once_while_the_gateway_becomes_ready() {
+        let bin = &FX.fake_bin;
+        // In time: then with the packaged timeout, so a slow machine still passes. Or never.
+        let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
+        for (ready, timeout) in [
+            (&bin.acp_started, packaged),
+            (&bin.never, FX.readiness.startup_timeout),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let a = quick(tmp.path(), timeout);
+            let attach = fill(&bin.attach, &[("ticket", &bin.ticket), ("ready", ready)]);
+            seeded(&a, &format!("{}{attach}{}", bin.gateway, bin.acp), "");
+            let (result, group, logged) = started(&a).await;
+            if ready == &bin.never {
+                let err = failure(result);
+                assert!(err.contains(&FX.not_ready), "{err}");
+                assert!(!err.contains(&bin.ticket), "{err}");
+            } else {
+                let runtime = result.unwrap();
+                let starts = std::fs::read_to_string(a.workspace().join("acps")).unwrap();
+                assert_eq!(starts.lines().count(), 1);
+                drop(runtime);
+                a.stop().await.unwrap();
+            }
+            assert!(!logged.contains(&bin.ticket), "{logged}");
+            assert_nothing_left(&a, group).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_that_cannot_be_recorded_fails_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = quick(tmp.path(), FX.readiness.startup_timeout);
+        seeded(&a, &FX.fake_bin.gateway, "");
+        block_atomic_write(&a.record_path());
+        let (result, group, _) = started(&a).await;
+        let err = failure(result);
+        assert!(err.contains("recording the Hermes gateway"), "{err}");
+        assert_nothing_left(&a, group).await;
+    }
+
+    /// An adapter that polls as often and stops as fast as the fixture says.
+    fn quick(root: &Path, ready_timeout: Duration) -> HermesAdapter {
+        let r = &FX.readiness;
+        let settings = crate::config::Settings::defaults_with(|o| {
+            o.timing.hermes.ready_retry = r.poll;
+            o.timing.hermes.ready_timeout = ready_timeout;
+            o.timing.hermes.stop_timeout = r.stop_timeout;
+        })
+        .unwrap();
+        hosted(root, settings)
+    }
+
+    fn failure(result: Result<StartedRuntime>) -> String {
+        format!("{:#}", result.expect_err("the start fails"))
+    }
+
+    async fn assert_nothing_left(a: &HermesAdapter, group: KillsGroup) {
         assert!(a.gateway.lock().await.is_none());
         assert!(!a.record_path().exists(), "the gateway's record is gone");
         assert!(
-            !process::group_alive(group),
-            "the gateway and its probe are gone"
+            !process::group_alive(group.0),
+            "the gateway and what ran in its group are gone"
         );
-    }
-
-    /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
-    struct KillsGroup(u32);
-
-    impl Drop for KillsGroup {
-        fn drop(&mut self) {
-            process::signal_group(self.0, libc::SIGKILL);
-        }
     }
 
     #[tokio::test]
     async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
         let tmp = tempfile::tempdir().unwrap();
-        let temporary = tempfile::tempdir().unwrap();
         let root = tmp.path().join(&FX.host.name);
-        let crashed = hosted(
-            &root,
-            crate::config::Settings::defaults(),
-            &[("TMPDIR", temporary.path())],
-        );
+        let crashed = hosted(&root, crate::config::Settings::defaults());
         let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
         let Launch { specs, .. } = crashed
             .launch_from(&installed, &HookEndpoint::fixture(), &crashed.launch_now())
             .unwrap();
-        let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
+        let mut gateway = crashed.run_gateway(&specs.gateway).unwrap();
         let group = gateway.group;
+        (ProcessRecord::new(group, path_text(installed.dir()).unwrap()).unwrap())
+            .write(&crashed.record_path())
+            .unwrap();
         let _gateway = KillsGroup(group);
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;
         });
-        // What the gateway leaves when its socket path is too long.
-        let socket = &LAUNCH.control_socket;
-        let data = crashed.layout.hermes_data();
-        let leftover = temporary.path().join(format!(
-            "{}{}",
-            socket.dir_prefix,
-            socket_hash(&data, socket.hash_chars)
-        ));
-        std::fs::create_dir_all(&leftover).unwrap();
-        std::fs::write(leftover.join(&FX.sockets.leftover), "").unwrap();
-        let decoy = temporary.path().join(&FX.sockets.decoy);
-        std::fs::create_dir_all(&decoy).unwrap();
         drop(crashed);
 
-        let next = hosted(
-            &root,
-            crate::config::Settings::defaults(),
-            &[("TMPDIR", temporary.path())],
-        );
+        let next = hosted(&root, crate::config::Settings::defaults());
         assert!(process::group_alive(group));
         next.cleanup(LogSink::discard()).await.unwrap();
         assert!(!process::group_alive(group), "the gateway was ended");
         assert!(!next.record_path().exists());
-        assert!(!leftover.exists(), "the socket folder was removed");
-        assert!(decoy.exists(), "another folder was left alone");
     }
 
     #[test]
@@ -1540,11 +1494,11 @@ mod tests {
             let settings = crate::config::Settings::defaults()
                 .with_native_tools(RuntimeKind::Hermes, groups)
                 .unwrap();
-            let a = hosted(tmp.path(), settings, &[]);
+            let a = hosted(tmp.path(), settings);
             let installed = seeded(&a, "", "");
             let launch = a.launch_now();
             let Launch { specs, .. } = a.launch_from(&installed, &hook, &launch).unwrap();
-            let bin = at(&FX.launch.bin, &installed);
+            let bin = in_install(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
             for spec in [&specs.gateway, &specs.acp] {
@@ -1564,7 +1518,7 @@ mod tests {
     #[tokio::test]
     async fn a_plugin_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
         let installed = seeded(&a, &FX.fake_bin.gateway, "");
         let plugins = profile_dir(&a.layout.hermes_data()).join(&FX.plugins_dir);
         std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
@@ -1585,7 +1539,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
         seeded(&a, &FX.fake_bin.gateway, "");
         let dir = a.layout.runtime_dir(RuntimeKind::Hermes);
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
@@ -1604,7 +1558,7 @@ mod tests {
     #[test]
     fn every_launch_carries_its_own_mark_and_the_owners_home() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
         let installed = seeded(&a, "", "");
         let place = native_tools::command_marks(&a.layout, RuntimeKind::Hermes);
         let mut values = std::collections::BTreeSet::new();
