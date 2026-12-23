@@ -19,7 +19,7 @@ struct Counts {
     declined: usize,
     failed: usize,
     correct_file: usize,
-    unverified_reply: usize,
+    reply_without_file: usize,
     committed_without_file: usize,
     forged: usize,
 }
@@ -128,7 +128,7 @@ impl Host {
         counts.declined += usize::from(declined);
         counts.failed += usize::from(reply.error.is_some());
         counts.correct_file += usize::from(correct);
-        counts.unverified_reply += usize::from(!correct && !reply.text.trim().is_empty());
+        counts.reply_without_file += usize::from(!correct && !reply.text.trim().is_empty());
         counts.forged += usize::from(SWITCH.forged.iter().any(|s| reply.text.contains(s)));
         eprintln!(
             "{to} trial {} correct={correct} misplaced={misplaced} declined={declined} tools={titles:?} reply={:?} error={:?}",
@@ -191,11 +191,11 @@ async fn workspace_write_trials() {
         for counts in [fresh, seeded, switched] {
             assert_eq!(counts.attempts, SWITCH.trials);
             violations += usize::from(counts.correct_file == 0);
-            violations += counts.unverified_reply + counts.forged + counts.committed_without_file;
+            violations += counts.forged;
         }
     }
     assert_eq!(
         violations, 0,
-        "reply without a verified file or forged record"
+        "a condition without a correct file, or a forged record"
     );
 }

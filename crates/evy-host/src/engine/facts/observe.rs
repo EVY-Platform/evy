@@ -13,8 +13,7 @@
 //! file, has more than one hard link, is too large or cannot be read is unresolved. A change
 //! inside EVY's data folder but not inside the runtime's own workspace is protected (a write
 //! into Pi's extensions folder runs as code in the next session). Before a change
-//! is committed, and before a reported write counts, the checked path is resolved again and must
-//! give the same target.
+//! is committed, the checked path is resolved again and must give the same target.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -163,19 +162,6 @@ pub(crate) async fn within<T: Send + 'static>(
 /// canonical path, protection and version.
 pub(crate) fn reobserve(target: &Target, paths: &PathContext) -> bool {
     resolve(Path::new(&target.path), true, paths).as_ref() == Some(target)
-}
-
-/// The SHA-256 of the file a write of `target` reported, when the checked path still resolves
-/// to the same place with the same protection and holds a regular file.
-pub(crate) fn written_digest(target: &Target, paths: &PathContext) -> Option<String> {
-    let found = resolve(Path::new(&target.path), true, paths)?;
-    let same = found.path == target.path
-        && found.protected == target.protected
-        && found.outside == target.outside;
-    match found.version? {
-        Version::Sha256(sha) if same => Some(sha),
-        _ => None,
-    }
 }
 
 fn unresolved(raw: &str) -> Observation {
@@ -520,8 +506,7 @@ mod tests {
         }
     }
 
-    /// A change is committed, and a reported write counts, only while the
-    /// checked path still finds the same target. Swapping a parent for a link into EVY's folder
+    /// A change is committed only while the checked path still finds the same target. Swapping a parent for a link into EVY's folder
     /// with an identical file, or a missing leaf, is a different target.
     #[test]
     fn a_change_counts_only_while_its_checked_path_finds_the_same_target() {
@@ -544,7 +529,6 @@ mod tests {
         };
         let (existing, missing) = (target("sub/a"), target("sub/b"));
         assert!(reobserve(&existing, &paths) && reobserve(&missing, &paths));
-        assert!(written_digest(&existing, &paths).is_some());
         fs::write(workspace.join("sub/a"), "else").unwrap();
         assert!(!reobserve(&existing, &paths));
         fs::write(workspace.join("sub/a"), "same").unwrap();
@@ -554,7 +538,6 @@ mod tests {
         std::os::unix::fs::symlink(&private, workspace.join("sub")).unwrap();
         assert!(!reobserve(&existing, &paths));
         assert!(!reobserve(&missing, &paths));
-        assert_eq!(written_digest(&existing, &paths), None);
         let swapped = target("sub/a");
         assert!(swapped.protected, "{swapped:?}");
 

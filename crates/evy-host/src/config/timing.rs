@@ -165,8 +165,8 @@ pub struct ToolTiming {
     /// `report`.
     #[serde(rename = "tool_wait_ms", with = "ms")]
     pub tool_wait: Duration,
-    /// How long EVY may read a file for a hook's call: the first look at a check's target, the
-    /// second look before an allowed change commits, and the hash of a reported write.
+    /// How long EVY may read a file for a hook's call: the first look at a check's target and the
+    /// second look before an allowed change commits.
     #[serde(rename = "observe_wait_ms", with = "ms")]
     pub observe_wait: Duration,
 }

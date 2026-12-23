@@ -291,25 +291,17 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
         .unwrap()
         .unwrap()
         .unwrap();
-    let mut expected_history = vec![(source, first.turn.as_str())];
-    if matches!(action, Destination::Expected) {
-        expected_history.push((destination, second.turn.as_str()));
-        assert_eq!(second.failure, None);
-        assert_eq!(second.text.trim(), fx.destination.answer);
-        assert_eq!(
-            history.turns[1].assistant_text.trim(),
-            fx.destination.answer
-        );
-    } else {
-        assert_eq!(
-            second.failure.as_deref(),
-            Some(fx.unverified_write.as_str())
-        );
-        assert!(
-            second.text.is_empty(),
-            "unsupported success reached the message stream"
-        );
-    }
+    let expected_history = [
+        (source, first.turn.as_str()),
+        (destination, second.turn.as_str()),
+    ];
+    // The host commits what the runtime answered, whatever it wrote.
+    assert_eq!(second.failure, None);
+    assert_eq!(second.text.trim(), fx.destination.answer);
+    assert_eq!(
+        history.turns[1].assistant_text.trim(),
+        fx.destination.answer
+    );
     assert_eq!(
         history
             .turns
@@ -371,7 +363,7 @@ async fn hermes_to_pi_switch_completes_a_workspace_write() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn hermes_to_pi_switch_rejects_text_only_and_wrong_target_evidence() {
+async fn hermes_to_pi_switch_commits_a_reply_that_wrote_nothing_or_another_file() {
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::TextOnly).await;
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::WrongFile).await;
 }

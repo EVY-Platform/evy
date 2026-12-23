@@ -36,7 +36,6 @@ use crate::tools::permissions::Denial;
 pub(crate) use observe::observe;
 pub(crate) use observe::{
     Look, Observation, PathContext, Target, Version, pin_workspace, reobserve, within,
-    written_digest,
 };
 
 /// `config/contracts/tool-facts.json`.
@@ -81,8 +80,6 @@ pub(crate) enum ToolRule {
         effect: EffectKind,
         /// The argument holding the path.
         path: String,
-        /// The argument holding the whole new content, for a tool that writes one.
-        content: Option<String>,
         /// The path the tool uses when the call names none.
         default_path: Option<String>,
         /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
@@ -680,12 +677,6 @@ fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
         }
     }
     Some(pages)
-}
-
-/// A lexical file identity inside the workspace, for matching the file a prompt names.
-pub(super) fn workspace_file(path: &str, workspace: &str) -> Option<String> {
-    resolve(path, None, workspace)
-        .filter(|path| inside(path, workspace) && Some(path) != normalize(workspace).as_ref())
 }
 
 /// `path` resolved against `cwd` (or the workspace), lexically, as an absolute path. `None` when

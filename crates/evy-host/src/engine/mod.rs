@@ -55,7 +55,6 @@ mod records;
 mod scheduler;
 mod switch;
 mod turn;
-mod write_verification;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -261,8 +260,6 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<Gate>,
-    /// Each hash of a reported write first waits at this gate, the way a history read does.
-    pub write_hash_gate: Option<Gate>,
     /// Receives the classifier inputs of every operation a hook asks about, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
@@ -721,12 +718,6 @@ enum TaskMsg {
         operation: String,
         unchanged: bool,
     },
-    /// EVY's own hash of a reported write equals the hash of the content it checked.
-    WriteHashed {
-        generation: u64,
-        key: String,
-        verified: bool,
-    },
     /// The stop `op` ([`Core::stop`]) ended.
     Stopped {
         op: u64,
@@ -1087,11 +1078,6 @@ impl Core {
                 operation,
                 unchanged,
             } => self.on_reobserved(generation, &operation, unchanged),
-            TaskMsg::WriteHashed {
-                generation,
-                key,
-                verified,
-            } => self.on_write_hashed(generation, &key, verified),
             TaskMsg::Stopped {
                 op,
                 stopped,

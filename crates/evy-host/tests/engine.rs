@@ -92,39 +92,7 @@ struct Fixture {
     approvals: ApprovalData,
     /// Process ids a fake stop says it left running.
     left_running: Vec<u32>,
-    write_verification: WriteVerificationFixture,
     rollback: Rollback,
-}
-
-#[derive(Deserialize)]
-struct WriteVerificationFixture {
-    prompt: String,
-    fallback: String,
-    denied: String,
-    done: String,
-    split: String,
-    fabricated: String,
-    clarification: String,
-    ambiguous: String,
-    wrong_target: String,
-}
-
-/// A normal end without a verified write must send neither message chunks nor a canonical reply.
-#[tokio::test]
-async fn write_verification_no_call_leaves_no_reply() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let reply = host.prompt(None, &FX.write_verification.prompt).await;
-    assert_eq!(
-        reply.error.as_deref(),
-        Some(FX.write_verification.fallback.as_str()),
-        "message delivered: {:?}; canonical turn ids: {:?}",
-        reply.text,
-        host.turn_ids(&reply.conversation_id),
-    );
-    assert!(reply.text.is_empty());
-    assert!(host.turn_ids(&reply.conversation_id).is_empty());
-    host.shutdown().await;
 }
 
 async fn held_write_turn(
@@ -141,14 +109,6 @@ async fn held_write_turn(
     (chat, hook)
 }
 
-fn assert_unverified(host: &Host, reply: &TurnReply, cause: &str) {
-    assert!(!reply.cancelled, "{reply:?}");
-    assert!(reply.turn_id.is_none(), "{reply:?}");
-    assert!(reply.text.is_empty(), "{reply:?}");
-    assert_eq!(reply.error.as_deref(), Some(cause), "{reply:?}");
-    assert!(host.snap().pending_approvals.is_empty());
-}
-
 fn publish_fake_write(adapter: &FakeAdapter, write: &Value) -> PathBuf {
     let workspace = PathBuf::from(adapter.describe().session_cwd);
     let path = workspace.join(write["arguments"]["path"].as_str().unwrap());
@@ -157,203 +117,13 @@ fn publish_fake_write(adapter: &FakeAdapter, write: &Value) -> PathBuf {
     path
 }
 
-#[tokio::test]
-async fn write_verification_blocks_text_only_success_and_preexisting_bytes() {
-    let fx = &FX.write_verification;
-    for text in [&fx.done, &fx.split, &fx.fabricated] {
-        let fixture = HostFixture::new();
-        let pi = &fixture.fakes.pi;
-        pi.hold_replies(text);
-        publish_fake_write(pi, call("workspace_write"));
-        let mut host = fixture.ready().await;
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        pi.release_reply(&hook.session).unwrap();
-        let reply = host.finish(&chat).await;
-        assert_unverified(&host, &reply, &fx.fallback);
-        assert!(host.turn_ids(&chat).is_empty());
-        host.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn write_verification_requires_a_completed_whole_file_write_at_the_requested_target() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let mut host = fixture.ready().await;
-    let write = call("workspace_write");
-    let mut wrong = write.clone();
-    wrong["arguments"]["path"] = json!(fx.wrong_target);
-    for scenario in [
-        "read",
-        "wrong target",
-        "failed",
-        "unreported",
-        "completed with nothing written",
-    ] {
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        match scenario {
-            "read" => {
-                hook.run(scenario, call("workspace_read")).await;
-            }
-            "wrong target" => {
-                hook.run(scenario, &wrong).await;
-            }
-            _ => {
-                let allow = hook.check(scenario, write).await;
-                assert!(allowed(&allow), "{allow}");
-                match scenario {
-                    "failed" => {
-                        let failed = json!(PREFLIGHT.outcomes()[1]);
-                        assert!(hook.report_with(&allow, &failed, None).await.is_some());
-                    }
-                    // The hook's report is lost: the write stays unverified.
-                    "unreported" => {}
-                    // A completed report is evidence only when the file holds the content.
-                    _ => assert!(hook.report(&allow).await.is_some()),
-                }
-            }
-        }
-        pi.release_reply(&hook.session).unwrap();
-        let reply = host.finish(&chat).await;
-        assert_unverified(&host, &reply, &fx.fallback);
-        assert!(host.turn_ids(&chat).is_empty());
-    }
-    host.shutdown().await;
-}
-
-/// The latest whole-file write of the requested file decides, so a later
-/// write that did not write its content, or failed, undoes an earlier verified one.
-#[tokio::test]
-async fn write_verification_follows_the_latest_write_of_the_file() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let mut host = fixture.ready().await;
-    let write = call("workspace_write");
-    let mut changed = write.clone();
-    changed["arguments"]["content"] = json!(fx.wrong_target);
-    let failed = json!(PREFLIGHT.outcomes()[1]);
-    for (later, call, outcome) in [
-        ("changed", &changed, &WIRE["report"]["outcome"]),
-        ("failed", write, &failed),
-    ] {
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        let first = hook.check("first", write).await;
-        assert!(allowed(&first), "{first}");
-        publish_fake_write(pi, write);
-        assert!(hook.report(&first).await.is_some());
-        // The file exists now: writing it again is the owner's choice.
-        let second = host.approve(&hook, later, call).await;
-        assert!(allowed(&second), "{second}");
-        assert!(hook.report_with(&second, outcome, None).await.is_some());
-        pi.release_reply(&hook.session).unwrap();
-        let reply = host.finish(&chat).await;
-        assert_unverified(&host, &reply, &fx.fallback);
-        std::fs::remove_file(publish_fake_write(pi, write)).unwrap();
-    }
-    host.shutdown().await;
-}
-
-/// Allowing a whole-file write of the requested file sets the one write that
-/// can verify it, by its own report only. A later write whose report is lost leaves the file
-/// unverified, even when it was allowed before the earlier write's hash came back.
-#[tokio::test]
-async fn write_verification_a_later_write_whose_report_is_lost_leaves_it_unverified() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let held = Gate::new();
-    let opts = Opts {
-        hooks: EngineHooks {
-            write_hash_gate: Some(held.gate.clone()),
-            ..EngineHooks::default()
-        },
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    let write = call("workspace_write");
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-    let first = hook.check("first", write).await;
-    assert!(allowed(&first), "{first}");
-    publish_fake_write(pi, write);
-    let reported = tokio::spawn({
-        let hook = hook.clone();
-        async move { hook.report(&first).await }
-    });
-    held.wait_held().await;
-    // The file exists now: writing it again is the owner's choice.
-    let second = host.approve(&hook, "second", write).await;
-    assert!(allowed(&second), "{second}");
-    held.release_one();
-    assert!(reported.await.unwrap().is_some());
-    pi.release_reply(&hook.session).unwrap();
-    let reply = host.finish(&chat).await;
-    assert_unverified(&host, &reply, &fx.fallback);
-    host.shutdown().await;
-}
-
-/// A write's report is answered at once, and a turn the runtime ended waits for the hash of
-/// the write. A hash that cannot finish within `tools.observe_wait` leaves the write
-/// unverified; one that finishes lets the turn commit.
-#[tokio::test]
-async fn write_verification_waits_for_the_hash_of_a_reported_write() {
-    let fx = &FX.write_verification;
-    let wait = FX.approvals.short.observe_wait_ms;
-    for released in [false, true] {
-        let fixture = HostFixture::new();
-        let pi = &fixture.fakes.pi;
-        pi.hold_replies(&fx.split);
-        let held = Gate::new();
-        let opts = Opts {
-            hooks: EngineHooks {
-                write_hash_gate: Some(held.gate.clone()),
-                ..EngineHooks::default()
-            },
-            ..Opts::tuned(|o| {
-                o.timing.tools.observe_wait = wait;
-            })
-        };
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        let write = call("workspace_write");
-        let allow = hook.check("write", write).await;
-        assert!(allowed(&allow), "{allow}");
-        publish_fake_write(pi, write);
-        let sent = std::time::Instant::now();
-        let report = tokio::spawn({
-            let hook = hook.clone();
-            async move { hook.report(&allow).await }
-        });
-        held.wait_held().await;
-        assert!(report.await.unwrap().is_some(), "the report was answered");
-        pi.release_reply(&hook.session).unwrap();
-        if released {
-            held.release.send(()).unwrap();
-            assert_eq!(host.finish(&chat).await.ok(), fx.split);
-        } else {
-            let reply = host.finish(&chat).await;
-            assert!(
-                sent.elapsed() >= wait,
-                "the turn ended before the hash ran out"
-            );
-            assert_unverified(&host, &reply, &fx.fallback);
-        }
-        host.shutdown().await;
-    }
-}
-
 /// A check whose file EVY could not look at within `tools.observe_wait` is refused as
 /// unavailable, and still counts for its call: the same call is not checked twice.
 #[tokio::test]
 async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counted() {
-    let fx = &FX.write_verification;
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
+    pi.hold_replies(&FX.approvals.held_reply);
     let write = call("workspace_write");
     let path = publish_fake_write(pi, write);
     let max = LIMITS["tools"]["max_observed_bytes"].as_u64().unwrap();
@@ -362,270 +132,13 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
         o.timing.tools.observe_wait = FX.approvals.short.look_wait_ms;
     });
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let (chat, hook) = held_write_turn(&mut host, None, &FX.approvals.prompt).await;
     let late = hook.check("late", write).await;
     assert!(denied(&late, HookDenial::Unavailable.as_str()), "{late}");
     let again = hook.check("late", write).await;
     assert!(denied(&again, reason("repeated_call")), "{again}");
     pi.release_reply(&hook.session).unwrap();
     host.finish(&chat).await;
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_keeps_approval_live_without_treating_it_as_completion() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let mut host = fixture.ready().await;
-    let overwrite = call("workspace_write");
-    // An existing file with other content: writing it replaces something.
-    let existing = publish_fake_write(pi, overwrite);
-    std::fs::write(&existing, fx.wrong_target.as_bytes()).unwrap();
-    for (decision, expected) in [
-        (OwnerDecision::Approve, &fx.fallback),
-        (OwnerDecision::Decline, &fx.denied),
-    ] {
-        let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-        let waiting = hook.ask("overwrite", overwrite);
-        let question = host.questions(1).await;
-        assert_eq!(question.conversation_id, chat);
-        assert_eq!(question.kind, ApprovalKind::Action);
-        host.answer(&question, decision);
-        let answer = waiting.await.unwrap().unwrap();
-        if decision == OwnerDecision::Approve {
-            // Allowed, but the runtime never reports it ran.
-            assert!(allowed(&answer), "{answer}");
-        } else {
-            assert!(denied(&answer, reason("declined")), "{answer}");
-        }
-        pi.release_reply(&hook.session).unwrap();
-        let reply = host.finish(&chat).await;
-        assert_unverified(&host, &reply, expected);
-        assert!(host.turn_ids(&chat).is_empty());
-    }
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_releases_once_then_rebuilds_after_unverified_reply() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let mut host = fixture.ready().await;
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-    let write = call("workspace_write");
-    let allow = hook.check("write", write).await;
-    assert!(allowed(&allow), "{allow}");
-    let path = publish_fake_write(pi, write);
-    assert!(hook.report(&allow).await.is_some());
-    host.wait_snap("the held agent has sent all chunks", |s| {
-        s.runtime.context_used.is_some()
-    })
-    .await;
-    assert!(host.turn_ids(&chat).is_empty());
-    while let Ok(event) = host.events.try_recv() {
-        host.seen.push(event);
-    }
-    assert!(!host.seen.iter().any(|e| is_message_chunk(e, &chat)));
-    pi.release_reply(&hook.session).unwrap();
-    host.wait_chunk(&chat).await;
-    let reply = host.finish(&chat).await;
-    assert_eq!(reply.ok(), fx.split);
-    let chunks = host.seen[host.started_at..host.pos]
-        .iter()
-        .filter(|e| is_message_chunk(e, &chat))
-        .count();
-    assert_eq!(chunks, 1);
-    let turns = host.store.turns(&chat).unwrap();
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].assistant_text, fx.split);
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap(),
-        write["arguments"]["content"].as_str().unwrap()
-    );
-
-    // A prior completed operation (including a duplicate report on a reused session) is stale.
-    let (_, cached) = held_write_turn(&mut host, Some(&chat), &fx.prompt).await;
-    assert_eq!(cached.session, hook.session);
-    assert!(cached.report(&allow).await.is_none());
-    pi.release_reply(&cached.session).unwrap();
-    let reply = host.finish(&chat).await;
-    assert_unverified(&host, &reply, &fx.fallback);
-    assert_eq!(host.store.turns(&chat).unwrap(), turns);
-
-    let (_, rebuilt) = held_write_turn(&mut host, Some(&chat), &fx.ambiguous).await;
-    assert_ne!(rebuilt.session, cached.session);
-    let imports = pi.imports();
-    let [imported] = imports.as_slice() else {
-        panic!("expected one import, got {imports:?}");
-    };
-    assert_eq!(imported.turns.len(), 1);
-    assert_eq!(imported.turns[0].assistant_text, fx.split);
-    host.wait_chunk(&chat).await;
-    pi.release_reply(&rebuilt.session).unwrap();
-    assert_eq!(host.finish(&chat).await.ok(), fx.split);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_stop_and_switch_do_not_share_late_effects() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let mut host = fixture.ready().await;
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-    let write = call("workspace_write");
-    let allow = hook.check("delayed", write).await;
-    assert!(allowed(&allow), "{allow}");
-    host.wait_snap("the held agent has sent all chunks", |s| {
-        s.runtime.context_used.is_some()
-    })
-    .await;
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_snap("switch is draining the buffered turn", |s| {
-        s.switch
-            .as_ref()
-            .is_some_and(|s| s.step == SwitchStep::Drain)
-    })
-    .await;
-    let stopped = host.stop(&chat).await;
-    assert!(stopped.cancelled);
-    assert!(stopped.text.is_empty());
-    assert!(host.turn_ids(&chat).is_empty());
-    host.wait_ready(RuntimeKind::Hermes).await;
-
-    // The report comes under a launch that is gone: nothing hears it.
-    let path = publish_fake_write(pi, write);
-    assert!(hook.report(&allow).await.is_none());
-    let future = host.prompt(Some(&chat), &fx.prompt).await;
-    assert_eq!(future.runtime, RuntimeKind::Hermes);
-    assert_unverified(&host, &future, &fx.fallback);
-    assert!(path.exists());
-    assert!(host.turn_ids(&chat).is_empty());
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_isolates_hosts_and_accepts_a_memory_only_claim() {
-    let fx = &FX.write_verification;
-    let first = HostFixture::new();
-    let second = HostFixture::new();
-    first.fakes.pi.hold_replies(&fx.done);
-    second.fakes.pi.hold_replies(&fx.done);
-    // A directory in place of SQLite makes the audit store unavailable.
-    let db = DataLayout::new(&first.dir).permissions_db();
-    std::fs::create_dir_all(db).unwrap();
-    let (mut verified, mut skipped) = tokio::join!(first.ready(), second.ready());
-    let ((a, hook), (b, other)) = tokio::join!(
-        held_write_turn(&mut verified, None, &fx.prompt),
-        held_write_turn(&mut skipped, None, &fx.prompt),
-    );
-    let write = call("workspace_write");
-    let allow = hook.check("write", write).await;
-    assert!(allowed(&allow), "{allow}");
-    publish_fake_write(&first.fakes.pi, write);
-    assert!(hook.report(&allow).await.is_some());
-    first.fakes.pi.release_reply(&hook.session).unwrap();
-    second.fakes.pi.release_reply(&other.session).unwrap();
-    let (good, bad) = tokio::join!(verified.finish(&a), skipped.finish(&b));
-    assert_eq!(good.ok(), fx.done);
-    assert_unverified(&skipped, &bad, &fx.fallback);
-    tokio::join!(verified.shutdown(), skipped.shutdown());
-}
-
-#[tokio::test]
-async fn write_verification_keeps_ordinary_clarifications_streaming() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    fixture.fakes.pi.hold_replies(&fx.clarification);
-    let mut host = fixture.ready().await;
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.ambiguous).await;
-    host.wait_chunk(&chat).await;
-    fixture.fakes.pi.release_reply(&hook.session).unwrap();
-    assert_eq!(host.finish(&chat).await.ok(), fx.clarification);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_bounds_the_message_buffer() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.split);
-    let opts = Opts::tuned(|o| {
-        o.limits.engine.buffered_reply_bytes = fx.done.len();
-    });
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    let (chat, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-    let write = call("workspace_write");
-    let allow = hook.check("write", write).await;
-    assert!(allowed(&allow), "{allow}");
-    publish_fake_write(pi, write);
-    assert!(hook.report(&allow).await.is_some());
-    pi.release_reply(&hook.session).unwrap();
-    let reply = host.finish(&chat).await;
-    assert_unverified(
-        &host,
-        &reply,
-        APPROVAL_TEXT["turn_errors"]["buffered_reply_too_large"]
-            .as_str()
-            .unwrap(),
-    );
-    assert!(host.turn_ids(&chat).is_empty());
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn write_verification_leaves_two_queued_schedule_conversations_independent() {
-    let fx = &FX.write_verification;
-    let fixture = HostFixture::new();
-    let pi = &fixture.fakes.pi;
-    pi.hold_replies(&fx.done);
-    let mut host = fixture.ready().await;
-    let (active, hook) = held_write_turn(&mut host, None, &fx.prompt).await;
-    let baseline = now_ms();
-    let due = baseline + FX.scheduling.scheduled_tool_due_in_ms;
-    let chats = [new_id(), new_id()];
-    for id in &chats {
-        host.store
-            .create_schedule(
-                &host.snap().host_id,
-                &ConversationBody {
-                    id: id.clone(),
-                    title: FX.schedule.title.clone(),
-                    created_at_ms: baseline,
-                },
-                Recurrence {
-                    frequency: Frequency::Once,
-                    start_local: format_utc_ms(due).trim_end_matches('Z').into(),
-                    timezone: FX.schedule.timezone.clone(),
-                },
-                &fx.prompt,
-                baseline,
-            )
-            .unwrap();
-    }
-    pi.release_reply(&hook.session).unwrap();
-    let reply = host.finish(&active).await;
-    assert_unverified(&host, &reply, &fx.fallback);
-    host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
-    for _ in &chats {
-        let (chat, _) = host.wait_started().await;
-        assert!(chats.contains(&chat));
-        assert!(
-            matches!(&host.seen[host.started_at], Event::TurnStarted { scheduled: true, user_text, .. } if user_text == &fx.prompt)
-        );
-        // Scheduled work carries no current owner text for verification and streams normally.
-        host.wait_chunk(&chat).await;
-        let session = host.snap().runtime.session_id.unwrap();
-        pi.release_reply(&session).unwrap();
-        assert_eq!(host.finish(&chat).await.ok(), fx.done);
-    }
-    assert!(chats.iter().all(|chat| host.turn_ids(chat).len() == 1));
     host.shutdown().await;
 }
 
@@ -668,6 +181,10 @@ struct RollbackStates {
 #[serde(deny_unknown_fields)]
 struct ApprovalData {
     prompt: String,
+    /// What the fake runtime answers once a test lets a held reply end.
+    held_reply: String,
+    /// What a file holds after it changed under a waiting question.
+    changed_content: String,
     short: ShortApprovals,
     /// Checks by name: `tool` and `arguments`.
     calls: BTreeMap<String, Value>,
@@ -693,8 +210,6 @@ struct ShortApprovals {
     intent_timeout_ms: Duration,
     #[serde(deserialize_with = "millis")]
     page_subject_timeout_ms: Duration,
-    #[serde(deserialize_with = "millis")]
-    observe_wait_ms: Duration,
     /// Too short to read and hash a file of `tools.max_observed_bytes`.
     #[serde(deserialize_with = "millis")]
     look_wait_ms: Duration,
@@ -4319,7 +3834,7 @@ async fn approval_pi_replacements_require_one_decision_each() {
     write["tool"] = json!("write");
     let waiting = hook.ask("changed", &write);
     let question = host.questions(1).await;
-    std::fs::write(&existing, FX.write_verification.fabricated.as_bytes()).unwrap();
+    std::fs::write(&existing, FX.approvals.changed_content.as_bytes()).unwrap();
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
@@ -6770,7 +6285,7 @@ async fn approval_a_late_listing_does_not_replace_a_newer_one() {
 async fn approval_a_call_waiting_for_its_report_holds_its_id_in_its_session_only() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
-    let reply = &FX.write_verification.split;
+    let reply = &FX.approvals.held_reply;
     pi.hold_replies(reply);
     let mut host = fixture.ready().await;
     let write = call("workspace_write");

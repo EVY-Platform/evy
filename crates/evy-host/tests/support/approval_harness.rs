@@ -120,7 +120,6 @@ pub(super) struct WorkspaceWrites {
     pub(super) source: WriteTurn,
     pub(super) destination: WriteTurn,
     pub(super) wrong_file: String,
-    pub(super) unverified_write: String,
     pub(super) outside: File,
     pub(super) hermes_paths: HermesPaths,
 }

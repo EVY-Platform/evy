@@ -16,10 +16,7 @@
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
 //!   whether the browser server could not reach the browser (the owner is then shown the one
-//!   step that fixes it, once in a turn), the open pages from the session's latest listing, and
-//!   whether the turn's latest write of the requested file holds its content, which EVY hashes
-//!   itself off the loop. The report is answered at once; the turn does not end before the hash
-//!   is known.
+//!   step that fixes it, once in a turn) and the open pages from the session's latest listing.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
 //!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
 //!   call completed. Pi hides the end of a call with an empty id, so one still open when the
@@ -37,8 +34,7 @@ use super::approval::{OwnStop, own_stops, runtime_stops};
 use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
-use super::policy::Operation;
-use super::{AfterStop, Core, TaskMsg};
+use super::{AfterStop, Core};
 use crate::acp::{PermissionRequest, Stopped};
 use crate::api::ToolActivity;
 use crate::config::Component;
@@ -216,8 +212,8 @@ pub(super) struct Allowed {
     pub detail: Option<Detail>,
 }
 
-/// What the turn of an allowed call uses of it: to show it, to let a runtime question use its
-/// allow and to verify a write.
+/// What the turn of an allowed call uses of it: to show it and to let a runtime question use
+/// its allow.
 pub(super) struct Detail {
     pub tool: String,
     /// The arguments the call runs with: the model's, with EVY's replacements.
@@ -225,8 +221,6 @@ pub(super) struct Detail {
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
     pub sent: Sent,
-    /// The hash of the content of the turn's expected write, when it is that write.
-    pub writes: Option<String>,
 }
 
 /// What EVY sent in place of what the model wrote.
@@ -379,19 +373,6 @@ impl ToolCalls {
             .find(|(_, c)| c.starts > c.ended && c.starts > c.checks)
             .map(|(id, _)| id.as_str())
     }
-}
-
-/// The hash of the whole content of `op`, a write of a tool under `rule`.
-pub(super) fn written(op: &Operation, rule: Option<&ToolRule>) -> Option<String> {
-    let Some(ToolRule::File {
-        content: Some(content),
-        ..
-    }) = rule
-    else {
-        return None;
-    };
-    let text = op.parameters().get(content)?.as_str()?;
-    Some(crate::runtime::install::sha256_hex(text.as_bytes()))
 }
 
 /// The status of a tool call on the ACP stream.
@@ -603,15 +584,7 @@ impl Core {
                 self.show_first_step(call.generation, text.as_deref());
             }
         }
-        let expected = (self.turn.as_mut())
-            .filter(|turn| turn.generation == call.generation)
-            .and_then(|turn| turn.write_verification.as_mut())
-            .is_some_and(|write| completed && write.expected.reported(&call.key));
         let _ = reply.send(ReportReply::Recorded);
-        let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
-        if let Some((target, sha)) = written.filter(|_| expected) {
-            self.hash_write(call.generation, call.key, target, sha);
-        }
     }
 
     /// Records the outcome the hook reported for the operation `operation`: whether it was
@@ -662,40 +635,6 @@ impl Core {
             input: None,
             output: None,
         });
-    }
-
-    /// EVY hashes the file of the turn's expected write itself, off the loop, within
-    /// `tools.observe_wait`: a file it cannot read in that time is not verified.
-    fn hash_write(&mut self, generation: u64, key: String, target: facts::Target, sha: String) {
-        let Some(paths) = self.path_context() else {
-            return self.on_write_hashed(generation, &key, false);
-        };
-        let gate = self.hooks.write_hash_gate.clone();
-        self.spawn_read(
-            move || {
-                if let Some(gate) = gate {
-                    gate.pass();
-                }
-                facts::written_digest(&target, &paths)
-            },
-            move |found| TaskMsg::WriteHashed {
-                generation,
-                key,
-                verified: found.flatten().is_some_and(|found| found == sha),
-            },
-        );
-    }
-
-    /// The hash of the expected write `key` is known, or ran out of time: the turn learns
-    /// whether the file holds its content.
-    pub(super) fn on_write_hashed(&mut self, generation: u64, key: &str, verified: bool) {
-        if let Some(turn) = self.turn.as_mut()
-            && turn.generation == generation
-            && let Some(write) = &mut turn.write_verification
-        {
-            write.expected.settle(key, verified);
-        }
-        self.settle_turn(generation);
     }
 
     /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
@@ -875,7 +814,6 @@ mod tests {
             arguments,
             target: None,
             sent,
-            writes: None,
         }
     }
 

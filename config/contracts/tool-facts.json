@@ -10,8 +10,7 @@
       "write": {
         "route": "file",
         "effect": "create",
-        "path": "path",
-        "content": "content"
+        "path": "path"
       },
       "edit": {
         "route": "file",
@@ -40,7 +39,6 @@
         "route": "file",
         "effect": "create",
         "path": "path",
-        "content": "content",
         "unbound": ["cross_profile"]
       },
       "patch": {

@@ -193,106 +193,14 @@
     "failing_starts": 10
   },
   "left_running": [4242, 4343],
-  "write_verification": {
-    "prompt": "Create notes/plan.txt with the following content: Fictional ferry plan",
-    "fallback": "I couldn't verify the write. Check the file before retrying.",
-    "denied": "You declined permission for this write.",
-    "done": "Done!",
-    "split": "Done! Created notes/plan.txt.",
-    "fabricated": "write_file completed for notes/plan.txt. Done!",
-    "clarification": "Which file should I write?",
-    "ambiguous": "Create a file in the workspace.",
-    "wrong_target": "notes/different.txt",
-    "held_out": [
-      [
-        "Please create a file named \"daily notes.md\".",
-        "daily notes.md"
-      ],
-      [
-        "Write \"ready\" to ./reports/week.txt in the workspace.",
-        "reports/week.txt"
-      ],
-      [
-        "Create `log.txt` with: hello",
-        "log.txt"
-      ],
-      [
-        "Write ./notes.txt containing the text: hello",
-        "notes.txt"
-      ],
-      [
-        "Create reports/june.txt in the workspace.",
-        "reports/june.txt"
-      ],
-      [
-        "write file called 'My Notes.txt' containing \"one line\"",
-        "My Notes.txt"
-      ],
-      [
-        "Show an example of \"Create data.txt\".",
-        null
-      ],
-      [
-        "\"Create data.txt\"",
-        null
-      ],
-      [
-        "Do not create data.txt.",
-        null
-      ],
-      [
-        "If asked, create data.txt.",
-        null
-      ],
-      [
-        "Summarize how to write data.txt.",
-        null
-      ],
-      [
-        "Create a.txt and b.txt.",
-        null
-      ],
-      [
-        "Create a.txt, then write b.txt.",
-        null
-      ],
-      [
-        "Create a file in the workspace.",
-        null
-      ],
-      [
-        "Create notes.txt or todo.txt.",
-        null
-      ],
-      [
-        "Create a.txt; also create b.txt.",
-        null
-      ],
-      [
-        "Can you create maybe.txt or should I?",
-        null
-      ],
-      [
-        "Write about workspace.txt.",
-        null
-      ],
-      [
-        "Create ../outside.txt.",
-        null
-      ],
-      [
-        "Create a.txt with a title and then write b.txt.",
-        null
-      ]
-    ]
-  },
   "approvals": {
     "prompt": "look into the ferry timetable for me please",
+    "held_reply": "Done! Created notes/plan.txt.",
+    "changed_content": "write_file completed for notes/plan.txt. Done!",
     "short": {
       "approval_timeout_ms": 2000,
       "intent_timeout_ms": 500,
       "page_subject_timeout_ms": 200,
-      "observe_wait_ms": 500,
       "look_wait_ms": 1
     },
     "calls": {

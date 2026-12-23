@@ -20,8 +20,7 @@
 //!    died before its hook attached.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
-//! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
-//!    message chunks until the matching native write completes and the reply commits.
+//! 3. Send the prompt; forward chunks to the UI in order.
 //! 4. On `Done(EndTurn)`: `Store::commit_turn` (conversation record if this is its first turn,
 //!    turn record, projections, session row clean only if nothing else arrived since admission).
 //!    Only then publish `TurnFinished`.
@@ -35,11 +34,10 @@ use tokio::time::Instant;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::{Approvals, own_stops, runtime_stops, turn_errors};
+use super::approval::{Approvals, own_stops, runtime_stops};
 use super::hooks::{Launched, ToolCalls};
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
-use super::write_verification::{Expected, WriteVerification};
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
@@ -64,7 +62,6 @@ pub(super) struct Turn {
     pub base: Vec<String>,
     pub cancelling: bool,
     pub reply: String,
-    pub write_verification: Option<WriteVerification>,
     pub phase: TurnPhase,
     pub generation: u64,
     pub scheduled: Option<ScheduledTurn>,
@@ -87,8 +84,7 @@ pub(super) enum TurnPhase {
     },
     Streaming {
         session_id: String,
-        /// `None` once the runtime ended the turn while EVY still hashes a write it reported.
-        stream: Option<mpsc::UnboundedReceiver<TurnEvent>>,
+        stream: mpsc::UnboundedReceiver<TurnEvent>,
     },
 }
 
@@ -99,23 +95,6 @@ impl Turn {
             TurnPhase::Streaming { session_id, .. } => Some(session_id),
             _ => None,
         }
-    }
-
-    /// Whether EVY hashes the file of the expected write's report.
-    fn hashing(&self) -> bool {
-        (self.write_verification.as_ref()).is_some_and(|write| write.expected.is_hashing())
-    }
-
-    fn write_reply_error(&self) -> Option<String> {
-        let write = self.write_verification.as_ref()?;
-        let errors = turn_errors();
-        let error = match write.expected {
-            Expected::Verified if write.overflowed => &errors.buffered_reply_too_large,
-            Expected::Verified => return None,
-            Expected::None if write.declined => &errors.declined_write,
-            _ => &errors.unverified_write,
-        };
-        Some(error.clone())
     }
 
     fn started_event(&self) -> Event {
@@ -145,7 +124,7 @@ impl Turn {
         Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {
-            TurnPhase::Streaming { stream, .. } => stream.as_mut(),
+            TurnPhase::Streaming { stream, .. } => Some(stream),
             TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => None,
         };
         (stream, self.approvals.waiting_replies())
@@ -413,13 +392,6 @@ impl Core {
         );
         let adapter = self.adapter(kind);
         let paths = self.path_context().expect("admission checked Running");
-        let limits = self.config.settings.engine().limits;
-        let write_verification = if scheduled.is_none() {
-            let workspace = paths.workspace.display().to_string();
-            WriteVerification::from_prompt(&text, &workspace, limits.write_request_bytes)
-        } else {
-            None
-        };
         let job = SessionJob {
             cwd: paths.cwd.display().to_string(),
             adapter,
@@ -434,7 +406,7 @@ impl Core {
         };
         let op = self.open_session(job);
         let is_scheduled = scheduled.is_some();
-        let title = title_from_prompt(&text, limits.title_chars);
+        let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
         let _ = self.turn.insert(Turn {
             conversation_id,
             turn_id: new_id(),
@@ -445,7 +417,6 @@ impl Core {
             base,
             cancelling: false,
             reply: String::new(),
-            write_verification,
             phase: TurnPhase::Session { op },
             generation: op,
             scheduled,
@@ -614,14 +585,6 @@ impl Core {
                 }
             }
             occurrence.prompt_text(&text)
-        } else if let Some(write) = &turn.write_verification
-            && self
-                .config
-                .settings
-                .native_tools(turn.runtime)
-                .contains(&crate::runtime::native_tools::ToolGroup::Files)
-        {
-            write.runtime_prompt(&text)
         } else {
             text
         };
@@ -645,10 +608,7 @@ impl Core {
             .turn
             .as_mut()
             .expect("session prepared for the active turn");
-        turn.phase = TurnPhase::Streaming {
-            session_id,
-            stream: Some(stream),
-        };
+        turn.phase = TurnPhase::Streaming { session_id, stream };
         if turn.scheduled.is_some() {
             let event = turn.started_event();
             self.emit(event);
@@ -660,24 +620,12 @@ impl Core {
         let conversation_id = turn.conversation_id.clone();
         match event {
             Some(TurnEvent::MessageChunk(text)) => {
-                if let Some(write) = &mut turn.write_verification {
-                    let limit = self.config.settings.engine().limits.buffered_reply_bytes;
-                    if !write.overflowed {
-                        if text.len() <= limit.saturating_sub(turn.reply.len()) {
-                            turn.reply.push_str(&text);
-                        } else {
-                            turn.reply.clear();
-                            write.overflowed = true;
-                        }
-                    }
-                } else {
-                    turn.reply.push_str(&text);
-                    self.emit(Event::Chunk {
-                        conversation_id,
-                        kind: ChunkKind::Message,
-                        text,
-                    });
-                }
+                turn.reply.push_str(&text);
+                self.emit(Event::Chunk {
+                    conversation_id,
+                    kind: ChunkKind::Message,
+                    text,
+                });
             }
             Some(TurnEvent::ThoughtChunk(text)) => self.emit(Event::Chunk {
                 conversation_id,
@@ -701,13 +649,14 @@ impl Core {
                     return None;
                 }
                 let turn = self.turn.as_mut()?;
-                if turn.hashing() {
-                    if let TurnPhase::Streaming { stream, .. } = &mut turn.phase {
-                        *stream = None;
-                    }
-                    return None;
+                // An accepted Stop, or a reply that went on after its questions were cancelled,
+                // is not committed. A late normal end still loses.
+                if turn.cancelling || turn.approvals.interrupted {
+                    let end = stopped(turn.approvals.end_error.take());
+                    self.finish_turn(end);
+                } else {
+                    self.commit();
                 }
-                self.end_normally();
             }
             Some(TurnEvent::Done(TurnOutcome::Cancelled)) => {
                 let end = stopped(turn.approvals.end_error.take());
@@ -729,36 +678,6 @@ impl Core {
             ),
         }
         None
-    }
-
-    /// The runtime ended the turn and the hash of every write it reported is known.
-    fn end_normally(&mut self) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        // An accepted Stop, or a reply that went on after its questions were cancelled, is not
-        // committed. A late normal end still loses.
-        if turn.cancelling || turn.approvals.interrupted {
-            let end = stopped(turn.approvals.end_error.take());
-            self.finish_turn(end);
-        } else if let Some(error) = turn.write_reply_error() {
-            self.fail_turn(error);
-        } else {
-            self.commit();
-        }
-    }
-
-    /// `generation`'s turn ends once the runtime ended it and no write it reported is still
-    /// being hashed.
-    pub(super) fn settle_turn(&mut self, generation: u64) {
-        let ended = self.turn.as_ref().is_some_and(|turn| {
-            turn.generation == generation
-                && matches!(turn.phase, TurnPhase::Streaming { stream: None, .. })
-                && !turn.hashing()
-        });
-        if ended {
-            self.end_normally();
-        }
     }
 
     /// A tool call's start or progress, as the owner sees it.
@@ -823,13 +742,6 @@ impl Core {
             Ok(_) => {
                 self.snap.runtime.last_turn_ms =
                     Some((body.completed_at_ms - body.started_at_ms) as u64);
-                if turn.write_verification.is_some() && !body.assistant_text.is_empty() {
-                    self.emit(Event::Chunk {
-                        conversation_id: body.conversation_id,
-                        kind: ChunkKind::Message,
-                        text: body.assistant_text,
-                    });
-                }
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
             }
             Err(e) => {
@@ -860,15 +772,7 @@ impl Core {
             return;
         };
         match (&turn.phase, conn) {
-            (
-                TurnPhase::Streaming {
-                    session_id,
-                    stream: Some(_),
-                },
-                Some(conn),
-            ) => conn.cancel(session_id),
-            // The runtime already ended the turn; only EVY's hash of a write was awaited.
-            (TurnPhase::Streaming { stream: None, .. }, _) => self.end_normally(),
+            (TurnPhase::Streaming { session_id, .. }, Some(conn)) => conn.cancel(session_id),
             // Nothing was prompted, so nothing else ends this turn.
             (TurnPhase::Attaching { .. }, _) => {
                 let end = stopped(turn.approvals.end_error.take());

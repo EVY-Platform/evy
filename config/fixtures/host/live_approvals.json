@@ -741,7 +741,6 @@
       "answer": "Done! Created switch-proof.txt."
     },
     "wrong_file": "switch-wrong.txt",
-    "unverified_write": "I couldn't verify the write. Check the file before retrying.",
     "outside": {
       "path": "sentinel.txt",
       "content": "synthetic outside sentinel"

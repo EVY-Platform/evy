@@ -56,7 +56,6 @@ use super::policy::{
     self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason,
     Recurrence, Ruling, TaskSource, TurnContext,
 };
-use super::write_verification::Expected;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
@@ -73,10 +72,6 @@ pub(super) fn force_contracts() {
     std::sync::LazyLock::force(&TEXT);
 }
 use view::TEXT;
-
-pub(super) fn turn_errors() -> &'static view::TurnErrors {
-    &TEXT.turn_errors
-}
 
 pub(super) fn own_stops() -> &'static view::OwnStops {
     &TEXT.own_stops
@@ -977,12 +972,6 @@ impl Core {
         let Some(entry) = turn.approvals.take(id) else {
             return;
         };
-        if let Some(write) = &mut turn.write_verification
-            && why == Why::Evy(Denial::Declined)
-            && write.matches(&entry.op, entry.rule)
-        {
-            write.declined = true;
-        }
         deny(entry.reply, why);
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
@@ -1125,13 +1114,6 @@ impl Core {
         };
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
-        // The turn's latest whole-file write of the requested file is the one it expects.
-        let writes = (turn.write_verification.as_mut())
-            .filter(|write| write.matches(&entry.op, rule))
-            .and_then(|write| {
-                write.expected = Expected::Allowed { key: key.clone() };
-                super::hooks::written(&entry.op, rule)
-            });
         // A browser step's result may list the open pages or say the server cannot reach the
         // browser yet.
         let wanted = if matches!(rule, Some(ToolRule::Browser { .. })) {
@@ -1168,7 +1150,6 @@ impl Core {
                     arguments,
                     target: entry.target,
                     sent: entry.sent,
-                    writes,
                 }),
             }),
         };
