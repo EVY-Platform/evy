@@ -1,0 +1,425 @@
+//! Schedules: election, missed runs, restarts and the schedule tools.
+
+use evy_host::api::ScheduleRank;
+use evy_host::host_rank::Connectivity;
+use evy_host::record::RecordBody;
+use evy_host::schedule::{RunState, ScheduleStatus};
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rank_a = HostRank {
+        plugged_in: true,
+        enough_memory: true,
+        connectivity: Connectivity::Ethernet,
+        ..HostRank::default()
+    };
+    let rank_b = HostRank {
+        connectivity: Connectivity::Wifi,
+        ..rank_a
+    };
+    let (mut a, mut b, _, _, dir_a, dir_b) =
+        synced_pair(tmp.path(), Some(rank_a), Some(rank_b)).await;
+    assert!(a.snap().host_id > b.snap().host_id);
+    let now = now_ms();
+    let schedule = schedule_for(
+        &b,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.replicated_due_in_ms,
+    );
+    wait_until("schedule synced to A", || {
+        a.store.schedule(&schedule.id).unwrap().is_some()
+    })
+    .await;
+    wait_until("both hosts have the scheduled reply", || {
+        let a_turns = a.store.turns(&schedule.conversation_id).unwrap();
+        a_turns.len() == 1 && a_turns == b.store.turns(&schedule.conversation_id).unwrap()
+    })
+    .await;
+    let row = &a.store.turn_rows(&schedule.conversation_id).unwrap()[0];
+    assert_eq!(row.origin, a.snap().host_id);
+    assert_eq!(row.turn.runtime, RuntimeKind::Pi);
+    assert_eq!(row.turn.user_text, FX.schedule.prompt);
+    let occurrence = row.turn.scheduled.as_ref().unwrap();
+    assert_eq!(occurrence.schedule_id, schedule.id);
+    let attempts: Vec<_> = a.store.cursors().unwrap().keys().flat_map(|origin| {
+        a.store.records_after(origin, 0, FX.scheduling.run_page).unwrap()
+    }).filter(|record| {
+        matches!(record.decode().unwrap(), RecordBody::Run(event) if event.run.state == RunState::Started)
+    }).collect();
+    assert_eq!(attempts.len(), 1);
+    for (host, rank, position) in [(&mut a, rank_a, 1), (&mut b, rank_b, 2)] {
+        let snapshot = host
+            .wait_snap("both hosts ranked", |s| {
+                s.schedule_rank
+                    == ScheduleRank::Ranked {
+                        position,
+                        eligible: 2,
+                    }
+            })
+            .await;
+        assert_eq!(snapshot.host_rank.unwrap().rank, rank);
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
+}
+
+/// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
+/// peer never connects, the host runs a due schedule itself once the grace is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
+    let g = &FX.scheduling.peer_grace;
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.timing.scheduler.peer_startup_grace = g.grace;
+    })
+    .unwrap();
+    // Taken before the engine (and its scheduler) starts.
+    let opened = now_ms();
+    let mut host = Host::ready(
+        &tmp.path().join(&FX.layout.host),
+        &fakes,
+        Opts {
+            peers: vec![peer],
+            settings: Some(settings),
+            ..Opts::synced(&FX.hosts.a)
+        },
+    )
+    .await;
+    host.wait_snap("the peer is listed", |s| s.peers.len() == 1)
+        .await;
+    let now = now_ms();
+    let schedule = schedule_for(&host, Frequency::Once, now, now + g.due_in_ms);
+    wait_until("the schedule ran", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    assert!(
+        host.snap()
+            .peers
+            .iter()
+            .all(|p| p.state != PeerState::Connected)
+    );
+    let origin = host.snap().host_id;
+    let started: Vec<i64> = host
+        .store
+        .records_after(&origin, 0, FX.scheduling.run_page)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record.decode().unwrap() {
+            RecordBody::Run(event)
+                if event.run.state == RunState::Started
+                    && event.run.occurrence.schedule_id == schedule.id =>
+            {
+                Some(event.run.at_ms)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let waited = started[0] - opened;
+    let grace = i64::try_from(g.grace.as_millis()).unwrap();
+    let late_by = i64::try_from(g.late_by.as_millis()).unwrap();
+    assert!(waited >= grace, "ran {waited} ms after opening");
+    assert!(waited < grace + late_by, "ran {waited} ms after opening");
+    host.shutdown().await;
+    assert_intact(&tmp.path().join(&FX.layout.host));
+}
+
+#[tokio::test]
+async fn one_answer_settles_every_missed_run_with_one_catch_up() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let missed = &FX.scheduling.missed;
+    let first = now_ms() - missed.hours * missed.hour_ms - missed.extra_ms;
+    let schedule = schedule_for(&host, Frequency::Hourly, first, first);
+    let snap = host
+        .wait_snap("a missed-run question", |snap| {
+            snap.missed_schedules.len() == 1
+        })
+        .await;
+    // `hours + 1` hours were missed. The question lists the first `missed_listed` and nothing
+    // runs unasked.
+    let group = &snap.missed_schedules[0];
+    assert_eq!(
+        group.occurrences.len(),
+        evy_host::config::Settings::defaults()
+            .engine()
+            .scheduler
+            .limits
+            .missed_listed
+    );
+    assert!(group.capped);
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    host.switch(RuntimeKind::Hermes).await;
+    let decision = Command::ResolveMissed {
+        version: group.version.clone(),
+        run: true,
+    };
+    host.send(decision.clone());
+    host.send(decision);
+    wait_until("the catch-up run completed", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    // The scheduled start is announced only after the session import on Hermes, and it carries
+    // the id the run is saved and finished under.
+    let finished = host
+        .wait_event(|e| is_turn_end(e, &schedule.conversation_id))
+        .await;
+    let started = host.seen.iter().find_map(|e| match e {
+        Event::TurnStarted {
+            conversation_id,
+            turn_id,
+            scheduled: true,
+            ..
+        } if *conversation_id == schedule.conversation_id => Some(turn_id.clone()),
+        _ => None,
+    });
+    let Event::TurnFinished { turn_id, .. } = finished else {
+        panic!("the catch-up run failed: {finished:?}");
+    };
+    assert_eq!(started.as_ref(), Some(&turn_id));
+    host.wait_snap("missed question cleared", |snap| {
+        snap.missed_schedules.is_empty()
+    })
+    .await;
+    host.shutdown().await;
+    // One reply, for the latest missed hour and not the last one listed. The rest are skipped.
+    let rows = host.store.turn_rows(&schedule.conversation_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].turn.id, turn_id);
+    assert_eq!(rows[0].turn.runtime, RuntimeKind::Hermes);
+    let ran = rows[0].turn.scheduled.as_ref().unwrap();
+    assert_eq!(ran.due_ms, first + missed.hours * missed.hour_ms);
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len() as i64, missed.hours + 1);
+    let skipped = runs.iter().filter(|run| run.state == RunState::Skipped);
+    assert_eq!(skipped.count() as i64, missed.hours);
+    let latest = host.store.run(ran).unwrap().unwrap();
+    assert!(matches!(latest.state, RunState::Completed { .. }));
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() {
+    let fixture = HostFixture::new();
+    let hooks = EngineHooks::default();
+    hooks.die_before_commit.store(true, Ordering::SeqCst);
+    let mut before = Host::ready(
+        &fixture.dir,
+        &fixture.fakes,
+        Opts {
+            hooks,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let now = now_ms();
+    let schedule = schedule_for(
+        &before,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.interrupted_due_in_ms,
+    );
+    before.pass_ms(FX.scheduling.interrupted_due_in_ms);
+    before.wait_done().await;
+    let runs = before.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Started);
+    let mut after = fixture.ready().await;
+    assert_eq!(
+        after.store.run(&runs[0].occurrence).unwrap().unwrap().state,
+        RunState::Interrupted
+    );
+    after.shutdown().await;
+    assert!(after.turn_ids(&schedule.conversation_id).is_empty());
+    assert!(
+        !after
+            .seen
+            .iter()
+            .any(|event| matches!(event, Event::TurnStarted { .. }))
+    );
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let first = host.prompt(None, &FX.prompts.greeting).await;
+    let conversation = first.conversation_id;
+    host.switch(RuntimeKind::Hermes).await;
+    fixture.fakes.hermes.fail_next_import();
+    let now = now_ms();
+    schedule_in(
+        &host,
+        &conversation,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.retry_due_in_ms,
+    );
+    host.pass_ms(FX.scheduling.retry_due_in_ms);
+    host.wait_logged("failed: EVY couldn't open this chat in Hermes: ")
+        .await;
+    host.clock.advance(
+        evy_host::config::Settings::defaults()
+            .engine()
+            .scheduler
+            .setup_retry,
+    );
+    wait_until("scheduled turn finished after retry", || {
+        host.turn_ids(&conversation).len() == 2
+    })
+    .await;
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(matches!(runs[0].state, RunState::Completed { .. }));
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = fixture.ready().await;
+    let (tools, data) = (&FX.tools, &FX.schedule_tools);
+    let statuses = &data.statuses;
+    let pi = RuntimeKind::Pi;
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let time = host.call_tool(pi, &tools.time, json!({})).await.unwrap();
+    assert!(time["utc"].as_str().unwrap().ends_with('Z'));
+    assert!(time.get("local").is_some() && time.get("time_zone").is_some());
+
+    // EVY supplies the chat the schedule belongs to. The model supplies the prompt and time.
+    let weekly = data.weekly.clone();
+    let created = host.call_tool(pi, &tools.create, weekly.clone()).await;
+    let created = created.unwrap();
+    let id = created["schedule"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["schedule"]["conversation_id"], chat);
+    assert_eq!(created["schedule"]["prompt"], data.weekly_prompt.as_str());
+    assert_eq!(created["next_due_utc"], data.weekly_next_due_utc.as_str());
+    // A model that repeats the call gets the first answer, not a second schedule.
+    let repeated = host.call_tool(pi, &tools.create, weekly).await;
+    assert_eq!(repeated.unwrap(), created);
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let by_id = json!({"id": id});
+    // The stopped runtime's credential cannot act in this turn.
+    let other = host
+        .call_tool(RuntimeKind::Hermes, &tools.pause, by_id.clone())
+        .await;
+    assert!(other.unwrap_err().contains("no longer active"));
+    let missing = host
+        .call_tool(pi, &tools.pause, json!({"id": data.missing_id}))
+        .await;
+    assert!(missing.unwrap_err().contains("does not exist"));
+    let vague = data.vague.clone();
+    assert!(host.call_tool(pi, &tools.create, vague).await.is_err());
+
+    // Pausing cancels a run that is still queued behind this turn.
+    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    assert!(queued.unwrap()["queued"]["manual_id"].is_string());
+    assert_eq!(host.store.requested_runs().unwrap().len(), 1);
+    let paused = host.call_tool(pi, &tools.pause, by_id.clone()).await;
+    assert_eq!(paused.unwrap()["status"], statuses.paused.as_str());
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Skipped);
+    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
+    assert!(queued.unwrap_err().contains("no longer active"));
+    // Only an immediate repeat is answered from memory: each of these reaches the schedule.
+    for (tool, status) in [
+        (&tools.resume, &statuses.active),
+        (&tools.pause, &statuses.paused),
+        (&tools.resume, &statuses.active),
+    ] {
+        let changed = host.call_tool(pi, tool, by_id.clone()).await.unwrap();
+        assert_eq!(changed["status"], status.as_str());
+        let saved = host.store.schedule(&id).unwrap().unwrap();
+        assert_eq!(json!(saved.status), status.as_str());
+    }
+
+    let mut daily = data.daily.clone();
+    let missing_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    assert!(missing_id.unwrap_err().contains("requires an id"));
+    daily["id"] = json!(data.missing_id);
+    let unknown_id = host.call_tool(pi, &tools.update, daily.clone()).await;
+    assert!(unknown_id.unwrap_err().contains("does not exist"));
+    daily["id"] = json!(id);
+    let create_with_id = host.call_tool(pi, &tools.create, daily.clone()).await;
+    assert!(create_with_id.unwrap_err().contains("unknown field `id`"));
+    let edited = host.call_tool(pi, &tools.update, daily).await.unwrap();
+    assert_eq!(edited["schedule"]["id"], id.as_str());
+    assert_eq!(edited["schedule"]["revision"], data.edited_revision);
+    assert_eq!(edited["schedule"]["conversation_id"], chat);
+    let removed = host.call_tool(pi, &tools.remove, by_id).await;
+    assert_eq!(removed.unwrap()["status"], statuses.removed.as_str());
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    assert_eq!(listed, json!([]));
+
+    // A tool's effect is saved when the tool replies. Stopping the turn keeps it, with the chat
+    // it belongs to, even though this first turn is never saved.
+    host.send(Command::CancelTurn);
+    assert!(host.finish(&chat).await.cancelled);
+    let list = host.call_tool(pi, &tools.list, json!({})).await;
+    assert_eq!(list.unwrap_err(), "This tool needs an active EVY turn");
+    assert!(host.turn_ids(&chat).is_empty());
+    assert!(host.store.conversation(&chat).unwrap().is_some());
+    let schedule = host.store.schedule(&id).unwrap().unwrap();
+    assert_eq!(schedule.status, ScheduleStatus::Removed);
+    assert_eq!(schedule.prompt, data.daily["prompt"].as_str().unwrap());
+    assert_eq!(schedule.revision, data.removed_revision);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_turns().unwrap();
+    let mut host = fixture.ready().await;
+    let tools = &FX.tools;
+    let schedule = scheduled_turn(&mut host).await;
+    let chat = schedule.conversation_id.clone();
+    host.wait_chunk(&chat).await;
+
+    let pi = RuntimeKind::Pi;
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
+    assert_eq!(listed[0]["id"], schedule.id.as_str());
+    let by_id = json!({"id": schedule.id});
+    let another = FX.schedule_tools.another.clone();
+    for (tool, arguments) in [
+        (&tools.pause, by_id.clone()),
+        (&tools.remove, by_id.clone()),
+        (&tools.update, by_id.clone()),
+        (&tools.run, by_id),
+        (&tools.create, another),
+    ] {
+        let refused = host.call_tool(pi, tool, arguments).await.unwrap_err();
+        assert!(
+            refused.contains("scheduled turn cannot"),
+            "{tool}: {refused}"
+        );
+    }
+
+    fixture.fakes.pi.release_turns().unwrap();
+    wait_until("the scheduled reply is saved", || {
+        host.turn_ids(&chat).len() == 1
+    })
+    .await;
+    assert_eq!(host.store.schedules().unwrap(), [schedule]);
+    assert_eq!(host.store.runs().unwrap().len(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
