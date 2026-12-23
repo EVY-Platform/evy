@@ -43,13 +43,11 @@ clap = { version = "4.6.10", default-features = false, features = [
 url = "2.5.9"
 serde-saphyr = "3.0.0"
 
-# Desktop app. Each gpui-kit release requires one exact `gpui-pre` (Longbridge's snapshot of Zed's
-# GPUI), so the `gpui-pre` requirement here is only a floor: Cargo.lock holds the version gpui-kit
-# asks for, and a gpui-kit update brings its `gpui-pre` along.
-# Alias it as `gpui` so `gpui::` paths and GPUI macros resolve to the same crate gpui-kit uses.
-# Official `gpui` cannot be mixed with gpui-kit: do not try.
-gpui = { package = "gpui-pre", version = ">=0.3.16" }
-gpui-kit = "0.13.0"
+# Desktop app. Each gpui-kit release pins one exact `gpui` (`=0.3.0` as of gpui-kit 1.x, which moved
+# off Longbridge's `gpui-pre` snapshot), so the requirement here is only a range: Cargo.lock holds
+# the version gpui-kit asks for. Both must resolve to the same crate or their types do not unify.
+gpui = "0.3.0"
+gpui-kit = "1.0.0"
 
 # Tests
 axum = "0.8.9"
