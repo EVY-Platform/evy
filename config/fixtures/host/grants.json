@@ -42,39 +42,6 @@
         ]
       }
     },
-    "send_changed": {
-      "facts": {
-        "route": "connector",
-        "account": "mail-1",
-        "resource": {
-          "nature": "email_draft",
-          "container": null,
-          "visibility": "private",
-          "document": "mail.example.test/drafts/42",
-          "domain": "mail.example.test",
-          "scope": "single",
-          "names": []
-        },
-        "effect": {
-          "type": "send"
-        },
-        "destination": {
-          "type": "external",
-          "identity": "bob@example.test"
-        },
-        "audience": "new",
-        "target_version": "draft-42-v3"
-      },
-      "parameters": {
-        "from": "owner@example.test",
-        "subject": "Flight",
-        "body": "The 6 pm flight works for me. Shall we go together?",
-        "attachments": [],
-        "to": [
-          "bob@example.test"
-        ]
-      }
-    },
     "inbox_read": {
       "facts": {
         "route": "connector",

@@ -629,38 +629,21 @@ fn the_packaged_recipes_resolve_on_every_listed_platform() {
 #[test]
 fn every_packaged_step_has_a_short_name() {
     let root = tempfile::tempdir().unwrap();
-    let names = |kind: RuntimeKind| -> Vec<String> {
-        let platform = TOOLCHAIN.platforms.keys().next().unwrap();
+    let platform = TOOLCHAIN.platforms.keys().next().unwrap();
+    for kind in RuntimeKind::ALL {
+        let name = kind.as_str();
         let plan = Plan::new(
-            kind.as_str(),
+            name,
             kind.display_name(),
             recipe(kind),
             &TOOLCHAIN,
             platform,
-        )
-        .unwrap();
+        );
+        let plan = plan.unwrap();
         let values = plan.values(root.path()).unwrap();
-        plan.recipe
-            .steps
-            .iter()
-            .map(|step| step.name(&values).unwrap())
-            .collect()
-    };
-    assert_eq!(
-        names(RuntimeKind::Pi),
-        [
-            "unpack node",
-            "npm install",
-            "unpack pi-acp",
-            "npm ci",
-            "npm run",
-            "npm ci",
-            "trim pi-acp",
-            "write COMMIT",
-            "remove scratch",
-        ]
-    );
-    for name in names(RuntimeKind::Hermes) {
-        assert!((1..=2).contains(&name.split(' ').count()), "{name}");
+        for step in &plan.recipe.steps {
+            let name = step.name(&values).unwrap();
+            assert!((1..=2).contains(&name.split(' ').count()), "{name}");
+        }
     }
 }

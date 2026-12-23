@@ -1,12 +1,6 @@
 # Template for <hermes-data>/profiles/evy/config.yaml (HERMES_HOME of profile evy, inside EVY's data
-# folder). EVY renders the final file on every start: it adds the model id, the runtime
-# base URL and the context (model.default, model.base_url, model.context_length,
-# model.ollama_num_ctx) and the reasoning effort (agent.reasoning_effort) from its settings, and
-# the EVY tool server when one is running, each enabled native tool group's toolset in
-# platform_toolsets.acp (config/runtimes/native_tools.json) and the browser's MCP server.
-# It enables EVY's hook plugin alone (plugins.enabled) with a hook_callback_timeout
-# covering everything before a check's answer plus the reply margin, and writes the plugin into
-# this profile.
+# folder). On every start EVY adds the model, the context, the tool servers and toolsets, and its
+# hook plugin (runtime/profiles.rs).
 # No .env / API key needed: the custom provider sends "Bearer no-key-required".
 model:
   provider: custom

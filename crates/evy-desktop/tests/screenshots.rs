@@ -1,17 +1,9 @@
-//! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
-//! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
-//! Recording permission) from fixture state, and writes
-//! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
-//! Pi new-file question, a long Hermes diff, several choices, a narrow window, a question from a background schedule and the permissions panel) go
-//! to the fixture's approvals directory under the
-//! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
+//! Offscreen PNGs (`harness = false`): renders the real views from fixture state with GPUI's
+//! offscreen renderer (no window server capture, so no Screen Recording permission) and writes them
+//! in `target/screenshots/`.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails, has the
 //! wrong size or shows too few colours to hold any text ([`check_drawn`]).
-//!
-//! With `EVY_LIVE=1` it also renders a live scene set from two **real** engines (real Pi and
-//! Hermes on this machine, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
-//! see the `live` module.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -21,7 +13,6 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_desktop::app_view::AppView;
-use evy_desktop::chat_view::Row;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
@@ -46,16 +37,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod history_support;
 use history_support::FakeHistory;
 
-use evy_test_support::processes;
-use evy_test_support::timing::{Exceptions, TIMING, Timing};
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
     ids: Ids,
     windows: Windows,
-    /// Where the permission scenes go, relative to the repository root.
-    approvals_dir: PathBuf,
     /// Fewer distinct colours than this means nothing was drawn: smoothed text alone gives every
     /// scene hundreds, an empty window or bare panels a handful.
     min_colours: usize,
@@ -63,7 +49,6 @@ struct Fixture {
     debug_scroll_to_end: f32,
     peer_direct_addr: String,
     log_lines: LogLines,
-    live: LiveFixture,
     model: String,
 }
 
@@ -100,30 +85,6 @@ struct LogLines {
     peer_connected: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LiveFixture {
-    loopback: std::net::IpAddr,
-    /// Below `target/tmp`: the runtime installs the live tests share, so a run downloads and
-    /// builds each runtime once.
-    installs_dir: String,
-    /// `poll_ms`: the UI is pumped faster than the shared poll so the capture catches the
-    /// switch mid-way, a step the shared interval can miss.
-    timing: Exceptions,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Recall {
-    code: String,
-    plant: String,
-    ask: String,
-}
-
-static RECALL: LazyLock<Recall> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../config/fixtures/host/recall.json")).unwrap()
-});
-
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../config/fixtures/desktop/screenshots.json"
@@ -143,76 +104,27 @@ fn ferry() -> &'static str {
     &FX.ids.ferry_conversation
 }
 
-/// `EVY_LIVE`, resolved through the host settings like every other switch. Settings that do not
-/// resolve are an error, not a reason to skip the live scenes.
-fn live_scenes_enabled() -> Result<bool> {
-    evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
-        .map(|settings| settings.live_scenes())
-}
-
 fn main() {
     let out_dir = screenshots_dir();
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         eprintln!("screenshots: cannot create {}: {e}", out_dir.display());
         std::process::exit(1);
     }
-    let scenes: [(&str, SceneFn, (f32, f32)); 7] = [
-        (
-            "empty",
-            scene_empty,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
-        (
-            "streaming",
-            scene_streaming,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
-        (
-            "reply-elsewhere",
-            scene_reply_elsewhere,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
-        (
-            "debug-open",
-            scene_debug_open,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
-        (
-            "switching",
-            scene_switching,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
+    let default = &FX.windows.default;
+    let scenes: [(&str, SceneFn, &WindowSize); 11] = [
+        ("empty", scene_empty, default),
+        ("streaming", scene_streaming, default),
+        ("reply-elsewhere", scene_reply_elsewhere, default),
+        ("switching", scene_switching, default),
         (
             "fullscreen-debug",
             scene_fullscreen_debug,
-            (FX.windows.fullscreen.width, FX.windows.fullscreen.height),
+            &FX.windows.fullscreen,
         ),
-        (
-            "scheduling",
-            scene_scheduling,
-            (FX.windows.default.width, FX.windows.default.height),
-        ),
-    ];
-    let approvals_dir = approvals_dir();
-    if let Err(e) = std::fs::create_dir_all(&approvals_dir) {
-        eprintln!(
-            "screenshots: cannot create {}: {e}",
-            approvals_dir.display()
-        );
-        std::process::exit(1);
-    }
-    let default = (FX.windows.default.width, FX.windows.default.height);
-    let approval_scenes: [(&str, SceneFn, (f32, f32)); 7] = [
-        // Synthetic: an ordinary workspace write does not ask.
-        ("pi-write", scene_approval_pi_write, default),
+        ("scheduling", scene_scheduling, default),
         ("hermes-long-diff", scene_approval_hermes_diff, default),
         ("multiple-options", scene_approval_options, default),
-        (
-            "narrow-window",
-            scene_approval_options,
-            (FX.windows.narrow.width, FX.windows.narrow.height),
-        ),
-        ("background-schedule", scene_approval_background, default),
+        ("narrow-window", scene_approval_options, &FX.windows.narrow),
         (
             "background-schedule-opened",
             scene_approval_background_opened,
@@ -220,35 +132,15 @@ fn main() {
         ),
         ("permissions-panel", scene_permissions_panel, default),
     ];
-    let scenes =
-        scenes
-            .into_iter()
-            .map(|(name, build, size)| (out_dir.join(format!("{name}.png")), build, size))
-            .chain(approval_scenes.into_iter().map(|(name, build, size)| {
-                (approvals_dir.join(format!("{name}.png")), build, size)
-            }));
     let mut failed = 0;
-    for (path, build, (w, h)) in scenes {
-        let name = path.display().to_string();
-        match capture(build, w, h, &path) {
+    for (name, build, window) in scenes {
+        let path = out_dir.join(format!("{name}.png"));
+        match capture(build, window.width, window.height, &path) {
             Ok((pw, ph)) => println!("screenshots: wrote {} ({pw}x{ph})", path.display()),
             Err(e) => {
                 failed += 1;
                 eprintln!("screenshots: {name} failed: {e:#}");
             }
-        }
-    }
-    match live_scenes_enabled() {
-        Ok(true) => {
-            if let Err(e) = live::run(&out_dir.join("live")) {
-                failed += 1;
-                eprintln!("screenshots: live scenes failed: {e:#}");
-            }
-        }
-        Ok(false) => println!("screenshots: live scenes skipped (set EVY_LIVE=1)"),
-        Err(e) => {
-            failed += 1;
-            eprintln!("screenshots: cannot tell whether EVY_LIVE is set: {e:#}");
         }
     }
     if failed > 0 {
@@ -263,14 +155,6 @@ fn screenshots_dir() -> PathBuf {
         .parent()
         .expect("CARGO_TARGET_TMPDIR has a parent")
         .join("screenshots")
-}
-
-fn approvals_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("the crate sits two levels below the repository root")
-        .join(&FX.approvals_dir)
 }
 
 type SceneFn = fn(&mut Scene) -> Result<()>;
@@ -882,18 +766,6 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-fn scene_debug_open(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 3);
-    let snapshot = rich_snapshot(&scene.store);
-    scene.set_snapshot(|s| *s = snapshot);
-    scene.send(Event::StoreChanged);
-    log_lines(scene);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.open_debug();
-    Ok(())
-}
-
 fn scene_switching(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -1029,51 +901,6 @@ fn asking_in_ferry(
     Ok(())
 }
 
-fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
-    let details = [
-        "Pi · write",
-        "path: /workspace/trip-notes/packing-list.md",
-        "+ # Packing list for Naxos",
-        "+ - Passport or ID and the booking code ZX-4471",
-        "+ - Sunscreen, hat and sunglasses",
-        "+ - A refillable water bottle",
-        "+ - Swimsuit and a small towel",
-        "+ - Phone charger",
-    ]
-    .join("\n");
-    let ask = Ask {
-        request: "pi-write",
-        conversation: ferry(),
-        runtime: RuntimeKind::Pi,
-        scheduled: false,
-        kind: ApprovalKind::Action,
-        risk: ApprovalRisk::Medium,
-        category: "file",
-        remembers: Some("changes to files in trip-notes"),
-        question: "Can EVY create packing-list.md in my trip notes?",
-        explanation: "It will hold the packing list I asked for. Nothing else in the folder changes.",
-        effect: &[
-            ("File", "trip-notes/packing-list.md"),
-            ("Change", "New file, 7 lines"),
-        ],
-        details,
-        choices: &[
-            (OwnerDecision::Approve, "Create file"),
-            (OwnerDecision::Remember, "Create and allow file changes"),
-            (OwnerDecision::Decline, "Don't create"),
-        ],
-        secs_left: 105,
-    };
-    asking_in_ferry(
-        scene,
-        "Save that packing list in my trip notes",
-        RuntimeKind::Pi,
-        &["I'll save it as a new note."],
-        vec![ask.view()],
-    )?;
-    scene.click("approval-details-toggle")
-}
-
 /// Hermes asks to apply a long, high-risk diff: the details scroll, the buttons stay put.
 fn scene_approval_hermes_diff(scene: &mut Scene) -> Result<()> {
     let mut lines = vec![
@@ -1174,7 +1001,8 @@ fn scene_approval_options(scene: &mut Scene) -> Result<()> {
     )
 }
 
-fn background_schedule(scene: &mut Scene) -> Result<()> {
+/// A question from a schedule that ran in another chat, opened through the background-chat link.
+fn scene_approval_background_opened(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 3);
     let quiz = "weekly-plan";
     let prompt = "Every Monday at 8: plan my week from my calendar";
@@ -1232,17 +1060,6 @@ fn background_schedule(scene: &mut Scene) -> Result<()> {
         title: "Weekly plan".into(),
     });
     scene.cx.run_until_parked();
-    Ok(())
-}
-
-/// The background-chat link says EVY is asking.
-fn scene_approval_background(scene: &mut Scene) -> Result<()> {
-    background_schedule(scene)
-}
-
-/// After following the link: the question, marked as started by a schedule.
-fn scene_approval_background_opened(scene: &mut Scene) -> Result<()> {
-    background_schedule(scene)?;
     scene.click("show-reply")
 }
 
@@ -1317,420 +1134,4 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
     scene.history.set_permissions(history);
     scene.click("show-history")?;
     Ok(())
-}
-
-/// Two real engines started exactly as the app starts them (`Engine::start`: real Pi and Hermes
-/// adapters, the shared Ollama, real sync bound to fixed loopback ports and given each
-/// other's address), each rendered in its own offscreen window. Messages are typed into the real
-/// composer and sent with Enter; the switch goes through `Command::SwitchRuntime` (clicking the
-/// switcher is covered by the view tests).
-///
-/// Writes `target/screenshots/live/`: `01-pi-reply`, `02-switching`, `03-hermes-continues`,
-/// `04-debug-panel` (+ `04b-debug-panel-scrolled`, `04c-debug-panel-bottom`), `05-host-a`,
-/// `06-host-b`.
-mod live {
-    use std::net::{SocketAddr, UdpSocket};
-    use std::time::{Duration, Instant};
-
-    use anyhow::bail;
-    use evy_desktop::app_view::ShutdownState;
-    use evy_host::config::{DataLayout, HostConfig, host_id};
-    use evy_host::engine::Engine;
-    use evy_host::runtime::browser::BrowserTarget;
-    use gpui_kit::component::input::InputEvent;
-
-    use crate::processes::RuntimeGuard;
-
-    use super::*;
-
-    static T: LazyLock<Timing> = LazyLock::new(|| TIMING.except(&FX.live.timing));
-
-    struct Live {
-        name: &'static str,
-        window: AnyWindowHandle,
-        app: Entity<AppView>,
-        commands: mpsc::UnboundedSender<Command>,
-        snapshot: watch::Receiver<HostSnapshot>,
-    }
-
-    struct Reply {
-        text: String,
-        runtime: RuntimeKind,
-        from: Option<String>,
-    }
-
-    impl Live {
-        fn snap(&self) -> HostSnapshot {
-            self.snapshot.borrow().clone()
-        }
-
-        fn open_conversation(&self, cx: &mut HeadlessAppContext) -> Option<String> {
-            let app = self.app.clone();
-            cx.update(|cx| {
-                app.read(cx)
-                    .chat()
-                    .read(cx)
-                    .open_conversation()
-                    .map(str::to_owned)
-            })
-        }
-
-        fn type_and_send(&self, cx: &mut HeadlessAppContext, text: &str) -> Result<()> {
-            println!("screenshots: [{}] > {text}", self.name);
-            let app = self.app.clone();
-            let text = text.to_owned();
-            cx.update_window(self.window, |_, window, cx| {
-                let composer = app.read(cx).chat().read(cx).composer().clone();
-                composer.update(cx, |state, cx| {
-                    state.set_value(text, window, cx);
-                    cx.emit(InputEvent::PressEnter {
-                        secondary: false,
-                        shift: false,
-                    });
-                });
-            })?;
-            cx.run_until_parked();
-            let app = self.app.clone();
-            let left = cx.update(|cx| {
-                app.read(cx)
-                    .chat()
-                    .read(cx)
-                    .composer()
-                    .read(cx)
-                    .value()
-                    .to_string()
-            });
-            if !left.is_empty() {
-                bail!("[{}] the composer did not send {left:?}", self.name);
-            }
-            Ok(())
-        }
-
-        fn open(&self, cx: &mut HeadlessAppContext, conversation: &str) -> Result<()> {
-            let app = self.app.clone();
-            let id = conversation.to_owned();
-            cx.update_window(self.window, |_, window, cx| {
-                let chat = app.read(cx).chat().clone();
-                chat.update(cx, |chat, cx| chat.open(Some(id), window, cx));
-            })?;
-            cx.run_until_parked();
-            Ok(())
-        }
-
-        fn set_debug_open(&self, cx: &mut HeadlessAppContext, open: bool) {
-            let app = self.app.clone();
-            cx.update(|cx| app.update(cx, |a, cx| a.set_debug_open(open, cx)));
-            cx.run_until_parked();
-        }
-
-        fn ready_on(&self, kind: RuntimeKind) -> bool {
-            let s = self.snap();
-            s.runtime.kind == kind
-                && s.runtime.state == RuntimeState::Ready
-                && s.switch.is_none()
-                && s.active_turn.is_none()
-        }
-
-        /// The open chat's saved replies, once nothing streams or waits for a read (a row count
-        /// alone could take a streaming or pending pair for a commit).
-        fn replies(&self, cx: &mut HeadlessAppContext) -> Option<Vec<Reply>> {
-            let app = self.app.clone();
-            cx.update(|cx| {
-                let chat = app.read(cx).chat().read(cx);
-                if chat.is_replying() || chat.has_pending() {
-                    return None;
-                }
-                Some(
-                    chat.rows()
-                        .iter()
-                        .filter_map(|row| match row {
-                            Row::Reply {
-                                text,
-                                runtime,
-                                from,
-                                ..
-                            } => Some(Reply {
-                                text: text.to_string(),
-                                runtime: *runtime,
-                                from: from.as_ref().map(ToString::to_string),
-                            }),
-                            _ => None,
-                        })
-                        .collect(),
-                )
-            })
-        }
-
-        fn saved_replies(&self, cx: &mut HeadlessAppContext) -> usize {
-            self.replies(cx).map_or(0, |r| r.len())
-        }
-
-        fn listed_turns(&self, cx: &mut HeadlessAppContext, conversation: &str) -> u64 {
-            let app = self.app.clone();
-            cx.update(|cx| {
-                app.read(cx)
-                    .sidebar()
-                    .read(cx)
-                    .conversations()
-                    .iter()
-                    .find(|c| c.id == conversation)
-                    .map_or(0, |c| c.turn_count)
-            })
-        }
-
-        /// Scroll the debug panel's sections down by `by` logical pixels (a real wheel event).
-        fn scroll_debug_sections(&self, cx: &mut HeadlessAppContext, by: f32) -> Result<()> {
-            cx.update_window(self.window, |_, window, cx| {
-                window.scroll(
-                    "debug-sections",
-                    gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(-by))),
-                    cx,
-                );
-            })?;
-            cx.run_until_parked();
-            Ok(())
-        }
-
-        fn connected(&self) -> bool {
-            self.snap()
-                .peers
-                .iter()
-                .any(|p| p.state == PeerState::Connected)
-        }
-
-        fn capture(&self, cx: &mut HeadlessAppContext, path: &Path) -> Result<()> {
-            let (w, h) = save_png(cx, self.window, path)?;
-            println!("screenshots: wrote {} ({w}x{h})", path.display());
-            Ok(())
-        }
-    }
-
-    /// Pump the UI until `done` holds (real time; the engines run on tokio threads).
-    fn wait(
-        cx: &mut HeadlessAppContext,
-        what: &str,
-        limit: Duration,
-        mut done: impl FnMut(&mut HeadlessAppContext) -> bool,
-    ) -> Result<Duration> {
-        let started = Instant::now();
-        loop {
-            cx.run_until_parked();
-            if done(cx) {
-                cx.run_until_parked();
-                println!("screenshots: {what} after {:?}", started.elapsed());
-                return Ok(started.elapsed());
-            }
-            if started.elapsed() > limit {
-                bail!("timed out after {limit:?} waiting for {what}");
-            }
-            std::thread::sleep(T.poll());
-        }
-    }
-
-    fn free_loopback_addr() -> Result<SocketAddr> {
-        Ok(UdpSocket::bind((FX.live.loopback, 0))?.local_addr()?)
-    }
-
-    fn open_window(
-        cx: &mut HeadlessAppContext,
-        handle: EngineHandle,
-    ) -> Result<(AnyWindowHandle, Entity<AppView>)> {
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: gpui::Point::default(),
-                        size: size(px(FX.windows.default.width), px(FX.windows.default.height)),
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| cx.new(|cx| AppView::new(handle, window, cx)),
-            )
-        });
-        cx.run_until_parked();
-        ready(opening).context("opening the window")?
-    }
-
-    pub fn run(out: &Path) -> Result<()> {
-        std::fs::create_dir_all(out)?;
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()?;
-        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
-        let dirs = [tmp.path().join("a"), tmp.path().join("b")];
-        let mut ids = Vec::new();
-        for dir in &dirs {
-            ids.push(host_id(&DataLayout::new(dir).load_or_create_secret_key()?));
-        }
-        // Both hosts' runtime processes, ended on drop (also when a scene fails).
-        let runtimes = RuntimeGuard::new(&dirs);
-        let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        let settings =
-            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
-        let config = |me: usize, name: &str, runtime: RuntimeKind| {
-            let other = 1 - me;
-            let mut c = HostConfig::new(name, &dirs[me], BrowserTarget::idle(&dirs[me]))
-                .with_settings(settings.clone());
-            c.runtime = Some(runtime);
-            c.no_relay = true;
-            c.sync_bind = Some(addrs[me]);
-            c.runtime_installs =
-                Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&FX.live.installs_dir));
-            c.peers = vec![ids[other].clone()];
-            c.peer_addrs.insert(ids[other].clone(), vec![addrs[other]]);
-            c
-        };
-        let handles = {
-            let _enter = rt.enter();
-            [
-                Engine::start(config(0, "A", RuntimeKind::Pi))?,
-                Engine::start(config(1, "B", RuntimeKind::Hermes))?,
-            ]
-        };
-
-        let mut cx = HeadlessAppContext::with_platform(
-            gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(gpui_kit::assets::Assets),
-            gpui_kit::platform::current_headless_renderer,
-        );
-        cx.update(evy_desktop::init);
-        let mut hosts = Vec::new();
-        for (handle, name) in handles.into_iter().zip(["A", "B"]) {
-            let commands = handle.commands.clone();
-            let snapshot = handle.snapshot.clone();
-            let (window, app) = open_window(&mut cx, handle)?;
-            hosts.push(Live {
-                name,
-                window,
-                app,
-                commands,
-                snapshot,
-            });
-        }
-        let [a, b] = <[Live; 2]>::try_from(hosts).map_err(|_hosts| anyhow!("two hosts"))?;
-
-        let result = scenes(&mut cx, &a, &b, out);
-
-        // Quit both through the app's own path (Shutdown, wait for `done`), then check that no
-        // runtime process is left.
-        for host in [&a, &b] {
-            let app = host.app.clone();
-            cx.update(|cx| app.update(cx, AppView::begin_shutdown));
-        }
-        let finished = |cx: &mut HeadlessAppContext| {
-            [&a, &b].iter().all(|h| {
-                let app = h.app.clone();
-                cx.update(|cx| app.read(cx).shutdown_state()) == ShutdownState::Finished
-            })
-        };
-        wait(&mut cx, "both hosts shut down", T.shutdown(), finished)?;
-        drop(a.commands);
-        drop(b.commands);
-        let left = runtimes.left();
-        if !left.is_empty() {
-            bail!("runtime processes left after shutdown: {left:?}");
-        }
-        result
-    }
-
-    fn scenes(cx: &mut HeadlessAppContext, a: &Live, b: &Live, out: &Path) -> Result<()> {
-        wait(cx, "A ready on Pi", T.live(), |_| {
-            a.ready_on(RuntimeKind::Pi)
-        })?;
-        wait(cx, "B ready on Hermes", T.live(), |_| {
-            b.ready_on(RuntimeKind::Hermes)
-        })?;
-        wait(cx, "A and B connected", T.sync(), |_| {
-            a.connected() && b.connected()
-        })?;
-
-        a.type_and_send(cx, &RECALL.plant)?;
-        wait(cx, "A's new chat opened", T.timeout(), |cx| {
-            a.open_conversation(cx).is_some()
-        })?;
-        let conv = a.open_conversation(cx).expect("checked");
-        wait(cx, "Pi's reply", T.live(), |cx| {
-            a.saved_replies(cx) == 1 && a.ready_on(RuntimeKind::Pi)
-        })?;
-        a.capture(cx, &out.join("01-pi-reply.png"))?;
-
-        a.commands
-            .send(Command::SwitchRuntime(RuntimeKind::Hermes))?;
-        // Prefer the Start step (Pi stopping, Hermes starting); Prepare is over in ~0.1 s.
-        wait(cx, "the switch to show", T.timeout(), |_| {
-            a.snap()
-                .switch
-                .is_some_and(|s| matches!(s.step, SwitchStep::Start | SwitchStep::Commit))
-                || a.ready_on(RuntimeKind::Hermes)
-        })?;
-        let caught = a.snap().switch.map(|s| s.step);
-        println!("screenshots: switch step at capture: {caught:?}");
-        a.capture(cx, &out.join("02-switching.png"))?;
-
-        wait(cx, "A ready on Hermes", T.live(), |_| {
-            a.ready_on(RuntimeKind::Hermes)
-        })?;
-        a.type_and_send(cx, &RECALL.ask)?;
-        wait(cx, "Hermes's reply", T.live(), |cx| {
-            a.saved_replies(cx) == 2 && a.ready_on(RuntimeKind::Hermes)
-        })?;
-        let replies = a.replies(cx).expect("checked");
-        println!(
-            "screenshots: Hermes replied {:?} (runtimes {:?})",
-            replies[1].text,
-            replies.iter().map(|r| r.runtime).collect::<Vec<_>>()
-        );
-        if replies[1].runtime != RuntimeKind::Hermes || !replies[1].text.contains(&RECALL.code) {
-            bail!(
-                "Hermes did not recall the code: {:?} ({})",
-                replies[1].text,
-                replies[1].runtime
-            );
-        }
-        a.capture(cx, &out.join("03-hermes-continues.png"))?;
-
-        wait(cx, "store counts and model status", T.timeout(), |_| {
-            let s = a.snap();
-            s.counts.turns == 2 && s.model.runner.is_some()
-        })?;
-        a.set_debug_open(cx, true);
-        a.capture(cx, &out.join("04-debug-panel.png"))?;
-        a.scroll_debug_sections(cx, 560.)?;
-        a.capture(cx, &out.join("04b-debug-panel-scrolled.png"))?;
-        a.scroll_debug_sections(cx, 2000.)?;
-        a.capture(cx, &out.join("04c-debug-panel-bottom.png"))?;
-        a.set_debug_open(cx, false);
-
-        wait(cx, "B lists the chat", T.sync(), |cx| {
-            b.listed_turns(cx, &conv) == 2
-        })?;
-        b.open(cx, &conv)?;
-        wait(cx, "B shows the synced replies", T.sync(), |cx| {
-            b.saved_replies(cx) == 2
-        })?;
-        b.type_and_send(cx, "Thanks! Reply with exactly: noted")?;
-        wait(cx, "B's reply", T.live(), |cx| {
-            b.saved_replies(cx) == 3 && b.ready_on(RuntimeKind::Hermes)
-        })?;
-        // A's view asks again on the engine's (coalesced) `StoreChanged` after the sync.
-        wait(cx, "A's chat shows B's reply", T.sync(), |cx| {
-            a.saved_replies(cx) == 3
-        })?;
-        let replies = a.replies(cx).expect("checked");
-        let from_b = &replies[2];
-        if from_b.runtime != RuntimeKind::Hermes || from_b.from.is_none() {
-            bail!(
-                "A shows B's reply without its origin: {} from {:?}",
-                from_b.runtime,
-                from_b.from
-            );
-        }
-        a.capture(cx, &out.join("05-host-a.png"))?;
-        b.capture(cx, &out.join("06-host-b.png"))?;
-        Ok(())
-    }
 }

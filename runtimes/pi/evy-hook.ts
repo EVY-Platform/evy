@@ -1,7 +1,5 @@
-// EVY's hook for Pi (examples in config/fixtures/hooks/wire.json). It tells EVY when a session
-// starts, asks EVY before every tool call and obeys the answer, and reports how an allowed call
-// ended. Pi runs the tools itself, on the arguments the model wrote. The hook knows no tool names,
-// paths or rules: EVY decides.
+// EVY's hook for Pi (the protocol, by example: config/fixtures/hooks/wire.json). Pi runs the tools
+// itself, on the arguments the model wrote. The hook knows no tool names, paths or rules: EVY decides.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Model-facing. The Hermes hook and wire.json carry the same text.

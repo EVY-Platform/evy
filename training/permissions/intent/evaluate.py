@@ -1,4 +1,4 @@
-"""Score local intent extraction runs written by `cargo test -p evy-host --test live_intent`.
+"""Score local intent extraction runs written by `cargo run -p evy-host --example model_benchmark -- intent`.
 
 Each run file holds a header line, then one line per case with the host's verified outcome for
 every proposed operation and the benchmark's own tally of it. This script only adds those

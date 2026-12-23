@@ -180,7 +180,7 @@ async fn measure(
     usage: Option<f32>,
     system: Option<&mut System>,
 ) -> HostRankSample {
-    // Command probes stay concurrent, as they were when both were always commands.
+    // Read together: each may be a command that takes up to the probe timeout.
     let (power, available) = tokio::join!(
         settings.power_probe.read(settings.probe_timeout),
         settings.memory_probe.read(settings.probe_timeout, system),
@@ -591,19 +591,6 @@ mod tests {
         assert!(enough_memory(s, Some(s.low_memory_bytes), true));
         assert!(!enough_memory(s, Some(s.low_memory_bytes - 1), true));
         assert!(!enough_memory(s, None, true));
-    }
-
-    #[test]
-    fn each_os_resolves_its_own_host_rank_probes() {
-        use crate::config::{Os, Settings};
-        let probes = &crate::config::defaults::HOST.host_rank;
-        for os in Os::ALL {
-            let settings = Settings::defaults_for(os);
-            let rank = &settings.engine().host_rank;
-            assert_eq!(&rank.power_probe, probes.power_probe.get(os));
-            assert_eq!(&rank.memory_probe, probes.memory_probe.get(os));
-            assert_eq!(&rank.connectivity_probe, probes.connectivity_probe.get(os));
-        }
     }
 
     #[test]

@@ -1,5 +1,4 @@
 {
-  "client_timeout_ms": 2000,
   "data_dir": "/d",
   "log_path": "/d/logs/ollama.log",
   "binary_lookup": {
@@ -83,6 +82,8 @@
   },
   "pulls": {
     "progress": {
+      "line_interval_ms": 150,
+      "idle_timeout_ms": 500,
       "lines": [
         {
           "status": "pulling manifest"
@@ -181,52 +182,7 @@
       {
         "status": "success"
       }
-    ],
-    "steady": {
-      "lines": [
-        {
-          "status": "pulling manifest"
-        },
-        {
-          "status": "pulling 9dd89c688f18",
-          "digest": "sha256:9dd8",
-          "total": 1000,
-          "completed": 0
-        },
-        {
-          "status": "pulling 9dd89c688f18",
-          "digest": "sha256:9dd8",
-          "total": 1000,
-          "completed": 250
-        },
-        {
-          "status": "pulling 9dd89c688f18",
-          "digest": "sha256:9dd8",
-          "total": 1000,
-          "completed": 500
-        },
-        {
-          "status": "pulling 9dd89c688f18",
-          "digest": "sha256:9dd8",
-          "total": 1000,
-          "completed": 750
-        },
-        {
-          "status": "pulling 9dd89c688f18",
-          "digest": "sha256:9dd8",
-          "total": 1000,
-          "completed": 1000
-        },
-        {
-          "status": "verifying sha256 digest"
-        },
-        {
-          "status": "success"
-        }
-      ],
-      "line_interval_ms": 150,
-      "idle_timeout_ms": 500
-    }
+    ]
   },
   "slow_start": {
     "start_poll_ms": 100,
@@ -260,29 +216,7 @@
       "long": "sleep 5",
       "short": "sleep 2",
       "first_only": "[ -e '{ran}' ] && exit 1\ntouch '{ran}' '{up}'\nsleep 2\nrm '{up}'",
-      "bind_failure": "echo 'Error: listen tcp: address already in use'; exit 1",
-      "dies": "exit 1"
+      "bind_failure": "echo 'Error: listen tcp: address already in use'; exit 1"
     }
-  },
-  "live": {
-    "stop": [
-      "pgrep",
-      "-f",
-      "ollama serve"
-    ],
-    "kill": "kill",
-    "log_dir": "../../target/live-ollama",
-    "chat_path": "/v1/chat/completions",
-    "chat": {
-      "reasoning_effort": "none",
-      "max_tokens": 16,
-      "messages": [
-        {
-          "role": "user",
-          "content": "Reply with exactly: pong"
-        }
-      ]
-    },
-    "runner": "mlx"
   }
 }

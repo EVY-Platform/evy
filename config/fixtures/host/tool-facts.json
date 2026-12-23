@@ -759,46 +759,6 @@
       }
     }
   ],
-  "equivalent": [
-    [
-      "pi write in the workspace",
-      "hermes write in the workspace"
-    ],
-    [
-      "pi read in the workspace",
-      "hermes search in the workspace",
-      "pi pwd",
-      "hermes ls",
-      "hermes cat in the workspace",
-      "pi read outside the workspace",
-      "hermes read outside the workspace"
-    ],
-    [
-      "hermes read of another account's home",
-      "an unknown tool"
-    ],
-    [
-      "pi marker command",
-      "hermes cat outside the workspace",
-      "hermes command in another folder",
-      "pi command in the workspace",
-      "hermes command changing a workspace file",
-      "pi command with shell syntax"
-    ],
-    [
-      "pi navigates a page to an address",
-      "hermes opens an address in a new page"
-    ],
-    [
-      "a click on a page with no known address",
-      "hovering on a page with no known address",
-      "pi command with shell syntax"
-    ],
-    [
-      "reading a bank page",
-      "a snapshot of the open bank page"
-    ]
-  ],
   "pages": {
     "about": "Real replies of chrome-devtools-mcp 1.16.0 attached to a throwaway headless Chrome 159 serving a local fixture site, in call order.",
     "steps": [

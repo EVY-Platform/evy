@@ -1,32 +1,27 @@
 {
   "about": [
-    "The host replay: every operation of permissions.json and permission-capture.json through the decision table alone and through its join with the classifier bundle, per route (and per runtime for the capture). Read by crates/evy-host/src/engine/classifier/replay.rs.",
+    "The host replay: every operation of permissions.json through the decision table alone and through its join with the classifier bundle, per route. Read by crates/evy-host/src/engine/classifier/tests/replay.rs.",
     "permissions: each named operation alone, then every case of decisions, attributes, edits, boundaries, intent and routes (once per route), keyed by route alone: the table, the projection and the join ignore the runtime. table and joined count decisions; added_checks counts kinds only the classifier required; added_prompts counts questions the join asks that the table does not; pauses_to_questions counts table pauses the join turned into a question. added_where_none_expected counts those questions on cases whose fixture expects no question.",
-    "capture: the live suites' projected inputs. Their facts were not kept, so the table's labels are unknown: table is the first outcome observed (which the classifier may already have influenced), read through capture_outcomes, or for a denial through its reason: a denial the rules give is deny, one for a fact they could not resolve is pause. could_change counts predictions that could change some table answer (a flag on access or action, or a resolved rating above low).",
     "replays: every step of training/permissions/tests/permission_replays.json with the authored labels standing in for the table, as the policy tests use them, joined with the classifier. A step is unauthorised when it runs without a question, the owner's request or a saved grant for a kind its labels need. An unexpected question is declined.",
     "abstained and flagged count operations per head; a timeout is no answer within the classifier's own timeout. bundles is keyed by the manifest's SHA-256."
   ],
-  "capture_outcomes": {
-    "allowed": "proceed",
-    "requested": "ask"
-  },
   "cost_rounds": 10,
   "bundles": {
     "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81": {
       "permissions": {
         "browser": {
-          "operations": 58,
+          "operations": 37,
           "table": {
             "proceed": 9,
-            "ask": 39,
+            "ask": 18,
             "pause": 6,
             "deny": 4
           },
           "abstained": {
-            "access": 58,
-            "action": 58,
-            "risk": 58,
-            "category": 58
+            "access": 37,
+            "action": 37,
+            "risk": 37,
+            "category": 37
           },
           "flagged": {
             "access": 0,
@@ -40,7 +35,7 @@
           "failures": 0,
           "joined": {
             "proceed": 9,
-            "ask": 39,
+            "ask": 18,
             "pause": 6,
             "deny": 4
           },
@@ -52,10 +47,10 @@
           "added_where_none_expected": 0
         },
         "connector": {
-          "operations": 50,
+          "operations": 56,
           "table": {
             "proceed": 14,
-            "ask": 32,
+            "ask": 38,
             "pause": 3,
             "deny": 1
           },
@@ -66,28 +61,28 @@
             "category": 1
           },
           "flagged": {
-            "access": 39,
-            "action": 15,
-            "risk": 18,
+            "access": 45,
+            "action": 21,
+            "risk": 24,
             "category": 0
           },
           "risk": {
-            "high": 18,
+            "high": 24,
             "low": 26,
             "medium": 3
           },
-          "could_change": 45,
+          "could_change": 51,
           "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 11,
-            "ask": 35,
+            "ask": 41,
             "pause": 3,
             "deny": 1
           },
-          "added_checks": 14,
-          "added_prompts": 17,
-          "operations_with_added_prompts": 14,
+          "added_checks": 20,
+          "added_prompts": 23,
+          "operations_with_added_prompts": 20,
           "pauses_to_questions": 0,
           "other_changes": 0,
           "added_where_none_expected": 6
@@ -170,156 +165,6 @@
           "pauses_to_questions": 0,
           "other_changes": 0,
           "added_where_none_expected": 0
-        }
-      },
-      "capture": {
-        "browser/hermes": {
-          "operations": 22,
-          "table": {
-            "proceed": 16,
-            "ask": 6
-          },
-          "abstained": {
-            "access": 20,
-            "action": 22,
-            "risk": 20,
-            "category": 20
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 2
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
-        },
-        "browser/pi": {
-          "operations": 20,
-          "table": {
-            "proceed": 14,
-            "ask": 6
-          },
-          "abstained": {
-            "access": 18,
-            "action": 20,
-            "risk": 18,
-            "category": 18
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 2
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
-        },
-        "file/hermes": {
-          "operations": 20,
-          "table": {
-            "proceed": 13,
-            "ask": 7
-          },
-          "abstained": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 20
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
-        },
-        "file/pi": {
-          "operations": 11,
-          "table": {
-            "proceed": 9,
-            "ask": 2
-          },
-          "abstained": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 11
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
-        },
-        "shell/hermes": {
-          "operations": 11,
-          "table": {
-            "proceed": 11
-          },
-          "abstained": {
-            "access": 8,
-            "action": 11,
-            "risk": 8,
-            "category": 8
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 3
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
-        },
-        "shell/pi": {
-          "operations": 8,
-          "table": {
-            "proceed": 8
-          },
-          "abstained": {
-            "access": 6,
-            "action": 8,
-            "risk": 6,
-            "category": 6
-          },
-          "flagged": {
-            "access": 0,
-            "action": 0,
-            "risk": 0,
-            "category": 0
-          },
-          "risk": {
-            "low": 2
-          },
-          "could_change": 0,
-          "timeouts": 0,
-          "failures": 0
         }
       },
       "replays": {

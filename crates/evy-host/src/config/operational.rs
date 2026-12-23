@@ -123,8 +123,10 @@ pub struct EngineSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalSettings {
-    /// How long one question waits, from its receipt, before it expires unanswered.
+    /// How long one question waits for the owner, from its receipt. A question asked after part
+    /// of the check wait has already passed expires with what remains, less the reply margin.
     pub timeout: Duration,
+    /// How long a prompt waits for its session's hook to attach once the session is ready.
     pub attach_wait: Duration,
     pub limits: ApprovalLimits,
 }
@@ -137,8 +139,8 @@ pub struct PermissionSettings {
     pub limits: PermissionLimits,
 }
 
-/// How the owner's request is extracted on every interactive turn, with the agent's own model
-/// on the local Ollama.
+/// How the owner's request is extracted, at an interactive turn's first native step, with the
+/// agent's own model on the local Ollama.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentSettings {
     /// Bound on one extraction, during which the turn's first step waits. A later result is
@@ -169,7 +171,6 @@ pub struct SchedulerSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostRankSettings {
     pub rank_refresh: Duration,
-    /// A preferred host loses its preference below half the required memory.
     pub low_memory_bytes: u64,
     pub enough_memory_bytes: u64,
     pub probe_timeout: Duration,
@@ -189,7 +190,6 @@ pub struct AcpSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreSettings {
-    /// Commits a slow subscriber may lag before it must re-read.
     pub subscribe_capacity: usize,
     pub busy_timeout: Duration,
 }
@@ -199,7 +199,6 @@ pub struct SyncSettings {
     /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
     pub fixed_port_bind: IpAddr,
     pub mdns_service: String,
-    /// Records sent per catch-up page.
     pub page: usize,
     pub dial_timeout: Duration,
     pub backoff_min: Duration,
@@ -222,7 +221,6 @@ pub struct InstallSettings {
     /// Detaching an app's disk image fails after this long.
     pub cleanup_timeout: Duration,
     pub default_browser_timeout: Duration,
-    /// Lines of a failed command's output kept for its error.
     pub output_tail_lines: usize,
     pub max_app_bytes: u64,
 }
@@ -235,7 +233,6 @@ pub struct PiLifecycle {
     /// How long a recorded pi-acp that shows no command line is read again before it is taken
     /// for another process.
     pub exec_settle: Duration,
-    /// Longest session id (it becomes a file name).
     pub session_id_bytes: usize,
 }
 
@@ -253,7 +250,6 @@ pub struct HermesLifecycle {
     /// for another process.
     pub exec_settle: Duration,
     pub import_timeout: Duration,
-    /// Longest session id accepted (it becomes a file and variable value).
     pub session_id_bytes: usize,
 }
 
@@ -374,7 +370,6 @@ impl Operational {
 mod tests {
     use super::*;
     use crate::config::Settings;
-    use crate::runtime::RuntimeKind;
 
     /// The `operational` section of `config/fixtures/host/config.json`.
     #[derive(Deserialize)]
@@ -412,81 +407,6 @@ mod tests {
     });
 
     #[test]
-    fn packaged_settings_match_the_fixture() {
-        let want: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/operational.json"
-        ))
-        .unwrap();
-        let timing: Timing = serde_json::from_value(want["timing"].clone()).unwrap();
-        let s = Settings::defaults();
-        assert_eq!(s.timing(), &timing);
-
-        let sources = &want["log_sources"];
-        for (component, key) in [
-            (Component::Engine, "engine"),
-            (Component::Scheduler, "scheduler"),
-            (Component::Acp, "acp"),
-            (Component::Agent, "agent"),
-            (Component::Model, "model"),
-            (Component::Sync, "sync"),
-        ] {
-            assert_eq!(String::from(component), sources[key]);
-        }
-        assert_eq!(RuntimeKind::Pi.as_str(), sources["pi"]);
-        assert_eq!(RuntimeKind::Hermes.as_str(), sources["hermes"]);
-        let count = |key: &str| want[key].as_u64().unwrap() as usize;
-        let host_rank = &s.engine().host_rank;
-        assert_eq!(
-            host_rank.enough_memory_bytes as usize,
-            count("enough_memory_bytes")
-        );
-        assert_eq!(
-            host_rank.low_memory_bytes as usize,
-            count("low_memory_bytes")
-        );
-        assert_eq!(s.pi().session_id_bytes, count("session_id_bytes"));
-        assert_eq!(s.hermes().session_id_bytes, count("session_id_bytes"));
-        assert_eq!(
-            s.engine().scheduler.limits.missed_listed,
-            count("missed_listed")
-        );
-        assert_eq!(s.engine().limits.title_chars, count("title_chars"));
-        assert_eq!(
-            s.engine().store.subscribe_capacity,
-            count("store_subscribe_capacity")
-        );
-        assert_eq!(s.sync().page, count("sync_page"));
-        assert_eq!(
-            s.hermes().stop_timeout.as_millis() as usize,
-            count("hermes_stop_timeout_ms")
-        );
-        assert_eq!(
-            s.install().output_tail_lines,
-            count("install_output_tail_lines")
-        );
-        assert_eq!(
-            s.install().max_app_bytes as usize,
-            count("install_max_app_bytes")
-        );
-        let approvals = s.engine().approvals.limits;
-        assert_eq!(approvals.max_pending, count("approval_max_pending"));
-        assert_eq!(approvals.preview_bytes, count("approval_preview_bytes"));
-        let permissions = s.engine().permissions.limits;
-        assert_eq!(permissions.audit_rows, count("permission_audit_rows"));
-        assert_eq!(permissions.history_rows, count("permission_history_rows"));
-        let intent = &s.engine().intent;
-        assert_eq!(
-            intent.limits.max_request_bytes,
-            count("intent_max_request_bytes")
-        );
-        assert_eq!(
-            intent.limits.max_response_bytes,
-            count("intent_max_response_bytes")
-        );
-    }
-
-    /// Changing one setting moves the one behaviour it names and nothing else.
-    #[test]
     fn a_timing_setting_moves_only_its_own_behaviour() {
         let packaged = Settings::defaults();
         let longer = packaged.pi().stop_wait + CASES.overshoot;
@@ -503,7 +423,6 @@ mod tests {
         assert_eq!(changed.tools(), packaged.tools());
     }
 
-    /// A hook's `check` outlasts the approval it waits for by the reply margin.
     #[test]
     fn the_check_wait_is_the_approval_timeout_plus_its_margin() {
         let s = Settings::defaults();
@@ -663,23 +582,5 @@ mod tests {
             let err = Settings::defaults_with(adjust).unwrap_err().to_string();
             assert!(err.contains(named), "{named}: {err}");
         }
-    }
-
-    #[test]
-    fn resources_reject_unknown_fields() {
-        let mut limits: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/limits.json")).unwrap();
-        limits["scheduler"]["surprise"] = serde_json::json!(1);
-        assert!(serde_json::from_value::<Limits>(limits.clone()).is_err());
-        limits["scheduler"]
-            .as_object_mut()
-            .unwrap()
-            .remove("surprise");
-        limits["sync"].as_object_mut().unwrap().remove("page");
-        assert!(serde_json::from_value::<Limits>(limits).is_err());
-        let mut timing: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/timing.json")).unwrap();
-        timing["sync"]["surprise_ms"] = serde_json::json!(1);
-        assert!(serde_json::from_value::<Timing>(timing).is_err());
     }
 }

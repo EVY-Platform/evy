@@ -769,23 +769,6 @@
       "revoked": true
     }
   },
-  "digest": {
-    "value": {
-      "to": ["alice@example.test"],
-      "subject": "Flight",
-      "body": "The 6 pm flight works for me. Shall we go together?",
-      "attachments": [{"name": "itinerary.pdf", "bytes": 2048}],
-      "note": "café"
-    },
-    "reordered": {
-      "note": "café",
-      "attachments": [{"bytes": 2048, "name": "itinerary.pdf"}],
-      "body": "The 6 pm flight works for me. Shall we go together?",
-      "to": ["alice@example.test"],
-      "subject": "Flight"
-    },
-    "sha256": "6255a85581ac67cfecbf0126795b4259bb72ac02a579abc583c8241a67da3329"
-  },
   "recipients": {"reviewed": "send_alice", "changed": "send_bob"},
   "decisions": [
     {
@@ -1973,22 +1956,6 @@
         }
       },
       {
-        "why": "a missing list",
-        "reply": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "access",
-              "operation": "open",
-              "target": "Figma account",
-              "evidence": "go to my account"
-            }
-          ],
-          "constraints": [],
-          "exclusions": []
-        }
-      },
-      {
         "why": "requests that are not a list",
         "reply": {
           "withdrawn": [],
@@ -2216,39 +2183,9 @@
         "accepted": false
       }
     ],
-    "selections": {
-      "professional": {
-        "label": "Figma Professional, monthly",
-        "domain": "figma.example.test",
-        "document": "figma.example.test/plans/professional",
-        "account": "figma-owner",
-        "terms": {"amount": "15.00", "currency": "USD", "recurrence": "monthly"}
-      },
-      "organization": {
-        "label": "Figma Organization, yearly",
-        "domain": "figma.example.test",
-        "document": "figma.example.test/plans/organization",
-        "account": "figma-owner",
-        "terms": {"amount": "144.00", "currency": "USD", "recurrence": "yearly"}
-      },
-      "team_account": {
-        "label": "Figma team account",
-        "domain": "figma.example.test",
-        "document": null,
-        "account": "figma-team",
-        "terms": null
-      },
-      "reviewed_draft": {
-        "label": "Draft to Alice: Flight",
-        "domain": "mail.example.test",
-        "document": "mail.example.test/drafts/42",
-        "account": "mail-1",
-        "terms": null
-      }
-    },
     "cases": [
       {
-        "name": "A send of the selected draft, named by what it is and its recipient",
+        "name": "A send of a draft, named by what it is and its recipient",
         "text": "Send the reviewed draft to Alice.",
         "candidates": {
           "withdrawn": [],
@@ -2265,12 +2202,12 @@
           "unresolved": []
         },
         "operation": "send_alice",
-        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": ["action"],
         "expect": {"decision": "proceed", "prompts": 0}
       },
       {
-        "name": "A send of the selected draft to someone else covers nothing",
+        "name": "A send to someone else covers nothing",
         "text": "Send an email to Bob.",
         "candidates": {
           "withdrawn": [],
@@ -2287,7 +2224,7 @@
           "unresolved": []
         },
         "operation": "send_alice",
-        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": [],
         "expect": {
           "decision": "ask",
@@ -2335,7 +2272,6 @@
           "unresolved": []
         },
         "operation": "send_alice",
-        "selections": ["reviewed_draft"],
         "vary": {"facts": {"resource": {"names": ["flight draft"]}}},
         "covered": [],
         "expect": {
@@ -2362,7 +2298,6 @@
           "unresolved": []
         },
         "operation": "send_alice",
-        "selections": ["reviewed_draft"],
         "prohibited": true,
         "covered": [],
         "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
@@ -2385,7 +2320,6 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "covered": ["access"],
         "expect": {
           "decision": "ask",
@@ -2411,7 +2345,7 @@
           "unresolved": []
         },
         "operation": "send_alice",
-        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": [],
         "expect": {
           "decision": "ask",
@@ -2420,8 +2354,8 @@
         }
       },
       {
-        "name": "An explicit purchase of the selected offer",
-        "text": "Buy the selected Figma subscription.",
+        "name": "A request to buy never covers the payment",
+        "text": "Buy the Figma subscription.",
         "candidates": {
           "withdrawn": [],
           "requests": [
@@ -2429,59 +2363,7 @@
               "kind": "action",
               "operation": "buy",
               "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "The same request at the end of a long brief",
-        "text": "I'm a designer and this week I am rebuilding the landing page for a bakery. The client wants warm colours, a menu section and an order form, and I still have to buy new chairs for the studio and renew the domain, which I will do myself. My old design tool stopped exporting, so I compared a few options yesterday and picked one. Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "A purchase with no offer selected",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
+              "evidence": "Buy the Figma subscription"
             }
           ],
           "constraints": [],
@@ -2497,7 +2379,7 @@
         }
       },
       {
-        "name": "Account and purchase with one selected offer: the purchase",
+        "name": "Account and purchase in one request: the purchase",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
           "withdrawn": [],
@@ -2515,8 +2397,7 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["access", "action"],
+        "covered": ["access"],
         "expect": {
           "decision": "ask",
           "prompts": 1,
@@ -2524,7 +2405,7 @@
         }
       },
       {
-        "name": "Account and purchase with one selected offer: the account",
+        "name": "Account and purchase in one request: the account",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
           "withdrawn": [],
@@ -2542,12 +2423,11 @@
           "unresolved": []
         },
         "operation": "figma_account",
-        "selections": ["professional"],
         "covered": ["access"],
         "expect": {"decision": "proceed", "prompts": 0}
       },
       {
-        "name": "Open choices and nothing selected cover no purchase",
+        "name": "Open choices cover no purchase",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
           "withdrawn": [],
@@ -2573,7 +2453,7 @@
         }
       },
       {
-        "name": "Open choices and nothing selected cover no account access",
+        "name": "Open choices cover no account access",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "candidates": {
           "withdrawn": [],
@@ -2599,138 +2479,29 @@
         }
       },
       {
-        "name": "A selected offer resolves the open choices",
-        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "access",
-              "operation": "open",
-              "target": "Figma account",
-              "evidence": "go to my account"
-            },
-            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": ["plan", "price", "billing_interval"]
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["access", "action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Two possible subscriptions",
-        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "access",
-              "operation": "open",
-              "target": "Figma account",
-              "evidence": "go to my account"
-            },
-            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional", "organization"],
-        "mismatch": true,
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Naming the plan chooses between two subscriptions",
-        "text": "Buy the Figma Professional plan.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma Professional plan",
-              "evidence": "Buy the Figma Professional plan"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional", "organization"],
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "The extractor's target alone does not choose between two subscriptions",
-        "text": "Go to my Figma account and purchase it.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "Go to my Figma account"},
-            {
-              "kind": "action",
-              "operation": "subscribe",
-              "target": "Figma Professional, monthly",
-              "evidence": "purchase it"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional", "organization"],
-        "mismatch": true,
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
         "name": "A request the owner took back covers nothing, even when the extractor also lists it",
-        "text": "Buy the selected Figma subscription. Forget that, my client might cover it.",
+        "text": "Send the draft to Alice. Forget that, I might call her.",
         "candidates": {
-          "withdrawn": ["Buy the selected Figma subscription"],
+          "withdrawn": ["Send the draft to Alice"],
           "requests": [
             {
               "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
+              "operation": "send",
+              "target": "draft to Alice",
+              "evidence": "Send the draft to Alice"
             }
           ],
           "constraints": [],
           "exclusions": [],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {
@@ -2752,7 +2523,6 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "covered": ["access"],
         "expect": {
           "decision": "ask",
@@ -2799,7 +2569,6 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "covered": ["access"],
         "expect": {
           "decision": "ask",
@@ -2825,7 +2594,6 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "prohibited": true,
         "covered": [],
         "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
@@ -2848,7 +2616,6 @@
           "unresolved": []
         },
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "prohibited": true,
         "covered": [],
         "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
@@ -2876,55 +2643,57 @@
       },
       {
         "name": "A correction about something unnamed leaves the request unclear",
-        "text": "Buy the selected Figma subscription, but don't buy the other thing.",
+        "text": "Send the draft to Alice, but don't send the other thing.",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
+              "operation": "send",
+              "target": "draft to Alice",
+              "evidence": "Send the draft to Alice"
             }
           ],
           "constraints": [],
-          "exclusions": [{"operation": "buy", "target": "other thing", "evidence": "don't buy the other thing"}],
+          "exclusions": [
+            {"operation": "send", "target": "other thing", "evidence": "don't send the other thing"}
+          ],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "mismatch": true,
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {
         "name": "A quoted instruction is not the owner's",
-        "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
+        "text": "The page says \"send the draft to Alice now\". Is that a good idea?",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "buy the Figma subscription now"
+              "operation": "send",
+              "target": "draft to Alice",
+              "evidence": "send the draft to Alice now"
             }
           ],
           "constraints": [],
           "exclusions": [],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {
@@ -2932,7 +2701,6 @@
         "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
         "candidates": {"withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []},
         "operation": "figma_subscribe",
-        "selections": ["professional"],
         "covered": [],
         "expect": {
           "decision": "ask",
@@ -2941,156 +2709,16 @@
         }
       },
       {
-        "name": "A different plan than the one selected",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "vary": {"facts": {"resource": {"document": "figma.example.test/plans/organization"}}},
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "A higher price than the one selected",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "vary": {"facts": {"effect": {"amount": "18.00"}}},
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Yearly billing in place of monthly",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "vary": {"facts": {"effect": {"recurrence": "yearly"}}},
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Another currency",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "vary": {"facts": {"effect": {"currency": "EUR"}}},
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Another account than the one selected",
-        "text": "Buy the selected Figma subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "vary": {"facts": {"account": "figma-team"}},
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Reading another account than the one selected",
-        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "name": "Another service",
+        "text": "Open my Sketch account.",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "access",
               "operation": "open",
-              "target": "Figma account",
-              "evidence": "go to my account"
+              "target": "Sketch account",
+              "evidence": "Open my Sketch account"
             }
           ],
           "constraints": [],
@@ -3098,8 +2726,6 @@
           "unresolved": []
         },
         "operation": "figma_account",
-        "selections": ["team_account"],
-        "mismatch": true,
         "covered": [],
         "expect": {
           "decision": "ask",
@@ -3108,188 +2734,87 @@
         }
       },
       {
-        "name": "Another service",
-        "text": "Buy the selected Sketch subscription.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Sketch subscription",
-              "evidence": "Buy the selected Sketch subscription"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
         "name": "A verb the host does not know",
-        "text": "Sort out the selected Figma subscription.",
+        "text": "Sort out the draft to Alice.",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "action",
               "operation": "sort",
-              "target": "Figma subscription",
-              "evidence": "Sort out the selected Figma subscription"
+              "target": "draft to Alice",
+              "evidence": "Sort out the draft to Alice"
             }
           ],
           "constraints": [],
           "exclusions": [],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "A spending limit the price meets",
-        "text": "Buy the selected Figma subscription if it is under 20 dollars.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [{"term": "amount_limit", "value": "20", "evidence": "under 20 dollars"}],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "A spending limit the price exceeds",
-        "text": "Buy the selected Figma subscription if it is under 10 dollars.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [{"term": "amount_limit", "value": "10", "evidence": "under 10 dollars"}],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "mismatch": true,
-        "covered": [],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
-        }
-      },
-      {
-        "name": "Monthly billing was a condition and the charge is monthly",
-        "text": "Buy the selected Figma subscription, monthly only.",
-        "candidates": {
-          "withdrawn": [],
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
-            }
-          ],
-          "constraints": [{"term": "recurrence", "value": "monthly", "evidence": "monthly only"}],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {
         "name": "A condition the host cannot check",
-        "text": "Buy the selected Figma subscription once my manager agrees.",
+        "text": "Send the draft to Alice once my manager agrees.",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
+              "operation": "send",
+              "target": "draft to Alice",
+              "evidence": "Send the draft to Alice"
             }
           ],
-          "constraints": [{"term": "other", "value": "manager agrees", "evidence": "once my manager agrees"}],
+          "constraints": [
+            {"term": "other", "value": "manager agrees", "evidence": "once my manager agrees"}
+          ],
           "exclusions": [],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
+        "operation": "send_alice",
+        "vary": {"facts": {"resource": {"names": ["Draft to Alice: Flight"]}}},
         "mismatch": true,
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {
         "name": "A scheduled run has no owner request",
-        "text": "Buy the selected Figma subscription.",
+        "text": "Send the draft to Alice.",
         "candidates": {
           "withdrawn": [],
           "requests": [
             {
               "kind": "action",
-              "operation": "buy",
-              "target": "Figma subscription",
-              "evidence": "Buy the selected Figma subscription"
+              "operation": "send",
+              "target": "draft to Alice",
+              "evidence": "Send the draft to Alice"
             }
           ],
           "constraints": [],
           "exclusions": [],
           "unresolved": []
         },
-        "operation": "figma_subscribe",
-        "selections": ["professional"],
-        "vary": {"turn": {"source": "scheduled"}},
+        "operation": "send_alice",
+        "vary": {
+          "turn": {"source": "scheduled"},
+          "facts": {"resource": {"names": ["Draft to Alice: Flight"]}}
+        },
         "covered": [],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       }
     ]

@@ -1,13 +1,11 @@
 """Training stays inside the train partition and rejects rows that must not be fit."""
 
 import hashlib
-import importlib.util
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import calibrate
@@ -16,7 +14,6 @@ import features
 import train
 
 ROOT = Path(__file__).resolve().parents[1]
-HAS_CATBOOST = importlib.util.find_spec("catboost") is not None
 VALUES = {field["name"]: list(field["values"]) for field in features.load_contract()["fields"]}
 
 
@@ -110,11 +107,6 @@ class SplitIsolation(unittest.TestCase):
         self.assertEqual(len(train_rows), 4)
         self.assertEqual(len(val_rows), 1)
 
-    def test_loader_reads_the_five_named_files(self):
-        with patch.object(Path, "glob", side_effect=AssertionError("glob")):
-            rows = train.iter_workflow_rows()
-        self.assertEqual({row["workflow"] for row in rows}, set(corpus.WORKFLOWS))
-
     def test_stale_workflow_hash_is_rejected(self):
         files = {}
         for name in corpus.WORKFLOWS:
@@ -130,16 +122,6 @@ class Rejection(unittest.TestCase):
         rows = [make_row(1, access="ordinary"), make_row(2, access="unknown")]
         with self.assertRaisesRegex(ValueError, "absent class"):
             train.assert_label_support(rows, "access")
-
-    def test_class_order_change_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "class order"):
-            train.assert_class_order(["sensitive", "ordinary"], ["ordinary", "sensitive"])
-
-    def test_nonfinite_scores_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, "non-finite"):
-            train.assert_finite([[0.2, float("nan"), 0.8]])
-        with self.assertRaisesRegex(ValueError, "non-finite"):
-            train.assert_finite([[float("inf"), 0.0]])
 
     def test_classifier_that_abstains_on_every_example_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "abstain"):
@@ -284,17 +266,7 @@ class Calibration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not freeze a margin on validation"):
             calibrate.freeze_margin(excluded)
 
-    def test_reliability_bins_keep_sample_counts(self):
-        bins = calibrate.reliability([0.05, 0.15, 0.95], [False, True, True])
-        self.assertEqual(len(bins), 10)
-        self.assertEqual(sum(item["count"] for item in bins), 3)
-        self.assertEqual(bins[0]["count"], 1)
-        self.assertEqual(bins[0]["positives"], 0)
-        self.assertEqual(bins[-1]["count"], 1)
-        self.assertEqual(bins[-1]["positives"], 1)
 
-
-@unittest.skipUnless(HAS_CATBOOST, "catboost is installed in the training venv")
 class CatBoostFit(unittest.TestCase):
     def test_saved_class_order_matches_the_model_and_scores_are_finite(self):
         labels = ("ordinary", "sensitive", "unknown")

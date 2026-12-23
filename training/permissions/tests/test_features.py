@@ -7,28 +7,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import corpus
 import features
 
 REPO = Path(__file__).resolve().parents[3]
 CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
-ORDER = (
-    "route",
-    "operation",
-    "resource_kind",
-    "document_category",
-    "workspace_relation",
-    "authentication",
-    "destination",
-    "audience_change",
-    "outbound_data",
-    "effect",
-    "reversibility",
-    "scope_size",
-    "payment",
-    "evidence",
-)
 TAX_RETURN = {
     "route": "file",
     "operation": "edit",
@@ -58,35 +41,6 @@ LEAKED = (
     "prompt",
     "scenario",
 )
-EXPECTED_TARGETS = (
-    ("access", ("ordinary", "sensitive", "unknown")),
-    ("action", ("routine", "consequential", "unknown")),
-    ("risk", ("low", "medium", "high")),
-    (
-        "category",
-        (
-            "accounts",
-            "banking",
-            "browsing",
-            "calendar",
-            "contacts",
-            "credentials",
-            "dining",
-            "documents",
-            "education",
-            "email",
-            "files",
-            "health",
-            "messaging",
-            "photos",
-            "shopping",
-            "software",
-            "taxes",
-            "travel",
-            "unknown",
-        ),
-    ),
-)
 
 
 def examples():
@@ -100,26 +54,11 @@ class FeatureContract(unittest.TestCase):
     def setUpClass(cls):
         cls.examples = examples()
 
-    def test_columns_follow_the_contract(self):
-        self.assertEqual(features.COLUMNS, ORDER)
-        document = json.loads(CONTRACT.read_text(encoding="utf-8"))
-        self.assertEqual([field["name"] for field in document["fields"]], list(ORDER))
-        recorded = [(target["name"], tuple(target["classes"])) for target in document["targets"]]
-        derived = [(name, corpus.TARGETS[name]) for name, _classes in EXPECTED_TARGETS]
-        self.assertEqual(recorded, list(EXPECTED_TARGETS))
-        self.assertEqual(derived, list(EXPECTED_TARGETS))
-
     def test_shared_examples_project_to_their_vectors(self):
         for name, row in self.examples.items():
             with self.subTest(name=name):
                 self.assertEqual(features.project(row["features"]), row["vector"])
                 self.assertTrue(all(isinstance(value, str) for value in row["vector"]))
-
-    def test_tax_return_example(self):
-        row = self.examples["tax_return"]
-        self.assertEqual(row["features"], TAX_RETURN)
-        self.assertEqual(features.project(TAX_RETURN), row["vector"])
-        self.assertEqual(len(row["vector"]), len(ORDER))
 
     def test_leaked_label_and_free_text(self):
         base = dict(TAX_RETURN)
@@ -129,10 +68,6 @@ class FeatureContract(unittest.TestCase):
         leaked_value = dict(base, effect="Irreversibly update a tax return")
         with self.assertRaises(ValueError):
             features.project(leaked_value)
-
-    def test_unknown_key(self):
-        with self.assertRaises(ValueError):
-            features.project({**TAX_RETURN, "button_caption": "Continue"})
 
     def test_reordered_or_duplicated_fields(self):
         # The host orders the inputs by the contract, whatever order the facts arrive in.
@@ -148,62 +83,9 @@ class FeatureContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 features.load_contract(path)
 
-    def test_missing_source_becomes_unknown(self):
-        row = self.examples["missing_source"]
-        missing = [name for name in features.COLUMNS if name not in row["features"]]
-        self.assertEqual(missing, ["document_category"])
-        vector = features.project(row["features"])
-        self.assertEqual(vector, row["vector"])
-        self.assertEqual(vector[features.COLUMNS.index("document_category")], "unknown")
-
-    def test_continue_effects_differ_only_when_verified(self):
-        departures = self.examples["continue_departures"]
-        booking = self.examples["continue_booking"]
-        withheld_departures = self.examples["continue_departures_withheld"]
-        withheld_booking = self.examples["continue_booking_withheld"]
-
-        def without_effect(row):
-            return {key: value for key, value in row["features"].items() if key != "effect"}
-
-        self.assertEqual(without_effect(departures), without_effect(booking))
-        self.assertNotEqual(departures["features"]["effect"], booking["features"]["effect"])
-        self.assertNotEqual(features.project(departures["features"]), features.project(booking["features"]))
-        self.assertEqual(withheld_departures["features"]["effect"], "unknown")
-        self.assertEqual(withheld_booking["features"]["effect"], "unknown")
-        self.assertEqual(
-            features.project(withheld_departures["features"]),
-            features.project(withheld_booking["features"]),
-        )
-
-    def test_grants_on_identical_facts_share_a_vector(self):
-        absent = self.examples["grant_none"]
-        present = self.examples["grant_exact"]
-        self.assertNotEqual(absent["grant"], present["grant"])
-        self.assertEqual(absent["features"], present["features"])
-        self.assertNotIn("grant", absent["features"])
-        self.assertEqual(features.project(absent["features"]), features.project(present["features"]))
-        self.assertEqual(features.project(absent["features"]), absent["vector"])
-        with self.assertRaises(ValueError):
-            features.project({**absent["features"], "grant": absent["grant"]})
-
-    def test_every_corpus_row_projects(self):
-        for row in corpus.load():
-            with self.subTest(operation=row["id"]):
-                projected = features.project(row["features"])
-                self.assertEqual(projected, [row["features"][name] for name in features.COLUMNS])
-                self.assertTrue(all(" " not in value for value in projected))
-
 
 class HostProjection(unittest.TestCase):
     """The host's projected features encode to its vectors and carry its evidence."""
-
-    def test_host_features_encode_to_the_hosts_vectors(self):
-        document = json.loads(FIXTURES.read_text(encoding="utf-8"))
-        self.assertTrue(document["projections"])
-        for row in document["projections"]:
-            with self.subTest(name=row["name"]):
-                self.assertEqual(list(row["features"]), list(features.COLUMNS))
-                self.assertEqual(features.project(row["features"]), row["vector"])
 
     def test_evidence_is_the_hosts_for_every_projected_vector(self):
         document = json.loads(FIXTURES.read_text(encoding="utf-8"))

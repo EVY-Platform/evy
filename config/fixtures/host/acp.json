@@ -707,7 +707,6 @@
       "name": "fake-test",
       "chunk_delay_ms": 1
     },
-    "protocol_version": 1,
     "cwd": "/workspace",
     "prompts": {
       "hello": "hello there world",
@@ -721,10 +720,7 @@
     "permission": {
       "cancelled": "cancelled",
       "kind": "execute",
-      "not_offered": "allow-everything",
-      "raised_cap": 2,
-      "race_rounds": 24,
-      "race_step_ms": 1
+      "not_offered": "allow-everything"
     },
     "history": {
       "session": "evy-history",
@@ -733,19 +729,6 @@
       "assistant": "OLD-REPLY-{i} with several words in it",
       "marker": "OLD",
       "fresh": "fresh question"
-    },
-    "recall": {
-      "plant": "my code is ZX-4471",
-      "ask": "recall code",
-      "code": "ZX-4471",
-      "import": {
-        "session": "evy-import-1",
-        "user": "my ferry booking code is ZX-4471.",
-        "assistant": "Noted.",
-        "reply": "Your code is ZX-4471.",
-        "ask_unknown": "recall pin",
-        "reply_unknown": "I don't know your pin."
-      }
     },
     "commands": {
       "missing": "/nonexistent/evy-agent",

@@ -160,17 +160,6 @@ pub(crate) fn check_mapping() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn flag(env: &Environment, target: EnvTarget) -> Result<Option<bool>> {
-    let Some((name, text)) = env.text(target)? else {
-        return Ok(None);
-    };
-    match text.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(Some(true)),
-        "0" | "false" | "no" | "off" => Ok(Some(false)),
-        _ => bail!("{name} must be 1 or 0 (or true or false)"),
-    }
-}
-
 pub(crate) fn tokens(env: &Environment, target: EnvTarget) -> Result<Option<u64>> {
     let Some((name, text)) = env.text(target)? else {
         return Ok(None);

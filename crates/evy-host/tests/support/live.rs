@@ -16,7 +16,7 @@ use evy_host::api::{
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
-use evy_host::engine::EngineHandle;
+use evy_host::engine::{EngineHandle, PermissionRecords, Projected};
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::browser::BrowserTarget;
@@ -172,13 +172,9 @@ pub struct Live {
     /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
     /// downloaded and built once, not once per test.
     pub installs_dir: String,
-    /// Below `target/tmp`: where the live suites write the classifier inputs they captured
-    /// (`support::permission_capture`).
-    pub permission_capture: String,
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
-    pub unload: Unload,
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).
@@ -187,13 +183,6 @@ pub struct Live {
 pub struct Pong {
     pub prompt: String,
     pub reply: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Unload {
-    pub path: String,
-    pub keep_alive: u64,
 }
 
 impl Pong {
@@ -269,10 +258,7 @@ pub struct SwitchHistory {
     pub repetitions: usize,
     /// Text of a tool record written out as a reply instead of a tool call.
     pub forged: Vec<String>,
-    pub expected: BTreeMap<RuntimeKind, String>,
-    pub trials: usize,
     edit_title: String,
-    pub write_titles: BTreeMap<RuntimeKind, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
@@ -614,6 +600,20 @@ pub async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
         .unwrap()
 }
 
+/// The audit of `config`'s data dir has an entry for every operation the engine checked
+/// (`Observed::take_projected`).
+pub fn assert_audited(checked: Vec<Projected>, config: &HostConfig) {
+    let audit = PermissionRecords::open(&config.layout().permissions_db())
+        .and_then(|records| records.audit())
+        .unwrap_or_else(|e| panic!("the audit cannot be read: {e:#}"));
+    for Projected { operation, tool } in checked {
+        assert!(
+            (audit.iter()).any(|line| line.operation.as_ref() == Some(&operation)),
+            "the audit has no entry for a checked {tool} operation"
+        );
+    }
+}
+
 pub async fn shut_down(host: EngineHandle) {
     host.commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(TIMING.shutdown(), host.done)
@@ -672,26 +672,4 @@ pub async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -
     .expect("the prompt timed out");
     eprintln!("  reply in {:.2?}: {reply:?}", started.elapsed());
     reply
-}
-
-/// Unloads the agent's model from Ollama, so the next call measures a cold start.
-pub async fn unload_model(settings: &Settings) {
-    let unload = &LIVE.unload;
-    let model = settings.model();
-    let body = serde_json::json!({ "model": model.id(), "keep_alive": unload.keep_alive });
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!("{}{}", model.ollama().base(), unload.path))
-        .json(&body)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .expect("Ollama unloads the model");
-}
-
-pub fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {
-    let last = sorted.len().checked_sub(1)?;
-    Some(sorted[(sorted.len() * p / 100).min(last)])
 }

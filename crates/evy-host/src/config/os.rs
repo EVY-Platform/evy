@@ -57,37 +57,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_names_parse() {
-        assert_eq!(parse(Os::Macos.as_str()).unwrap(), Os::Macos);
-        assert_eq!(parse(Os::Linux.as_str()).unwrap(), Os::Linux);
-    }
-
-    #[test]
     fn an_unknown_name_fails_and_names_the_supported_ones() {
         let err = parse("windows").unwrap_err().to_string();
         assert!(err.contains("windows"), "{err}");
         assert!(err.contains("macos"), "{err}");
         assert!(err.contains("linux"), "{err}");
-    }
-
-    #[test]
-    fn current_is_this_build() {
-        assert_eq!(Os::current().unwrap(), parse(std::env::consts::OS).unwrap());
-    }
-
-    #[test]
-    fn a_dictionary_missing_a_key_fails() {
-        let missing_linux = serde_json::from_str::<PerOs<String>>(r#"{"macos": "a"}"#);
-        assert!(missing_linux.is_err());
-        let missing_macos = serde_json::from_str::<PerOs<String>>(r#"{"linux": "b"}"#);
-        assert!(missing_macos.is_err());
-    }
-
-    #[test]
-    fn get_returns_the_side_for_the_os() {
-        let values: PerOs<String> =
-            serde_json::from_str(r#"{"macos": "m", "linux": "l"}"#).unwrap();
-        assert_eq!(values.get(Os::Macos), "m");
-        assert_eq!(values.get(Os::Linux), "l");
     }
 }

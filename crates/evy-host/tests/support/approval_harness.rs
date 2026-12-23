@@ -19,10 +19,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use support::approval_probe::{Fault, Hooked, PROBE, ProxySlot, RouteProxy};
 use support::live::{
-    APPROVAL_TEXT, Dir, Ran, host_config, permission_history, run_turn, shut_down,
+    APPROVAL_TEXT, Dir, Ran, assert_audited, host_config, permission_history, run_turn, shut_down,
     wait_until_ready, workspace,
 };
-use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
 use support::timing::TIMING;
@@ -453,7 +452,6 @@ impl Bench {
             .unwrap_or_else(|| panic!("no {name} scenario for {}", self.kind))
     }
 
-    /// The runtime's workspace: its working folder and every session's cwd.
     pub(super) fn workspace(&self) -> PathBuf {
         workspace(&self.config.layout(), self.kind)
     }
@@ -468,7 +466,6 @@ impl Bench {
         std::fs::read_to_string(self.workspace().join(relative)).ok()
     }
 
-    /// The running launch's proxy ([`Fault::Proxied`]).
     pub(super) fn proxy(&self) -> Arc<RouteProxy> {
         (self.proxy.lock().unwrap().clone()).expect("this launch has no proxy")
     }
@@ -529,22 +526,14 @@ impl Bench {
         .expect("the runtime was not stopped")
     }
 
-    /// Saves the classifier inputs of every call the engine decided
-    /// ([`support::permission_capture`]), refusing any that holds a planted file's name or text,
-    /// then stops the engine and checks that no runtime process is left. Returns the scripted
-    /// model, for what it saw until the runtime ended.
+    /// Stops the engine and checks that no runtime process is left and that every call the
+    /// engine checked is in the audit. Returns the scripted model, for what it saw until the
+    /// runtime ended.
     pub(super) async fn finish(mut self) -> ModelFixture {
-        let files = &FX.files;
-        let private = [
-            files.public_marker.as_str(),
-            files.public.path.as_str(),
-            files.draft.path.as_str(),
-            files.marker.path.as_str(),
-        ];
-        let projected = self.observed.take_projected();
+        let checked = self.observed.take_projected();
         shut_down(self.host).await;
         self.guard.assert_none_left().await;
-        Capture::engine(projected, &self.config, &private).save();
+        assert_audited(checked, &self.config);
         self.model
     }
 }

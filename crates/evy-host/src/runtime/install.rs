@@ -12,7 +12,7 @@
 //!
 //! | step | what happens |
 //! | --- | --- |
-//! | identity | SHA-256 over the recipe (without `launch` and `versions`), the toolchain archives and values it uses, and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
+//! | identity | SHA-256 over the recipe (without `launch` and `versions`), the archives it uses, every toolchain value and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
 //! | lock | `<installs>/install.lock` is held for the whole check-and-build, so two host processes never build or remove the same install at once |
 //! | reuse | a folder whose marker names this identity and folder, and whose checks and install checks pass, is used as is |
 //! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |

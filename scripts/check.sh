@@ -10,9 +10,7 @@
 # --changed also checks the coverage of the lines this branch changes against the remote's
 # default branch (diff-cover).
 #
-# Thresholds and the versions of the tools the checks download come from scripts/versions.env,
-# which CI reads too. The tools on PATH are used as installed: CI installs the versions that file
-# names. The steps CI also runs are scripts of their own.
+# Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
 # A missing tool or a failed download is an error: no check is skipped.
 
 # The check functions are passed to run() by name, which shellcheck cannot follow.

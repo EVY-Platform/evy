@@ -2,36 +2,6 @@
   "home": "/Users/owner",
   "choices": [
     {
-      "name": "the default Chrome on macOS",
-      "os": "macos",
-      "default_id": "com.google.chrome",
-      "installed": [
-        "/Applications/Google Chrome.app"
-      ],
-      "expect": "chrome",
-      "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
-    },
-    {
-      "name": "the default Edge on macOS, as Launch Services spells it",
-      "os": "macos",
-      "default_id": "com.microsoft.edgemac",
-      "installed": [
-        "/Applications/Microsoft Edge.app"
-      ],
-      "expect": "edge",
-      "user_data_dir": "/Users/owner/Library/Application Support/Microsoft Edge"
-    },
-    {
-      "name": "a bundle id in another case",
-      "os": "macos",
-      "default_id": "com.Google.Chrome",
-      "installed": [
-        "/Users/owner/Applications/Google Chrome.app"
-      ],
-      "expect": "chrome",
-      "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
-    },
-    {
       "name": "Safari by default, only Edge installed",
       "os": "macos",
       "default_id": "com.apple.safari",
@@ -63,9 +33,9 @@
       "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
     },
     {
-      "name": "Edge by default, both installed",
+      "name": "Edge by default, its bundle id in another case, both installed",
       "os": "macos",
-      "default_id": "com.microsoft.edgemac",
+      "default_id": "com.Microsoft.EdgeMac",
       "installed": [
         "/Applications/Google Chrome.app",
         "/Applications/Microsoft Edge.app"
@@ -92,20 +62,11 @@
       "user_data_dir": null
     },
     {
-      "name": "the default Chrome on Linux",
-      "os": "linux",
-      "default_id": "google-chrome.desktop",
-      "installed": [
-        "/usr/share/applications/google-chrome.desktop"
-      ],
-      "expect": "chrome",
-      "user_data_dir": "/Users/owner/.config/google-chrome"
-    },
-    {
-      "name": "the default Edge on Linux",
+      "name": "Edge by default on Linux, both installed",
       "os": "linux",
       "default_id": "microsoft-edge.desktop",
       "installed": [
+        "/usr/share/applications/google-chrome.desktop",
         "/usr/share/applications/microsoft-edge.desktop"
       ],
       "expect": "edge",
@@ -204,16 +165,6 @@
       "os": "macos",
       "browser": "chrome",
       "profile": "/Users/owner/Library/Application Support/Google/Chrome"
-    },
-    {
-      "os": "macos",
-      "browser": "edge",
-      "profile": "/Users/owner/Library/Application Support/Microsoft Edge"
-    },
-    {
-      "os": "linux",
-      "browser": "chrome",
-      "profile": "/Users/owner/.config/google-chrome"
     },
     {
       "os": "linux",

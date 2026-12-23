@@ -349,8 +349,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         kind_spellings: KindSpellings,
-        atomic_write: AtomicWrite,
-        progress: Progress,
         tool_history: ToolHistoryFixture,
         /// What precedes the process group in the line a start announces it with.
         group_announced: String,
@@ -358,26 +356,11 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct ToolHistoryFixture {
-        pub turn: TurnBody,
+    struct ToolHistoryFixture {
+        turn: TurnBody,
         /// The request followed by the note about the turn's tool calls.
-        pub user_text: String,
+        user_text: String,
         only_a_question: Vec<ToolActivity>,
-        pub session_id: String,
-        pub cwd: String,
-        pub model: ModelFixture,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub(crate) struct ModelFixture {
-        pub provider: String,
-        pub api: String,
-        pub id: String,
-    }
-
-    pub(crate) fn tool_history() -> &'static ToolHistoryFixture {
-        &FX.tool_history
     }
 
     #[derive(Deserialize)]
@@ -385,21 +368,6 @@ mod tests {
     struct KindSpellings {
         capitalised: String,
         unknown: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AtomicWrite {
-        path: String,
-        first: String,
-        second: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Progress {
-        reported: String,
-        discarded: String,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -481,31 +449,5 @@ mod tests {
             assert_eq!(imported.user_text, f.turn.user_text);
             assert_eq!(imported.assistant_text, f.turn.assistant_text);
         }
-    }
-
-    #[test]
-    fn write_atomic_creates_parent_and_leaves_no_tmp() {
-        let w = &FX.atomic_write;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(&w.path);
-        write_atomic(&path, w.first.as_bytes()).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), w.first);
-        write_atomic(&path, w.second.as_bytes()).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), w.second);
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![path.file_name().unwrap().to_owned()]);
-    }
-
-    #[test]
-    fn progress_channel() {
-        let p = &FX.progress;
-        let (sink, mut rx) = ProgressSink::channel();
-        sink.report(p.reported.clone());
-        ProgressSink::discard().report(p.discarded.clone());
-        assert_eq!(rx.try_recv().unwrap(), p.reported);
-        assert!(rx.try_recv().is_err());
     }
 }

@@ -84,8 +84,8 @@ path = "tests/engine.rs"
 name = "sync"
 path = "tests/sync.rs"
 
-# Live tests: every test is #[ignore]; they need Ollama and install the runtimes on first use
-# (shared under target/tmp).
+# Live tests: every test is #[ignore]. They install the runtimes on first use (shared under
+# target/tmp), and those that are not scripted need Ollama.
 # Run with: cargo test -p evy-host --test live_<name> -- --ignored --test-threads=1
 [[test]]
 name = "live_pi"
@@ -98,12 +98,6 @@ path = "tests/live_hermes.rs"
 [[test]]
 name = "live_engine"
 path = "tests/live_engine.rs"
-
-# The local intent benchmark: the reference check runs everywhere; the extraction run is
-# #[ignore] and needs a local Ollama with the intent model.
-[[test]]
-name = "live_intent"
-path = "tests/live_intent.rs"
 
 [lints]
 workspace = true

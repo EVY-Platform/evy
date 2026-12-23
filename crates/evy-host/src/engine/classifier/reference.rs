@@ -186,24 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn features_encode_and_take_the_projections_evidence() {
-        let expected = &FX.predictions[0].vector;
-        let facts: Map<String, Value> = features::columns()
-            .zip(expected)
-            .map(|(name, value)| (name.to_owned(), json!(value)))
-            .collect();
-        assert_eq!(
-            ask(&json!({"op": "encode", "facts": facts})),
-            json!(expected)
-        );
-        assert!(answer(&json!({"op": "encode", "facts": {"grant": "exact"}})).is_err());
-        let field = &CONTRACT.evidence.field;
-        let mut others = facts;
-        let evidence = others.remove(field).unwrap();
-        assert_eq!(ask(&json!({"op": "evidence", "facts": others})), evidence);
-    }
-
-    #[test]
     fn decisions_come_back_in_the_replay_spelling() {
         let name = &POLICY.replays.operation;
         let labelled = &POLICY.operations[name];

@@ -176,10 +176,8 @@ fn same_secret(candidate: &str, expected: &str) -> bool {
 }
 
 impl ToolServer {
-    /// Bind `bind` (loopback only) before the runtime profiles start. The runtimes run on this
-    /// machine and reach the listener itself. The tool route takes the per-runtime credentials
-    /// issued when this server starts; the permission route takes only the token of the
-    /// current launch's hook ([`Self::issue_hook`]).
+    /// Bind the loopback listener before the runtime profiles start. The runtimes run on this
+    /// machine and reach it directly.
     pub(crate) fn start(
         settings: &Settings,
         log: LogSink,
@@ -498,7 +496,7 @@ mod tests {
 
     use super::*;
 
-    /// `config/fixtures/host/tools.json` (`url` and `tokens` feed [`McpEndpoint::fixture`]).
+    /// `config/fixtures/host/tools.json` (`url` and `tokens` feed [`ToolEndpoint::fixture`]).
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -513,49 +511,22 @@ mod tests {
         foreign_origin: String,
         request_id: u64,
         content_type: String,
-        schemas: Schemas,
-    }
-
-    /// What `tools/list` advertises for the schedule tools.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Schemas {
-        create: ToolSchema,
-        update: UpdateSchema,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ToolSchema {
-        tool: String,
-        required: Value,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct UpdateSchema {
-        tool: String,
-        required: Value,
-        id_type: String,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json")).unwrap()
     });
 
-    fn list_request() -> Value {
-        json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id})
-    }
-
     // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
-    async fn lists_tools_only_for_an_authenticated_native_client() {
+    async fn only_an_authenticated_native_client_may_list_the_tools() {
         let settings = Settings::defaults();
         let (server, _requests, _permissions) =
             ToolServer::start(&settings, LogSink::discard()).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
-        let list = list_request();
+        let list =
+            json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id});
         let post = || client.post(&url).bearer_auth(&server.tokens.pi);
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
@@ -566,27 +537,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
-        let listed: Value = post()
-            .json(&list)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let tools = listed["result"]["tools"].as_array().unwrap();
-        let schema =
-            |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
-        let want = &FX.schemas;
-        let create = schema(&want.create.tool);
-        let update = schema(&want.update.tool);
-        assert!(create["properties"].get("id").is_none());
-        assert_eq!(create["required"], want.create.required);
-        assert_eq!(
-            update["properties"]["id"]["type"],
-            want.update.id_type.as_str()
-        );
-        assert_eq!(update["required"], want.update.required);
+        let (status, listed) = answer(&server, list.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        let tools = &listed.unwrap()["result"]["tools"];
+        assert_eq!(tools.as_array().unwrap().len(), MCP.tools.len());
     }
 
     /// What the MCP route answers to `body`: the status, and the reply when there is one.

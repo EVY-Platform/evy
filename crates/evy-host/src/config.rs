@@ -17,6 +17,7 @@
 //! runtimes/pi/home/             Pi's HOME; its profile and sessions are in agent/ below it
 //! runtimes/pi/workspace/        Pi's working folder and session cwd
 //! runtimes/pi/process.json      the running pi-acp process, for cleanup after a crash
+//! runtimes/<runtime>/commands.mark   marks the processes a launch's commands start, to end them
 //! runtimes/hermes/data/         HERMES_HOME (profile at profiles/evy/)
 //! runtimes/hermes/workspace/    Hermes' working folder and session cwd
 //! runtimes/hermes/gateway-locks/   the gateway's lock folder
@@ -24,9 +25,11 @@
 //! permissions/                  owner-only (0700), never inside a runtime folder
 //! permissions/permissions.sqlite3   grants, operation records and audit history
 //! hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
+//! classifier/                   the pinned `CatBoost` library
 //! ```
 //!
-//! The names above come from `config/host.json`.
+//! Most of these names are in `LAYOUT` below. The runtimes' own files are named in
+//! `config/runtimes/`, and the classifier's folder in `config/host.json`.
 
 pub(crate) mod defaults;
 pub mod endpoints;
@@ -154,7 +157,6 @@ pub struct Settings {
     timing: Timing,
     views: operational::Views,
     classifier: ClassifierSettings,
-    live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's hook (`native_tools` in
     /// `config/host.json`, packaged with `files`, `shell` and `browser`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
@@ -203,7 +205,8 @@ pub(crate) struct ToolSettings {
     /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
     /// `report`.
     pub tool_wait: Duration,
-    /// How long EVY may read a file for a hook's call (its first look, a written file's hash).
+    /// How long EVY may read a file for a hook's call: the first look at a check's target and the
+    /// second look before an allowed change commits.
     pub observe_wait: Duration,
     /// How long a hook's `check` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
@@ -359,7 +362,7 @@ impl Settings {
         env: &Environment,
         adjust: impl FnOnce(&mut Operational),
     ) -> Result<Self> {
-        use environment::{flag, model, tokens};
+        use environment::{model, tokens};
         environment::check_mapping()?;
         let mut operational = operational::PACKAGED.clone();
         adjust(&mut operational);
@@ -426,7 +429,6 @@ impl Settings {
             timing: operational.timing,
             views,
             classifier: HOST.classifier.clone(),
-            live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
             native_tools: HOST.native_tools.clone(),
         };
         settings.validate()?;
@@ -524,11 +526,6 @@ impl Settings {
         &self.timing
     }
 
-    /// Whether the screenshot harness should start real engines.
-    pub fn live_scenes(&self) -> bool {
-        self.live_scenes
-    }
-
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
@@ -543,15 +540,6 @@ impl Settings {
         self.native_tools.insert(kind, groups.to_vec());
         self.validate()?;
         Ok(self)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn without_tool_group(mut self, group: ToolGroup) -> Settings {
-        for groups in self.native_tools.values_mut() {
-            groups.retain(|g| *g != group);
-        }
-        self
     }
 
     #[cfg(test)]
@@ -577,7 +565,6 @@ impl Settings {
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
             EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
-            EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
             | EnvTarget::DataHome
             | EnvTarget::OllamaBinary
@@ -636,7 +623,6 @@ pub fn parse_peer_addr(s: &str) -> Result<(String, SocketAddr)> {
     Ok((id.to_string(), addr))
 }
 
-/// The names of the files and folders in the data folder.
 struct LayoutNames {
     lock: &'static str,
     secret_key: &'static str,
@@ -651,10 +637,8 @@ struct LayoutNames {
     pi_home: &'static str,
     hermes_data: &'static str,
     workspace: &'static str,
-    /// Owner-only directory of the permission store, outside every runtime folder.
     permissions: &'static str,
     permissions_db: &'static str,
-    /// EVY's Pi hook, outside every runtime folder (Hermes' is in its profile).
     hooks: &'static str,
 }
 

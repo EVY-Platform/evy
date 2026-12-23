@@ -92,7 +92,7 @@ Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobi
 | [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) via local Ollama | Extracts requests and prohibitions from chat using [structured output](https://docs.ollama.com/capabilities/structured-outputs). [Extraction](architecture.html#intent) runs once per interactive turn, at its first native step. The same model [names what a website is about](architecture.html#page-subject) once per site. |
 | [CatBoost](architecture.html#classifier) | Predicts access, action, risk and category from structured facts. The engine scores each file, command and browser step once, after the decision table. A score can add a check and never removes one. [Phase 1](phase_1_specs.md#permissions) describes the target. The [validation report](../training/permissions/reports/8b53130ffcc6-validation.md) recorded 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. |
 
-The [intent benchmark](architecture.html#intent-benchmark) fails if the model is missing, if coverage exceeds the expected checks, if a prohibition is extra or missed, or if a positive control misses a required check.
+The [intent benchmark](architecture.html#intent-benchmark) scores a model on the coverage it grants beyond the expected checks, the prohibitions it adds or misses, and the positive controls it misses.
 
 ### Running models locally
 

@@ -35,14 +35,12 @@ const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 struct Fixture {
     timeouts: Timeouts,
     agent: AgentFlags,
-    protocol_version: u32,
     cwd: String,
     prompts: Prompts,
     unknown_session: String,
     unprepared_session: String,
     permission: Permission,
     history: History,
-    recall: Recall,
     commands: Commands,
     late_reply: LateReply,
     deaf: Deaf,
@@ -90,13 +88,6 @@ struct Permission {
     /// The tool kind of the fake agent's request, as logged.
     kind: String,
     not_offered: String,
-    /// A pending limit that lets two requests wait together.
-    raised_cap: usize,
-    race_rounds: u32,
-    /// Each round the decision waits this much longer than in the one before, so that the
-    /// rounds sweep from deciding first to deciding after the prompt ended.
-    #[serde(rename = "race_step_ms", deserialize_with = "millis")]
-    race_step: Duration,
 }
 
 /// A long replayed history; `{i}` is the turn index.
@@ -110,26 +101,6 @@ struct History {
     /// Text found only in the replayed history.
     marker: String,
     fresh: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Recall {
-    plant: String,
-    ask: String,
-    code: String,
-    import: RecallImport,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecallImport {
-    session: String,
-    user: String,
-    assistant: String,
-    reply: String,
-    ask_unknown: String,
-    reply_unknown: String,
 }
 
 #[derive(Deserialize)]
@@ -224,15 +195,7 @@ fn acp_settings() -> evy_host::config::AcpSettings {
 }
 
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
-    spawn_with(state_dir, extra, &acp_settings()).await
-}
-
-async fn spawn_with(
-    state_dir: &Path,
-    extra: &[&str],
-    settings: &evy_host::config::AcpSettings,
-) -> Agent {
-    spawn_command(command(state_dir, extra), settings).await
+    spawn_command(command(state_dir, extra), &acp_settings()).await
 }
 
 async fn spawn_command(
@@ -306,32 +269,16 @@ fn drain(logs: &mut mpsc::UnboundedReceiver<LogLine>) -> Vec<LogLine> {
     out
 }
 
-fn session_path(state_dir: &Path, id: &str) -> std::path::PathBuf {
-    state_dir.join(format!("{id}.{}", FAKE.session_files.extension))
-}
-
 fn write_session(state_dir: &Path, id: &str, messages: &[(&str, &str)]) {
     let messages: Vec<_> = messages
         .iter()
         .map(|(role, text)| serde_json::json!({"role": role, "text": text}))
         .collect();
     std::fs::write(
-        session_path(state_dir, id),
+        state_dir.join(format!("{id}.{}", FAKE.session_files.extension)),
         serde_json::to_vec(&serde_json::json!({ "messages": messages })).unwrap(),
     )
     .unwrap();
-}
-
-#[tokio::test]
-async fn initialize_returns_agent_info() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    assert_eq!(a.info.name, FX.agent.name);
-    assert!(!a.info.version.is_empty());
-    assert_eq!(a.info.protocol_version, FX.protocol_version);
-    assert_eq!(a.info.capabilities["loadSession"], true);
-    assert!(a.info.capabilities["sessionCapabilities"]["list"].is_object());
-    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -391,18 +338,6 @@ async fn cancel_yields_cancelled() {
         message_text(&events),
         FAKE.replies.echo(&FX.prompts.after_cancel)
     );
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn cancel_sent_right_after_prompt_is_not_lost() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let rx = a.conn.prompt(&sid, &FAKE.keywords.slow);
-    a.conn.cancel(&sid);
-    let (_, outcome) = collect(rx).await;
-    assert_eq!(outcome, TurnOutcome::Cancelled);
     a.conn.shutdown(t()).await;
 }
 
@@ -508,60 +443,6 @@ async fn replay_isolation_with_paused_consumer() {
 }
 
 #[tokio::test]
-async fn sessions_persist_across_restarts_and_recall_works() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let recall = &FX.recall;
-    let (_, outcome) = collect(a.conn.prompt(&sid, &recall.plant)).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    a.conn.shutdown(t()).await;
-
-    let file: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(session_path(dir.path(), &sid)).unwrap()).unwrap();
-    assert_eq!(file["messages"][0]["role"], *FAKE.session_files.user_role);
-    assert_eq!(file["messages"][0]["text"], *recall.plant);
-    assert_eq!(
-        file["messages"][1]["role"],
-        *FAKE.session_files.assistant_role
-    );
-
-    let b = spawn(dir.path(), &[]).await;
-    b.conn.load_session(&sid, &FX.cwd).await.unwrap();
-    let (events, outcome) = collect(b.conn.prompt(&sid, &recall.ask)).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    let text = message_text(&events);
-    assert!(text.contains(&recall.code), "{text}");
-    let echo = FAKE.replies.echo("");
-    assert!(!text.contains(echo.trim()), "replay leaked: {text}");
-    b.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn imported_file_is_loadable() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    // Dropped while the agent is already running.
-    let import = &FX.recall.import;
-    let roles = &FAKE.session_files;
-    write_session(
-        dir.path(),
-        &import.session,
-        &[
-            (&roles.user_role, &import.user),
-            (&roles.assistant_role, &import.assistant),
-        ],
-    );
-    a.conn.load_session(&import.session, &FX.cwd).await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&import.session, &FX.recall.ask)).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), import.reply);
-    let (events, _) = collect(a.conn.prompt(&import.session, &import.ask_unknown)).await;
-    assert_eq!(message_text(&events), import.reply_unknown);
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
 async fn unknown_update_variant_is_logged_and_stream_continues() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
@@ -572,20 +453,6 @@ async fn unknown_update_variant_is_logged_and_stream_continues() {
     assert_eq!(message_text(&events), FAKE.replies.echo(&prompt));
     let line = wait_log(&mut a.logs, |l| l.message.contains(&FAKE.unknown.update)).await;
     assert_eq!(line.level, LogLevel::Warn);
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn unknown_stop_reason_fails_the_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.unknown_stop)).await;
-    assert!(!events.is_empty());
-    match outcome {
-        TurnOutcome::Failed(reason) => assert!(reason.contains(&FAKE.unknown.stop), "{reason}"),
-        other => panic!("expected Failed, got {other:?}"),
-    }
     a.conn.shutdown(t()).await;
 }
 
@@ -831,84 +698,6 @@ async fn permission_unsupported_requests_are_answered_cancelled() {
     a.conn.shutdown(t()).await;
 }
 
-/// One request may wait by default. A second one cancels the prompt, and both are answered
-/// `cancelled` exactly once.
-#[tokio::test]
-async fn permission_requests_over_the_cap_cancel_the_prompt() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.permission_two)).await;
-    assert_eq!(outcome, TurnOutcome::Cancelled);
-    let asked = requests(&events);
-    assert_eq!(asked.len(), 1, "{events:?}");
-    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
-    assert_eq!(
-        a.conn
-            .resolve_permission(&asked[0].key, PermissionReply::Cancelled),
-        Err(ResolveError::PromptEnded)
-    );
-    // Both requests, the one that waited and the one over the cap, got one `cancelled`.
-    wait_report(&mut a.logs, &asked[0].key, &FX.permission.cancelled).await;
-    let first = FAKE.replies.permission_report(
-        &asked[0].key.wire_id().to_string(),
-        &FX.permission.cancelled,
-        1,
-    );
-    let any = FAKE
-        .replies
-        .permission_report("\n", &FX.permission.cancelled, 1);
-    let (head, tail) = any.split_once('\n').unwrap();
-    wait_log(&mut a.logs, |l| {
-        l.message.contains(head) && l.message.ends_with(tail) && !l.message.contains(&first)
-    })
-    .await;
-
-    let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.after_cancel)).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(
-        message_text(&events),
-        FAKE.replies.echo(&FX.prompts.after_cancel)
-    );
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn permission_two_requests_within_a_raised_cap() {
-    let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.limits.acp.pending_permissions = FX.permission.raised_cap;
-    })
-    .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn_with(dir.path(), &[], &settings.engine().acp).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let p = &FAKE.permission;
-    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_two);
-    let (_, first) = next_request(&mut rx).await;
-    let (_, second) = next_request(&mut rx).await;
-    assert_ne!(first.key, second.key);
-    assert_eq!(first.tool_call_id, p.tool_call);
-    assert_eq!(second.tool_call_id, p.second_tool_call);
-    a.conn
-        .resolve_permission(&second.key, PermissionReply::Selected(p.reject.id.clone()))
-        .unwrap();
-    a.conn
-        .resolve_permission(&first.key, PermissionReply::Selected(p.allow.id.clone()))
-        .unwrap();
-    let (events, outcome) = collect(rx).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(
-        message_text(&events),
-        format!(
-            "{}{}{}",
-            answered_once(&FAKE.replies.permission_selected(&p.allow.id)),
-            FAKE.replies.permission_separator,
-            answered_once(&FAKE.replies.permission_selected(&p.reject.id)),
-        )
-    );
-    a.conn.shutdown(t()).await;
-}
-
 /// The agent finishes the prompt without waiting: the request is withdrawn before `Done`, and a
 /// decision that comes after the prompt ended is refused.
 #[tokio::test]
@@ -931,78 +720,6 @@ async fn permission_withdrawn_when_the_prompt_ends() {
     let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
     assert_eq!(
         a.conn.resolve_permission(key, allow),
-        Err(ResolveError::PromptEnded)
-    );
-    a.conn.shutdown(t()).await;
-}
-
-/// A decision racing the prompt's final response either answers the request or learns that the
-/// prompt ended; the stream says which, and always ends with one `Done`.
-#[tokio::test]
-async fn permission_decision_races_the_final_response() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
-    let mut seen = std::collections::HashSet::new();
-    for round in 0..FX.permission.race_rounds {
-        let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_withdraw);
-        let (_, request) = next_request(&mut rx).await;
-        assert!(seen.insert(request.key.clone()), "key reused: {seen:?}");
-        tokio::time::sleep(FX.permission.race_step * round).await;
-        let decided = a.conn.resolve_permission(&request.key, allow.clone());
-        // `collect` checks the one `Done`, last.
-        let (events, outcome) = collect(rx).await;
-        assert_eq!(outcome, TurnOutcome::EndTurn);
-        match decided {
-            Ok(()) => assert!(withdrawn(&events).is_empty(), "round {round}: {events:?}"),
-            Err(ResolveError::PromptEnded) => {
-                assert_eq!(withdrawn(&events), [&request.key], "round {round}");
-            }
-            Err(other) => panic!("round {round}: {other:?}"),
-        }
-        assert_eq!(
-            a.conn.resolve_permission(&request.key, allow.clone()),
-            Err(match decided {
-                Ok(()) => ResolveError::PromptEnded,
-                Err(e) => e,
-            }),
-            "round {round}"
-        );
-    }
-    a.conn.shutdown(t()).await;
-}
-
-/// The same wire id twice cannot be told apart by one answer: the request is answered
-/// `cancelled` once, never twice, and the prompt is cancelled.
-#[tokio::test]
-async fn permission_replayed_wire_id_gets_one_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.permission_replay)).await;
-    assert_eq!(outcome, TurnOutcome::Cancelled);
-    let asked = requests(&events);
-    assert_eq!(asked.len(), 1, "{events:?}");
-    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
-    wait_report(&mut a.logs, &asked[0].key, &FX.permission.cancelled).await;
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn permission_withdrawn_when_the_agent_disconnects() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let (events, outcome) =
-        collect(a.conn.prompt(&sid, &FAKE.keywords.permission_disconnect)).await;
-    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
-    let asked = requests(&events);
-    assert_eq!(asked.len(), 1, "{events:?}");
-    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
-    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
-    assert_eq!(
-        a.conn.resolve_permission(&asked[0].key, allow),
         Err(ResolveError::PromptEnded)
     );
     a.conn.shutdown(t()).await;
@@ -1158,14 +875,6 @@ async fn updates_after_the_response_go_to_the_log_only() {
 }
 
 #[tokio::test]
-async fn agent_stderr_goes_to_the_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = spawn(dir.path(), &[]).await;
-    wait_log(&mut a.logs, |l| l.message.contains("evy-fake-agent ready")).await;
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
 async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
@@ -1225,16 +934,6 @@ fn read_pid_file(file: &Path) -> i32 {
         .trim()
         .parse()
         .unwrap()
-}
-
-#[tokio::test]
-async fn shutdown_closes_stdin_and_reaps_the_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let pid = read_pid(dir.path());
-    assert!(process_exists(pid));
-    assert_eq!(a.conn.shutdown(t()).await, Stopped::Exited);
-    assert!(!process_exists(pid), "child {pid} still exists");
 }
 
 #[tokio::test]

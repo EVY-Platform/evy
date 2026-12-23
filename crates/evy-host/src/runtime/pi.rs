@@ -3,12 +3,12 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); write EVY's hook to `<data>/hooks/` and render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); write the hook and the profile again; start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`) and this launch's hook address and token, as the ACP child; record it in `runtimes/pi/process.json`, then run ACP's `initialize`. A start that fails leaves nothing running |
+//! | `prepare` | install the pinned Node, Pi, pi-acp and browser server if missing, and write EVY's hook and Pi's profile (EVY-managed, overwritten each start) |
+//! | `start` | run pi-acp from the install in its own process group, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), and put it on record before it is asked anything. A start that fails leaves nothing running |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL; then the same for every process a command left running (marked with this launch's `runtimes/pi/commands.mark`, see [`process::MarkPlace`]) |
-//! | `cleanup` | end the recorded process group, if it is still the one EVY started, and what its commands left running |
+//! | `stop` | end the process group (pi-acp and the Pi it started), then every process a command left running (see [`process::MarkPlace`]) |
+//! | `cleanup` | the same for a group a crashed host recorded, if it is still the one EVY started |
 //!
 //! The child's environment is the toolchain's allow-list plus the launch section of
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
@@ -16,12 +16,11 @@
 //!
 //! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]),
 //! which `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading
-//! anything else from `agent/extensions/`. A hook that does not load never attaches, and the
-//! engine sends no prompt to a session whose hook has not attached.
+//! anything else from `agent/extensions/`.
 //!
 //! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools` turns on the built-in tools of
-//! the enabled groups (`native_tools.pi` in the settings, packaged with `files`, `shell` and
-//! `browser`) and no other; the managed `mcp.json` supplies EVY's tools and the browser's server.
+//! the enabled groups and no other; the managed `mcp.json` supplies EVY's tools and the browser's
+//! server.
 //! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
 //! address and token. Pi's own `HOME` stays in EVY's data folder; a command runs with the owner's
 //! instead (see `runtime::commands`).
@@ -191,7 +190,6 @@ impl PiAdapter {
         self.layout.pi_home().join(&PI_SESSION.layout.agent_dir)
     }
 
-    /// The workspace: pi-acp's working folder and every session's cwd.
     fn workspace(&self) -> PathBuf {
         self.layout.pi_workspace()
     }
@@ -577,7 +575,6 @@ mod tests {
         host_env: BTreeMap<String, String>,
         absent: Vec<String>,
         passed: Vec<String>,
-        versions: BTreeMap<String, String>,
         command_tail: String,
         not_installed: String,
     }
@@ -683,7 +680,6 @@ mod tests {
         assert_eq!(Path::new(&d.session_cwd), data.join(&l.workspace));
         assert!(Path::new(&d.install).starts_with(data.join(&l.installs)));
         assert!(d.command.ends_with(&l.command_tail), "{}", d.command);
-        assert_eq!(d.versions, l.versions);
         assert_eq!(a.kind(), RuntimeKind::Pi);
         assert_eq!(
             adapter().import_path(&FX.import_path.session_id),
@@ -1009,7 +1005,6 @@ mod tests {
         assert!(!a.record_path().exists());
     }
 
-    /// A hook that cannot be written fails the launch: nothing is started without it.
     #[tokio::test]
     async fn a_hook_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1028,7 +1023,6 @@ mod tests {
         assert!(a.group.lock().unwrap().is_none());
     }
 
-    /// A launch whose command prefix cannot be prepared (no mark can be written) fails.
     #[test]
     fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();

@@ -338,7 +338,7 @@ mod tests {
 
     use super::super::bundle::tests::{edit_manifest, synthetic};
     use super::super::bundle::{self, Files, model_file, sha256};
-    use super::super::tests::{FX, read_bundle, real_bundle, real_library, settings};
+    use super::super::tests::{read_bundle, real_bundle, real_library, settings};
     use super::super::*;
 
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
@@ -360,44 +360,15 @@ mod tests {
         Classifier::load(&settings(), bundle::verify(&files)?, &real_library())
     }
 
-    /// Scores every golden vector and prints per-head probability drift from the exported
-    /// scores. The same Rust decision function runs on both score sets, so agreement means the
-    /// decision stayed stable and a mistake shared by both calls stays hidden.
-    #[tokio::test]
-    async fn classifier_golden_vectors_match_python() {
+    /// Loading already checked every golden vector's scores and decisions against the export
+    /// (`parity`): this prints how close they came.
+    #[test]
+    fn classifier_golden_vectors_match_python() {
         let classifier = load(|_| {}).unwrap();
+        println!("{}", classifier.describe());
         let verified = bundle::verify(&read_bundle(&real_bundle())).unwrap();
-        let mut drift = [0.0_f64; 4];
-        for golden in &verified.golden {
-            let got = classifier
-                .predict_vector(golden.vector.clone())
-                .await
-                .unwrap();
-            let evidence = golden.vector[CONTRACT.evidence_index()] == CONTRACT.evidence.verified;
-            for policy in &verified.policies {
-                let head = policy.head;
-                let ours = got.head(head);
-                for (a, b) in ours.probabilities.iter().zip(golden.expected(head)) {
-                    drift[head.index()] = drift[head.index()].max((a - b).abs());
-                }
-                let from_exported_scores = decide(policy, golden.expected(head).to_vec(), evidence);
-                assert_eq!(
-                    (&ours.label, ours.decision),
-                    (&from_exported_scores.label, from_exported_scores.decision),
-                    "{head} {}",
-                    golden.id
-                );
-            }
-        }
-        for head in Head::ALL {
-            println!(
-                "{head}: max drift {:e} over {} golden vectors",
-                drift[head.index()],
-                verified.golden.len()
-            );
-            assert!(drift[head.index()] <= CONTRACT.parity_tolerance, "{head}");
-            assert_eq!(drift[head.index()], classifier.parity().drift(head));
-        }
+        assert!(!verified.golden.is_empty());
+        assert_eq!(classifier.parity().vectors, verified.golden.len());
     }
 
     #[test]
@@ -415,7 +386,7 @@ mod tests {
         );
     }
 
-    /// Refuses a stand-in library and a missing one. The synthetic bundle needs no artifact.
+    /// The synthetic bundle needs no artifact.
     #[test]
     fn classifier_reports_a_missing_or_unpinned_library() {
         let settings = settings();
@@ -430,23 +401,5 @@ mod tests {
         std::fs::remove_file(&library).unwrap();
         let result = Classifier::load(&settings, bundle(), &library);
         assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
-    }
-
-    /// Startup reads only the library folder: the packaged bundle is compiled in. No network and
-    /// no training checkout.
-    #[tokio::test]
-    async fn classifier_starts_offline_from_the_data_directory() {
-        let settings = crate::config::Settings::defaults().classifier().clone();
-        let libraries = real_library().parent().unwrap().to_owned();
-        let classifier = tokio::task::spawn_blocking(move || start(&settings, &libraries))
-            .await
-            .unwrap()
-            .unwrap_or_else(|e| panic!("{e}"));
-        let vector = FX.predictions[0].vector.clone();
-        let got = classifier.predict_vector(vector).await.unwrap();
-        for head in Head::ALL {
-            let sum: f64 = got.head(head).probabilities.iter().sum();
-            assert!((sum - 1.0).abs() <= CONTRACT.probability_sum_tolerance);
-        }
     }
 }

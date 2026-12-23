@@ -25,7 +25,6 @@
     "model": "m",
     "other_session_id": "evy-other",
     "chain_session_id": "evy-x",
-    "empty_session_id": "evy-e",
     "entry_id_hex_chars": 8,
     "chain": {
       "turns": 300,

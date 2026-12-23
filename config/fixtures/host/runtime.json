@@ -3,15 +3,6 @@
     "capitalised": "Hermes",
     "unknown": "claude"
   },
-  "atomic_write": {
-    "path": "agent/sessions/evy/evy-1.jsonl",
-    "first": "a\n",
-    "second": "b\n"
-  },
-  "progress": {
-    "reported": "installing Pi…",
-    "discarded": "dropped"
-  },
   "group_announced": " (process ",
   "tool_history": {
     "turn": {
@@ -81,13 +72,6 @@
         "input": null,
         "output": null
       }
-    ],
-    "session_id": "evy-tool-history",
-    "cwd": "/tmp/workspace",
-    "model": {
-      "provider": "ollama",
-      "api": "openai-completions",
-      "id": "qwen3.5:9b-mlx"
-    }
+    ]
   }
 }

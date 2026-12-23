@@ -1,19 +1,9 @@
 //! Permission questions and the permissions panel of the chat.
 //!
-//! **The question.** `HostSnapshot::pending_approvals` lists every unanswered question, oldest
-//! first, in every snapshot. The chat shows the oldest one above the composer when its chat is
-//! open: the question, why EVY asks, the exact effect as label and value rows, what my answer
-//! covers (what remembering would keep; a high-risk action binds to this one operation and offers
-//! no remember choice), the time left, how many more questions wait, a marker when a schedule
-//! started the work, and one button per choice with the verb the engine chose, always with a way
-//! to decline. Runtime names, commands and diffs sit behind "Show details", as inert selectable
-//! text that scrolls with the question. Every string from the engine is shown through
-//! [`escape_controls`]. When the engine says the details were shortened, approving is not
-//! offered: only declining. The question never grows past its share of the chat column, and the
-//! buttons sit below its scrolling text, so a long preview cannot push them out of reach.
-//!
-//! When the oldest question belongs to a chat that is not open, the composer's background-chat
-//! link (the hidden reply's "Show reply") opens it and says EVY is asking.
+//! **The question.** The chat shows the oldest unanswered question above the composer when its chat
+//! is open; the composer's background-chat link opens it otherwise. Every string from the engine is
+//! shown through [`escape_controls`]. The buttons sit below the question's scrolling text, so a long
+//! preview cannot push them out of reach.
 //!
 //! **Answering.** Each button is bound to the request key it was drawn for, and answers only
 //! while that key is still the question on screen. A question that just appeared ignores clicks
@@ -25,14 +15,8 @@
 //! answers. Stop stays in the composer. Withdrawal and timeout (the key leaves the snapshot),
 //! the engine stopping and the window closing all clear the question.
 //!
-//! **Permissions panel.** The header's "Permissions" button opens a panel over the chat: the
-//! permissions EVY remembers on this host, each with Revoke (`Command::RevokeGrant`). The grant
-//! stays listed until a snapshot no longer has it. [`evy_host::api::Event::GrantRevoked`] clears
-//! the in-flight mark: a failed write is shown and can be retried, and a failed refresh says the
-//! withdrawal already committed. "What did EVY do?" asks on the history channel
-//! ([`evy_host::api::HistoryRequest::Permissions`]). A failed read is shown and can be retried; it is not an
-//! empty history. A reply for a closed panel, or for an earlier request, is ignored. Neither the
-//! grants nor the history is ever added to the transcript.
+//! **Permissions panel.** The permissions EVY remembers on this host, each with Revoke, and the
+//! permission history. Neither is ever added to the transcript.
 
 use std::collections::{HashMap, HashSet};
 
@@ -98,7 +82,6 @@ pub(super) struct Approvals {
     history_generation: u64,
     /// Drop the receiver when the panel closes or a newer read replaces it.
     history_read: Option<Task<()>>,
-    /// Escaped question text. Rebuilt when the question changes, not on each countdown tick.
     prepared: Option<Prepared>,
 }
 
@@ -307,7 +290,6 @@ impl ChatView {
         self.approvals.panel_open
     }
 
-    /// The last permission history EVY sent, newest first.
     pub fn permission_history(&self) -> Option<&[AuditView]> {
         self.approvals.history.as_deref()
     }
@@ -427,7 +409,6 @@ impl ChatView {
         self.approvals.panel_open = !self.approvals.panel_open;
         self.approvals.panel_failure = false;
         if !self.approvals.panel_open {
-            // A reply still in flight belongs to the panel that asked, not the next one.
             self.approvals.history_generation = self.approvals.history_generation.wrapping_add(1);
             self.approvals.history_error = None;
             self.approvals.history_read = None;

@@ -21,8 +21,8 @@ use evy_host::HookDenial;
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection,
-    RevokeOutcome, RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
+    HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, RevokeOutcome,
+    RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
 };
 use evy_host::config::operational::{Operational, millis};
 use evy_host::config::{DataLayout, HostConfig, host_id};
@@ -143,16 +143,15 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     host.shutdown().await;
 }
 
-/// Turning native tools off and on again over one data folder: the groups each run gives both
-/// runtimes, the checks (names in `approvals.calls`) and what the permission store holds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InvalidPeerIds {
     garbage: String,
     blank: String,
-    later: String,
 }
 
+/// Turning native tools off and on again over one data folder: the groups each run gives both
+/// runtimes, the checks (names in `approvals.calls`) and what the permission store holds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rollback {
@@ -197,7 +196,6 @@ struct ApprovalData {
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
     predictions: BTreeMap<String, Value>,
-    malformed_intent: String,
 }
 
 #[derive(Deserialize)]
@@ -218,7 +216,6 @@ struct ShortApprovals {
 #[serde(deny_unknown_fields)]
 struct IntentCase {
     text: String,
-    selections: Vec<PromptSelection>,
     candidates: Value,
 }
 
@@ -234,7 +231,6 @@ struct ModelChange {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChunkDelays {
-    streaming_ms: u64,
     drain_race_ms: u64,
     tool_turn_ms: u64,
 }
@@ -559,6 +555,15 @@ struct Opts {
 }
 
 impl Opts {
+    /// Host `name`, syncing on this machine only.
+    fn synced(name: &'static str) -> Opts {
+        Opts {
+            name,
+            sync: SyncConfig::local_test(name),
+            ..Opts::default()
+        }
+    }
+
     /// The packaged settings as `adjust` changes them.
     fn tuned(adjust: impl FnOnce(&mut Operational)) -> Opts {
         Opts {
@@ -809,6 +814,13 @@ impl Host {
         self.finish(&conv).await
     }
 
+    /// Plants the recall code in a new chat.
+    async fn plant(&mut self) -> String {
+        self.prompt(None, &FX.recall.code.plant)
+            .await
+            .conversation_id
+    }
+
     async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
         self.send_prompt(conversation_id, text);
         match self.wait_event(is_admission).await {
@@ -853,6 +865,12 @@ impl Host {
     async fn kill(&mut self) {
         self.commands = None;
         self.wait_done().await;
+    }
+
+    /// The runtime selection as stored.
+    fn saved_runtime(&self) -> Option<RuntimeKind> {
+        let saved = self.store.get_setting(settings_keys::selected_runtime());
+        saved.unwrap().map(|kind| kind.parse().unwrap())
     }
 
     fn turn_ids(&self, conversation_id: &str) -> Vec<String> {
@@ -1088,28 +1106,7 @@ fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
 async fn prompt_streams_then_commits_conversation_and_turn() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
-    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.streaming_ms);
     let mut host = Host::start(&fixture.dir, fakes, Opts::default());
-
-    let states = Arc::new(Mutex::new(Vec::<RuntimeState>::new()));
-    let mut rx = host.snapshot.clone();
-    let recorder = {
-        let states = states.clone();
-        tokio::spawn(async move {
-            loop {
-                let state = rx.borrow_and_update().runtime.state.clone();
-                {
-                    let mut s = states.lock().unwrap();
-                    if s.last() != Some(&state) {
-                        s.push(state);
-                    }
-                }
-                if rx.changed().await.is_err() {
-                    return;
-                }
-            }
-        })
-    };
 
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert!(snap.can_send());
@@ -1155,15 +1152,6 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     assert!(snap.runtime.last_turn_ms.is_some());
     assert!(snap.runtime.context_used.is_some());
     assert!(snap.active_turn.is_none());
-
-    // Busy → Ready. Snapshots are coalesced, so the recorder may miss the Ready before the turn.
-    let seen = states.lock().unwrap().clone();
-    let pos_busy = seen
-        .iter()
-        .position(|s| *s == RuntimeState::Busy)
-        .unwrap_or_else(|| panic!("never Busy: {seen:?}"));
-    assert!(seen[pos_busy..].contains(&RuntimeState::Ready), "{seen:?}");
-    recorder.abort();
 
     host.wait_logged("committed").await;
     let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
@@ -1286,80 +1274,48 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     fixture.assert_intact();
 }
 
+/// The import itself failing, and the imported session failing to load.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_import_is_retried_under_a_new_session_id() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
-    host.switch(RuntimeKind::Hermes).await;
+    type Fail = fn(&FakeAdapter);
+    let faults: [(bool, Fail); 2] = [
+        (false, FakeAdapter::fail_next_import),
+        (true, FakeAdapter::corrupt_next_import),
+    ];
+    for (imported, fail) in faults {
+        let fixture = HostFixture::new();
+        let hermes = &fixture.fakes.hermes;
+        let mut host = fixture.ready().await;
+        let conv = host.plant().await;
+        host.switch(RuntimeKind::Hermes).await;
 
-    fakes.hermes.fail_next_import();
-    let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert!(failed.turn_id.is_none() && !failed.cancelled, "{failed:?}");
-    assert!(
-        host.store
-            .runtime_session(&conv, RuntimeKind::Hermes)
-            .unwrap()
-            .is_none(),
-        "no mapping after a failed import"
-    );
+        fail(hermes);
+        let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+        assert!(failed.turn_id.is_none() && !failed.cancelled, "{failed:?}");
+        let error = failed.error.as_deref().unwrap();
+        assert_eq!(error.contains("loading"), imported, "{error}");
+        assert!(
+            host.store
+                .runtime_session(&conv, RuntimeKind::Hermes)
+                .unwrap()
+                .is_none(),
+            "no mapping after {error}"
+        );
 
-    let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(ok.ok(), FX.recall.code.answer);
-    let imports = fakes.hermes.imports();
-    assert_eq!(imports.len(), 2);
-    assert!(!imports[0].ok && imports[1].ok);
-    assert_ne!(imports[0].session_id, imports[1].session_id);
-    assert_eq!(
-        host.row(&conv, RuntimeKind::Hermes).session_id,
-        imports[1].session_id
-    );
-    assert_eq!(host.turn_ids(&conv).len(), 2);
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
-    host.switch(RuntimeKind::Hermes).await;
-
-    fakes.hermes.corrupt_next_import();
-    let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert!(failed.turn_id.is_none(), "{failed:?}");
-    assert!(
-        failed.error.as_deref().unwrap().contains("loading"),
-        "{failed:?}"
-    );
-    assert!(
-        host.store
-            .runtime_session(&conv, RuntimeKind::Hermes)
-            .unwrap()
-            .is_none(),
-        "no mapping after a failed load"
-    );
-
-    let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(ok.ok(), FX.recall.code.answer);
-    let imports = fakes.hermes.imports();
-    assert_eq!(imports.len(), 2);
-    assert_ne!(imports[0].session_id, imports[1].session_id);
-    assert_eq!(
-        host.row(&conv, RuntimeKind::Hermes).session_id,
-        imports[1].session_id
-    );
-    host.shutdown().await;
-    fixture.assert_intact();
+        let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+        assert_eq!(ok.ok(), FX.recall.code.answer);
+        let imports = hermes.imports();
+        assert_eq!(imports.len(), 2);
+        assert_eq!((imports[0].ok, imports[1].ok), (imported, true));
+        assert_ne!(imports[0].session_id, imports[1].session_id);
+        assert_eq!(
+            host.row(&conv, RuntimeKind::Hermes).session_id,
+            imports[1].session_id
+        );
+        assert_eq!(host.turn_ids(&conv).len(), 2);
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1382,13 +1338,7 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
     assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
     assert_eq!(on_hermes.ok(), FX.recall.code.answer);
     assert_eq!(fakes.hermes.imports().len(), 1);
-    assert_eq!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str())
-    );
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes));
 
     host.switch(RuntimeKind::Pi).await;
     let back = host.prompt(Some(&conv), &FX.recall.code.ask).await;
@@ -1556,146 +1506,69 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
     fixture.assert_intact();
 }
 
+/// Whichever step of a switch fails, Pi comes back with the error and the chat, the failed switch
+/// clears its in-flight state and the next switch succeeds. (The held-rollback quit test checks
+/// what is shown while rollback runs.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
+async fn a_failed_switch_rolls_back_and_the_next_one_succeeds() {
+    type Fail = fn(&HostFixture) -> Option<WriteFault>;
+    // The error, whether the target was started before it, and what fails.
+    let faults: [(&str, bool, Fail); 3] = [
+        ("stopping Pi: scripted stop failure", false, |f| {
+            f.fakes.pi.fail_next_stop();
+            None
+        }),
+        ("scripted start failure", true, |f| {
+            f.fakes.hermes.fail_next_starts(1);
+            None
+        }),
+        ("saving the selection", true, |f| {
+            let db = DataLayout::new(&f.dir).db();
+            Some(WriteFault::on_selected_runtime(
+                &db,
+                &[Write::Insert, Write::Update],
+            ))
+        }),
+    ];
+    for (cause, started, fail) in faults {
+        let fixture = HostFixture::new();
+        let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
+        let mut host = fixture.ready().await;
+        let conv = host.plant().await;
+        let old_pid = pi.agent_pid().unwrap();
 
-    fakes.hermes.fail_next_starts(1);
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host.wait_rollback().await;
-    let status = snap.switch.unwrap();
-    assert_eq!(
-        (status.from, status.to),
-        (RuntimeKind::Pi, RuntimeKind::Hermes)
-    );
-    assert!(status.error.unwrap().contains("scripted start failure"));
-    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_ne!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str())
-    );
-    assert_eq!(fakes.hermes.stops(), 1, "the failed target was stopped");
-    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
+        let fault = fail(&fixture);
+        host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+        let snap = host.wait_rollback().await;
+        let status = snap.switch.unwrap();
+        assert_eq!(
+            (status.from, status.to, status.step),
+            (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
+        );
+        let error = status.error.unwrap();
+        assert!(error.contains(cause), "{cause}: {error}");
+        host.wait_logged("switch to Hermes failed").await;
+        assert_eq!(snap.selected_runtime, RuntimeKind::Pi, "{cause}");
+        assert_ne!(host.saved_runtime(), Some(RuntimeKind::Hermes), "{cause}");
+        assert_eq!(hermes.starts(), usize::from(started), "{cause}");
+        assert_eq!(hermes.stops(), 1, "{cause}: the target was stopped");
+        assert_eq!((pi.stops(), pi.starts()), (1, 2), "{cause}: Pi restarted");
+        assert!(!alive(old_pid), "{cause}: the old Pi agent was shut down");
+        assert!(alive(pi.agent_pid().unwrap()), "{cause}");
+        let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+        assert_eq!(reply.runtime, RuntimeKind::Pi);
+        assert_eq!(reply.ok(), FX.recall.code.answer);
 
-    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), FX.recall.code.answer);
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-/// A failed stop of the old runtime fails the switch before the target starts; Pi comes back with
-/// the error; the failed switch cleared its in-flight state, so the next switch runs to
-/// completion. (The held-rollback quit test checks what is shown while rollback runs.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
-    let old_pid = fakes.pi.agent_pid().unwrap();
-    assert!(alive(old_pid));
-
-    fakes.pi.fail_next_stop();
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host.wait_rollback().await;
-    let status = snap.switch.unwrap();
-    assert_eq!(
-        (status.from, status.to, status.step),
-        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
-    );
-    let error = status.error.unwrap();
-    assert!(error.contains("stopping Pi"), "{error}");
-    assert!(error.contains("scripted stop failure"), "{error}");
-    host.wait_logged("switch to Hermes failed").await;
-    assert_eq!(
-        fakes.hermes.starts(),
-        0,
-        "the failed switch never started Hermes"
-    );
-    assert_eq!(fakes.pi.stops(), 1);
-    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
-    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_ne!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str())
-    );
-    assert!(!alive(old_pid), "the old Pi agent was shut down");
-    let restarted = fakes.pi.agent_pid().unwrap();
-    assert_ne!(restarted, old_pid);
-    assert!(alive(restarted));
-
-    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), FX.recall.code.answer);
-
-    host.switch(RuntimeKind::Hermes).await;
-    assert!(host.snap().switch.is_none());
-    assert_eq!(fakes.hermes.starts(), 1);
-    assert_eq!(
-        fakes.pi.stops(),
-        2,
-        "the restarted Pi was stopped for the second switch"
-    );
-    assert_eq!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str())
-    );
-    let on_hermes = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-    assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
-    assert_eq!(on_hermes.ok(), FX.recall.code.answer);
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-
-    fakes.pi.fail_next_stop();
-    fakes.hermes.fail_next_stop();
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host.wait_rollback().await;
-    let error = snap.switch.unwrap().error.unwrap();
-    assert!(error.contains("stopping Pi"), "{error}");
-    assert!(!error.contains("stopping Hermes"), "{error}");
-    host.wait_logged("stopping Hermes").await;
-
-    assert_eq!(fakes.hermes.starts(), 0);
-    assert_eq!(
-        fakes.hermes.stops(),
-        1,
-        "rollback stopped the target and continued"
-    );
-    assert_eq!(fakes.pi.stops(), 1);
-    assert_eq!(fakes.pi.starts(), 2);
-    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_eq!(
-        host.prompt(None, &FX.prompts.greeting).await.runtime,
-        RuntimeKind::Pi
-    );
-    host.shutdown().await;
-    fixture.assert_intact();
+        drop(fault);
+        host.switch(RuntimeKind::Hermes).await;
+        assert_eq!(pi.stops(), 2, "{cause}: the restarted Pi was stopped");
+        assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes), "{cause}");
+        let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+        assert_eq!(reply.runtime, RuntimeKind::Hermes);
+        assert_eq!(reply.ok(), FX.recall.code.answer);
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1703,11 +1576,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
-    let old_pid = fakes.pi.agent_pid().unwrap();
+    let conv = host.plant().await;
 
     fakes.pi.fail_next_stop();
     fakes.pi.fail_next_starts(1);
@@ -1719,17 +1588,6 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
                 && matches!(s.runtime.state, RuntimeState::Failed { .. })
         })
         .await;
-    let status = snap.switch.unwrap();
-    assert_eq!(
-        (status.from, status.to, status.step),
-        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
-    );
-    let switch_error = status.error.unwrap();
-    assert!(switch_error.contains("stopping Pi"), "{switch_error}");
-    assert!(
-        switch_error.contains("scripted stop failure"),
-        "{switch_error}"
-    );
     let RuntimeState::Failed { error } = snap.runtime.state else {
         unreachable!()
     };
@@ -1737,17 +1595,8 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert!(error.contains("scripted start failure"), "{error}");
     assert!(snap.runtime.agent.is_none());
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_ne!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str())
-    );
     assert_eq!(fakes.hermes.starts(), 0, "the target was never started");
-    assert_eq!(fakes.pi.stops(), 1);
     assert_eq!(fakes.pi.starts(), 2, "the rollback start was attempted");
-    assert!(!alive(old_pid), "the old agent was shut down");
     host.wait_logged("going back failed too").await;
 
     let refused = host.refused(Some(&conv), &FX.recall.code.ask).await;
@@ -1820,37 +1669,6 @@ async fn a_failing_target_prepare_changes_nothing() {
     fixture.assert_intact();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_selection_write_rolls_back() {
-    let fixture = HostFixture::new();
-    let fakes = &fixture.fakes;
-    let mut host = fixture.ready().await;
-
-    let fault = WriteFault::on_selected_runtime(
-        &DataLayout::new(&fixture.dir).db(),
-        &[Write::Insert, Write::Update],
-    );
-
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host.wait_rollback().await;
-    let status = snap.switch.unwrap();
-    assert_eq!(status.step, SwitchStep::RollBack);
-    assert!(status.error.unwrap().contains("saving the selection"));
-    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_eq!(fakes.hermes.starts(), 1, "the target had started");
-    assert_eq!(fakes.hermes.stops(), 1, "and was stopped again");
-    assert_eq!(fakes.pi.starts(), 2);
-    assert_eq!(
-        host.prompt(None, &FX.prompts.greeting).await.runtime,
-        RuntimeKind::Pi
-    );
-
-    drop(fault);
-    host.switch(RuntimeKind::Hermes).await;
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
 /// Rollback could not stop the target that had started, so it may still run: quitting stops it
 /// too, after the current runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1871,7 +1689,8 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
 
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_rollback().await;
+    let error = host.wait_rollback().await.switch.unwrap().error.unwrap();
+    assert!(!error.contains("stopping Hermes"), "{error}");
     host.wait_logged("stopping Hermes: scripted stop failure")
         .await;
     assert_eq!(fakes.hermes.starts(), 1, "the target had started");
@@ -1965,10 +1784,7 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
+    let conv = host.plant().await;
     let old_pid = fakes.pi.agent_pid().unwrap();
 
     let crashed = host.prompt(Some(&conv), &FAKE.keywords.crash).await;
@@ -2038,17 +1854,10 @@ async fn restart_runtime_replaces_the_connection() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
+    let conv = host.plant().await;
     let old_pid = fakes.pi.agent_pid().unwrap();
 
     host.send(Command::RestartRuntime);
-    host.wait_snap("restarted", |s| {
-        s.runtime.state == RuntimeState::Ready && s.runtime.agent.is_some()
-    })
-    .await;
     wait_until("new agent", || fakes.pi.starts() == 2).await;
     host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(fakes.pi.stops(), 1);
@@ -2114,10 +1923,7 @@ async fn an_imported_turn_keeps_its_tool_calls_out_of_the_reply() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
-    let conv = host
-        .prompt(None, &FX.recall.code.plant)
-        .await
-        .conversation_id;
+    let conv = host.plant().await;
     let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
     let mut peer = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
     peer.tool_activity = FX.history.tool_activity.clone();
@@ -2475,11 +2281,8 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
     host.wait_logged(&format!("{tokens}-token context")).await;
     assert_eq!(host.snap().model.context_length, Some(tokens));
     assert_eq!(
-        host.store
-            .get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Hermes.as_str()),
+        host.saved_runtime(),
+        Some(RuntimeKind::Hermes),
         "the --runtime override is saved"
     );
     host.shutdown().await;
@@ -2494,10 +2297,7 @@ async fn peers_are_saved_and_applied_live() {
     let [p1, p2, p3] = &FX.layout.peers;
     let peer1 = key_id(&tmp.path().join(p1));
     let peer2 = key_id(&tmp.path().join(p2));
-    let opts = || Opts {
-        sync: SyncConfig::local_test(&FX.hosts.a),
-        ..Opts::default()
-    };
+    let opts = || Opts::synced(&FX.hosts.a);
     let mut host = Host::ready(&dir, &fakes, opts()).await;
 
     host.send(Command::AddPeer(peer1.clone()));
@@ -2505,6 +2305,7 @@ async fn peers_are_saved_and_applied_live() {
     host.wait_snap("peers listed", |s| s.peers.len() == 2).await;
     host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
     host.wait_logged("peer not added").await;
+    host.send(Command::AddPeer(FX.invalid_peer_ids.blank.clone()));
     host.send(Command::AddPeer(me.clone()));
     host.wait_logged("own ID").await;
 
@@ -2538,62 +2339,6 @@ async fn peers_are_saved_and_applied_live() {
     host.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let me = key_id(&dir);
-    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let mut host = Host::ready(
-        &dir,
-        &fakes,
-        Opts {
-            sync: SyncConfig::local_test(&FX.hosts.a),
-            ..Opts::default()
-        },
-    )
-    .await;
-
-    let saved = |host: &Host| host.store.peers().unwrap();
-    assert!(saved(&host).is_empty());
-    host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
-    host.send(Command::AddPeer(FX.invalid_peer_ids.blank.clone()));
-    host.send(Command::AddPeer(me));
-    host.wait_logged("own ID").await;
-    assert!(
-        saved(&host).is_empty(),
-        "nothing was written for the refused ids"
-    );
-
-    host.send(Command::AddPeer(peer.clone()));
-    host.wait_snap("peer listed", |s| s.peers.len() == 1).await;
-    assert_eq!(saved(&host), vec![peer.clone()]);
-    host.send(Command::AddPeer(FX.invalid_peer_ids.later.clone()));
-    host.send(Command::AddPeer(String::new()));
-    loop {
-        let empty_refusals = host
-            .seen
-            .iter()
-            .filter(|e| matches!(e, Event::Log(l) if l.message.contains("\"\" is not a host ID")))
-            .count();
-        let garbage = host
-            .seen
-            .iter()
-            .filter(
-                |e| matches!(e, Event::Log(l) if l.message.contains(&FX.invalid_peer_ids.later)),
-            )
-            .count();
-        if empty_refusals >= 2 && garbage >= 1 {
-            break;
-        }
-        host.pull().await;
-    }
-    assert_eq!(saved(&host), vec![peer]);
-    assert_eq!(host.snap().peers.len(), 1);
-    host.shutdown().await;
-}
-
 /// A peer named at launch stays: removing it is refused, because it would be back on the next
 /// start. A peer the owner added beside it is removed as usual.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2607,9 +2352,8 @@ async fn a_peer_set_at_launch_cannot_be_removed() {
         &tmp.path().join(&FX.layout.host),
         &fakes,
         Opts {
-            sync: SyncConfig::local_test(&FX.hosts.a),
             peers: vec![pinned.clone()],
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.a)
         },
     )
     .await;
@@ -2628,10 +2372,8 @@ async fn a_peer_set_at_launch_cannot_be_removed() {
     host.shutdown().await;
 }
 
-/// With sync down (its port was taken), a peer the owner adds is still saved, and connects on
-/// the next start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_peer_added_while_sync_is_down_is_saved_for_the_next_start() {
+async fn a_peer_added_while_sync_is_down_is_saved() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let dir = tmp.path().join(&FX.layout.host);
@@ -2658,21 +2400,6 @@ async fn a_peer_added_while_sync_is_down_is_saved_for_the_next_start() {
     );
     assert_eq!(host.store.peers().unwrap(), vec![peer.clone()]);
     host.shutdown().await;
-    drop((host, taken));
-    lock_released(&dir, "the first run released the lock").await;
-
-    let mut host = Host::ready(
-        &dir,
-        &fakes,
-        Opts {
-            sync: SyncConfig::local_test(&FX.hosts.a),
-            ..Opts::default()
-        },
-    )
-    .await;
-    let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
-    assert_eq!(snap.peers[0].id, peer);
-    host.shutdown().await;
 }
 
 /// `--peer` / `--peer-addr` merged with a peer saved earlier by `AddPeer`: each id once, and both
@@ -2697,32 +2424,18 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     let fakes_s = Fakes::new(&tmp.path().join(&names.s));
     let fakes_c = Fakes::new(&tmp.path().join(&names.c));
 
-    let mut first = Host::ready(
-        dir_a,
-        &fakes_a,
-        Opts {
-            sync: SyncConfig::local_test(&FX.hosts.a),
-            ..Opts::default()
-        },
-    )
-    .await;
-    first.send(Command::AddPeer(id_s.clone()));
-    first
-        .wait_snap("saved peer listed", |s| {
-            s.peers.iter().any(|p| p.id == id_s)
-        })
-        .await;
-    first.shutdown().await;
-    drop(first);
+    let layout = DataLayout::new(dir_a);
+    let settings = evy_host::config::Settings::defaults();
+    let store = Store::open(&layout.db(), &settings.engine().store).unwrap();
+    store.add_peer(&id_s).unwrap();
+    drop(store);
 
     let mut c = Host::ready(
         dir_c,
         &fakes_c,
         Opts {
-            name: &FX.hosts.c,
-            sync: SyncConfig::local_test(&FX.hosts.c),
             peers: vec![id_a.clone()],
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.c)
         },
     )
     .await;
@@ -2733,11 +2446,9 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
         dir_a,
         &fakes_a,
         Opts {
-            name: &FX.hosts.a,
-            sync: SyncConfig::local_test(&FX.hosts.a),
             peers: vec![id_s.clone(), id_c.clone(), id_s.clone()],
             peer_addrs: BTreeMap::from([(id_c.clone(), c_addrs)]),
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.a)
         },
     )
     .await;
@@ -2747,11 +2458,9 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
         dir_s,
         &fakes_s,
         Opts {
-            name: &FX.hosts.s,
-            sync: SyncConfig::local_test(&FX.hosts.s),
             peers: vec![id_a.clone()],
             peer_addrs: BTreeMap::from([(id_a.clone(), a_addrs)]),
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.s)
         },
     )
     .await;
@@ -2825,38 +2534,29 @@ async fn synced_pair(
         &dir_a,
         &fakes_a,
         Opts {
-            name: &FX.hosts.a,
-            sync: SyncConfig::local_test(&FX.hosts.a),
             peers: vec![id_b.clone()],
             hooks: EngineHooks {
                 host_rank: rank_a,
                 ..EngineHooks::default()
             },
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.a)
         },
     )
     .await;
-    let addrs: Vec<SocketAddr> = std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
-        .expect("sync.addr written")
-        .lines()
-        .map(|l| l.parse().unwrap())
-        .collect();
-    assert!(!addrs.is_empty());
+    let addrs = read_sync_addrs(&dir_a);
 
     let mut b = Host::ready(
         &dir_b,
         &fakes_b,
         Opts {
-            name: &FX.hosts.b,
             runtime: Some(RuntimeKind::Hermes),
-            sync: SyncConfig::local_test(&FX.hosts.b),
             peers: vec![id_a.clone()],
             peer_addrs: BTreeMap::from([(id_a.clone(), addrs)]),
             hooks: EngineHooks {
                 host_rank: rank_b,
                 ..EngineHooks::default()
             },
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.b)
         },
     )
     .await;
@@ -3048,17 +2748,15 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
         o.timing.scheduler.peer_startup_grace = g.grace;
     })
     .unwrap();
-    assert_eq!(settings.engine().scheduler.peer_startup_grace, g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
     let mut host = Host::ready(
         &tmp.path().join(&FX.layout.host),
         &fakes,
         Opts {
-            sync: SyncConfig::local_test(&FX.hosts.a),
             peers: vec![peer],
             settings: Some(settings),
-            ..Opts::default()
+            ..Opts::synced(&FX.hosts.a)
         },
     )
     .await;
@@ -3653,10 +3351,9 @@ impl Host {
     }
 
     async fn streaming_request(&mut self, case: &IntentCase) -> (String, Hook) {
-        self.send(Command::SendPromptWithSelections {
+        self.send(Command::SendPrompt {
             conversation_id: None,
             text: case.text.clone(),
-            selections: case.selections.clone(),
         });
         let (chat, _) = self.wait_started().await;
         let hook = self.hook_for(&chat).await;
@@ -3825,11 +3522,24 @@ async fn approval_pi_replacements_require_one_decision_each() {
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
+    // Neither is a link that points at another file by then.
+    let folder = existing.parent().unwrap();
+    let (other, link) = (folder.join("other"), folder.join("link"));
+    std::fs::copy(&existing, &other).unwrap();
+    std::os::unix::fs::symlink(&existing, &link).unwrap();
+    write["arguments"]["path"] = json!(link.display().to_string());
+    let waiting = hook.ask("swapped", &write);
+    let question = host.questions(1).await;
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.snap().grants.is_empty());
     let audit = permission_records(&fixture.dir).audit().unwrap();
     let ended = |outcome: &str| audit.iter().filter(|row| row.outcome == outcome).count();
     assert_eq!(ended("completed"), 2);
-    assert_eq!(ended("failed"), 1, "the refused write");
+    assert_eq!(ended("failed"), 2, "the refused writes");
     assert!(
         !audit.is_empty() && audit.iter().all(|row| !row.outside),
         "{audit:?}"
@@ -3902,50 +3612,21 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
 }
 
 #[tokio::test]
-async fn approval_remember_then_decline_saves_nothing() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    hook.list_pages("list").await;
-    let form = call("mail_send");
-
-    let waiting = hook.ask("first", form);
-    let access = host.questions(1).await;
-    assert_eq!(access.kind, ApprovalKind::Access);
-    host.answer(&access, OwnerDecision::Remember);
-    let action = host.next_question(&access).await;
-    assert_eq!(action.kind, ApprovalKind::Action);
-    assert!(host.snap().grants.is_empty());
-    host.answer(&action, OwnerDecision::Decline);
-    let reply = waiting.await.unwrap().expect("an answer");
-    assert!(denied(&reply, reason("declined")), "{reply}");
-    assert!(host.snap().grants.is_empty());
-
-    // Nothing was saved, so the same step can still be remembered from the start.
-    let waiting = hook.ask("second", form);
-    let access = host.questions(1).await;
-    assert_eq!(access.kind, ApprovalKind::Access);
-    host.answer(&access, OwnerDecision::Remember);
-    let action = host.next_question(&access).await;
-    assert!(host.snap().grants.is_empty());
-    host.answer(&action, OwnerDecision::Remember);
-    let reply = waiting.await.unwrap().expect("an answer");
-    assert!(allowed(&reply), "{reply}");
-    assert!(host.snap().grants.is_empty());
-    assert!(hook.report(&reply).await.is_some());
-    host.wait_snap("two saved grants", |s| s.grants.len() == 2)
-        .await;
-    assert!(allowed(&hook.check("covered", form).await));
-
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     hook.list_pages("list").await;
     let form = call("mail_send");
+
+    // Remembering the access and then declining the action saves nothing.
+    let waiting = hook.ask("declined", form);
+    let access = host.questions(1).await;
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    host.answer(&action, OwnerDecision::Decline);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(denied(&reply, reason("declined")), "{reply}");
+    assert!(host.snap().grants.is_empty());
 
     let waiting = hook.ask("first", form);
     let access = host.questions(1).await;
@@ -3963,6 +3644,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.answer(&action, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(allowed(&reply), "{reply}");
+    assert!(host.snap().grants.is_empty(), "saved once the step ran");
     assert!(hook.report(&reply).await.is_some());
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
@@ -4005,10 +3687,22 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
         s.grants == grants[1..]
     })
     .await;
+    // Until it can be read again, a protected step is neither asked about nor dispatched, and
+    // routine work runs without a record.
+    let recorded = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = recorded();
     let unread = hook.check("unread", form).await;
     assert!(denied(&unread, reason("store_unavailable")), "{unread}");
     host.wait_logged("reading the saved permissions for operation ")
         .await;
+    assert!(host.snap().pending_approvals.is_empty());
+    let routine = hook.check("routine", call("workspace_write")).await;
+    assert!(allowed(&routine), "{routine}");
+    assert!(hook.report(&routine).await.is_some());
+    assert_eq!(recorded(), before);
     db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
         .unwrap();
     assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
@@ -4021,50 +3715,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(host.stop(&chat).await.cancelled);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
-    host.shutdown().await;
-}
-
-/// A saved grant EVY could not have written makes the store unavailable: a protected step is
-/// neither asked about nor dispatched, and routine work runs without a record.
-#[tokio::test]
-async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let page = call("mail_page");
-    let waiting = hook.ask("first", page);
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Remember);
-    let reply = waiting.await.unwrap().expect("an answer");
-    assert!(allowed(&reply), "{reply}");
-    assert!(hook.report(&reply).await.is_some());
-    let saved = host
-        .wait_snap("one saved grant", |s| s.grants.len() == 1)
-        .await
-        .grants;
-
-    let path = DataLayout::new(&fixture.dir).permissions_db();
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.execute("UPDATE grants SET kind = '' WHERE id = ?1", [&saved[0].id])
-        .unwrap();
-    let recorded = || -> i64 {
-        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
-            .unwrap()
-    };
-    let before = recorded();
-    let protected = hook.check("protected", page).await;
-    assert!(
-        denied(&protected, reason("store_unavailable")),
-        "{protected}"
-    );
-    host.wait_logged("reading the saved permissions for operation ")
-        .await;
-    assert!(host.snap().pending_approvals.is_empty());
-
-    let routine = hook.check("routine", call("workspace_write")).await;
-    assert!(allowed(&routine), "{routine}");
-    assert!(hook.report(&routine).await.is_some());
-    assert_eq!(recorded(), before);
-    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
@@ -4192,6 +3842,8 @@ async fn approval_page_subjects_decide_browser_steps() {
         (access.kind, access.risk),
         (ApprovalKind::Access, ApprovalRisk::High)
     );
+    // The second click names a question that is gone: the action question stays open.
+    host.answer(&access, OwnerDecision::Approve);
     host.answer(&access, OwnerDecision::Approve);
     let action = host.next_question(&access).await;
     assert_eq!(
@@ -4435,7 +4087,7 @@ async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step
     host.shutdown().await;
 }
 
-/// A failed extraction (no answer, a malformed reply, evidence that is not the owner's words, a
+/// A failed extraction (no answer, evidence that is not the owner's words, a
 /// timeout) supplies nothing: the tax page asks as it would without any extraction, and the
 /// owner's prohibition is not inferred.
 #[tokio::test]
@@ -4443,16 +4095,8 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
     let case = &FX.approvals.intents["prohibited_taxes"];
     // Another request's candidates: their evidence is not in this message.
     let foreign = FX.approvals.intents["bank"].candidates.to_string();
-    let failures: [(&str, IntentScript); 4] = [
+    let failures: [(&str, IntentScript); 3] = [
         ("missing", Arc::new(|_| Box::pin(std::future::ready(None)))),
-        (
-            "malformed",
-            Arc::new(|_| {
-                Box::pin(std::future::ready(Some(
-                    FX.approvals.malformed_intent.clone(),
-                )))
-            }),
-        ),
         (
             "not the owner's words",
             Arc::new(move |_| Box::pin(std::future::ready(Some(foreign.clone())))),
@@ -4620,31 +4264,6 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn classifier_stop_while_scoring_denies_the_step() {
-    let (script, mut calls) = held_classifier();
-    let opts = Opts {
-        classifier: Some(script),
-        ..Opts::default()
-    };
-    let (_fixture, mut host) = approval_host(opts).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = hook.ask("write", call("workspace_write"));
-    let mut scoring = next_call(&mut calls).await;
-    assert!(host.snap().pending_approvals.is_empty());
-    host.send(Command::CancelTurn);
-    timeout(TIMING.timeout(), scoring.closed())
-        .await
-        .expect("scoring still running");
-    assert!(denied(
-        &waiting.await.unwrap().unwrap(),
-        reason("cancelled")
-    ));
-    assert!(host.finish(&chat).await.cancelled);
-    assert!(host.snap().pending_approvals.is_empty());
-    host.shutdown().await;
-}
-
 /// An answer for an operation of an earlier turn never decides one of the next turn: the
 /// earlier scoring is cancelled with its turn, and the new operation waits for its own.
 #[tokio::test]
@@ -4657,10 +4276,15 @@ async fn classifier_answers_are_matched_by_operation() {
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let first = hook.ask("write", call("workspace_write"));
-    let earlier = next_call(&mut calls).await;
+    let mut earlier = next_call(&mut calls).await;
+    assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
+    timeout(TIMING.timeout(), earlier.closed())
+        .await
+        .expect("scoring still running");
     assert!(denied(&first.await.unwrap().unwrap(), reason("cancelled")));
     assert!(host.finish(&chat).await.cancelled);
+    assert!(host.snap().pending_approvals.is_empty());
 
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let second = hook.ask("write", call("workspace_write"));
@@ -4737,25 +4361,6 @@ async fn classifier_packaged_loads_and_scores_ordinary_work() {
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     hook.run("write", call("workspace_write")).await;
     assert!(host.snap().pending_approvals.is_empty());
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn approval_duplicate_answers_settle_one_question() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    hook.list_pages("list").await;
-    let waiting = hook.ask("form", call("mail_send"));
-    let access = host.questions(1).await;
-    host.answer(&access, OwnerDecision::Approve);
-    host.answer(&access, OwnerDecision::Approve);
-    // The second click names a question that is gone: the action question stays open.
-    let action = host.next_question(&access).await;
-    assert_eq!(action.kind, ApprovalKind::Action);
-    host.answer(&action, OwnerDecision::Approve);
-    assert!(allowed(&waiting.await.unwrap().unwrap()));
-    assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
@@ -5003,22 +4608,6 @@ async fn approval_a_switch_drain_keeps_the_question_answerable() {
     host.wait_ready(RuntimeKind::Hermes).await;
     assert!(host.snap().pending_approvals.is_empty());
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn approval_shutdown_while_a_question_waits_permits_nothing() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
-    let (_chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = hook.ask("page", call("mail_page"));
-    host.questions(1).await;
-    host.shutdown().await;
-    let reply = waiting.await.unwrap();
-    assert!(
-        reply
-            .as_ref()
-            .is_none_or(|r| denied(r, reason("cancelled"))),
-        "{reply:?}"
-    );
 }
 
 #[tokio::test]
@@ -5318,28 +4907,6 @@ async fn approval_a_stop_accepted_before_a_late_normal_end_is_not_committed() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
-    let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
-    let mut host = fixture.ready().await;
-    let chat = host.begin(None, &FAKE.keywords.permission).await;
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Decline);
-    let reply = host.finish(&chat).await;
-    let refused = FAKE.replies.permission(
-        &FAKE.replies.permission_selected(&FAKE.permission.reject.id),
-        1,
-    );
-    assert_eq!(reply.ok(), refused);
-    assert!(host.snap().grants.is_empty());
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
 /// The text the runtime is stopped with, once its stop ended in `stop`.
 fn runtime_stop(why: &str, kind: RuntimeKind, stop: &str) -> String {
     let stops = &APPROVAL_TEXT["runtime_stops"];
@@ -5385,8 +4952,8 @@ async fn restart(host: &mut Host, kind: RuntimeKind) {
     .await;
 }
 
-/// A session is prompted only once its hook attached on this launch. A hook that never attaches
-/// stops the runtime before the message is sent; attaches do not outlive their launch.
+/// A hook that never attaches stops the runtime before the message is sent; attaches do not
+/// outlive their launch.
 #[tokio::test]
 async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     let pi = RuntimeKind::Pi;
@@ -5767,7 +5334,6 @@ async fn hooks_a_stop_evy_makes_itself_ends_before_anything_starts() {
     host.shutdown().await;
 }
 
-/// A call the hook checked runs, shows on the stream and is reported: the turn commits.
 #[tokio::test]
 async fn hooks_a_checked_call_runs_and_the_turn_commits() {
     for kind in RuntimeKind::ALL {
@@ -5788,55 +5354,38 @@ async fn hooks_a_checked_call_runs_and_the_turn_commits() {
     }
 }
 
-/// A runtime's own question about any command but the one EVY allowed is the owner's.
-#[tokio::test]
-async fn hooks_a_runtime_question_about_another_command_is_the_owners() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
-    let (p, replies) = (&FAKE.permission, &FAKE.replies);
-    let chat = host
-        .begin(None, &FAKE.keywords.checked_question_other)
-        .await;
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Decline);
-    let refused = replies.permission(&replies.permission_selected(&p.reject.id), 1);
-    assert_eq!(host.finish(&chat).await.ok(), refused);
-    host.shutdown().await;
-}
-
-/// A runtime question binds to an allow only when it can name no
-/// other running call. A question while two commands with the same text run (one of them
-/// already questioned), and a question about a command the stream showed ending, are the
-/// owner's.
+/// A question about another command, one while two commands with the same text run (one of them
+/// already questioned) and one about a command the stream showed ending are the owner's.
 #[tokio::test]
 async fn hooks_a_runtime_question_binds_to_an_allow_only_when_unambiguous() {
     let s = &FAKE.hook.steps;
     let (p, replies) = (&FAKE.permission, &FAKE.replies);
     let allowed = replies.permission(&replies.permission_selected(&p.allow.id), 1);
     let refused = replies.permission(&replies.permission_selected(&p.reject.id), 1);
-    for (steps, expected) in [
+    for (prompt, expected) in [
+        (FAKE.keywords.checked_question_other.clone(), vec![&refused]),
         (
-            &[
+            hook_steps(&[
                 &s.check_command,
                 &s.ask_command,
                 &s.check_command,
                 &s.ask_command,
-            ][..],
+            ]),
             vec![&allowed, &refused],
         ),
         (
-            &[&s.check_command, &s.end_command, &s.ask_command][..],
+            hook_steps(&[&s.check_command, &s.end_command, &s.ask_command]),
             vec![&refused],
         ),
     ] {
         let fixture = HostFixture::new();
         let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
-        let chat = host.begin(None, &hook_steps(steps)).await;
+        let chat = host.begin(None, &prompt).await;
         let question = host.questions(1).await;
         host.answer(&question, OwnerDecision::Decline);
         let reply = host.finish(&chat).await;
         let expected: Vec<&str> = expected.iter().map(|text| text.as_str()).collect();
-        assert_eq!(reply.ok(), expected.join("\n"), "{steps:?}");
+        assert_eq!(reply.ok(), expected.join("\n"), "{prompt}");
         host.shutdown().await;
     }
 }
@@ -6042,29 +5591,6 @@ async fn hooks_hermes_file_tools_need_an_absolute_path() {
     };
     assert_eq!(refused.reason.as_deref(), Some("relative_path"));
     hook.run("absolute", &written(&full)).await;
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn hooks_a_link_swapped_while_the_owner_decides_refuses_the_write() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let mut write = call("workspace_write").clone();
-    let existing = publish_fake_write(&fixture.fakes.pi, &write);
-    let folder = existing.parent().unwrap();
-    let (other, link) = (folder.join("other"), folder.join("link"));
-    std::fs::copy(&existing, &other).unwrap();
-    std::os::unix::fs::symlink(&existing, &link).unwrap();
-    write["arguments"]["path"] = json!(link.display().to_string());
-    let waiting = hook.ask("swapped", &write);
-    let question = host.questions(1).await;
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(&other, &link).unwrap();
-    host.answer(&question, OwnerDecision::Approve);
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

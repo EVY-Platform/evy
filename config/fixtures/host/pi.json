@@ -54,14 +54,17 @@
   "session_ids": {
     "valid": [
       "evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
-      "01a26044-392b-7549-a8ed-93a99e41ab76"
+      "01a26044-392b-7549-a8ed-93a99e41ab76",
+      "a_b.c"
     ],
     "invalid": [
       "",
       "a/b",
       "..",
       ".hidden",
-      "a b"
+      "a b",
+      "../x",
+      "a\nb"
     ],
     "filler": "a"
   },
@@ -98,10 +101,6 @@
     "passed": [
       "LANG"
     ],
-    "versions": {
-      "pi": "1.8.0",
-      "pi-acp": "69377cb5"
-    },
     "command_tail": "pi-acp/dist/index.js",
     "not_installed": "is not installed yet"
   }

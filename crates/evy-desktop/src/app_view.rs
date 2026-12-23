@@ -6,11 +6,9 @@
 //! `StoreChanged` and `TurnFinished` both the sidebar **and the open conversation** ask the engine
 //! again; a streaming reply in progress stays below the saved turns.
 //!
-//! Quitting (Cmd-Q, Cmd-W, closing the window; the binary maps SIGINT/SIGTERM to
-//! [`AppView::begin_shutdown`]) sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard
-//! cap: the settings' shutdown cap), then calls `cx.quit()`. The window refuses to close until then. GPUI's
-//! `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that bypasses the window
-//! sends `Shutdown` and waits for `done` that long at most; the next start cleans up what is left.
+//! Quitting goes through [`AppView::begin_shutdown`], and the window refuses to close until it has
+//! finished. GPUI's `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that
+//! bypasses the window waits for the engine that long at most; the next start cleans up what is left.
 
 use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
@@ -54,7 +52,7 @@ pub struct AppView {
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
-    _tasks: Vec<Task<()>>,
+    tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,7 +144,7 @@ impl AppView {
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
-            _tasks: tasks,
+            tasks,
             _subscriptions: subscriptions,
         }
     }
@@ -248,10 +246,6 @@ impl AppView {
 
     /// Send `Shutdown` once, show "Closing…", and quit when `done` resolves or after
     /// the settings' shutdown cap. Safe to call repeatedly.
-    #[expect(
-        clippy::used_underscore_binding,
-        reason = "`_tasks` only keeps the tasks alive"
-    )]
     pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) {
         if self.shutdown != ShutdownState::Running {
             return;
@@ -262,7 +256,7 @@ impl AppView {
         self.sidebar.update(cx, Sidebar::set_closing);
         let done = self.done.take();
         let cap = cx.background_executor().timer(desktop().shutdown.cap);
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        self.tasks.push(cx.spawn(async move |this, cx| {
             if let Some(done) = done {
                 tokio::select! {
                     biased;

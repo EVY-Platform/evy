@@ -16,7 +16,6 @@ pub fn engine_gone() -> String {
     "EVY closed.".to_owned()
 }
 
-/// Ask for recent permission decisions, newest first.
 pub fn permissions(
     history: &UnboundedSender<HistoryRequest>,
 ) -> impl Future<Output = Result<Vec<AuditView>, String>> + use<> {

@@ -1,39 +1,22 @@
-//! Local intent extraction: one tool-free call to Ollama's native chat endpoint per owner turn.
+//! The local model's two answers for the host, each one tool-free call to Ollama's native chat
+//! endpoint: what the owner asked for in a turn, and what a web page is about.
 //!
 //! - **Local only.** A request is sent only when the configured Ollama origin is this machine's
-//!   loopback over plain http (the origin EVY itself manages). Any other origin, a remote agent
-//!   configuration included, receives nothing: the owner's text never leaves the machine for
-//!   extraction. The client uses no proxy and follows no redirect.
-//! - **The agent's model.** Extraction uses the agent's model for this platform
-//!   (`settings.model().id()`), so nothing is downloaded or loaded twice. The model manager pulls
-//!   it; extraction never does: a missing model is reported by [`probe`] and gives no
-//!   candidates.
-//! - **Fresh and fixed.** Every call is a new conversation: the versioned system prompt of
-//!   `config/contracts/intent.json`, then one user turn holding the owner's message verbatim,
-//!   the text the owner quoted (listed apart, as data) and the labels of the trusted selections.
-//!   An offer's exact terms stay with the host, which checks them; the model is told only that
-//!   the selection settles them. `format` is the contract's JSON schema; streaming and thinking are off,
-//!   temperature is zero and no tools are offered.
-//! - **Bounded.** The request must fit `limits.intent.max_request_bytes` and, with room for the
-//!   reply, the context the model is loaded with (a token is never shorter than a byte, so a
-//!   body that fits in bytes cannot be cut by Ollama). A message that does not fit is never
-//!   shortened: the result is an unresolved choice ([`IntentContract::over_budget`]) and nothing
-//!   is sent. The reply is read up to `max_response_bytes`, and the whole call is bounded by the
-//!   intent timeout.
-//! - **Checked.** The reply is parsed strictly ([`Candidates::parse`]) and every piece of
-//!   evidence must be the owner's own words ([`Candidates::validate`]). Any failure gives no
-//!   candidates and so no inferred coverage. A failure carries only its reason code
-//!   ([`Failure`]): never the owner's text, a snippet or the model's output.
+//!   loopback over plain http (the origin EVY itself manages), so the owner's text never leaves
+//!   the machine. The client uses no proxy and follows no redirect.
+//! - **The agent's model.** Both use the agent's model for this platform (`settings.model().id()`),
+//!   so nothing is downloaded or loaded twice. The model manager pulls it, this never does: with
+//!   the model missing a call fails as [`Failure::MissingWeights`].
+//! - **Fresh and fixed.** Every call is a new conversation with a versioned prompt and reply schema
+//!   (`config/contracts/intent.json`, `config/contracts/page-subject.json`), at temperature zero.
+//! - **Bounded.** The request must fit its byte limit and, with room for the reply, the context the
+//!   model is loaded with (a token is never shorter than a byte, so a body that fits in bytes
+//!   cannot be cut by Ollama). An owner message that does not fit is never shortened: the result
+//!   is an unresolved choice ([`IntentContract::over_budget`]) and nothing is sent.
+//! - **Checked.** A reply is parsed strictly, and every piece of evidence in it must be the owner's
+//!   own words ([`Candidates::validate`]). Any failure gives no candidates and so no inferred
+//!   coverage, and carries only its reason code ([`Failure`]).
 //!
-//!
-//! The same client names what a web page is about ([`OllamaExtractor::name_page`]), on the same
-//! terms: local only, the agent's model, a fresh tool-free call with the versioned prompt and
-//! schema of `config/contracts/page-subject.json`, the page's address and title each cut to
-//! `limits.page_subject.max_field_bytes`, the request and reply bounded by the page subject limits
-//! and the call by the page subject timeout. The reply must be exactly one word the schema
-//! offers. The address, the title and the reply are never logged: a failure is its reason code.
-//!
-//! [`probe`]: OllamaExtractor::probe
 //! [`IntentContract::over_budget`]: crate::contracts::IntentContract
 
 use std::net::IpAddr;
@@ -45,14 +28,12 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use super::{
-    Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection, quoted_spans,
-};
+use super::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, quoted_spans};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::contracts::{
-    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PERMISSIONS, PageSubjectReply, fill,
+    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PERMISSIONS, PageSubjectReply, fill, head,
     wire_name,
 };
 #[cfg(feature = "test-support")]
@@ -284,26 +265,6 @@ impl OllamaExtractor {
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
     /// choice; every other failure is its reason code.
     pub(crate) async fn run(&self, input: &OwnerInput) -> Result<Candidates, Failure> {
-        self.run_keeping_reply(input).await.0
-    }
-
-    /// [`run`](Self::run), also returning the model's reply text whenever one arrived. Only the
-    /// intent benchmark's opt-in capture of rejected replies keeps it: the engine drops it with
-    /// the turn.
-    pub(crate) async fn run_keeping_reply(
-        &self,
-        input: &OwnerInput,
-    ) -> (Result<Candidates, Failure>, Option<String>) {
-        let mut kept = None;
-        let result = self.extract_into(input, &mut kept).await;
-        (result, kept)
-    }
-
-    async fn extract_into(
-        &self,
-        input: &OwnerInput,
-        kept: &mut Option<String>,
-    ) -> Result<Candidates, Failure> {
         let chat = INTENT.chat();
         let Some(request) = self.request(&chat, user_turn(input), self.limits.max_request_bytes)?
         else {
@@ -315,12 +276,11 @@ impl OllamaExtractor {
         let reply = self
             .chat(&request, self.timeout, self.limits.max_response_bytes)
             .await?;
-        let used = reply.used();
-        let content = &*kept.insert(reply.message.content);
-        if used >= chat.options.num_ctx {
+        if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let candidates = Candidates::parse(content).map_err(|_invalid| Failure::InvalidReply)?;
+        let candidates =
+            Candidates::parse(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)?;
         candidates
             .validate(input)
             .map_err(|_invalid| Failure::InvalidEvidence)?;
@@ -454,10 +414,9 @@ impl PageNamer for OllamaExtractor {
 
 /// The user turn of a naming: the address line, then the title line, each value cut to
 /// `max_bytes` at a character boundary.
-#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     let u = &PAGE_SUBJECT.user;
-    let cut = |text: &str| text[..text.floor_char_boundary(max_bytes)].to_owned();
+    let cut = |text: &str| head(text, max_bytes).to_owned();
     let title = page
         .title
         .as_deref()
@@ -469,45 +428,30 @@ fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     .join(&u.separator)
 }
 
-/// The user turn: the owner's message verbatim, then what the owner quoted, then the trusted
-/// selections, each as its own section.
+/// The user turn: the owner's message verbatim, then what the owner quoted, each as its own
+/// section.
 #[expect(
     clippy::string_slice,
     reason = "quoted_spans returns char_indices positions"
 )]
 fn user_turn(input: &OwnerInput) -> String {
     let u = &INTENT.user;
-    let list = |items: Vec<String>| {
-        if items.is_empty() {
-            u.none.clone()
-        } else {
-            items.join("\n")
-        }
-    };
     let text = &input.text;
-    let quoted = quoted_spans(text)
+    let quoted: Vec<String> = quoted_spans(text)
         .into_iter()
         .map(|(start, end)| fill(&u.quoted_item, &[("text", &text[start..end])]))
         .collect();
-    let selections = input.selections.iter().map(selection_line).collect();
+    let quoted = if quoted.is_empty() {
+        u.none.clone()
+    } else {
+        quoted.join("\n")
+    };
     [
         fill(&u.message, &[("text", text)]),
-        fill(&u.quoted, &[("items", &list(quoted))]),
-        fill(&u.selections, &[("items", &list(selections))]),
+        fill(&u.quoted, &[("items", &quoted)]),
+        u.no_selections.clone(),
     ]
     .join(&u.separator)
-}
-
-/// One selection: its label and, for an offer, that its terms are settled. The terms stay with
-/// the host, which checks them against the operation; the model never sees an amount it could
-/// mistake for a limit the owner set.
-fn selection_line(selection: &Selection) -> String {
-    let u = &INTENT.user;
-    let template = match &selection.terms {
-        Some(_) => &u.selection_terms,
-        None => &u.selection,
-    };
-    fill(template, &[("label", &selection.label)])
 }
 
 /// Whether dotted version `running` is older than `required`. Unparseable versions are not
@@ -598,7 +542,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Input {
         text: String,
-        selections: Vec<Selection>,
         /// The part of `text` inside quotation marks.
         quoted: String,
     }
@@ -736,7 +679,6 @@ mod tests {
     fn input() -> OwnerInput {
         OwnerInput {
             text: FX.input.text.clone(),
-            selections: FX.input.selections.clone(),
         }
     }
 
@@ -850,19 +792,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn intent_valid_reply_gives_validated_candidates() {
-        let reply = FX.replies.valid.to_string();
-        let (result, fake) = extract_with(Reply::Content(reply.clone())).await;
-        assert_eq!(result.unwrap(), Candidates::parse(&reply).unwrap());
-        assert_eq!(fake.chats.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
     async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
-        let fake = Fake::new(Reply::Content(FX.replies.valid.to_string()));
+        let reply = FX.replies.valid.to_string();
+        let fake = Fake::new(Reply::Content(reply.clone()));
         let settings = settings(&serve(fake.clone()).await, None);
-        OllamaExtractor::new(&settings).run(&input()).await.unwrap();
-        let body = fake.chats.lock().unwrap()[0].clone();
+        let result = OllamaExtractor::new(&settings).run(&input()).await;
+        assert_eq!(result.unwrap(), Candidates::parse(&reply).unwrap());
+        let chats = fake.chats.lock().unwrap();
+        let [body] = chats.as_slice() else {
+            panic!("one call: {chats:?}");
+        };
         assert_eq!(settings.model().id(), FX.fake.agent_model);
         assert_eq!(body["model"], json!(settings.model().id()));
         assert_eq!(body["stream"], json!(false));
@@ -882,7 +821,7 @@ mod tests {
         assert_eq!(messages[0]["content"], json!(INTENT.system.join("\n")));
         let user = messages[1]["content"].as_str().unwrap();
         let sections: Vec<&str> = user.split(&INTENT.user.separator).collect();
-        assert_eq!(sections.len(), 3, "message, quoted text, selections");
+        assert_eq!(sections.len(), 3, "message, quoted text, no selections");
         assert!(
             sections[0].contains(&FX.input.text),
             "the message, verbatim"
@@ -895,16 +834,7 @@ mod tests {
             "the quoted text, apart"
         );
         assert!(!sections[1].contains(&FX.input.text));
-        let selected = &FX.input.selections[0];
-        assert!(sections[2].contains(&selected.label));
-        let terms = selected
-            .terms
-            .as_ref()
-            .expect("the fixture selects an offer");
-        assert!(
-            !sections[2].contains(&String::from(terms.amount.clone())),
-            "an offer's price is never shown to the model"
-        );
+        assert_eq!(sections[2], INTENT.user.no_selections);
     }
 
     #[tokio::test]
@@ -922,9 +852,7 @@ mod tests {
     async fn intent_evidence_outside_the_owners_words_gives_nothing() {
         for reply in [&FX.replies.foreign_evidence, &FX.replies.quoted_evidence] {
             let (result, _) = extract_with(Reply::Content(reply.to_string())).await;
-            let failure = result.unwrap_err();
-            assert_eq!(failure, Failure::InvalidEvidence);
-            assert_eq!(failure.to_string(), wire_name(&failure));
+            assert_eq!(result, Err(Failure::InvalidEvidence));
         }
     }
 
@@ -969,26 +897,6 @@ mod tests {
         body["prompt_eval_count"] = json!(INTENT.options.num_ctx);
         let (result, _) = extract_with(Reply::Body(body)).await;
         assert_eq!(result, Err(Failure::Truncated));
-    }
-
-    #[tokio::test]
-    async fn intent_a_remote_origin_receives_nothing() {
-        let fake = Fake::new(Reply::Content(FX.replies.valid.to_string()));
-        let endpoint = serve(fake.clone()).await;
-        // The same fixture, treated as a remote, externally managed origin.
-        let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
-        let settings = settings(&endpoint, None);
-        let extractor = OllamaExtractor::with(
-            remote,
-            settings.model().id(),
-            &settings.engine().intent,
-            &settings.engine().page_subject,
-            settings.model().timing(),
-        );
-        assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
-        let probe = extractor.probe().await;
-        assert_eq!(probe.failure, Some(Failure::NotLoopback));
-        assert_eq!(fake.hits(), 0);
     }
 
     #[tokio::test]

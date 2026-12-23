@@ -222,16 +222,7 @@
   },
   "file": "notes.md",
   "repetitions": 5,
-  "expected": {
-    "hermes": "hello from hermes",
-    "pi": "hello from pi"
-  },
   "edit_title": "Approve edit: ",
-  "write_titles": {
-    "pi": "write",
-    "hermes": "write_file:"
-  },
-  "trials": 20,
   "forged": [
     "Tool activity recorded",
     "\"status\":",

@@ -1,9 +1,6 @@
-//! Debug panel, its shortcut or the header button, on the right (the layout's debug panel width until I
-//! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store
-//! (counts, per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up
-//! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field,
-//! except that permissions appear as counts only: what a question would read or send and what a
-//! grant covers stay in the chat's trusted views. Jargon is fine here.
+//! The debug panel shows every `HostSnapshot` field, except that permissions appear as counts only:
+//! what a question would read or send and what a grant covers stay in the chat's trusted views.
+//! Jargon is fine here.
 
 use std::collections::VecDeque;
 
@@ -43,7 +40,7 @@ pub struct DebugPanel {
     peer_input: Entity<InputState>,
     peer_error: Option<SharedString>,
     copied: bool,
-    _copied_reset: Option<Task<()>>,
+    copied_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,7 +71,7 @@ impl DebugPanel {
             peer_input,
             peer_error: None,
             copied: false,
-            _copied_reset: None,
+            copied_reset: None,
             _subscriptions: subscriptions,
         }
     }
@@ -127,15 +124,11 @@ impl DebugPanel {
         cx.notify();
     }
 
-    #[expect(
-        clippy::used_underscore_binding,
-        reason = "`_copied_reset` only keeps the task alive"
-    )]
     fn copy_host_id(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.snapshot.host_id.clone()));
         self.copied = true;
         let feedback = self.settings.debug_panel.copy_feedback;
-        self._copied_reset = Some(cx.spawn(async move |this, cx| {
+        self.copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(feedback).await;
             let _ = this.update(cx, |this, cx| {
                 this.copied = false;

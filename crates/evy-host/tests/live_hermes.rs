@@ -36,7 +36,7 @@ struct Fixture {
     /// macOS path.
     dir_prefix: String,
     agent_version: String,
-    /// Where the rendered profile config lives, relative to the Hermes data dir's parent.
+    /// Where the rendered profile config lives, relative to the Hermes data dir.
     config_path_suffix: String,
     /// Import files, relative to the data dir.
     import_dir: String,
@@ -86,7 +86,6 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
-        // The colon, comma and space check that the data folder may be any valid macOS path.
         let dir = tempfile::Builder::new()
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -249,7 +248,7 @@ async fn unloaded_import_then_another_import() {
     h.stop(conn).await;
 }
 
-/// (e) a long history (300 turns of ~1 KB each) imports and loads.
+/// A long history (300 turns of ~1 KB each) imports and loads.
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn long_history_import() {
@@ -335,7 +334,7 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     h.adapter.cleanup(LogSink::discard()).await.unwrap();
 }
 
-/// (h) `start` returns only once ACP works: `AgentInfo` is populated and a prompt right after it
+/// `start` returns only once ACP works: `AgentInfo` is populated and a prompt right after it
 /// succeeds. Also: `start` ends a leftover gateway first, and `cleanup` ends a running one.
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]

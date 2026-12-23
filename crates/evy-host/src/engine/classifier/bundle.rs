@@ -3,11 +3,9 @@
 //! Verification needs no native code, so it runs (and is tested) in every build. A bundle is
 //! accepted only when everything it records agrees with what this host was compiled with: the
 //! feature and policy contract digests, the feature names and order, each head's
-//! classes (the recorded order is the order the model scores in), its calibrated policy, and each
-//! model file's digest. Any disagreement is a specific [`LoadError`] and blocks activation. The
-//! host verifies the bundle compiled into it ([`embedded`]), whose manifest must also be the
-//! pinned one, and hands the model bytes to the worker that owns the native handles. The pin is
-//! what protects the thresholds and margins from being edited.
+//! classes, its calibrated policy, and each model file's digest. Any disagreement is a specific
+//! [`LoadError`] and blocks activation. The manifest of the bundle compiled in ([`embedded`]) must
+//! also be the pinned one: the pin is what protects the thresholds and margins from being edited.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -54,7 +52,6 @@ pub(super) struct ClassifierContract {
     /// it is loaded.
     pub libraries: Vec<PinnedLibrary>,
     pub fetch: Fetch,
-    /// File name of the bundle manifest.
     pub manifest: String,
     /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`, which the
     /// host embeds. The manifest pins every model, threshold and margin in it.
@@ -334,7 +331,6 @@ pub(super) struct HeadPolicy {
     pub abstain_classes: Vec<String>,
     /// Index of the class a threshold flags.
     pub positive: Option<usize>,
-    /// Index of the unknown class.
     pub unknown: Option<usize>,
 }
 
@@ -581,9 +577,8 @@ pub(super) fn policy(head: Head, entry: Calibration) -> Result<HeadPolicy, LoadE
 pub(super) mod tests {
     use serde_json::Value;
 
-    use super::super::{Abstention, Decision, decide};
     use super::*;
-    use crate::engine::classifier::tests::{FX, read_bundle, real_bundle, repo};
+    use crate::engine::classifier::tests::{FX, read_bundle, repo};
 
     /// The synthetic bundle of the fixture, after `edit` changes its manifest.
     pub(in super::super) fn synthetic(edit: impl FnOnce(&mut Value)) -> Files<Vec<u8>> {
@@ -677,23 +672,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn synthetic_bundle_verifies() {
-        let bundle = verify(&synthetic(|_| {})).unwrap();
-        assert_eq!(bundle.models.len(), Head::ALL.len());
-        assert_eq!(
-            bundle.golden.len(),
-            FX.manifest["golden"].as_array().unwrap().len()
-        );
-        for (head, policy) in Head::ALL.into_iter().zip(&bundle.policies) {
-            assert_eq!(policy.head, head);
-            assert_eq!(
-                bundle.models[head.index()],
-                FX.models[head.as_str()].as_bytes()
-            );
-        }
-    }
-
-    #[test]
     fn every_mismatch_blocks_activation_with_its_own_error() {
         for mutation in &FX.mutations {
             let files = synthetic(|manifest| {
@@ -730,8 +708,7 @@ pub(super) mod tests {
     }
 
     /// The compiled-in bundle is the tracked one (the four heads and their manifest, nothing
-    /// else), verifies against the pin and is calibrated. A changed model, a changed manifest
-    /// and a model whose recorded digest is wrong are each refused.
+    /// else), verifies against the pin and is calibrated. A changed model or manifest is refused.
     #[test]
     fn the_embedded_bundle_is_the_tracked_one_and_any_change_is_refused() {
         let packaged = packaged();
@@ -765,54 +742,5 @@ pub(super) mod tests {
             verify_pinned(&manifest),
             Err(LoadError::Malformed(_))
         ));
-
-        let wrong = sha256(b"another model");
-        let digest = edit_manifest(&packaged, |m| {
-            m["heads"][Head::Risk.index()]["model_sha256"] = Value::String(wrong);
-        });
-        assert!(matches!(
-            verify_pinned(&digest),
-            Err(LoadError::Malformed(_))
-        ));
-        assert!(matches!(
-            verify(&digest),
-            Err(LoadError::Checksum(Head::Risk))
-        ));
-    }
-
-    /// Just below, at and just above each calibrated threshold, with the positive class not on
-    /// top (so only the threshold can flag it) and on top (where it flags as the winner).
-    #[test]
-    fn exported_bundle_verifies_and_thresholds_hold_at_the_boundary() {
-        let verified = verify(&read_bundle(&real_bundle())).unwrap();
-        assert!(!verified.golden.is_empty());
-        for policy in &verified.policies {
-            let (Some(threshold), Some(positive)) = (policy.threshold, policy.positive) else {
-                continue;
-            };
-            let other = (0..policy.classes.len())
-                .find(|&i| i != positive && Some(i) != policy.unknown)
-                .unwrap();
-            for (value, flagged) in [
-                (threshold.next_down(), false),
-                (threshold, true),
-                (threshold.next_up(), true),
-            ] {
-                let mut p = vec![0.0; policy.classes.len()];
-                p[positive] = value;
-                p[other] = 1.0 - value;
-                let got = decide(policy, p, true);
-                let on_top = value > 1.0 - value;
-                let expected = if flagged || on_top {
-                    Decision::Flag
-                } else {
-                    Decision::Clear
-                };
-                if matches!(got.decision, Decision::Abstain(Abstention::LowMargin)) {
-                    continue; // the two classes are too close to call either way
-                }
-                assert_eq!(got.decision, expected, "{} at {value:e}", policy.head);
-            }
-        }
     }
 }

@@ -1,19 +1,10 @@
-//! The host replay: every operation of `config/fixtures/host/permissions.json` and every operation
-//! the live suites captured in `config/fixtures/host/permission-capture.json`, decided by the
+//! The host replay: every operation of `config/fixtures/host/permissions.json`, decided by the
 //! decision table alone and by its join with the bundle under test, scored by the real worker on
 //! the pinned native library.
 //!
-//! The counts, per route (and per runtime for the captured operations), must equal the ones
-//! recorded for this bundle's manifest digest in `config/fixtures/host/host-replay.json`. A
-//! bundle with no recorded counts fails and prints its own, to be reviewed and recorded. Nothing
-//! here decides whether a part stays: the report next to the validation report does that with
-//! the owner.
-//!
-//! The capture keeps only the projected inputs and the outcomes the audit recorded, not the facts
-//! behind them, so the table's labels for those operations are unknown: `table` counts the first
-//! outcome observed, which the classifier may already have influenced. Their prediction is
-//! scored and classified by whether it could change any table answer: a flag, or a resolved
-//! rating above low. A prediction that cannot leaves every table answer exactly as it was.
+//! The counts, per route, must equal the ones recorded for this bundle's manifest digest in
+//! `config/fixtures/host/host-replay.json`. A bundle with no recorded counts fails and prints its
+//! own, to be reviewed and recorded.
 //!
 //! Run with `cargo test -p evy-host --lib classifier::replay` after
 //! `scripts/fetch-classifier.sh`. `EVY_TEST_PERMISSION_BUNDLE` replays a candidate bundle.
@@ -30,29 +21,13 @@ use serde_json::Value;
 use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
-use crate::api::AuditOutcome;
 use crate::contracts::wire_name;
 use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
-    Operation, Reason, assess, category_grant, decide_check, join, spelled,
+    Operation, assess, category_grant, decide_check, join, spelled,
 };
 use crate::runtime::RuntimeKind;
-
-/// `config/fixtures/host/permission-capture.json`.
-#[derive(Deserialize)]
-struct Capture {
-    features: Vec<String>,
-    operations: Vec<Captured>,
-}
-
-#[derive(Deserialize)]
-struct Captured {
-    test: String,
-    runtime: RuntimeKind,
-    decided: Vec<String>,
-    features: Vec<String>,
-}
 
 /// `config/fixtures/host/host-replay.json`.
 #[derive(Deserialize)]
@@ -60,9 +35,6 @@ struct Captured {
 struct Recorded {
     #[serde(rename = "about")]
     _about: Vec<String>,
-    /// The decision that the first outcome observed for a captured operation shows, by its word
-    /// before any `:reason`. A denial is read by its reason ([`refused`]).
-    capture_outcomes: BTreeMap<String, Outcome>,
     /// How many times the cost measurement scores every vector.
     cost_rounds: usize,
     /// By manifest digest.
@@ -90,13 +62,11 @@ impl Outcome {
 }
 
 /// What the replays found. The table, the projection and the join ignore the runtime, so the
-/// fixture operations are keyed by route; the captured ones differ per runtime and are keyed
-/// `<route>/<runtime>`.
+/// operations are keyed by route.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Replayed {
     permissions: BTreeMap<String, Joint>,
-    capture: BTreeMap<String, Scored>,
     /// `permission_replays.json`.
     replays: Sequences,
 }
@@ -125,7 +95,7 @@ impl Heads {
 #[serde(deny_unknown_fields)]
 struct Scored {
     operations: usize,
-    /// The table's decision, or the first outcome observed for a captured operation.
+    /// The table's decision.
     table: BTreeMap<Outcome, usize>,
     abstained: Heads,
     /// Where the head flagged: sensitive access, a consequential action, high risk.
@@ -161,16 +131,9 @@ struct Joint {
     added_where_none_expected: usize,
 }
 
-static CAPTURE: LazyLock<Capture> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../../config/fixtures/host/permission-capture.json"
-    ))
-    .unwrap()
-});
-
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../../config/fixtures/host/host-replay.json"
+        "../../../../../../config/fixtures/host/host-replay.json"
     ))
     .unwrap()
 });
@@ -334,97 +297,12 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
     out
 }
 
-/// The decision behind a denial that no question came before. `None`: the host only records the
-/// reason with a question or an authority, never as such a denial.
-fn refused(reason: Reason) -> Option<Outcome> {
-    match reason {
-        Reason::OwnerProhibited | Reason::ScheduledMutation => Some(Outcome::Deny),
-        Reason::UnresolvedAccess
-        | Reason::UnresolvedAction
-        | Reason::UnratedRisk
-        | Reason::UncertainCategory => Some(Outcome::Pause),
-        Reason::SensitiveAccess
-        | Reason::ConsequentialAction
-        | Reason::ElevatedRisk
-        | Reason::UnestablishedResource => None,
-    }
-}
-
-/// The decision that `first`, the first `outcome[:reason]` of a captured operation, shows.
-fn observed(first: &str) -> Option<Outcome> {
-    let (word, reason) = match first.split_once(':') {
-        Some((word, reason)) => (word, Some(reason)),
-        None => (first, None),
-    };
-    if word == wire_name(&AuditOutcome::Denied) {
-        return refused(serde_json::from_value(Value::String(reason?.to_owned())).ok()?);
-    }
-    RECORDED.capture_outcomes.get(word).copied()
-}
-
-#[test]
-fn a_captured_request_reads_as_a_question() {
-    for reason in [Reason::SensitiveAccess, Reason::ConsequentialAction] {
-        let first = format!(
-            "{}:{}",
-            wire_name(&AuditOutcome::Requested),
-            wire_name(&reason)
-        );
-        assert_eq!(observed(&first), Some(Outcome::Ask), "{first}");
-    }
-}
-
-#[test]
-fn a_captured_permission_reads_as_proceed() {
-    let allowed = wire_name(&AuditOutcome::Allowed);
-    let unestablished = wire_name(&Reason::UnestablishedResource);
-    assert_eq!(observed(&allowed), Some(Outcome::Proceed));
-    assert_eq!(
-        observed(&format!("{allowed}:{unestablished}")),
-        Some(Outcome::Proceed)
-    );
-}
-
-#[test]
-fn a_captured_denial_reads_as_deny_or_pause_by_its_reason() {
-    let denied = wire_name(&AuditOutcome::Denied);
-    let read = |reason: Reason| observed(&format!("{denied}:{}", wire_name(&reason)));
-    assert_eq!(read(Reason::OwnerProhibited), Some(Outcome::Deny));
-    assert_eq!(read(Reason::ScheduledMutation), Some(Outcome::Deny));
-    assert_eq!(read(Reason::UnresolvedAccess), Some(Outcome::Pause));
-    assert_eq!(read(Reason::UnresolvedAction), Some(Outcome::Pause));
-    assert_eq!(read(Reason::UnratedRisk), Some(Outcome::Pause));
-    assert_eq!(read(Reason::UncertainCategory), Some(Outcome::Pause));
-    assert_eq!(read(Reason::SensitiveAccess), None);
-    assert_eq!(observed(&denied), None, "a denial without its reason");
-}
-
-async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
-    assert_eq!(
-        CAPTURE.features,
-        features::columns().map(str::to_owned).collect::<Vec<_>>()
-    );
-    let mut out: BTreeMap<String, Scored> = BTreeMap::new();
-    for captured in &CAPTURE.operations {
-        let key = format!("{}/{}", captured.features[0], captured.runtime.as_str());
-        let counts = out.entry(key).or_default();
-        let first = (captured.decided.first())
-            .unwrap_or_else(|| panic!("{}: no recorded outcome", captured.test));
-        let outcome =
-            observed(first).unwrap_or_else(|| panic!("{}: no reading of {first}", captured.test));
-        *counts.table.entry(outcome).or_default() += 1;
-        score(classifier, captured.features.clone(), counts).await;
-    }
-    out
-}
-
-/// Every fixture operation and every captured one, through the table and through the join.
+/// Every fixture operation, through the table and through the join.
 #[tokio::test]
 async fn host_replay_matches_the_recorded_counts() {
     let classifier = load();
     let replayed = Replayed {
         permissions: replay_permissions(&classifier).await,
-        capture: replay_capture(&classifier).await,
         replays: replay_sequences(&classifier).await,
     };
     // The join never removes a check, so nothing but a pause or a proceed may change.
@@ -492,7 +370,7 @@ fn expected_kinds(expect: &str) -> Vec<Kind> {
 
 async fn replay_sequences(classifier: &Classifier) -> Sequences {
     let sequences: Vec<Replay> = serde_json::from_str(include_str!(
-        "../../../../../training/permissions/tests/permission_replays.json"
+        "../../../../../../training/permissions/tests/permission_replays.json"
     ))
     .unwrap();
     let corpus = corpus();
@@ -622,42 +500,18 @@ fn peak_kib() -> u64 {
     }
 }
 
-/// The current resident set, in KiB: `task_info` on macOS.
-#[cfg(target_os = "macos")]
-#[expect(unsafe_code, reason = "libc::task_info FFI call")]
+/// The current resident set, in KiB.
 fn resident_kib() -> u64 {
-    let word = size_of::<libc::natural_t>();
-    let mut count = (size_of::<libc::mach_task_basic_info>() / word) as u32;
-    // SAFETY: task_info writes at most `count` words into the struct it is given.
-    let info = unsafe {
-        let mut info = std::mem::zeroed::<libc::mach_task_basic_info>();
-        #[allow(
-            deprecated,
-            reason = "libc deprecates the Mach bindings in favour of the mach2 crate"
-        )]
-        let task = libc::mach_task_self();
-        let read = libc::task_info(
-            task,
-            libc::MACH_TASK_BASIC_INFO,
-            (&raw mut info).cast(),
-            &raw mut count,
-        );
-        assert_eq!(read, libc::KERN_SUCCESS, "task_info");
-        info
-    };
-    info.resident_size / 1024
-}
-
-/// The current resident set, in KiB: `VmRSS` of `/proc/self/status` elsewhere.
-#[cfg(not(target_os = "macos"))]
-fn resident_kib() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
-    (status.lines())
-        .find_map(|line| {
-            let value = line.strip_prefix("VmRSS:")?;
-            value.split_whitespace().next()?.parse().ok()
-        })
-        .expect("VmRSS in /proc/self/status")
+    let pid = sysinfo::get_current_pid().expect("this process's id");
+    let mut system = sysinfo::System::new().expect("a system monitor");
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[pid]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_memory(),
+    );
+    let bytes = system.process(pid).expect("this process").memory();
+    assert!(bytes > 0, "the resident set was not read");
+    bytes / 1024
 }
 
 fn percentile(sorted: &[Duration], p: usize) -> Duration {
@@ -700,7 +554,7 @@ async fn classifier_cost() {
         "the budgets are for a release build: run with --release"
     );
     let experiment: Experiment = serde_json::from_str(include_str!(
-        "../../../../../training/permissions/experiment.json"
+        "../../../../../../training/permissions/experiment.json"
     ))
     .unwrap();
     let rounds = RECORDED.cost_rounds;
@@ -710,7 +564,6 @@ async fn classifier_cost() {
     // Every operation the replay scores, projected before the baseline is taken.
     let vectors: Vec<Vec<String>> = (permission_cases().iter())
         .map(|(case, _)| projection::project(case_operation(case).facts()).unwrap())
-        .chain(CAPTURE.operations.iter().map(|c| c.features.clone()))
         .collect();
     let before = (resident_kib(), peak_kib());
     let started = Instant::now();

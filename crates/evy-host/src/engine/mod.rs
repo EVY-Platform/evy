@@ -1,39 +1,26 @@
-//! The engine: one `select!` loop that owns all host state.
+//! The engine: one `select!` loop that owns all host state (`Core`).
 //!
-//! - **Startup:** take the lock → open the store → load or create the secret key → start sync →
-//!   `cleanup()` both adapters → start the model manager → `prepare` + `start` the saved runtime
-//!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, else the configured
-//!   fallback). Sending is refused until the runtime is `Ready`. The configuration is validated
-//!   before anything is created, and a model identity change marks each runtime's cached
+//! - **Startup:** validate the configuration → take the lock → open the store → load or create
+//!   the secret key → start sync → `cleanup()` both adapters → start the model manager →
+//!   `prepare` + `start` the saved runtime. A model identity change marks each runtime's cached
 //!   sessions dirty before any can be reused.
-//! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
-//! - **One loop owns all state** (`Core`): commands, the active turn's stream, the current
-//!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
-//!   and timers. Long work (prepare, start, stop, import, load) runs in spawned tasks that report
-//!   back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled promptly
-//!   and a late answer for an abandoned operation is recognised and dropped.
+//! - **One turn at a time per host** (`turn.rs`). A prompt sent while `Busy` is rejected.
+//! - **The loop never waits.** Long work (prepare, start, stop, import, load) runs in spawned
+//!   tasks that report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always
+//!   handled promptly and a late answer for an abandoned operation is recognised and dropped.
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
 //!   connection in `Runtime::Running`; a planned stop moves it out of that state first), fail any
-//!   active turn, restart with backoff 1, 2, 4, 8, 16 s (5 attempts), then `Failed`.
-//!   `RestartRuntime` resets the counter.
-//! - **Switch** (`switch.rs`): Prepare → Drain → Start → Commit, with rollback.
-//! - **Turn** (`turn.rs`): ensure-session (new / none / load / import per the `seen_hash` table),
-//!   mark dirty, prompt, `Store::commit_turn`, then `TurnFinished`.
-//! - **Logs:** every `LogLine` goes to `logs/host.log` and `Event::Log`.
+//!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
+//!   `Failed`. `RestartRuntime` resets the counter.
 //! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
-//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`EngineSettings::refresh_interval`], so a
-//!   sync backlog of thousands of records does not rebuild the snapshot per record.
-//! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
-//!   go through the peer book (`peers.rs`), the one owner of the saved list and the allowlist.
-//! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
-//!   context is below the configured context while Hermes is selected.
-//! - **History** (`history.rs`): a separate worker answers the UI's `HistoryRequest`s from the
-//!   same store, so opening a chat never waits on this loop and the loop never waits on a read.
-//!   It starts before startup and stops with the loop.
-//! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
-//!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
-//!   other running) → close sync → stop the history worker (a read in progress finishes; queued
-//!   requests are refused) → release the lock → resolve `done`. Ollama keeps running.
+//!   cursors, peers and `Event::StoreChanged` are refreshed at most every
+//!   [`EngineSettings::refresh_interval`], so a sync backlog of thousands of records does not
+//!   rebuild the snapshot per record.
+//! - **Elsewhere:** runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and
+//!   permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! - **Shutdown:** cancel the active turn and wait up to [`EngineSettings::shutdown_turn_wait`] →
+//!   shut down the ACP connection → `stop()` both adapters → close sync → stop the history worker
+//!   → release the lock → resolve `done`. Ollama keeps running.
 //! - **Host death:** dropping every `commands` sender before `Shutdown` stops the engine
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
@@ -59,9 +46,6 @@ mod turn;
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
-/// The live tests' check of the classifier inputs they capture (`tests/support/permission_capture.rs`).
-#[cfg(feature = "test-support")]
-pub use classifier::projection::capture as permission_capture;
 pub use classifier::reference as permission_reference;
 pub use clock::Clock;
 #[cfg(feature = "test-support")]
@@ -261,18 +245,16 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<Gate>,
-    /// Receives the classifier inputs of every operation a hook asks about, whether or not
+    /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
 }
 
-/// The classifier inputs the engine projected for one operation: contract words only.
+/// One operation whose classifier inputs the engine projected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Projected {
     pub operation: String,
-    pub runtime: RuntimeKind,
     pub tool: String,
-    pub features: Vec<String>,
 }
 
 /// What a test reads of a started engine besides its handle
@@ -293,13 +275,12 @@ pub struct Observed {
 
 #[cfg(feature = "test-support")]
 impl Observed {
-    /// The classifier inputs of the next operation a hook asks about (`None`: the engine is
-    /// gone).
+    /// The next operation the engine projects for the classifier (`None`: the engine is gone).
     pub async fn next_projected(&mut self) -> Option<Projected> {
         self.projected.recv().await
     }
 
-    /// The classifier inputs of every operation a hook asked about since the last call.
+    /// Every operation the engine projected for the classifier since the last call.
     pub fn take_projected(&mut self) -> Vec<Projected> {
         std::iter::from_fn(|| self.projected.try_recv().ok()).collect()
     }
@@ -418,8 +399,8 @@ impl Engine {
             SyncConfig::from_host_config(config),
         )
         // The one place the intent extractor and the page namer are chosen: the agent's
-        // model on the Ollama on this machine only. Extraction runs on every interactive
-        // turn; naming once per site a browser step opens.
+        // model on the Ollama on this machine only. Extraction runs once per interactive turn
+        // that uses a native tool; naming once per site a browser step opens.
         .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
             &config.settings,
         )))
@@ -1010,18 +991,7 @@ impl Core {
             Command::SendPrompt {
                 conversation_id,
                 text,
-            } => self.admit_prompt(conversation_id, text, Vec::new(), None),
-            Command::SendPromptWithSelections {
-                conversation_id,
-                text,
-                selections,
-            } => {
-                let selections = selections
-                    .into_iter()
-                    .filter_map(approval::selection)
-                    .collect();
-                self.admit_prompt(conversation_id, text, selections, None);
-            }
+            } => self.admit_prompt(conversation_id, text, None),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),

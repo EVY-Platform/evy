@@ -2,15 +2,13 @@
 //! plugin) asks the host before each tool call, and tells it what happened after.
 //!
 //! - **Private.** The route shares the MCP listener and is no part of MCP: it is not in the tool
-//!   list, it answers none of MCP's methods and the MCP credential does not open it. The hook's
-//!   token is issued for one launch of one runtime ([`super::ToolServer::issue_hook`]); the next
-//!   launch, or a revocation, ends it at once. A request with an `Origin` header, a wrong token,
-//!   an oversized or slow body, an unknown verb or an unknown field is refused with an
-//!   HTTP error and reaches nothing.
+//!   list, it answers none of MCP's methods and the MCP credential does not open it. Only the
+//!   current launch's token does ([`super::ToolServer::issue_hook`]). A request with an `Origin`
+//!   header, a wrong token, an oversized or slow body, an unknown verb or an unknown field is
+//!   refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming its verb
 //!   beside its own fields:
-//!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
-//!      attached on this launch.
+//!   1. `attach` when a session opens, with its id.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
 //!      model wrote them. The answer is allow (with the operation's key and how much of the
 //!      result text to report) or deny with a sentence for the model. The owner may be
@@ -20,18 +18,12 @@
 //!      not recorded, never with silence.
 //! - **Stamped.** The route only authenticates, parses and queues. Every call carries the
 //!   [`Stamp`] the engine had published when its token was checked: the launch, the streaming
-//!   turn and the latest session open. The engine compares it with what it holds when it acts,
-//!   so a request authenticated under an older launch, outside the turn or before an open
-//!   reaches nothing.
-//! - **Fail closed.** The engine receives each call as a [`HookRequest`] on a bounded queue
-//!   (a full one holds the call until there is room) and answers through its one-shot reply
-//!   with a typed answer. A stopped engine or no answer in time is a denial (`check`), a
-//!   refusal (`attach`) or "not recorded" (`report`). Nothing here ever allows by default.
-//! - **Withdrawal.** When the hook hangs up or the wait runs out, the reply's receiving end is
-//!   dropped: the engine sees `reply.is_closed()` and withdraws the check.
-//!
-//! A refused call is logged with its status and a reason word (`PermissionState::refuse`), each
-//! reason once per launch, so a hook that keeps asking does not fill the log.
+//!   turn and the latest session open. The engine compares it with what it holds when it acts:
+//!   a call authenticated under an older launch reaches nothing, and neither does a check from
+//!   outside the turn or an attach from before the open. A report needs only its launch, so one
+//!   that arrives after its turn still counts.
+//! - **Fail closed.** A stopped engine or no answer in time is a denial (`check`), a refusal
+//!   (`attach`) or "not recorded" (`report`). Nothing here ever allows by default.
 //!
 //! The requests and replies keep their payloads out of `Debug`: arguments and results never
 //! reach a log through them.

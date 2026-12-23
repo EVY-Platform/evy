@@ -4,10 +4,8 @@
 //! Durations carry their unit in the field name (`_ms`, `_secs`). Lengths are logical pixels
 //! unless the name says `rems`.
 //!
-//! The real app ([`crate::init`] from `main`) and headless or test startup read the same snapshot
-//! through [`desktop`]. [`crate::init_with`] installs another validated snapshot for one app, and the
-//! views read it through [`current`]. The configuration tests parse and validate the packaged
-//! settings.
+//! [`desktop`] is the packaged snapshot. [`crate::init_with`] can install another one for an app, so
+//! the views read theirs through [`current`].
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -97,8 +95,6 @@ pub struct PointSetting {
     pub y: f32,
 }
 
-/// Instances on one Mac open at one of `positions` places around the centre, picked from the
-/// host name, `step` apart, so two hosts do not open on top of each other.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlacementSettings {
@@ -344,11 +340,8 @@ pub struct ApprovalSettings {
     /// Tallest the question gets, as a fraction of the chat column. Its text and details scroll
     /// inside; the answer buttons always stay visible.
     pub max_height_fraction: f32,
-    /// Tallest the permissions panel gets, as a fraction of the chat column.
     pub panel_max_height_fraction: f32,
     pub fact_label_width: Pixels,
-    /// A question that just appeared ignores clicks this long, so a click meant for the question
-    /// it replaced cannot answer it.
     #[serde(rename = "arm_delay_ms", deserialize_with = "millis")]
     pub arm_delay: Duration,
     #[serde(rename = "countdown_tick_ms", deserialize_with = "millis")]

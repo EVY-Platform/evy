@@ -22,10 +22,7 @@
     }
   },
   "throwaway": {
-    "programs": {
-      "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      "edge": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
-    },
+    "program": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "args": [
       "--headless=new",
       "--user-data-dir={profile}",
@@ -36,7 +33,6 @@
       "--disable-background-networking",
       "--disable-component-update",
       "--disable-sync",
-      "--disable-features=EdgeCollections,msEdgeShopping",
       "about:blank"
     ],
     "profile": "throwaway-browser",

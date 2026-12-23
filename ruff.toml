@@ -1,11 +1,10 @@
 # Python linting and formatting for the training scripts and the Hermes hook (run by prek).
 target-version = "py312"
-# The longest existing lines are 112-122 characters; 120 keeps the one-time reformat smallest.
 line-length = 120
 include = ["training/**/*.py", "runtimes/hermes/**/*.py"]
 
 [lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ARG001"]
 ignore = [
     # zip() over sequences built to the same length; strict=True would add a new failure mode
     # and strict=False on every call says nothing.

@@ -7,9 +7,9 @@
 //!
 //! The `agent-client-protocol` crate could keep the wire order too (`on_receiving_result`) and
 //! hand over values its types do not know (`UntypedMessage`). EVY keeps its own client for the
-//! lock the ordering contract below relies on: answering or retiring a permission request and
-//! pushing its prompt's `Done` exclude each other because the client's own requests, the agent's
-//! waiting requests and the order of outgoing lines all change under one lock. The crate keeps
+//! lock the ordering contract below relies on: answering a permission request and ending its
+//! prompt exclude each other because the client's own requests, the agent's waiting requests and
+//! the order of outgoing lines all change under one lock. The crate keeps
 //! its pending requests and its outgoing queue to itself.
 //!
 //! Tasks: a **writer** owns the child's stdin and reports a failed write, which closes the
@@ -31,13 +31,11 @@
 //!   pushed after the last update that preceded the response on the wire.
 //! - Updates outside any operation and unknown update variants go to the log sink only.
 //! - A `session/request_permission` for a live prompt goes to that prompt's stream as
-//!   [`TurnEvent::PermissionRequested`] and waits for [`AcpConnection::resolve_permission`]
-//!   (see the `permission` module). Every stream event is pushed with the state lock held, and a request
-//!   is retired in the same critical section that ends its prompt, so a decision racing the
-//!   prompt's response either answers the request or learns that the prompt ended, never both,
-//!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
-//!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
-//!   A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
+//!   [`TurnEvent::PermissionRequested`] and waits for its one answer (see the `permission`
+//!   module). Every stream event but `Done` is pushed with the state lock held. A prompt's
+//!   requests are retired and its registration removed in one critical section, and `Done` is
+//!   sent after it, so nothing follows `Done`.
+//! - A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
 //!   the question and is dropped, unless a `tool_call` started that id. The start and every
 //!   update after it arrive, whether or not the question still waits.
 //! - A permission request outside a live prompt (no prompt in that session, one being
@@ -47,9 +45,9 @@
 //! # Tolerance
 //!
 //! Extra fields anywhere (Hermes adds `usage` to prompt results), numeric or string request ids
-//! from the agent, non-JSON stdout lines (logged, skipped), unknown stop reasons
-//! (`Done(Failed)`), unknown notifications and update variants (logged). Our own request ids are
-//! numbers; a response whose id is the same number as a string is accepted too.
+//! from the agent, non-JSON stdout lines (logged, skipped) and unknown stop reasons
+//! (`Done(Failed)`). Our own request ids are numbers; a response whose id is the same number as a
+//! string is accepted too.
 
 mod permission;
 
@@ -681,7 +679,7 @@ impl AcpConnection {
         let mut rx = self.closed_rx.clone();
         match rx.wait_for(Option::is_some).await {
             Ok(reason) => reason.clone().unwrap_or_default(),
-            // The dispatcher always publishes a reason before it ends; this is a fallback.
+            // The dispatcher publishes a reason before it ends, so it died without one.
             Err(_) => "connection task ended".to_owned(),
         }
     }
@@ -1521,12 +1519,16 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
-#[expect(clippy::string_slice, reason = "cut at a char boundary")]
+/// The longest start of `text` within `max` bytes that ends between characters.
+pub(crate) fn head(text: &str, max: usize) -> &str {
+    text.split_at(text.floor_char_boundary(max)).0
+}
+
 pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
-    format!("{}…", &s[..s.floor_char_boundary(max)])
+    format!("{}…", head(s, max))
 }
 
 fn initialize_request() -> InitializeRequest {

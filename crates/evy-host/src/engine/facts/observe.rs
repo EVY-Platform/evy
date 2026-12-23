@@ -525,7 +525,6 @@ mod tests {
         }
     }
 
-    /// Without the runtime's effective home, `~` names nothing EVY can check.
     #[test]
     fn an_unknown_home_leaves_tilde_unresolved() {
         let dir = tempfile::tempdir().unwrap();

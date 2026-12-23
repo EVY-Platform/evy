@@ -7,26 +7,6 @@
   "foreign_origin": "https://example.test",
   "request_id": 1,
   "content_type": "application/json",
-  "schemas": {
-    "create": {
-      "tool": "schedule_create",
-      "required": [
-        "prompt",
-        "starts_at",
-        "recurrence"
-      ]
-    },
-    "update": {
-      "tool": "schedule_update",
-      "required": [
-        "prompt",
-        "starts_at",
-        "recurrence",
-        "id"
-      ],
-      "id_type": "string"
-    }
-  },
   "permissions": {
     "url": "http://127.0.0.1:4321/permissions",
     "token": "fixture-adapter-token",

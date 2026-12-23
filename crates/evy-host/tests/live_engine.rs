@@ -9,8 +9,8 @@
 //! shares. A guard ends the test's runtime processes even when the test panics, and every test
 //! ends by asserting none of them is left.
 //!
-//! Prompts are literal and assertions only look for the planted code or "pong": the model is a
-//! small local model with thinking off.
+//! Prompts are literal, and a reply is only checked for the planted code or "pong": the model is
+//! a small local one with thinking off.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -35,8 +35,6 @@ use tokio::time::timeout;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
-#[path = "live_engine/write_trials.rs"]
-mod write_trials;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
     ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, live_config, live_settings,
@@ -92,7 +90,6 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
-    Files,
     /// `Engine::start_with` the real adapters and Ollama manager, this sync config, and the
     /// peer pinned at launch (its ID and address), if any.
     Parts(Box<SyncConfig>, Option<(String, SocketAddr)>),
@@ -136,7 +133,7 @@ struct Host {
     done: Option<oneshot::Receiver<()>>,
     /// Lines from the engine log at warn level or above, printed as they arrive.
     warnings: Vec<String>,
-    /// File tests either answer edit requests or stop while an approval is in flight.
+    /// A test that asks for a file stops the turn while an approval may be waiting.
     expects_approvals: bool,
 }
 
@@ -144,19 +141,13 @@ impl Host {
     fn start(name: &'static str, dir: &Dir, runtime: Option<RuntimeKind>, build: Build) -> Host {
         let mut config = live_config(name, &dir.path);
         config.runtime = runtime;
-        if matches!(build, Build::Files) {
-            config = config.with_settings(
-                live_settings()
-                    .without_tool_group(evy_host::runtime::native_tools::ToolGroup::Shell),
-            );
-        }
         config.no_relay = true;
         if let Build::Parts(_, Some((peer, addr))) = &build {
             config.peers = vec![peer.clone()];
             config.peer_addrs = BTreeMap::from([(peer.clone(), vec![*addr])]);
         }
         let (handle, observed) = match build {
-            Build::App | Build::Files => Engine::start_observed(config).expect("engine start"),
+            Build::App => Engine::start_observed(config).expect("engine start"),
             Build::Parts(sync, _) => {
                 let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
                 let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
@@ -1067,7 +1058,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     guard.assert_none_left().await;
 }
 
-/// (l) Hermes killed (SIGKILL to all its processes) while idle, then again mid-turn. Each time it comes back and the
+/// Hermes killed (SIGKILL to all its processes) while idle, then again mid-turn. Each time it comes back and the
 /// planted code is still recalled. A blocked session would show up as a turn that never returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
@@ -1126,7 +1117,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     guard.assert_none_left().await;
 }
 
-/// (m) Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
+/// Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
 /// supervision replaces the gateway (gracefully: a hard kill would leave the session behind a
 /// stale lock), and the next prompt in the same chat answers quickly with the planted code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

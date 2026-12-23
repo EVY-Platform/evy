@@ -151,8 +151,7 @@ on macOS. This command generates the PNGs locally.
 cargo test --locked -p evy-desktop --test screenshots
 ```
 
-The command writes seven desktop scenes in `target/screenshots/` and seven approval
-scenes in `training/permissions/artifacts/approvals/screenshots/`.
+The command writes eleven scenes in `target/screenshots/`, five of them approval scenes.
 
 **Coverage.** On **EVY Rust Linux** the tests and the screenshots run instrumented by
 [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two steps gate the job:
@@ -231,21 +230,13 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 
 The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.
 
-The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi, Hermes and the browser server once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
+The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi, Hermes and the browser server once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-To measure writes separately, run the following test with Ollama. It uses disposable workspaces, disables shell tools, and answers only the expected Hermes edit preview. Keep scripted suites that reserve the default Ollama port separate from this run.
-
-```sh
-cargo test --locked -p evy-host --test live_engine workspace_write_trials -- --ignored --test-threads=1 --nocapture
-```
-
-The [fixture](config/fixtures/host/switch_history.json) sets 20 attempts per runtime in each of three conditions. Each fresh chat supplies the source conversation for a real switch. If that first turn fails, a short conversation replaces it for the switch. Peer replay separately imports fixed records from the other runtime. Each attempt starts with an empty destination workspace. The test checks the requested line on disk, permits a single trailing newline and verifies that the other runtime’s copy stays unchanged. It reports missed calls, unexpected paths, declined requests, failed turns, correct files, and visible replies and committed turns without the expected file separately. The counts overlap. A forged tool record or a condition with no correct files fails the test. Inspect failed turns even when the suite passes.
-
-The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
+The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_browser -- --ignored --test-threads=1
@@ -255,29 +246,24 @@ cargo test --locked -p evy-host --test live_tools --test live_approvals --test l
 `live_tools` and `live_approvals` on every push to `dev` and on every pull
 request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
-passes without running them. The first run that finishes installing Pi, Hermes and the browser server for a set of
-pins (`config/runtimes/toolchain.json` and the install recipes) saves them as a workflow artifact
-named for those pins, and later runs restore it instead of downloading the runtimes again, which
-can meet HTTP 429 from `codeload.github.com`. A pull request takes the newest artifact any run of
-this repository's own code made; a run on `dev` takes only one that `dev` made. EVY checks a
-restored install as it checks its own and rebuilds one made for other pins. Only a run with no
-artifact for its pins downloads the runtimes; an artifact is kept for seven days, so that
-happens at least weekly. `live_browser` runs only on a Mac: its throwaway
-browser starts Chrome and Edge from their macOS paths.
+passes without running them. The runs share one
+set of runtime installs per set of pins, kept as a workflow artifact
+([why](.github/actions/runtime-installs/action.yml)). `live_browser` runs only on a Mac: its throwaway
+browser starts Chrome from its macOS path.
 
-The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`). The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
+**Model benchmarks.** `model_benchmark` scores the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
 
-```sh
-cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
-```
+- `intent` extracts the owner's request from each case in `training/permissions/intent/cases.jsonl`. It prints the scores and every miss, and writes one JSON line per case under `training/permissions/artifacts/intent/`. A run the model cannot finish writes nothing.
+- `pages` names 72 fictional sites from their address and title. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
 
-The page-subject test asks the same model to name 72 fictional sites from their address and title. `EVY_PAGE_SPLIT` picks the half: `tune` to work on the prompt, `final` for the held-out half. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
+`--split tune` runs the half to work on the prompt with; `--split final` runs the held-out half.
 
 ```sh
-EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
+cargo run --locked -p evy-host --example model_benchmark -- intent
+cargo run --locked -p evy-host --example model_benchmark -- pages --split final
 ```
 
-The host replay puts every operation in `config/fixtures/host/permissions.json` and `permission-capture.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
+The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay

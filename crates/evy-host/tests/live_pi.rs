@@ -3,7 +3,8 @@
 //! `cargo test -p evy-host --test live_pi -- --ignored --test-threads=1 --nocapture`.
 //!
 //! Each test uses its own data dir and ends its Pi processes even when it fails. The install is
-//! shared by every live test, under `target/tmp`. Prompts are literal: the model is a 2B one.
+//! shared by every live test, under `target/tmp`. Prompts are literal: the model is a small
+//! local one.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -89,7 +90,6 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
-        // The colon, comma and space check that the data folder may be any valid macOS path.
         let dir = tempfile::Builder::new()
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))

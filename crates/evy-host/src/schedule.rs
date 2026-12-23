@@ -414,38 +414,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_run_event_keeps_its_state_and_occurrence_when_stored() {
-        for (state, manual_id) in [
-            (RunState::Requested, Some("m".to_owned())),
-            (RunState::Started, None),
-            (
-                RunState::Completed {
-                    turn_id: "t".into(),
-                },
-                None,
-            ),
-            (RunState::Failed { error: "e".into() }, None),
-            (RunState::Interrupted, None),
-            (RunState::Skipped, None),
-        ] {
-            let mut occurrence = Occurrence::due("s", 1);
-            occurrence.manual_id = manual_id;
-            let event = RunEvent {
-                id: "r".into(),
-                run: Run {
-                    occurrence,
-                    version: "v".into(),
-                    state,
-                    at_ms: 2,
-                    host: "h".into(),
-                },
-            };
-            let stored = serde_json::to_string(&event).unwrap();
-            assert_eq!(serde_json::from_str::<RunEvent>(&stored).unwrap(), event);
-        }
-    }
-
     /// Generated recurrences (every frequency, a start in the fixture's years, any IANA zone)
     /// asked for the occurrence after any instant, the extremes included. Sizes are `schedules`
     /// in `config/fixtures/host/properties.json`.

@@ -1,5 +1,5 @@
-//! The history worker: answers the UI's [`HistoryRequest`]s from the engine's store, off both
-//! the engine loop and the UI thread.
+//! The history worker: answers the UI's [`HistoryRequest`]s from the chat store and the permission
+//! store, off both the engine loop and the UI thread.
 //!
 //! - Requests are served one at a time, each read on a blocking thread. A request nobody waits
 //!   for is skipped. A failed read is logged in full and answered with a plain message.

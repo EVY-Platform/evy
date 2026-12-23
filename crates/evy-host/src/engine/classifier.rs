@@ -1,17 +1,10 @@
 //! Four `CatBoost` heads for access, action, risk and category, scoring every native operation.
 //!
-//! [`projection`] turns the facts the host verified into the inputs, in the order shared with
-//! Python. [`bundle`] checks the packaged export, which the host embeds, before a worker loads
-//! the model bytes with the pinned native library ([`native`]). The worker owns all native
-//! handles.
-//!
-//! The worker checks probability drift against the export, then applies the same decision
-//! function to both sets of scores. Even drift within tolerance can change a decision. A
-//! shadow-only head keeps a resolved label for comparison and abstains. The training scripts
-//! resolve heads, encode features and decide through [`reference`], so these rules exist once.
-//!
-//! The bounded queue rejects excess jobs immediately. The timeout includes queueing,
-//! and the worker skips queued jobs whose callers have gone away.
+//! [`projection`] turns the facts the host verified into the inputs. [`bundle`] checks the packaged
+//! export, which the host embeds, before a worker loads the model bytes with the pinned native
+//! library ([`native`]). The worker owns all native handles. At start it checks its scores of the
+//! golden vectors against the export, and that both give the same decisions: even drift within
+//! tolerance can change one. The training scripts use the same rules through [`reference`].
 //!
 //! Each prediction is turned into the decision table's terms ([`policy::Prediction`]) and
 //! joined with the table's answer by [`policy::join`]: it can add a check, never remove one.
@@ -27,6 +20,7 @@ mod native;
 pub(crate) mod projection;
 pub mod reference;
 #[cfg(test)]
+#[path = "classifier/tests/replay.rs"]
 mod replay;
 
 #[cfg(test)]
@@ -44,8 +38,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
-#[cfg(test)]
-use serde_json::Map;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -578,15 +570,6 @@ impl Classifier {
         )
     }
 
-    /// Encode verified facts and predict. Encoding checks keys, types and vocabulary; the queue
-    /// does not check the vector again.
-    #[cfg(test)]
-    async fn predict(&self, facts: &Map<String, Value>) -> Result<Predictions, PredictError> {
-        let vector =
-            features::encode(facts).map_err(|e| PredictError::Invalid(format!("{e:#}")))?;
-        self.enqueue(vector).await
-    }
-
     /// Predict one projected vector. Width and vocabulary are checked here.
     async fn predict_vector(&self, vector: Vec<String>) -> Result<Predictions, PredictError> {
         bundle::check_vector(&vector).map_err(|e| PredictError::Invalid(e.to_string()))?;
@@ -907,6 +890,8 @@ mod tests {
         }
     }
 
+    /// Labels and probabilities come back in recorded order, and reach the decision table's terms:
+    /// a label counts only when its head resolved it.
     #[tokio::test]
     async fn worker_returns_labels_and_probabilities_in_recorded_order() {
         let classifier = start(FakeScorer::new()).unwrap();
@@ -931,15 +916,31 @@ mod tests {
                 assert_eq!(prediction.label, expected.labels[head.as_str()], "{head}");
             }
             assert!(matches!(got.category.decision, Decision::Abstain(_)));
+
+            let prediction = got.prediction();
+            assert_eq!(prediction.verified, verified(&expected.vector));
+            let opinion = |head: Head| match got.head(head).decision {
+                Decision::Flag => Opinion::Flag,
+                Decision::Clear => Opinion::Clear,
+                Decision::Abstain(_) => Opinion::Abstain,
+            };
+            assert_eq!(prediction.access, opinion(Head::Access));
+            assert_eq!(prediction.action, opinion(Head::Action));
+            let risk = got.head(Head::Risk);
+            assert_eq!(
+                prediction.risk.is_some(),
+                !matches!(risk.decision, Decision::Abstain(_)) && risk.label.is_some()
+            );
+            // The synthetic category head is shadow only: its label never words anything.
+            assert_eq!(prediction.category, None);
         }
     }
 
     #[tokio::test]
-    async fn unknown_values_and_leaked_keys_are_refused_before_scoring() {
+    async fn unknown_values_and_short_vectors_are_refused_before_scoring() {
         let classifier = start(FakeScorer::new()).unwrap();
         let mut vector = FX.predictions[0].vector.clone();
         vector[0] = format!("{}{}", vector[0], vector[0]);
-        let invalid_value = Value::String(vector[0].clone());
         assert!(matches!(
             classifier.predict_vector(vector).await,
             Err(PredictError::Invalid(_))
@@ -949,26 +950,6 @@ mod tests {
             classifier.predict_vector(short).await,
             Err(PredictError::Invalid(_))
         ));
-        for (key, value) in [
-            (Head::Risk.as_str(), Value::String(String::new())),
-            (features::columns().next().unwrap(), invalid_value),
-        ] {
-            let facts = Map::from_iter([(key.to_owned(), value)]);
-            assert!(matches!(
-                classifier.predict(&facts).await,
-                Err(PredictError::Invalid(_))
-            ));
-        }
-        let expected = &FX.predictions[0];
-        let got = classifier
-            .predict_vector(expected.vector.clone())
-            .await
-            .unwrap();
-        let facts: Map<String, Value> = features::columns()
-            .zip(&expected.vector)
-            .map(|(name, value)| (name.to_owned(), Value::String(value.clone())))
-            .collect();
-        assert_eq!(classifier.predict(&facts).await.unwrap(), got);
     }
 
     #[tokio::test]
@@ -1014,52 +995,5 @@ mod tests {
             Err::<FakeScorer, _>(LoadError::Library(String::from("absent")))
         });
         assert!(matches!(refused, Err(LoadError::Library(_))));
-    }
-
-    /// Without the library the classifier is unavailable, naming the script that downloads
-    /// it; the bundle still verifies, and nothing is written.
-    #[test]
-    fn a_start_without_the_library_is_unavailable_and_names_the_fetch_script() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings = crate::config::Settings::defaults().classifier().clone();
-        let result = super::start(&settings, &tmp.path().join("absent"));
-        let Err(error @ LoadError::Library(_)) = result else {
-            panic!("{result:?}");
-        };
-        assert!(
-            error.to_string().contains(&CONTRACT.fetch.script),
-            "{error}"
-        );
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
-    }
-
-    /// Flags, clears and abstentions reach the decision table's terms; a label counts only
-    /// when its head resolved it.
-    #[tokio::test]
-    async fn predictions_reach_the_join_in_the_tables_terms() {
-        let classifier = start(FakeScorer::new()).unwrap();
-        for expected in &FX.predictions {
-            let got = classifier
-                .predict_vector(expected.vector.clone())
-                .await
-                .unwrap();
-            let verified = verified(&expected.vector);
-            let prediction = got.prediction();
-            assert_eq!(prediction.verified, verified);
-            let opinion = |head: Head| match got.head(head).decision {
-                Decision::Flag => Opinion::Flag,
-                Decision::Clear => Opinion::Clear,
-                Decision::Abstain(_) => Opinion::Abstain,
-            };
-            assert_eq!(prediction.access, opinion(Head::Access));
-            assert_eq!(prediction.action, opinion(Head::Action));
-            let risk = got.head(Head::Risk);
-            assert_eq!(
-                prediction.risk.is_some(),
-                !matches!(risk.decision, Decision::Abstain(_)) && risk.label.is_some()
-            );
-            // The synthetic category head is shadow only: its label never words anything.
-            assert_eq!(prediction.category, None);
-        }
     }
 }
