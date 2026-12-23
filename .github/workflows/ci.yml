@@ -158,6 +158,10 @@ jobs:
       - name: Clippy
         run: scripts/clippy.sh
 
+      # The workspace builds around this step turn on the host's `test-support` seams.
+      - name: Check the shipped app has no test seams
+        run: scripts/shipped-check.sh
+
       # Source scanning ignores cfg, so one platform covers both.
       - name: Unused dependencies
         if: runner.os == 'Linux'

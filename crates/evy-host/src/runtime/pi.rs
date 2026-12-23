@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | `prepare` | install the pinned Node, Pi, pi-acp and browser server if missing, and write EVY's hook and Pi's profile (EVY-managed, overwritten each start) |
 //! | `start` | run pi-acp from the install in its own process group, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), and put it on record before it is asked anything. A start that fails leaves nothing running |
-//! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
+//! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::files`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | end the process group (pi-acp and the Pi it started), then every process a command left running (see [`process::MarkPlace`]) |
 //! | `cleanup` | the same for a group a crashed host recorded, if it is still the one EVY started |
@@ -41,20 +41,21 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
-use crate::api::LogSink;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
+use crate::log::LogSink;
 use crate::record::now_ms;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
-use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint};
+use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
+use crate::runtime::install::{self, Installed, Installer, ProgressSink};
+use crate::runtime::native_tools::CommandEnvironment;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
-    HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    native_tools, path_text, pi_session, profiles, valid_session_id, write_atomic,
-    write_atomic_private,
+    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
+    profiles, valid_session_id,
 };
-use crate::tools::ToolEndpoint;
+use crate::runtime_names::RuntimeKind;
 
 /// The `launch` section of `config/runtimes/pi/install.json`. Templates may name the install's
 /// values, `{home}` (Pi's `HOME`) and `{agent}` (its agent directory).
@@ -206,7 +207,7 @@ impl PiAdapter {
 
     /// Ends the recorded pi-acp (one a crashed host left running), then what the commands of
     /// the last launch left running (a server started with `&`), each within the stop wait.
-    async fn end_recorded(&self) -> Result<super::LeftRunning> {
+    async fn end_recorded(&self) -> Result<process::LeftRunning> {
         process::end_recorded(
             &self.record_path(),
             self.lifecycle.stop_wait,
@@ -361,6 +362,14 @@ impl RuntimeAdapter for PiAdapter {
         Some(self.layout.pi_home())
     }
 
+    fn context_window(&self) -> u64 {
+        self.model.pi_context()
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        profiles::check_pi_settings(&self.model)
+    }
+
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Pi).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
@@ -503,7 +512,7 @@ impl RuntimeAdapter for PiAdapter {
         }
     }
 
-    async fn stop(&self) -> Result<super::LeftRunning> {
+    async fn stop(&self) -> Result<process::LeftRunning> {
         // The client has exited (or was killed); pi-acp normally exits with it.
         self.end_group().await;
         self.end_recorded().await
@@ -525,11 +534,10 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::runtime::block_atomic_write;
-    use crate::runtime::browser::BrowserTarget;
-    use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime::files::block_atomic_write;
     use crate::runtime::process::ProcessRecord;
     use crate::runtime::tests::{in_install, started};
+    use crate::runtime_names::{BrowserTarget, ToolGroup};
     use serde_json::json;
 
     use crate::contracts::fill;

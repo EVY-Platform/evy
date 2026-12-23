@@ -22,6 +22,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -33,16 +34,17 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::api::{LogSink, ModelState, ModelStatus};
+use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, ModelTiming, Settings};
 use crate::contracts::OLLAMA;
+use crate::log::LogSink;
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
     /// Begin managing in the background (spawns tokio tasks, so call it inside a tokio runtime)
     /// and return immediately. Progress and state are published through [`ModelManager::status`].
-    /// Called once, at engine startup.
+    /// Called once, for the first runtime that accepts its settings.
     fn start(&self, log: LogSink);
 
     /// Current status; changes are published on every state transition and `/api/ps` poll.
@@ -697,6 +699,7 @@ struct PullProgress {
 #[derive(Debug)]
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
+    starts: AtomicUsize,
 }
 
 impl NoopModelManager {
@@ -713,7 +716,12 @@ impl NoopModelManager {
         };
         NoopModelManager {
             tx: watch::Sender::new(status),
+            starts: AtomicUsize::new(0),
         }
+    }
+
+    pub fn starts(&self) -> usize {
+        self.starts.load(Ordering::SeqCst)
     }
 }
 
@@ -725,7 +733,9 @@ impl Default for NoopModelManager {
 
 #[async_trait]
 impl ModelManager for NoopModelManager {
-    fn start(&self, _log: LogSink) {}
+    fn start(&self, _log: LogSink) {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+    }
 
     fn status(&self) -> watch::Receiver<ModelStatus> {
         self.tx.subscribe()
@@ -738,7 +748,7 @@ impl ModelManager for NoopModelManager {
 mod tests {
     use std::convert::Infallible;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     use axum::Router;
     use axum::body::Body;
@@ -755,7 +765,7 @@ mod tests {
     use super::*;
     use crate::config::Environment;
     use crate::config::endpoints::parse_ollama_origin;
-    use crate::config::operational::millis;
+    use crate::config::timing::millis;
     use crate::contracts::fill;
     use evy_test_support::timing::TIMING;
 

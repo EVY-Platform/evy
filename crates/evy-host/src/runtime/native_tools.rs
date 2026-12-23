@@ -24,33 +24,23 @@
 //! with the mark, `HERMES_*` and the runtime's `PATH`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::contracts::{PREFLIGHT, load, wire_name};
+use crate::contracts::{PREFLIGHT, load};
+use crate::runtime::files::write_atomic_private;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
-use crate::runtime::{RuntimeKind, write_atomic_private};
+use crate::runtime_names::{RuntimeKind, ToolGroup};
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
 const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ToolGroup {
-    /// Read, write, edit and search files, in the workspace or outside it.
-    Files,
-    Shell,
-    /// Drive the owner's own browser.
-    Browser,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,45 +166,37 @@ impl Catalog {
                     .get(&kind)
                     .with_context(|| format!("{group:?} lists no {kind:?} tools"))?;
                 ensure!(!tools.is_empty(), "{group:?} lists no {kind:?} tools");
-                ensure!(
-                    !tools.iter().any(|tool| is_browser_tool(tool)),
-                    "a built-in tool has a browser server's prefix"
-                );
             }
         }
         ensure!(!self.browser.tools.is_empty(), "no browser tools");
-        for tool in &self.browser.tools {
-            ensure!(
-                is_browser_tool(tool),
-                "{tool} is not a browser server's tool"
-            );
-        }
         ensure!(
             self.hooks.hermes.max_hook_timeout_s > 0,
             "hooks.hermes.max_hook_timeout_s is zero"
         );
         Ok(())
     }
-}
 
-fn is_browser_tool(tool: &str) -> bool {
-    super::browser::tools_prefixes().any(|prefix| tool.starts_with(prefix))
-}
-
-pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for group in groups {
-        ensure!(
-            seen.insert(group),
-            "native_tools.{kind}: {group:?} is listed twice"
-        );
+    fn check_browser_tools(&self, is_server_tool: impl Fn(&str) -> bool) -> Result<()> {
+        for tool in self.groups.values().flat_map(BTreeMap::values).flatten() {
+            ensure!(
+                !is_server_tool(tool),
+                "the built-in tool {tool} has a browser server's prefix"
+            );
+        }
+        for tool in &self.browser.tools {
+            ensure!(
+                is_server_tool(tool),
+                "{tool} is not a browser server's tool"
+            );
+        }
+        Ok(())
     }
-    ensure!(
-        seen.contains(&ToolGroup::Browser),
-        "config/host.json: native_tools.{kind} must list \"{}\"",
-        wire_name(&ToolGroup::Browser)
-    );
-    Ok(())
+}
+
+/// Fails unless the browser group's tools, and no built-in ones, belong to a browser server.
+/// The browser's catalog names the servers, so it asks for this check.
+pub(crate) fn check_browser_tools(is_server_tool: impl Fn(&str) -> bool) -> Result<()> {
+    CATALOG.check_browser_tools(is_server_tool)
 }
 
 /// The native tools `groups` enable in `kind`, in catalog order.
@@ -271,72 +253,6 @@ pub(crate) fn hermes_plugin() -> &'static str {
 
 pub(crate) fn hermes_max_hook_timeout_s() -> u64 {
     CATALOG.hooks.hermes.max_hook_timeout_s
-}
-
-/// Where a launch's hook asks, with this launch's token.
-#[derive(Clone, PartialEq, Eq)]
-pub struct HookEndpoint {
-    url: String,
-    token: String,
-}
-
-impl HookEndpoint {
-    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
-        HookEndpoint {
-            url: url.into(),
-            token: token.into(),
-        }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub fn token(&self) -> &str {
-        &self.token
-    }
-
-    pub(crate) fn env(&self) -> [(String, String); 2] {
-        let names = &PREFLIGHT.environment;
-        [
-            (names.url.clone(), self.url.clone()),
-            (names.token.clone(), self.token.clone()),
-        ]
-    }
-
-    /// [`Self::env`] of `hook`, if any, as a launch's environment takes it.
-    pub(crate) fn launch_env(
-        hook: Option<&Self>,
-    ) -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
-        (hook.into_iter())
-            .flat_map(HookEndpoint::env)
-            .map(|(name, value)| (name.into(), value.into()))
-    }
-
-    pub fn authorization(&self) -> String {
-        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
-    }
-
-    /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
-    #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
-        let f: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
-                .expect("tools fixture");
-        let f = &f["permissions"];
-        Self::new(
-            f["url"].as_str().expect("fixture url"),
-            f["token"].as_str().expect("fixture token"),
-        )
-    }
-}
-
-impl fmt::Debug for HookEndpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HookEndpoint")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Writes EVY's Pi extension to `<data>/hooks/` and returns its path, for `extensions` in Pi's
@@ -424,6 +340,8 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
+    use crate::runtime::browser::is_server_tool;
+    use crate::runtime::endpoints::HookEndpoint;
 
     fn layout() -> (tempfile::TempDir, DataLayout) {
         let dir = tempfile::tempdir().unwrap();
@@ -552,7 +470,7 @@ mod tests {
         for kind in RuntimeKind::ALL {
             let browser = tools(kind, &[ToolGroup::Browser]);
             assert!(!browser.is_empty());
-            assert!(browser.iter().all(|tool| is_browser_tool(tool)), "{kind}");
+            assert!(browser.iter().all(|tool| is_server_tool(tool)), "{kind}");
             assert!(builtin_tools(kind, &[ToolGroup::Browser]).is_empty());
             assert_eq!(
                 builtin_tools(kind, &[ToolGroup::Files, ToolGroup::Browser]),
@@ -568,7 +486,7 @@ mod tests {
         let load = |catalog: &Value| {
             serde_json::from_value::<Catalog>(catalog.clone())
                 .unwrap()
-                .validate()
+                .check_browser_tools(is_server_tool)
         };
         load(&catalog).unwrap();
         let builtin = catalog["groups"]["files"]["pi"][0].clone();

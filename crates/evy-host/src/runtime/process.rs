@@ -35,8 +35,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{RuntimeKind, path_text, write_atomic};
-use crate::api::LogSink;
+use crate::log::LogSink;
+use crate::runtime::files::{path_text, write_atomic};
+use crate::runtime_names::RuntimeKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -269,7 +270,7 @@ impl StartedGroup<'_> {
     pub(crate) async fn finish<T>(
         self,
         steps: impl Future<Output = Result<T>>,
-        stop: impl Future<Output = Result<super::LeftRunning>>,
+        stop: impl Future<Output = Result<LeftRunning>>,
     ) -> Result<T> {
         let StartedGroup { name, group, .. } = self;
         let component = self.kind.as_str();
@@ -483,7 +484,7 @@ impl MarkPlace {
         poll: Duration,
         log: &LogSink,
         component: &str,
-    ) -> Result<super::LeftRunning> {
+    ) -> Result<LeftRunning> {
         let ending = self.end(grace, poll).await?;
         if ending.ended > 0 {
             log.info(
@@ -502,7 +503,7 @@ impl MarkPlace {
                 ),
             );
         }
-        Ok(super::LeftRunning(ending.left))
+        Ok(LeftRunning(ending.left))
     }
 }
 
@@ -655,6 +656,12 @@ fn holds_file(pid: u32, mark: &Mark) -> Option<bool> {
 fn holds_file(_pid: u32, _mark: &Mark) -> Option<bool> {
     None
 }
+
+/// What a stop left running: processes a command started that no longer carry EVY's mark, or
+/// could not be inspected, by process id. EVY cannot tell them from the owner's own, so it does
+/// not end them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftRunning(pub Vec<u32>);
 
 #[cfg(test)]
 mod tests {
@@ -1013,7 +1020,7 @@ mod tests {
         let left = (place.end_logged(grace(), poll(), &LogSink::discard(), "test"))
             .await
             .unwrap();
-        assert_eq!(left, super::super::LeftRunning(vec![dropped]));
+        assert_eq!(left, LeftRunning(vec![dropped]));
         // Ended, though this test may not have collected it yet.
         wait_until(|| !alive(shell)).await;
         assert!(alive(dropped));

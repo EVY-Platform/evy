@@ -23,11 +23,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{TOOL_FACTS, ToolRule};
-use crate::engine::policy::EffectKind;
-use crate::runtime::RuntimeKind;
-use crate::runtime::install::sha256_hex_read;
-use crate::tools::permissions::Denial;
+use super::{PathRules, TOOL_FACTS, ToolRule};
+use crate::contracts::Denial;
+use crate::digest::sha256_hex_read;
+use crate::engine::policy::table::EffectKind;
+use crate::runtime_names::RuntimeKind;
 
 /// What one launch's file tools resolve paths against.
 #[derive(Clone, Debug)]
@@ -44,6 +44,13 @@ pub(crate) struct PathContext {
     pub data: PathBuf,
     /// The largest file whose digest the host reads.
     pub max_bytes: u64,
+}
+
+impl PathContext {
+    /// How this runtime's file tools read a path.
+    fn rules(&self) -> &'static PathRules {
+        &TOOL_FACTS.files.rules[&self.runtime]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +141,7 @@ impl Look {
 
     /// Reads the file system: call it off the engine loop.
     pub(crate) fn observe(&self, paths: &PathContext) -> Observation {
-        let rules = &TOOL_FACTS.files.rules[&paths.runtime];
+        let rules = paths.rules();
         if rules.absolute_only && !self.raw.starts_with('/') {
             return refused(Denial::RelativePath, &self.raw);
         }
@@ -196,12 +203,10 @@ fn unresolved(raw: &str) -> Observation {
 
 /// The absolute path a plain form names: `None` for any other form.
 fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
-    if raw.is_empty() || raw.trim() != raw || rewritten(paths.runtime, raw) {
+    if raw.is_empty() || raw.trim() != raw || rewritten(paths.rules(), raw) {
         return None;
     }
-    let dropped = TOOL_FACTS.files.rules[&paths.runtime]
-        .strip_prefix
-        .as_deref();
+    let dropped = paths.rules().strip_prefix.as_deref();
     let bare = (dropped.and_then(|prefix| raw.strip_prefix(prefix))).unwrap_or(raw);
     if bare.is_empty() || bare.starts_with("file:") {
         return None;
@@ -237,14 +242,12 @@ fn without_parents(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether the runtime replaces a character of `text` in every path it is given.
-fn rewritten(runtime: RuntimeKind, text: &str) -> bool {
-    let rules = &TOOL_FACTS.files.rules[&runtime];
+fn rewritten(rules: &PathRules, text: &str) -> bool {
     text.chars().any(|c| rules.characters.contains(&c))
 }
 
 /// Whether a read of the missing `text` would try another spelling.
-fn respelled(runtime: RuntimeKind, text: &str) -> bool {
-    let rules = &TOOL_FACTS.files.rules[&runtime];
+fn respelled(rules: &PathRules, text: &str) -> bool {
     let lower = text.to_lowercase();
     (rules.missing_read.iter()).any(|sequence| lower.contains(sequence.as_str()))
         || (rules.missing_read_non_ascii && !text.is_ascii())
@@ -258,7 +261,7 @@ fn judge(path: &Path, found: &Path, change: bool, paths: &PathContext) -> Option
         return None;
     }
     let text = found.to_str()?;
-    if !change && fs::symlink_metadata(found).is_err() && respelled(paths.runtime, path.to_str()?) {
+    if !change && fs::symlink_metadata(found).is_err() && respelled(paths.rules(), path.to_str()?) {
         return None;
     }
     let version = if change {
@@ -456,9 +459,7 @@ mod tests {
             );
             let version = expect.version.as_deref().map(|version| match version {
                 "missing" => Version::Missing,
-                file => Version::Sha256(crate::runtime::install::sha256_hex(
-                    fx.files[file].as_bytes(),
-                )),
+                file => Version::Sha256(crate::digest::sha256_hex(fx.files[file].as_bytes())),
             });
             let path = path.to_string_lossy();
             let expected = Target {

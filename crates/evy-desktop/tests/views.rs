@@ -11,20 +11,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use evy_desktop::FitScreen;
+use evy_desktop::actions::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::{ApprovalPrompt, Row, choice_id};
 use evy_desktop::settings::{AppAction, DesktopSettings, LayoutSettings, desktop};
 use evy_host::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     AuditOutcome, AuditView, ChunkKind, ClassifierStatus, Command, Event, GrantView, HostSnapshot,
-    LogLevel, LogLine, MissedSchedule, ModelState, OwnerDecision, PeerState, PeerStatus,
-    RevokeOutcome, RuntimeState, SwitchStatus, SwitchStep,
+    MissedSchedule, ModelState, OwnerDecision, PeerState, PeerStatus, RevokeOutcome, RuntimeState,
+    SwitchStatus, SwitchStep,
 };
 use evy_host::config::{Os, PerOs};
 use evy_host::engine::EngineHandle;
+use evy_host::log::{LogLevel, LogLine};
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
-use evy_host::runtime::RuntimeKind;
+use evy_host::runtime_names::RuntimeKind;
 use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
@@ -2260,27 +2261,31 @@ fn approval_after_turn_events_shows_the_exact_effect_above_the_composer(cx: &mut
     cx.run_until_parked();
 
     let shown = prompt(&app, cx).expect("the question is on screen");
-    assert_eq!(shown.request, key("q1"));
-    assert_eq!(shown.question, a.question);
-    assert_eq!(shown.explanation, a.explanation);
+    assert_eq!(shown.asked.request, key("q1"));
+    assert_eq!(shown.asked.question, a.question);
+    assert_eq!(shown.asked.explanation, a.explanation);
     assert_eq!(
-        shown.facts,
+        shown.asked.facts,
         a.effect
             .iter()
             .map(|f| (f.label.clone(), f.value.clone()))
             .collect::<Vec<_>>()
     );
-    assert!(shown.covers.contains(&a.remembers), "{}", shown.covers);
-    assert_eq!(shown.subject, format!("{} action", a.category));
+    assert!(
+        shown.asked.covers.contains(&a.remembers),
+        "{}",
+        shown.asked.covers
+    );
+    assert_eq!(shown.asked.subject, format!("{} action", a.category));
     assert_eq!(
-        shown.choices,
+        shown.asked.choices,
         a.choices
             .iter()
             .map(|c| (c.decision, c.label.clone()))
             .collect::<Vec<_>>()
     );
     assert_eq!(shown.more, 0);
-    assert!(!shown.scheduled && !shown.expired && shown.answered.is_none());
+    assert!(!shown.asked.scheduled && !shown.expired && shown.answered.is_none());
     assert!(shown.remaining.ends_with("left"), "{}", shown.remaining);
     assert!(!shown.details_open);
     assert!(!has(cx, "approval-details"));
@@ -2324,7 +2329,10 @@ fn approval_arriving_before_the_turn_starts_opens_with_its_new_chat(cx: &mut Tes
     fx.start_user_turn("new1", "t-new1", "email Alice", RuntimeKind::Pi);
     cx.run_until_parked();
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("new1"));
-    assert_eq!(prompt(&app, cx).map(|p| p.request), Some(key("q1")));
+    assert_eq!(
+        prompt(&app, cx).map(|p| p.asked.request.clone()),
+        Some(key("q1"))
+    );
     assert!(has(cx, "stop"));
     arm(cx);
     click(cx, &choice("q1", OwnerDecision::Decline));
@@ -2352,7 +2360,7 @@ fn approval_for_a_hidden_chat_is_announced_in_the_background_link(cx: &mut TestA
         Some(a.conversation.as_str())
     );
     let shown = prompt(&app, cx).expect("shown once its chat is open");
-    assert!(shown.scheduled, "a schedule started this work");
+    assert!(shown.asked.scheduled, "a schedule started this work");
     assert!(!has(cx, "show-reply"));
 }
 
@@ -2375,7 +2383,7 @@ fn approval_shows_the_oldest_of_several_questions_with_a_count(cx: &mut TestAppC
     );
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
-    assert_eq!((shown.request, shown.more), (key("q1"), 2));
+    assert_eq!((shown.asked.request.clone(), shown.more), (key("q1"), 2));
 
     arm(cx);
     click(cx, &choice("q1", OwnerDecision::Approve));
@@ -2384,7 +2392,11 @@ fn approval_shows_the_oldest_of_several_questions_with_a_count(cx: &mut TestAppC
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
     assert_eq!(
-        (shown.request, shown.question.as_str(), shown.more),
+        (
+            shown.asked.request.clone(),
+            shown.asked.question.as_str(),
+            shown.more
+        ),
         (key("q2"), a.second_question.as_str(), 1)
     );
     assert_eq!(shown.answered, None);
@@ -2569,12 +2581,21 @@ fn approval_with_clipped_details_offers_only_decline(cx: &mut TestAppContext) {
     ask(&fx, vec![clipped]);
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
-    assert!(shown.clipped);
+    assert!(shown.asked.clipped);
     assert_eq!(
-        shown.choices.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
+        shown
+            .asked
+            .choices
+            .iter()
+            .map(|(d, _)| *d)
+            .collect::<Vec<_>>(),
         vec![OwnerDecision::Decline]
     );
-    assert!(shown.covers.contains("can't show"), "{}", shown.covers);
+    assert!(
+        shown.asked.covers.contains("can't show"),
+        "{}",
+        shown.asked.covers
+    );
     assert!(!has(cx, &choice("q1", OwnerDecision::Approve)));
     assert!(!has(cx, &choice("q1", OwnerDecision::Remember)));
     arm(cx);
@@ -2593,13 +2614,18 @@ fn approval_at_high_risk_offers_no_remember_choice(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
     assert_eq!(
-        shown.choices.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
+        shown
+            .asked
+            .choices
+            .iter()
+            .map(|(d, _)| *d)
+            .collect::<Vec<_>>(),
         vec![OwnerDecision::Approve, OwnerDecision::Decline]
     );
     assert!(
-        shown.covers.contains("only this action"),
+        shown.asked.covers.contains("only this action"),
         "{}",
-        shown.covers
+        shown.asked.covers
     );
     assert!(!has(cx, &choice("q1", OwnerDecision::Remember)));
 }
@@ -2667,10 +2693,13 @@ fn approval_escapes_control_characters_visibly(cx: &mut TestAppContext) {
     ask(&fx, vec![tricky]);
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
-    assert_eq!(shown.question, c.question_shown);
-    assert_eq!(shown.facts[0].1, c.value_shown);
-    assert_eq!(shown.details.as_deref(), Some(c.details_shown.as_str()));
-    for text in [&shown.question, &shown.facts[0].1] {
+    assert_eq!(shown.asked.question, c.question_shown);
+    assert_eq!(shown.asked.facts[0].1, c.value_shown);
+    assert_eq!(
+        shown.asked.details.as_deref(),
+        Some(c.details_shown.as_str())
+    );
+    for text in [&shown.asked.question, &shown.asked.facts[0].1] {
         assert!(!text.chars().any(char::is_control), "{text:?}");
     }
 }

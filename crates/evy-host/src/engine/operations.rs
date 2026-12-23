@@ -29,9 +29,11 @@ use serde::{Deserialize, Serialize};
 use super::grants::{
     PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, unreadable, word,
 };
-use super::policy::{Category, CheckSource, Kind, Operation, Reason, TaskSource};
+use super::policy::{Category, Operation, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
-use crate::contracts::{PERMISSION_STORE, PERMISSIONS, fill};
+use crate::contracts::fill;
+use crate::engine::grants::PERMISSION_STORE;
+use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS, Reason};
 
 /// Where a dispatched operation is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,21 +79,41 @@ pub(crate) enum Code {
     Restart,
 }
 
+/// Why a check was asked or denied: a rule of the decision table, the store's refusal to record
+/// the operation, or a reason of EVY's own. The audit and the hook's answer both use its word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuditReason {
     Policy(Reason),
     Store(Code),
-    /// A file tool's call refused before any rule.
-    Refused(crate::tools::permissions::Denial),
+    /// Refused before any rule, or closed without one.
+    Refused(crate::contracts::Denial),
 }
 
 impl AuditReason {
-    fn word(self) -> String {
+    pub(crate) fn word(self) -> String {
         match self {
             AuditReason::Policy(reason) => word(&reason),
             AuditReason::Store(code) => word(&code),
             AuditReason::Refused(denial) => denial.as_str().to_owned(),
         }
+    }
+}
+
+impl From<Reason> for AuditReason {
+    fn from(reason: Reason) -> AuditReason {
+        AuditReason::Policy(reason)
+    }
+}
+
+impl From<Code> for AuditReason {
+    fn from(code: Code) -> AuditReason {
+        AuditReason::Store(code)
+    }
+}
+
+impl From<crate::contracts::Denial> for AuditReason {
+    fn from(denial: crate::contracts::Denial) -> AuditReason {
+        AuditReason::Refused(denial)
     }
 }
 

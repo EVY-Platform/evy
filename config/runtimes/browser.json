@@ -118,7 +118,6 @@
   },
   "servers": {
     "chrome-devtools": {
-      "tools_prefix": "mcp__chrome_devtools__",
       "args": [
         "--autoConnect",
         "--userDataDir",

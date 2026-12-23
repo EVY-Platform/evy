@@ -8,9 +8,8 @@ use super::support;
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
-use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::install::HostEnvironment;
-use evy_host::runtime::native_tools::ToolGroup;
+use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -254,7 +253,7 @@ pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
 
 /// What the hook shows the model when EVY denies a call for `reason`.
 pub(super) fn denial(reason: &str) -> String {
-    evy_host::hook_denial(reason)
+    evy_host::contracts::denial(reason)
 }
 
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {

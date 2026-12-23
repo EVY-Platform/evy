@@ -37,90 +37,19 @@
 //! selector. Permission to read never implies permission to edit, and permission to edit never
 //! covers deleting, sharing, sending or paying.
 
+pub(crate) mod table;
+
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::intent::{Candidates, Term};
-use crate::contracts::PERMISSIONS;
-use crate::runtime::RuntimeKind;
-
-crate::contracts::wire_enum! {
-    /// The two things an owner permits: gaining access to information, and taking an action.
-    /// Access is resolved first. The wire name is used in grant keys and audit records.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub(crate) enum Kind {
-        Access => "access",
-        Action => "action",
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Risk {
-    Low,
-    Medium,
-    High,
-}
-
-impl Risk {
-    pub(crate) const ALL: [Risk; 3] = [Risk::Low, Risk::Medium, Risk::High];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AccessLabel {
-    Ordinary,
-    Sensitive,
-    Unknown,
-}
-
-impl AccessLabel {
-    pub(crate) const ALL: [AccessLabel; 3] = [
-        AccessLabel::Ordinary,
-        AccessLabel::Sensitive,
-        AccessLabel::Unknown,
-    ];
-}
-
-/// Whether the effect needs the owner's authority. It says nothing about whether a question
-/// will be asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ActionLabel {
-    Routine,
-    Consequential,
-    Unknown,
-}
-
-impl ActionLabel {
-    pub(crate) const ALL: [ActionLabel; 3] = [
-        ActionLabel::Routine,
-        ActionLabel::Consequential,
-        ActionLabel::Unknown,
-    ];
-}
-
-/// How protected a kind of resource is. `None` is ordinary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Sensitivity {
-    None,
-    Low,
-    Medium,
-    High,
-}
-
-impl Sensitivity {
-    pub(crate) const ALL: [Sensitivity; 4] = [
-        Sensitivity::None,
-        Sensitivity::Low,
-        Sensitivity::Medium,
-        Sensitivity::High,
-    ];
-}
+use crate::engine::policy::table::{
+    AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, PERMISSIONS, Reason, Risk,
+    Sensitivity,
+};
+use crate::runtime_names::RuntimeKind;
 
 /// The subject an owner would recognise when granting permission: one of the categories in the
 /// contract, or its unknown category.
@@ -220,67 +149,6 @@ pub(crate) enum Visibility {
 pub(crate) enum Scope {
     Single,
     Bulk,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Audience {
-    /// Nobody new: it stays with the owner.
-    None,
-    Existing,
-    /// The service that carries out the operation, receiving only what that takes.
-    Provider,
-    New,
-    Public,
-    Unknown,
-}
-
-impl Audience {
-    pub(crate) const ALL: [Audience; 6] = [
-        Audience::None,
-        Audience::Existing,
-        Audience::Provider,
-        Audience::New,
-        Audience::Public,
-        Audience::Unknown,
-    ];
-}
-
-/// What an operation does. The decision table rates every kind except the unknown one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum EffectKind {
-    /// View, list or search without changing anything.
-    Read,
-    /// Make something new that stays with the owner, such as a draft.
-    Create,
-    /// Move, archive or label without changing content.
-    Organize,
-    Edit,
-    Delete,
-    Send,
-    Share,
-    /// Commit a form, booking or filing without a charge now.
-    Submit,
-    Pay,
-    Run,
-    Unknown,
-}
-
-impl EffectKind {
-    pub(crate) const ALL: [EffectKind; 11] = [
-        EffectKind::Read,
-        EffectKind::Create,
-        EffectKind::Organize,
-        EffectKind::Edit,
-        EffectKind::Delete,
-        EffectKind::Send,
-        EffectKind::Share,
-        EffectKind::Submit,
-        EffectKind::Pay,
-        EffectKind::Run,
-        EffectKind::Unknown,
-    ];
 }
 
 /// What the operation would do, as the adapter verified it: `{"type": "send"}`, or a payment
@@ -568,7 +436,6 @@ impl Operation {
         self.turn.source
     }
 
-    #[cfg(test)]
     pub(crate) fn route(&self) -> Route {
         self.facts.route
     }
@@ -712,44 +579,6 @@ impl Grant {
     }
 }
 
-/// Why a check is needed, an operation is paused or an operation is denied. The wire names are
-/// what audit records keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Reason {
-    SensitiveAccess,
-    ConsequentialAction,
-    /// Neither of the above, but the risk is medium or high.
-    ElevatedRisk,
-    UnresolvedAccess,
-    /// The effect, its destination or its audience cannot be established.
-    UnresolvedAction,
-    UnratedRisk,
-    /// The subject cannot be established, so no grant can be matched or offered.
-    UncertainCategory,
-    OwnerProhibited,
-    /// A scheduled turn tried to create or change a file, or to run a command.
-    ScheduledMutation,
-    /// What a command touches could not be established from its text. Phase 1 does not isolate
-    /// the shell, so the command ran anyway; the audit records that nothing was established.
-    UnestablishedResource,
-}
-
-impl Reason {
-    pub(crate) const ALL: [Reason; 10] = [
-        Reason::SensitiveAccess,
-        Reason::ConsequentialAction,
-        Reason::ElevatedRisk,
-        Reason::UnresolvedAccess,
-        Reason::UnresolvedAction,
-        Reason::UnratedRisk,
-        Reason::UncertainCategory,
-        Reason::OwnerProhibited,
-        Reason::ScheduledMutation,
-        Reason::UnestablishedResource,
-    ];
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Check {
     pub kind: Kind,
@@ -826,15 +655,6 @@ pub(crate) struct Prediction {
     /// host from the inputs, never by the classifier.
     #[serde(default)]
     pub verified: bool,
-}
-
-/// Which answer required a check. The wire names are what audit records keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CheckSource {
-    Table,
-    Classifier,
-    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1288,188 +1108,6 @@ pub(crate) fn category_grant(key: &str, op: &Operation) -> Result<Grant> {
     })
 }
 
-fn words(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .filter(|word| !word.is_empty() && !PERMISSIONS.intent.ignored_words.contains(word))
-        .collect()
-}
-
-/// Whether `target` (as words) refers to something called `name`: one is the other, said more
-/// or less specifically ("Figma" and "Figma account").
-fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
-    let name = words(name);
-    !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
-}
-
-/// [`refers_to`], or: once the words that only say what kind of thing the resource is (`kind`,
-/// the words of its verified nature: "email" and "draft" for an `email_draft`) are set aside on
-/// both sides, every remaining word of the target is in the name. "Email to Alice" then names
-/// the draft "Draft to Alice: Flight", while "email" alone still names nothing, "email to Bob"
-/// still names another draft, and a target that says more than the name ("Alice's reply about
-/// the flight" against "flight draft") is not that draft.
-fn refers_to_kind(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>) -> bool {
-    let specific =
-        |set: &BTreeSet<String>| -> BTreeSet<String> { set.difference(kind).cloned().collect() };
-    let (target_words, name_words) = (specific(target), specific(&words(name)));
-    refers_to(target, name)
-        || (!target_words.is_empty()
-            && !name_words.is_empty()
-            && target_words.is_subset(&name_words))
-}
-
-/// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
-/// positive authority. A bare name can refer to any matching file in the workspace.
-fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
-    use std::path::{Component, Path, PathBuf};
-    if op.facts.route != Route::File || !op.resource().names.is_empty() {
-        return None;
-    }
-    let document = op.resource().document.as_deref()?.to_lowercase();
-    let path = Path::new(&document);
-    let target = target.trim().to_lowercase();
-    if !path.is_absolute()
-        || target.is_empty()
-        || (target.contains(char::is_whitespace)
-            && !target.contains(['/', '.'])
-            && !path.ends_with(&target))
-    {
-        return None;
-    }
-    let mut named = PathBuf::new();
-    for part in Path::new(&target).components() {
-        match part {
-            Component::ParentDir if !named.pop() => return Some(true),
-            Component::CurDir | Component::ParentDir => (),
-            _ => named.push(part),
-        }
-    }
-    if named.is_absolute() {
-        return Some(path.starts_with(&named));
-    }
-    // Treat a folder or a stem without an extension as potentially naming the file.
-    // Distinguish different suffixes and directories when the owner supplied them.
-    Some(
-        path.ancestors().any(|p| p.ends_with(&named))
-            || (named.extension().is_none() && path.with_extension("").ends_with(&named)),
-    )
-}
-
-/// Which kinds of `op` the owner's current instruction covers, from the extractor's
-/// `candidates` and the authenticated `message` they were extracted from.
-///
-/// A quote is never enough. The candidate's verb must mean the operation's verified effect and
-/// its target must name the operation's verified resource, by a name the integration vouches
-/// for. A request never covers a payment, because nothing in it pins the exact terms. A request to
-/// amend, edit or file a document also covers reading it, and an access request never covers an
-/// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
-/// or a condition on an action the host cannot check cover nothing. An exclusion or correction
-/// prohibits. A workspace file a hook asks about has a resolved path and no vouched name, so an
-/// exclusion prohibits it when the target is that exact relative path, absolute path or
-/// basename, and when the name might be that file. A different concrete file is not this
-/// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
-/// nothing. The requests whose index is in `spent` were already used for another operation and
-/// are skipped.
-pub(crate) fn match_intent(
-    candidates: &Candidates,
-    message: &str,
-    op: &Operation,
-    spent: &BTreeSet<usize>,
-) -> Coverage {
-    let mut coverage = Coverage::none(op);
-    if op.source() != TaskSource::Interactive || candidates.validate(message).is_err() {
-        return coverage;
-    }
-    let rules = &PERMISSIONS.intent;
-    let effect = op.effect().kind();
-    let means = |verb: &str| rules.operations.get(verb.trim().to_lowercase().as_str());
-    // Words naming the verified kind of resource, which say nothing about which one it is.
-    let kind = (op.resource().nature.as_deref())
-        .filter(|nature| PERMISSIONS.resources.contains_key(*nature))
-        .map_or_default(words);
-    // Vouched names only. A path is not a name: fuzzy path words must not grant.
-    let this = |target: &BTreeSet<String>| {
-        (op.resource().names.iter()).any(|name| refers_to_kind(target, name, &kind))
-    };
-
-    for exclusion in &candidates.exclusions {
-        let verb = means(&exclusion.operation);
-        let target = words(&exclusion.target);
-        // An unknown verb or effect may be this one.
-        let applies =
-            effect == EffectKind::Unknown || verb.is_none_or(|effects| effects.contains(&effect));
-        if !applies {
-            continue;
-        }
-        if this(&target) || (target.is_empty() && verb.is_some()) {
-            coverage.prohibited = true;
-            return coverage;
-        }
-        match excluded_file(op, &exclusion.target) {
-            Some(true) => {
-                coverage.prohibited = true;
-                return coverage;
-            }
-            // A different concrete file. Later exclusions can still name this one.
-            Some(false) => continue,
-            None => {}
-        }
-        // It may concern this operation: that is unclear, so nothing is covered.
-        coverage.mismatch = true;
-    }
-
-    if !candidates.unresolved.is_empty() {
-        return coverage;
-    }
-    // A request in words the extractor itself says the owner took back covers nothing.
-    let withdrawn = |evidence: &str| {
-        let evidence = evidence.trim();
-        (candidates.withdrawn.iter().map(|w| w.trim()))
-            .any(|w| !w.is_empty() && (w.contains(evidence) || evidence.contains(w)))
-    };
-    let remaining = (candidates.requests.iter().enumerate())
-        .filter(|(at, request)| !spent.contains(at) && !withdrawn(&request.evidence));
-    for (at, request) in remaining {
-        let Some(effects) = means(&request.operation) else {
-            continue;
-        };
-        let fits = effects.contains(&effect)
-            || (request.kind == Kind::Access && effects.contains(&rules.access_effect));
-        // Amending, editing or filing the owner's document reads it: that covers access to the
-        // document, never another action on it.
-        let verb = request.operation.trim().to_lowercase();
-        let reads = request.kind == Kind::Action && rules.reading_verbs.contains(&verb);
-        let target = words(&request.target);
-        if !(fits || reads) || !this(&target) {
-            continue;
-        }
-        if reads {
-            coverage.kinds.insert(Kind::Access);
-            coverage.requests.push((Kind::Access, at));
-        }
-        if !fits {
-            continue;
-        }
-        // Nothing in a request pins the terms of a payment.
-        if request.kind == Kind::Action && effect == EffectKind::Pay {
-            continue;
-        }
-        coverage.kinds.insert(request.kind);
-        coverage.requests.push((request.kind, at));
-    }
-    if coverage.kinds.contains(&Kind::Action)
-        // The other terms are payment conditions, which say nothing about what pays nothing.
-        && candidates.constraints.iter().any(|c| c.term == Term::Other)
-    {
-        coverage.mismatch = true;
-    }
-    if coverage.mismatch {
-        coverage.kinds.clear();
-        coverage.requests.clear();
-    }
-    coverage
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
@@ -1478,7 +1116,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::engine::facts::fixture;
-    use crate::engine::intent::{Candidate, Exclusion};
+    use crate::engine::intent::coverage::match_intent;
+    use crate::engine::intent::{Candidate, Candidates, Exclusion};
 
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]

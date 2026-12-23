@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use evy_host::api::StoreCounts;
 use evy_host::config::{DataLayout, Settings};
 use evy_host::contracts::fill;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, max_body_bytes};
-use evy_host::runtime::RuntimeKind;
-use evy_host::store::{
-    ConversationRow, InsertOutcome, RuntimeSession, Store, StoreCounts, settings_keys,
-};
+use evy_host::runtime_names::RuntimeKind;
+use evy_host::store::{ConversationRow, InsertOutcome, RuntimeSession, Store, settings_keys};
 use evy_test_support::faults::{self, Write, WriteFault};
 use proptest::prelude::*;
 use proptest::sample::Index;

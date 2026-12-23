@@ -17,7 +17,7 @@
 //!   own words ([`Candidates::validate`]). Any failure gives no candidates and so no inferred
 //!   coverage, and carries only its reason code ([`Failure`]).
 //!
-//! [`IntentContract::over_budget`]: crate::contracts::IntentContract
+//! [`IntentContract::over_budget`]: crate::engine::intent::contract::IntentContract
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -32,41 +32,15 @@ use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
-use crate::contracts::{
-    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PERMISSIONS, PageSubjectReply, fill, head,
-    wire_name,
+use crate::contracts::{OLLAMA, fill};
+use crate::engine::intent::Failure;
+use crate::engine::intent::contract::{
+    Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
 };
+use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
-
-/// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
-/// recorded about a failure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Failure {
-    /// The configured origin is not this machine's loopback over http: nothing was sent.
-    NotLoopback,
-    /// Ollama did not answer, or answered with a redirect (never followed).
-    Unreachable,
-    MissingWeights,
-    /// Ollama answers but this build cannot run the model or the request.
-    Unsupported,
-    Timeout,
-    OversizedReply,
-    InvalidReply,
-    /// A piece of evidence is not the owner's own words.
-    InvalidEvidence,
-    /// The prompt and reply may not have fitted the model's context.
-    Truncated,
-    /// The request is over its budget: nothing was sent.
-    OversizedRequest,
-}
-
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&wire_name(self))
-    }
-}
+use crate::text::head;
 
 /// Whether the model can run here, without loading or pulling it.
 #[cfg(feature = "test-support")]
@@ -485,7 +459,7 @@ mod tests {
     use crate::config::Environment;
     use crate::config::defaults::EnvTarget;
     use crate::config::environment::name;
-    use crate::config::operational::millis;
+    use crate::config::timing::millis;
 
     /// `config/fixtures/host/intent.json`.
     #[derive(Deserialize)]

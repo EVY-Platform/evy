@@ -3,7 +3,7 @@
 //!
 //! | Step | What happens |
 //! | --- | --- |
-//! | Prepare | Target `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
+//! | Prepare | Target `check_settings()` and `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
 //! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded: [`Core::finish_turn`] has run). The user can still cancel it. |
 //! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it in one stop task, then `start()` the target in a launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
@@ -16,7 +16,9 @@ use anyhow::Result;
 use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
 use crate::config::Component;
-use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
+use crate::runtime::StartedRuntime;
+use crate::runtime::install::ProgressSink;
+use crate::runtime_names::RuntimeKind;
 use crate::store::settings_keys;
 
 pub(super) struct Switch {
@@ -117,7 +119,11 @@ impl Core {
             let progress = ProgressSink::new(move |step| {
                 let _ = tx.send(TaskMsg::Progress { op, step });
             });
-            let result = adapter.prepare(&progress).await;
+            // Before the current runtime is stopped for one that would refuse to start.
+            let result = match adapter.check_settings() {
+                Ok(()) => adapter.prepare(&progress).await,
+                Err(e) => Err(e),
+            };
             TaskMsg::SwitchPrepared { op, result }
         };
         self.spawn_task(work, move |panic| TaskMsg::SwitchPrepared {
@@ -144,6 +150,8 @@ impl Core {
                     );
                 }
                 // `continue_switch` (after every input) moves on once nothing is in flight.
+                // Not started yet when the runtime EVY opened with refused its settings.
+                self.start_model();
             }
             Err(e) => {
                 let to = s.to;

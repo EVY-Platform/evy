@@ -17,32 +17,36 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use evy_host::HookDenial;
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, RevokeOutcome,
-    RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
+    HostSnapshot, ModelState, ModelStatus, OwnerDecision, PeerState, RevokeOutcome, RuntimeState,
+    ScheduleRank, SwitchStep, ToolView,
 };
-use evy_host::config::operational::{Operational, millis};
+use evy_host::config::operational::Operational;
+use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
-use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
+use evy_host::contracts::{Denial, MCP, PREFLIGHT, RPC, fill};
+use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
 use evy_host::engine::{
-    ClassifierScript, Clock, ClockHand, Engine, EngineHooks, EngineParts, IntentScript, Observed,
-    PageScript, PermissionRecords, fetched_library_dir,
+    Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
+    fetched_library_dir,
 };
 use evy_host::host_rank::{Connectivity, HostRank};
+use evy_host::log::LogSink;
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
-    ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
+    ConversationBody, Record, RecordBody, RecordKind, ToolActivity, TurnBody, new_id, now_ms,
 };
-use evy_host::runtime::browser::BrowserTarget;
-use evy_host::runtime::fake::{FAKE, FakeOpen};
-use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
-use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
+use evy_host::runtime::RuntimeAdapter;
+use evy_host::runtime::endpoints::HookEndpoint;
+use evy_host::runtime::fake::{FAKE, FakeAdapter, FakeOpen};
+use evy_host::runtime::native_tools;
+use evy_host::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
+use evy_host::utc::format_utc_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -135,7 +139,7 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &FX.approvals.prompt).await;
     let late = hook.check("late", write).await;
-    assert!(denied(&late, HookDenial::Unavailable.as_str()), "{late}");
+    assert!(denied(&late, Denial::Unavailable.as_str()), "{late}");
     let again = hook.check("late", write).await;
     assert!(denied(&again, reason("repeated_call")), "{again}");
     pi.release_reply(&hook.session).unwrap();
@@ -2260,7 +2264,7 @@ async fn a_saved_runtime_evy_does_not_write_fails_the_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hermes_with_a_short_served_context_logs_a_warning() {
+async fn a_short_served_context_logs_a_warning_for_either_runtime() {
     struct ShortContext(watch::Sender<ModelStatus>);
     #[async_trait]
     impl ModelManager for ShortContext {
@@ -2270,27 +2274,117 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
         }
         async fn shutdown(&self) {}
     }
-    let model = ShortContext(watch::Sender::new(ModelStatus {
-        state: ModelState::Ready,
-        context_length: Some(FX.short_context_tokens),
-        ..ModelStatus::default()
-    }));
 
+    let tokens = FX.short_context_tokens;
+    for kind in RuntimeKind::ALL {
+        let model = ShortContext(watch::Sender::new(ModelStatus {
+            state: ModelState::Ready,
+            context_length: Some(tokens),
+            ..ModelStatus::default()
+        }));
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            runtime: Some(kind),
+            model: Arc::new(model),
+            ..Opts::default()
+        };
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        host.wait_logged(&format!(
+            "{tokens}-token context but {} expects",
+            kind.display_name()
+        ))
+        .await;
+        assert_eq!(host.snap().model.context_length, Some(tokens));
+        assert_eq!(
+            host.saved_runtime(),
+            Some(kind),
+            "the --runtime override is saved"
+        );
+        host.shutdown().await;
+    }
+}
+
+/// The model is not started for a runtime that refuses its settings, only for the one the owner
+/// then switches to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_starts_with_the_first_runtime_that_accepts_its_settings() {
     let fixture = HostFixture::new();
+    fixture.fakes.hermes.refuse_settings();
+    let model = Arc::new(NoopModelManager::new());
     let opts = Opts {
         runtime: Some(RuntimeKind::Hermes),
-        model: Arc::new(model),
+        model: model.clone(),
         ..Opts::default()
     };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    let tokens = FX.short_context_tokens;
-    host.wait_logged(&format!("{tokens}-token context")).await;
-    assert_eq!(host.snap().model.context_length, Some(tokens));
-    assert_eq!(
-        host.saved_runtime(),
-        Some(RuntimeKind::Hermes),
-        "the --runtime override is saved"
-    );
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+    host.wait_snap("the start failed", |s| {
+        matches!(s.runtime.state, RuntimeState::Failed { .. })
+    })
+    .await;
+    assert_eq!(model.starts(), 0);
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(model.starts(), 1);
+    host.send(Command::RestartRuntime);
+    host.wait_snap("the restart began", |s| {
+        s.runtime.state != RuntimeState::Ready
+    })
+    .await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(model.starts(), 1);
+    host.shutdown().await;
+}
+
+/// A failed switch goes back to the runtime EVY opened with, which still refuses its settings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rollback_never_starts_a_runtime_that_refused_its_settings() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    fakes.hermes.refuse_settings();
+    fakes.pi.fail_next_starts(1);
+    let opts = Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..Opts::default()
+    };
+    let mut host = Host::start(&fixture.dir, fakes, opts);
+    host.wait_snap("the start failed", |s| {
+        matches!(s.runtime.state, RuntimeState::Failed { .. })
+    })
+    .await;
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    let snap = host
+        .wait_snap("the rollback ended", |s| {
+            s.switch.as_ref().is_some_and(|s| s.error.is_some())
+        })
+        .await;
+    assert_eq!(fakes.pi.starts(), 1, "the switch got past the stop");
+    assert_eq!(snap.selected_runtime, RuntimeKind::Hermes);
+    let RuntimeState::Failed { error } = &snap.runtime.state else {
+        panic!("{:?}", snap.runtime.state);
+    };
+    assert!(error.contains("settings refusal"), "{error}");
+    assert_eq!(fakes.hermes.starts(), 0);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_to_a_runtime_that_refuses_its_settings_changes_nothing() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    fakes.hermes.refuse_settings();
+    let mut host = fixture.ready().await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("the switch failed", |s| {
+            s.switch.as_ref().is_some_and(|s| s.error.is_some())
+        })
+        .await;
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    assert_eq!((fakes.pi.starts(), fakes.pi.stops()), (1, 0));
+    assert_eq!((fakes.hermes.prepares(), fakes.hermes.starts()), (0, 0));
     host.shutdown().await;
 }
 
@@ -3074,7 +3168,7 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     // Outside a turn a check is denied before the engine hears anything.
     let (status, reply) = host.ask_hook(&WIRE["check"]).await;
     assert_eq!(status, 200);
-    assert!(denied(&reply, HookDenial::NoActiveTurn.as_str()), "{reply}");
+    assert!(denied(&reply, Denial::NoActiveTurn.as_str()), "{reply}");
     // An outcome the engine did not record is an error, never an empty success.
     let (status, _) = host.ask_hook(&WIRE["report"]).await;
     assert_ne!(status, 200);
@@ -3213,8 +3307,8 @@ static LIMITS: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../../config/limits.json")).unwrap());
 
 fn reason(name: &str) -> &'static str {
-    (HookDenial::ALL.into_iter())
-        .map(HookDenial::as_str)
+    (Denial::ALL.into_iter())
+        .map(Denial::as_str)
         .find(|word| *word == name)
         .unwrap()
 }
@@ -3247,7 +3341,7 @@ fn allowed(reply: &Value) -> bool {
 /// Denied for the reason word `why`, with the text the hook shows the model for it.
 fn denied(reply: &Value, why: &str) -> bool {
     reply["decision"] == WIRE["replies"]["deny"]["decision"]
-        && reply["reason"] == evy_host::hook_denial(why)
+        && reply["reason"] == evy_host::contracts::denial(why)
 }
 
 #[derive(Clone)]
@@ -4425,7 +4519,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
     let late = hook.check("late", write).await;
-    assert!(denied(&late, HookDenial::NoActiveTurn.as_str()), "{late}");
+    assert!(denied(&late, Denial::NoActiveTurn.as_str()), "{late}");
     host.shutdown().await;
 }
 
@@ -5759,7 +5853,10 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
     let origins: Vec<&str> = opened.turns.iter().map(|t| t.origin.as_str()).collect();
     assert_eq!(origins, [me.as_str(), &me, &other]);
     assert_eq!(opened.turns[1].assistant_text, mine.text);
-    assert_eq!(opened.turns[2].tool_activity, FX.history.tool_activity);
+    let shown: Vec<ToolView> = (FX.history.tool_activity.iter())
+        .map(ToolView::from)
+        .collect();
+    assert_eq!(opened.turns[2].tool_activity, shown);
 
     let saved = host.store.conversation(&chat).unwrap().unwrap();
     assert_eq!(

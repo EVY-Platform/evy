@@ -22,12 +22,13 @@ use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
 use crate::contracts::wire_name;
+use crate::engine::policy::table::{AccessLabel, ActionLabel, CheckSource, Kind};
 use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
-    AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
-    Operation, assess, category_grant, decide_check, join, spelled,
+    Coverage, Decision as Ruled, Grant, Joined, Operation, assess, category_grant, decide_check,
+    join, spelled,
 };
-use crate::runtime::RuntimeKind;
+use crate::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/host-replay.json`.
 #[derive(Deserialize)]
@@ -196,7 +197,7 @@ fn load() -> Classifier {
 
 fn manifest_digest() -> String {
     let manifest = std::fs::read(real_bundle().join(&CONTRACT.manifest)).unwrap();
-    bundle::sha256(&manifest)
+    crate::digest::sha256_hex(&manifest)
 }
 
 /// Score one vector and count what its heads did. Returns the prediction, if there is one.

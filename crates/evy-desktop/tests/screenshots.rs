@@ -17,13 +17,15 @@ use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
     ApprovalView, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView, HostSnapshot,
-    LogLevel, LogLine, MissedSchedule, ModelState, OwnerDecision, PeerPath, PeerPathKind,
-    PeerState, PeerStatus, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolActivity,
+    MissedSchedule, ModelState, OwnerDecision, PeerPath, PeerPathKind, PeerState, PeerStatus,
+    RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::host_rank::HostRankSample;
+use evy_host::log::{LogLevel, LogLine};
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
-use evy_host::runtime::{RuntimeDescription, RuntimeKind};
+use evy_host::runtime::RuntimeDescription;
+use evy_host::runtime_names::RuntimeKind;
 use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
@@ -687,12 +689,10 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     });
     scene.send(Event::ToolActivity {
         conversation_id: conversation.into(),
-        activity: ToolActivity {
+        activity: ToolView {
             id: "call-one".into(),
             title: Some("Read current time".into()),
-            status: Some("completed".into()),
-            input: None,
-            output: None,
+            status: ToolStatus::Completed,
         },
     });
     scene.send(Event::Chunk {

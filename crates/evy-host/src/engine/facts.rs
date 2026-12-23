@@ -48,12 +48,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::intent::PageQuestion;
-use super::policy::{
-    Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
-};
-use crate::contracts::fill;
-use crate::runtime::RuntimeKind;
-use crate::tools::permissions::Denial;
+use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
+use crate::contracts::{Denial, MCP, load};
+use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
+use crate::runtime_names::{RuntimeKind, mcp_tool_name};
+use anyhow::{Result, ensure};
 #[cfg(test)]
 pub(crate) use observe::observe;
 pub(crate) use observe::{Look, Observation, PathContext, Target, Version, pin_workspace, within};
@@ -70,7 +69,6 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
-    pub own_tools: OwnTools,
     pub native_questions: NativeQuestions,
 }
 
@@ -81,16 +79,6 @@ pub(crate) struct NativeQuestions {
     pub command: String,
     pub tool: String,
     pub arguments: String,
-}
-
-/// How a runtime names a tool of EVY's own MCP server.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnTools {
-    /// With `{server}` and `{tool}`, each with every character but ASCII letters and digits
-    /// replaced by `separator`.
-    pub name: String,
-    pub separator: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,37 +205,60 @@ impl ToolFacts {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
     }
+
+    /// Every nature the facts give a call is one the decision table rules on, and each page
+    /// subject's rule is of that category.
+    fn validate(&self) -> Result<()> {
+        let resources = &PERMISSIONS.resources;
+        for nature in [
+            &self.files.nature,
+            &self.shell.nature,
+            &self.shell.unestablished,
+            &self.browser.nature,
+            &self.browser.unestablished,
+        ] {
+            ensure!(resources.contains_key(nature), "unknown resource {nature}");
+        }
+        ensure!(
+            self.shell.nature != self.shell.unestablished,
+            "an unestablished command needs a resource of its own"
+        );
+        let vocabulary = &PERMISSIONS.vocabulary;
+        ensure!(
+            self.browser.subjects.keys().eq(&vocabulary.subjects()),
+            "browser.subjects must name every category and the unknown one"
+        );
+        for (subject, nature) in &self.browser.subjects {
+            let fits = if *subject == vocabulary.unknown_category {
+                *nature == self.browser.unestablished
+            } else {
+                (resources.get(nature)).is_some_and(|rule| rule.category == *subject)
+            };
+            ensure!(
+                fits,
+                "the resource {nature} is not of the subject {subject}"
+            );
+        }
+        for runtime in RuntimeKind::ALL {
+            ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
+        }
+        Ok(())
+    }
 }
 
 /// The names the runtimes call the tools of EVY's own MCP server by.
 pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let own = &TOOL_FACTS.own_tools;
-    let clean = |text: &str| -> String {
-        (text.chars())
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_string()
-                } else {
-                    own.separator.clone()
-                }
-            })
-            .collect()
-    };
-    let server = clean(&crate::contracts::MCP.server_name);
-    (crate::contracts::MCP.tools.iter())
-        .map(|tool| {
-            fill(
-                &own.name,
-                &[("server", &server), ("tool", &clean(&tool.name))],
-            )
-        })
+    (MCP.tools.iter())
+        .map(|tool| mcp_tool_name(&MCP.server_name, &tool.name))
         .collect()
 });
 
+const TOOL_FACTS_JSON: &str = include_str!("../../../../config/contracts/tool-facts.json");
+
 pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
-    crate::config::defaults::embedded(
-        "config/contracts/tool-facts.json",
-        include_str!("../../../../config/contracts/tool-facts.json"),
+    load(
+        ("config/contracts/tool-facts.json", TOOL_FACTS_JSON),
+        ToolFacts::validate,
     )
 });
 
@@ -760,7 +771,7 @@ pub(crate) mod fixture {
 
     use super::{Observation, PathContext, Subjects, Version, observe};
     use crate::engine::policy::TurnContext;
-    use crate::runtime::RuntimeKind;
+    use crate::runtime_names::RuntimeKind;
 
     /// The part of `config/fixtures/host/tool-facts.json` every test that derives facts shares.
     #[derive(Deserialize)]
@@ -858,7 +869,8 @@ pub(crate) mod fixture {
 mod tests {
     use super::fixture::{self, fixture_paths};
     use super::*;
-    use crate::engine::policy::{AccessLabel, ActionLabel, Operation, Risk, TurnContext, assess};
+    use crate::engine::policy::table::{AccessLabel, ActionLabel, Risk};
+    use crate::engine::policy::{Operation, TurnContext, assess};
 
     /// `config/fixtures/host/tool-facts.json`.
     #[derive(Deserialize)]
@@ -881,7 +893,7 @@ mod tests {
         name: String,
         tool: String,
         arguments: Value,
-        asks: Vec<crate::engine::policy::Kind>,
+        asks: Vec<crate::engine::policy::table::Kind>,
         remember: bool,
     }
 
@@ -947,34 +959,28 @@ mod tests {
         fixture::derived(case.runtime, request, &pages, &FX.subjects)
     }
 
+    /// A nature the decision table does not know is an error when the facts load, never a
+    /// resource nobody ruled on.
     #[test]
-    fn tool_facts_contract_loads_and_names_known_resources() {
-        let table = &*TOOL_FACTS;
-        let known = |nature: &str| crate::contracts::PERMISSIONS.resources.contains_key(nature);
-        assert!(known(&table.files.nature));
-        assert!(known(&table.shell.nature));
-        assert!(known(&table.shell.unestablished));
-        assert_ne!(table.shell.nature, table.shell.unestablished);
-        assert!(known(&table.browser.nature));
-        assert!(known(&table.browser.unestablished));
-        let subjects = &table.browser.subjects;
-        let vocabulary = &crate::contracts::PERMISSIONS.vocabulary;
-        assert_eq!(
-            subjects.keys().cloned().collect::<BTreeSet<_>>(),
-            vocabulary.subjects()
-        );
-        let unknown = &vocabulary.unknown_category;
-        for (subject, nature) in subjects {
-            let rule = &crate::contracts::PERMISSIONS.resources[nature];
-            if subject == unknown {
-                assert_eq!(nature, &table.browser.unestablished);
-            } else {
-                assert_eq!(&rule.category, subject, "{subject}");
-            }
+    fn tool_facts_name_only_what_the_decision_table_rules_on() {
+        let with = |change: &dyn Fn(&mut Value)| {
+            let mut facts: Value = serde_json::from_str(TOOL_FACTS_JSON).unwrap();
+            change(&mut facts);
+            serde_json::from_value::<ToolFacts>(facts)
+                .unwrap()
+                .validate()
+        };
+        with(&|_| {}).unwrap();
+        for part in ["files", "shell", "browser"] {
+            let unknown = with(&|facts| facts[part]["nature"] = Value::from("nothing"));
+            assert!(unknown.is_err(), "{part}");
         }
-        for runtime in RuntimeKind::ALL {
-            assert!(table.tools.contains_key(&runtime), "{runtime}");
-        }
+        let missing = with(&|facts| {
+            let subjects = facts["browser"]["subjects"].as_object_mut().unwrap();
+            let first = subjects.keys().next().unwrap().clone();
+            subjects.remove(&first);
+        });
+        assert!(missing.is_err());
     }
 
     /// The runtimes' tool groups (`config/runtimes/native_tools.json`) and the tools EVY has
@@ -983,7 +989,8 @@ mod tests {
     /// and Pi's `defaultTools` keeps the groups' order.
     #[test]
     fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
-        use crate::runtime::native_tools::{ToolGroup, tools};
+        use crate::runtime::native_tools::tools;
+        use crate::runtime_names::ToolGroup;
         let names = |names: Vec<String>| names.into_iter().collect::<BTreeSet<_>>();
         let group_of = |rule: &ToolRule| match rule {
             ToolRule::File { .. } => ToolGroup::Files,
@@ -1231,7 +1238,7 @@ mod tests {
                         category: check.category.clone(),
                         kind: check.kind,
                         selector: op.resource().domain.clone().map(Selector::Domain),
-                        operation: (check.kind == crate::engine::policy::Kind::Action)
+                        operation: (check.kind == crate::engine::policy::table::Kind::Action)
                             .then(|| op.effect().kind()),
                         revoked: false,
                     })

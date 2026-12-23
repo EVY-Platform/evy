@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, px,
 };
 
-use crate::FitScreen;
+use crate::actions::FitScreen;
 use crate::settings::current;
 
 pub(crate) trait WindowChrome:

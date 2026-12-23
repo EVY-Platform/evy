@@ -6,8 +6,10 @@
 
 pub mod browser;
 pub(crate) mod commands;
+pub mod endpoints;
 #[cfg(feature = "test-support")]
 pub mod fake;
+pub(crate) mod files;
 pub mod hermes;
 pub mod install;
 pub mod native_tools;
@@ -17,78 +19,19 @@ pub mod process;
 pub mod profiles;
 
 use std::collections::BTreeMap;
-use std::fmt;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
-use crate::api::{LogSink, ToolActivity};
-use crate::contracts::{RUNTIMES, StreamFacts, fill};
-use crate::record::TurnBody;
-
-#[cfg(feature = "test-support")]
-pub use fake::FakeAdapter;
-pub use hermes::HermesAdapter;
-pub use pi::PiAdapter;
-
-crate::contracts::wire_enum! {
-    /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
-    /// `--runtime`, install folder prefix.
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-    pub enum RuntimeKind {
-        Pi => "pi",
-        Hermes => "hermes",
-    }
-}
-
-impl RuntimeKind {
-    pub fn display_name(self) -> &'static str {
-        &RUNTIMES.labels[&self]
-    }
-
-    #[must_use]
-    pub fn other(self) -> RuntimeKind {
-        match self {
-            RuntimeKind::Pi => RuntimeKind::Hermes,
-            RuntimeKind::Hermes => RuntimeKind::Pi,
-        }
-    }
-
-    /// The runtime whose [`RuntimeKind::as_str`] is exactly `word`.
-    pub(crate) fn from_word(word: &str) -> Option<RuntimeKind> {
-        (RuntimeKind::ALL.into_iter()).find(|kind| kind.as_str() == word)
-    }
-}
-
-impl fmt::Display for RuntimeKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.display_name())
-    }
-}
-
-impl std::str::FromStr for RuntimeKind {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self> {
-        let wanted = s.trim().to_ascii_lowercase();
-        match RuntimeKind::from_word(&wanted) {
-            Some(kind) => Ok(kind),
-            None => bail!(
-                "unknown runtime {wanted:?} (expected {})",
-                RuntimeKind::ALL.map(RuntimeKind::as_str).join(" or ")
-            ),
-        }
-    }
-}
-
-pub(crate) fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("{} is not valid UTF-8", path.display()))
-}
+use crate::contracts::fill;
+use crate::log::LogSink;
+use crate::record::{ToolActivity, TurnBody};
+use crate::runtime::install::ProgressSink;
+use crate::runtime::process::LeftRunning;
+use crate::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
 fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
@@ -164,72 +107,6 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
     ))
 }
 
-/// Write `bytes` to `path` atomically: write `<path>.tmp` (for Pi not `*.jsonl`, so pi-acp never
-/// scans it), fsync, rename. Creates the parent directory. Used for the adapters' config and
-/// import files.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_with(path, bytes, |name| std::fs::File::create(name))
-}
-
-/// Write a generated profile containing an ephemeral credential with owner-only permissions.
-#[cfg(unix)]
-fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    write_atomic_with(path, bytes, |name| {
-        match std::fs::remove_file(name) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(crate::contracts::FILES.private_mode)
-            .open(name)
-    })
-}
-
-fn write_atomic_with(
-    path: &Path,
-    bytes: &[u8],
-    open: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
-) -> Result<()> {
-    let parent = path
-        .parent()
-        .with_context(|| format!("{} has no parent directory", path.display()))?;
-    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    let tmp = temporary(path);
-    let written = (|| -> std::io::Result<()> {
-        let mut f = open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("writing {}", path.display()));
-    }
-    // Make the rename durable too (best effort).
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
-}
-
-/// Where [`write_atomic`] writes `path` first.
-fn temporary(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".tmp");
-    PathBuf::from(name)
-}
-
-/// Makes every [`write_atomic`] of `path` fail, and nothing else: reading or removing it works.
-#[cfg(test)]
-fn block_atomic_write(path: &Path) {
-    std::fs::create_dir_all(temporary(path)).unwrap();
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
@@ -244,59 +121,12 @@ pub struct RuntimeDescription {
     pub versions: BTreeMap<String, String>,
 }
 
-/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
-/// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
-#[derive(Clone)]
-pub struct ProgressSink {
-    f: Option<Arc<dyn Fn(String) + Send + Sync>>,
-}
-
-impl ProgressSink {
-    pub fn new(f: impl Fn(String) + Send + Sync + 'static) -> Self {
-        ProgressSink {
-            f: Some(Arc::new(f)),
-        }
-    }
-
-    pub fn discard() -> Self {
-        ProgressSink { f: None }
-    }
-
-    pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (
-            ProgressSink::new(move |s| {
-                let _ = tx.send(s);
-            }),
-            rx,
-        )
-    }
-
-    pub fn report(&self, step: impl Into<String>) {
-        if let Some(f) = &self.f {
-            f(step.into());
-        }
-    }
-}
-
-impl fmt::Debug for ProgressSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ProgressSink")
-    }
-}
-
 #[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
     pub(crate) first_step: browser::FirstStep,
 }
-
-/// What a stop left running: processes a command started that no longer carry EVY's mark, or
-/// could not be inspected, by process id. EVY cannot tell them from the owner's own, so it does
-/// not end them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LeftRunning(pub Vec<u32>);
 
 #[async_trait]
 pub trait RuntimeAdapter: Send + Sync {
@@ -313,13 +143,19 @@ pub trait RuntimeAdapter: Send + Sync {
     /// `None` leaves every `~` path unresolved.
     fn file_home(&self) -> Option<PathBuf>;
 
+    /// The context the runtime plans its chats for: the model must serve at least this much.
+    fn context_window(&self) -> u64;
+
+    /// Whether the runtime can run with its settings. The engine asks before every start, before
+    /// it prepares a switch, and before it starts the model, which is given the same settings.
+    fn check_settings(&self) -> Result<()>;
+
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
-    async fn start(&self, log: LogSink, hook: native_tools::HookEndpoint)
-    -> Result<StartedRuntime>;
+    async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
@@ -398,7 +234,7 @@ mod tests {
         adapter: &dyn RuntimeAdapter,
     ) -> (Result<StartedRuntime>, KillsGroup, String) {
         let (log, mut lines) = LogSink::channel();
-        let hook = native_tools::HookEndpoint::fixture();
+        let hook = endpoints::HookEndpoint::fixture();
         let result = adapter.start(log, hook).await;
         let logged: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok())
             .map(|line| line.message)

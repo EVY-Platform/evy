@@ -16,28 +16,27 @@ use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
 use crate::config::Os;
-use crate::contracts::{FeatureKind, PERMISSION_FEATURES};
+use crate::contracts::load;
+use crate::digest::sha256_hex;
+use crate::engine::classifier::features::{FeatureKind, PERMISSION_FEATURES};
 
+const CONTRACT_JSON: &str =
+    include_str!("../../../../../config/contracts/permission-classifier.json");
 pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
-    let name = "config/contracts/permission-classifier.json";
-    let contract: ClassifierContract = crate::config::defaults::embedded(
-        name,
-        include_str!("../../../../../config/contracts/permission-classifier.json"),
-    );
-    contract
-        .validate()
-        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
-    contract
+    load(
+        ("config/contracts/permission-classifier.json", CONTRACT_JSON),
+        ClassifierContract::validate,
+    )
 });
 
 /// Digests of the compiled-in contracts a bundle must have been exported against.
 static FEATURES_SHA256: LazyLock<String> = LazyLock::new(|| {
-    sha256(include_bytes!(
+    sha256_hex(include_bytes!(
         "../../../../../config/contracts/permission-features.json"
     ))
 });
 static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
-    sha256(include_bytes!(
+    sha256_hex(include_bytes!(
         "../../../../../config/contracts/permissions.json"
     ))
 });
@@ -343,8 +342,6 @@ pub(super) struct VerifiedBundle {
     pub models: Vec<Vec<u8>>,
 }
 
-pub(super) use crate::runtime::install::sha256_hex as sha256;
-
 /// A bundle's files by name: the manifest and one model per head.
 pub(super) type Files<B> = BTreeMap<String, B>;
 
@@ -418,7 +415,7 @@ pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle,
     let mut models = Vec::with_capacity(Head::ALL.len());
     for (head, entry) in Head::ALL.into_iter().zip(&manifest.heads) {
         let bytes = file(files, &model_file(head))?;
-        if sha256(bytes) != entry.model_sha256 {
+        if sha256_hex(bytes) != entry.model_sha256 {
             return Err(LoadError::Checksum(head));
         }
         models.push(bytes.to_vec());
@@ -480,7 +477,7 @@ pub(super) fn embedded() -> Result<VerifiedBundle, LoadError> {
 /// Verify `files`, whose manifest must have the pinned digest: the manifest pins every model,
 /// threshold and margin in it.
 fn verify_pinned<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
-    if sha256(file(files, &CONTRACT.manifest)?) != CONTRACT.manifest_sha256 {
+    if sha256_hex(file(files, &CONTRACT.manifest)?) != CONTRACT.manifest_sha256 {
         return Err(LoadError::Malformed(
             "the packaged bundle is not the pinned one".into(),
         ));

@@ -1,24 +1,27 @@
 //! The UI contract: commands into the engine, events out of it, the published [`HostSnapshot`],
 //! [`HistoryRequest`]s for saved chats and permission history.
 //!
-//! The desktop app depends only on these types and an [`crate::engine::EngineHandle`] made of
-//! channel ends, so view tests can drive it with a fake engine.
+//! The desktop's views talk to the engine only through these types and an
+//! [`crate::engine::EngineHandle`] made of channel ends, so view tests can drive them with a fake
+//! engine.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 use crate::acp::AgentInfo;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::contracts::APP_VERSION;
 use crate::host_rank::HostRankSample;
-use crate::record::now_ms;
-use crate::runtime::{RuntimeDescription, RuntimeKind};
+use crate::log::LogLine;
+use crate::record::ToolActivity;
+use crate::runtime::RuntimeDescription;
+use crate::runtime_names::RuntimeKind;
 use crate::schedule::Occurrence;
-use crate::store::StoreCounts;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
@@ -88,7 +91,7 @@ pub enum Event {
     },
     ToolActivity {
         conversation_id: String,
-        activity: ToolActivity,
+        activity: ToolView,
     },
     /// Published only after the turn's commit transaction; the turn is in the store.
     TurnFinished {
@@ -114,13 +117,52 @@ pub enum Event {
     Log(LogLine),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolActivity {
+/// A tool call as the chat shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolView {
     pub id: String,
     pub title: Option<String>,
-    pub status: Option<String>,
-    pub input: Option<serde_json::Value>,
-    pub output: Option<serde_json::Value>,
+    pub status: ToolStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl ToolStatus {
+    fn of(activity: &ToolActivity) -> Self {
+        match activity.status.as_deref() {
+            Some("completed") => ToolStatus::Completed,
+            Some("failed") => ToolStatus::Failed,
+            Some("pending") => ToolStatus::Queued,
+            _ => ToolStatus::Running,
+        }
+    }
+}
+
+impl From<ToolActivity> for ToolView {
+    fn from(activity: ToolActivity) -> Self {
+        ToolView {
+            status: ToolStatus::of(&activity),
+            id: activity.id,
+            title: activity.title,
+        }
+    }
+}
+
+impl From<&ToolActivity> for ToolView {
+    fn from(activity: &ToolActivity) -> Self {
+        ToolView {
+            status: ToolStatus::of(activity),
+            id: activity.id.clone(),
+            title: activity.title.clone(),
+        }
+    }
 }
 
 /// Where the engine answers one [`HistoryRequest`]. `Err` is a message for the view; the details
@@ -172,7 +214,7 @@ pub struct ConversationTurn {
     pub assistant_text: String,
     pub runtime: RuntimeKind,
     pub scheduled: bool,
-    pub tool_activity: Vec<ToolActivity>,
+    pub tool_activity: Vec<ToolView>,
 }
 
 /// Runs of one schedule that came due while EVY was closed on every host, waiting for my
@@ -346,133 +388,6 @@ pub struct AuditView {
     pub added_by_evy: bool,
 }
 
-crate::contracts::wire_enum! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub enum LogLevel {
-        Debug => "debug",
-        Info => "info",
-        Warn => "warn",
-        Error => "error",
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogLine {
-    pub ts_ms: i64,
-    pub level: LogLevel,
-    /// A [`Component`](crate::config::Component)'s name or a runtime's.
-    pub source: String,
-    pub message: String,
-}
-
-impl LogLine {
-    pub fn new(level: LogLevel, source: impl Into<String>, message: impl Into<String>) -> Self {
-        LogLine {
-            ts_ms: now_ms(),
-            level,
-            source: source.into(),
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for LogLine {
-    /// `2026-12-11T09:30:05.042Z info  engine: message` (the `logs/host.log` line format).
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} {:<5} {}: {}",
-            crate::record::format_utc_ms(self.ts_ms),
-            self.level.as_str(),
-            self.source,
-            self.message
-        )
-    }
-}
-
-/// Cloneable sender of [`LogLine`]s. The engine drains the receiving end into `logs/host.log` and
-/// `Event::Log`. Sending never blocks and never fails (lines are dropped if nobody listens).
-#[derive(Clone, Default)]
-pub struct LogSink {
-    target: LogTarget,
-}
-
-#[derive(Clone, Default)]
-enum LogTarget {
-    #[default]
-    Discard,
-    Channel(mpsc::UnboundedSender<LogLine>),
-    Stderr,
-}
-
-impl LogSink {
-    pub fn new(tx: mpsc::UnboundedSender<LogLine>) -> Self {
-        LogSink {
-            target: LogTarget::Channel(tx),
-        }
-    }
-
-    pub fn channel() -> (Self, mpsc::UnboundedReceiver<LogLine>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        (LogSink::new(tx), rx)
-    }
-
-    pub fn discard() -> Self {
-        LogSink {
-            target: LogTarget::Discard,
-        }
-    }
-
-    pub fn stderr() -> Self {
-        LogSink {
-            target: LogTarget::Stderr,
-        }
-    }
-
-    pub fn send(&self, line: LogLine) {
-        match &self.target {
-            LogTarget::Discard => {}
-            LogTarget::Channel(tx) => {
-                let _ = tx.send(line);
-            }
-            LogTarget::Stderr => eprintln!("{line}"),
-        }
-    }
-
-    pub fn log(&self, level: LogLevel, source: impl Into<String>, message: impl Into<String>) {
-        if !matches!(self.target, LogTarget::Discard) {
-            self.send(LogLine::new(level, source, message));
-        }
-    }
-
-    pub fn debug(&self, source: impl Into<String>, message: impl Into<String>) {
-        self.log(LogLevel::Debug, source, message);
-    }
-
-    pub fn info(&self, source: impl Into<String>, message: impl Into<String>) {
-        self.log(LogLevel::Info, source, message);
-    }
-
-    pub fn warn(&self, source: impl Into<String>, message: impl Into<String>) {
-        self.log(LogLevel::Warn, source, message);
-    }
-
-    pub fn error(&self, source: impl Into<String>, message: impl Into<String>) {
-        self.log(LogLevel::Error, source, message);
-    }
-}
-
-impl fmt::Debug for LogSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let target = match self.target {
-            LogTarget::Discard => "discard",
-            LogTarget::Channel(_) => "channel",
-            LogTarget::Stderr => "stderr",
-        };
-        write!(f, "LogSink({target})")
-    }
-}
-
 /// Position in the last scheduling comparison, before peer acknowledgement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ScheduleRank {
@@ -532,7 +447,7 @@ impl HostSnapshot {
             host_id: host_id.into(),
             name: name.into(),
             data_dir: data_dir.into(),
-            app_version: crate::APP_VERSION.to_string(),
+            app_version: APP_VERSION.to_string(),
             host_rank: None,
             schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
@@ -771,6 +686,14 @@ pub struct ActiveTurn {
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StoreCounts {
+    pub conversations: u64,
+    pub turns: u64,
+    pub records: u64,
+    pub runtime_sessions: u64,
 }
 
 #[cfg(test)]

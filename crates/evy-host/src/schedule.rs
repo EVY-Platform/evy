@@ -1,12 +1,67 @@
 //! Host-owned schedules use wall-clock recurrence in an IANA time zone, with UTC occurrence keys.
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 use anyhow::{Context, Result, ensure};
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::SCHEDULES;
+use crate::contracts::{fill, load, placeholders, wire_name};
+
+const SCHEDULES_JSON: &str = include_str!("../../../config/contracts/schedules.json");
+pub(crate) static SCHEDULES: LazyLock<SchedulesContract> = LazyLock::new(|| {
+    load(
+        ("config/contracts/schedules.json", SCHEDULES_JSON),
+        SchedulesContract::validate,
+    )
+});
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SchedulesContract {
+    /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
+    pub prompt_template: String,
+    /// Accepted `start_local` formats, tried in order, in jiff's `strptime` syntax.
+    pub start_formats: Vec<String>,
+    pub interval_hours: BTreeMap<Frequency, i64>,
+    /// Every IANA offset lies strictly inside this bound.
+    pub offset_bound_hours: i64,
+}
+
+impl SchedulesContract {
+    fn validate(&self) -> Result<()> {
+        placeholders(&self.prompt_template, &["due", "text"])?;
+        ensure!(!self.start_formats.is_empty(), "no start formats");
+        for format in &self.start_formats {
+            let written = DateTime::default().strftime(format).to_string();
+            ensure!(
+                DateTime::strptime(format, written).is_ok(),
+                "start format {format:?} is not one jiff can read back"
+            );
+        }
+        for frequency in Frequency::ALL {
+            let step = self.interval_hours.get(&frequency);
+            match frequency {
+                Frequency::Once => ensure!(step.is_none(), "once has no interval"),
+                _ => ensure!(
+                    step.is_some_and(|h| *h > 0),
+                    "{} needs a positive interval",
+                    wire_name(&frequency)
+                ),
+            }
+        }
+        ensure!(self.offset_bound_hours > 0, "offset bound must be positive");
+        Ok(())
+    }
+
+    fn prompt(&self, due: &str, text: &str) -> String {
+        // The task text goes last, so braces in it are never read as placeholders.
+        fill(&self.prompt_template, &[("due", due), ("text", text)])
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +79,14 @@ impl Frequency {
         Frequency::Daily,
         Frequency::Weekly,
     ];
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleStatus {
+    Active,
+    Paused,
+    Removed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,14 +205,6 @@ fn naive(ms: i64) -> Option<DateTime> {
     epoch.checked_add(SignedDuration::from_millis(ms)).ok()
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ScheduleStatus {
-    Active,
-    Paused,
-    Removed,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Schedule {
     pub id: String,
@@ -183,7 +238,7 @@ impl Occurrence {
     }
 
     pub(crate) fn prompt_text(&self, text: &str) -> String {
-        SCHEDULES.prompt(&crate::record::format_utc_ms(self.due_ms), text)
+        SCHEDULES.prompt(&crate::utc::format_utc_ms(self.due_ms), text)
     }
 }
 
@@ -291,6 +346,14 @@ mod tests {
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../config/fixtures/host/schedule.json")).unwrap()
     });
+
+    #[test]
+    fn templates_fill_in_order() {
+        assert_eq!(
+            SCHEDULES.prompt("2026-01-01T00:00:00.000Z", "say {due}"),
+            "[EVY scheduled run, due 2026-01-01T00:00:00.000Z]\n\nsay {due}"
+        );
+    }
 
     fn millis(s: &str) -> i64 {
         s.parse::<Timestamp>().unwrap().as_millisecond()

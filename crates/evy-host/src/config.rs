@@ -39,7 +39,8 @@ pub mod operational;
 pub mod os;
 pub mod timing;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -47,16 +48,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
+use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
+use endpoints::OllamaOrigin;
 use iroh::SecretKey;
 use url::Url;
 
-use crate::runtime::RuntimeKind;
-use crate::runtime::browser::BrowserTarget;
-use crate::runtime::native_tools::ToolGroup;
-use defaults::{EnvTarget, HOST, MODEL};
-use endpoints::OllamaOrigin;
+use crate::contracts::wire_name;
+use crate::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
@@ -162,42 +162,6 @@ pub struct Settings {
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 
-/// The `classifier` section of `config/host.json`: the `CatBoost` permission classifier, which
-/// scores every native operation. Relative paths are inside the data directory. A missing native
-/// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
-/// turns the classifier off.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ClassifierSettings {
-    /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
-    /// runtime ([`HostConfig::classifier_library`] can name another).
-    pub library: PathBuf,
-    /// Bound on one prediction, queueing included. A later result is dropped.
-    #[serde(rename = "timeout_ms", deserialize_with = "operational::millis")]
-    pub timeout: Duration,
-    /// Predictions that may wait for the worker; one more is refused, never queued.
-    pub queue: usize,
-}
-
-impl ClassifierSettings {
-    pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.library)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.library.as_os_str().is_empty() {
-            bail!("the classifier library path must not be empty");
-        }
-        if self.timeout.is_zero() {
-            bail!("the classifier timeout must be above zero");
-        }
-        if self.queue == 0 {
-            bail!("the classifier queue must hold at least one prediction");
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
@@ -298,6 +262,11 @@ impl ModelSettings {
         self.pi_context
     }
 
+    /// The smallest context Hermes runs with.
+    pub(crate) fn hermes_minimum(&self) -> u64 {
+        self.hermes_minimum
+    }
+
     pub(crate) fn timing(&self) -> ModelTiming {
         self.timing
     }
@@ -348,7 +317,8 @@ impl Settings {
     }
 
     /// Packaged defaults for this build's OS, overridden by `env`. Fails, naming the variable,
-    /// on any invalid override, before anything is created.
+    /// on any override it cannot read, before anything is created. What only Pi or Hermes can
+    /// refuse (context budgets, Hermes' timeouts) is checked by its adapter when it starts.
     pub fn resolve(env: &Environment) -> Result<Settings> {
         Self::resolve_for(Os::current()?, env)
     }
@@ -435,59 +405,15 @@ impl Settings {
         Ok(settings)
     }
 
+    /// The settings EVY itself depends on. Each runtime's adapter checks its own at start.
     pub fn validate(&self) -> Result<()> {
         for kind in RuntimeKind::ALL {
-            crate::runtime::native_tools::check_groups(kind, self.native_tools(kind))?;
+            check_groups(kind, self.native_tools(kind))?;
         }
-        crate::runtime::profiles::check_hermes_timeouts(&self.tools)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
-        self.classifier.validate()?;
-        self.check_contexts().map_err(|e| {
-            anyhow!(
-                "{e:#} (check {} and {})",
-                environment::name(EnvTarget::OllamaContextLength),
-                environment::name(EnvTarget::PiContextLength)
-            )
-        })
-    }
-
-    fn check_contexts(&self) -> Result<()> {
-        let m = &self.model;
-        if m.ollama_context < m.hermes_minimum {
-            bail!(
-                "the Ollama context of {} tokens is below the {} tokens Hermes requires",
-                m.ollama_context,
-                m.hermes_minimum
-            );
-        }
-        if m.pi_context > m.ollama_context {
-            bail!(
-                "Pi's context of {} tokens exceeds the {} tokens Ollama serves",
-                m.pi_context,
-                m.ollama_context
-            );
-        }
-        let budget = crate::runtime::profiles::pi_budget();
-        if budget.max_output >= m.pi_context {
-            bail!(
-                "Pi's output limit of {} tokens does not fit its {}-token context",
-                budget.max_output,
-                m.pi_context
-            );
-        }
-        let kept = budget
-            .reserve
-            .checked_add(budget.keep_recent)
-            .ok_or_else(|| anyhow!("Pi's compaction budgets overflow"))?;
-        if kept >= m.pi_context {
-            bail!(
-                "Pi's compaction reserve and retained tokens ({kept}) leave no room for input in its {}-token context",
-                m.pi_context
-            );
-        }
-        Ok(())
+        self.classifier.validate()
     }
 
     pub fn host(&self) -> &HostSettings {
@@ -907,6 +833,59 @@ pub fn host_id(key: &SecretKey) -> String {
 
 pub fn short_id(host_id: &str) -> &str {
     host_id.get(..8).unwrap_or(host_id)
+}
+
+fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for group in groups {
+        ensure!(
+            seen.insert(group),
+            "native_tools.{kind}: {group:?} is listed twice"
+        );
+    }
+    ensure!(
+        seen.contains(&ToolGroup::Browser),
+        "config/host.json: native_tools.{kind} must list \"{}\"",
+        wire_name(&ToolGroup::Browser)
+    );
+    Ok(())
+}
+
+/// `.env.example`: one commented line per variable with its packaged default, generated from
+/// `config/env.json` and the resolved defaults (a test keeps the checked-in copy in step).
+///
+/// A default that is the same on every OS stays one line. A default that differs is one line per
+/// OS, each after its own `os_labels` comment line, so the file can show both without naming an OS
+/// in code and every assignment is valid shell once uncommented.
+pub fn env_example() -> String {
+    let resolved = Os::ALL.map(|os| (os, Settings::defaults_for(os)));
+    let mut out = String::new();
+    out.push_str(
+        "# EVY environment overrides. Generated from config/env.json: do not edit by hand.\n\
+         # EVY never loads this file. Export a variable in the shell that starts EVY, then restart.\n\
+         # Unset a variable to return to the packaged default shown here.\n",
+    );
+    for v in &ENV.variables {
+        out.push('\n');
+        let _ = writeln!(out, "# {}", v.summary);
+        let values: Vec<_> = resolved
+            .iter()
+            .map(|(os, settings)| (*os, settings.example_default(v.target)))
+            .collect();
+        let same = values.iter().all(|(_, value)| value == &values[0].1);
+        let rows = if same {
+            &values[..1]
+        } else {
+            values.as_slice()
+        };
+        for (os, value) in rows {
+            if !same {
+                let _ = writeln!(out, "# {}:", ENV.os_labels.get(*os));
+            }
+            let _ = writeln!(out, "# {}={}", v.name, value.as_deref().unwrap_or(""));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

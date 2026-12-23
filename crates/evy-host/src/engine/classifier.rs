@@ -26,6 +26,7 @@ mod replay;
 #[cfg(test)]
 pub(super) fn force_contracts() {
     std::sync::LazyLock::force(&CONTRACT);
+    std::sync::LazyLock::force(&features::PERMISSION_FEATURES);
     projection::force_contracts();
 }
 
@@ -41,8 +42,9 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::policy::{self, Category, Opinion, Risk};
-use crate::config::ClassifierSettings;
+use super::policy::{self, Category, Opinion};
+use crate::config::defaults::ClassifierSettings;
+use crate::engine::policy::table::Risk;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 
 crate::contracts::wire_enum! {

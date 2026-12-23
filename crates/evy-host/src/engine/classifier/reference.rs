@@ -10,10 +10,8 @@ use serde_json::{Map, Value, json};
 
 use super::bundle::{self, CONTRACT, Calibration};
 use super::{Decision, Head, features, projection};
-use crate::engine::policy::{
-    self, AccessLabel, ActionLabel, Assessment, Category, Coverage, Facts, Kind, Operation, Risk,
-    TurnContext,
-};
+use crate::engine::policy::table::{AccessLabel, ActionLabel, Kind, Risk};
+use crate::engine::policy::{self, Assessment, Category, Coverage, Facts, Operation, TurnContext};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]

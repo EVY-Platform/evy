@@ -50,20 +50,21 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, AgentInfo};
-use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
+use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
-use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::native_tools::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
+use crate::runtime::install::{self, Installed, Installer, ProgressSink};
 use crate::runtime::process::{self, CommandMark, LaunchSpec, StartedGroup};
 use crate::runtime::{
-    HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    native_tools, path_text, profiles, valid_session_id, write_atomic, write_atomic_private,
+    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
+    valid_session_id,
 };
-use crate::tools::ToolEndpoint;
+use crate::runtime_names::RuntimeKind;
 
 const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
 
@@ -406,7 +407,7 @@ impl HermesAdapter {
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then
     /// SIGKILL), then one a crashed host recorded. A gateway stopped this way exits with status
     /// 1; that is normal.
-    async fn stop_gateway(&self) -> Result<super::LeftRunning> {
+    async fn stop_gateway(&self) -> Result<process::LeftRunning> {
         let gateway = self.gateway.lock().await.take();
         let poll = self.lifecycle.ready_retry;
         if let Some(mut gateway) = gateway {
@@ -518,6 +519,14 @@ impl RuntimeAdapter for HermesAdapter {
         None
     }
 
+    fn context_window(&self) -> u64 {
+        self.model.ollama_context()
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        profiles::check_hermes_settings(&self.model, &self.timing)
+    }
+
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Hermes).ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
@@ -597,7 +606,7 @@ impl RuntimeAdapter for HermesAdapter {
         // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
     }
 
-    async fn stop(&self) -> Result<super::LeftRunning> {
+    async fn stop(&self) -> Result<process::LeftRunning> {
         self.stop_gateway().await
     }
 
@@ -766,11 +775,10 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::runtime::block_atomic_write;
-    use crate::runtime::browser::BrowserTarget;
-    use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime::files::block_atomic_write;
     use crate::runtime::process::ProcessRecord;
     use crate::runtime::tests::{KillsGroup, in_install, started};
+    use crate::runtime_names::{BrowserTarget, ToolGroup};
     use evy_test_support::timing::TIMING;
 
     impl HermesAdapter {
@@ -898,19 +906,16 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Readiness {
-        #[serde(
-            rename = "poll_ms",
-            deserialize_with = "crate::config::operational::millis"
-        )]
+        #[serde(rename = "poll_ms", deserialize_with = "crate::config::timing::millis")]
         poll: Duration,
         #[serde(
             rename = "startup_timeout_ms",
-            deserialize_with = "crate::config::operational::millis"
+            deserialize_with = "crate::config::timing::millis"
         )]
         startup_timeout: Duration,
         #[serde(
             rename = "stop_timeout_ms",
-            deserialize_with = "crate::config::operational::millis"
+            deserialize_with = "crate::config::timing::millis"
         )]
         stop_timeout: Duration,
         probe_error: String,
@@ -927,14 +932,14 @@ mod tests {
     struct NeverReady {
         #[serde(
             rename = "probe_ms",
-            deserialize_with = "crate::config::operational::millis"
+            deserialize_with = "crate::config::timing::millis"
         )]
         probe: Duration,
         attempts: usize,
         /// When the loop gives up, after it started.
         #[serde(
             rename = "returned_ms",
-            deserialize_with = "crate::config::operational::millis"
+            deserialize_with = "crate::config::timing::millis"
         )]
         returned: Duration,
         error: String,

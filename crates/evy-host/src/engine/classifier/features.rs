@@ -5,10 +5,14 @@
 //! name) or a value outside a field's vocabulary is rejected. A fact the adapter did not supply
 //! takes the field's declared `missing` value, never a guess.
 
-use anyhow::{Result, bail};
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use anyhow::{Result, bail, ensure};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::contracts::PERMISSION_FEATURES;
+use crate::contracts::load;
 
 /// Feature names in model order.
 pub(super) fn columns() -> impl Iterator<Item = &'static str> {
@@ -48,12 +52,84 @@ pub(super) fn encode(facts: &Map<String, Value>) -> Result<Vec<String>> {
         .collect()
 }
 
+const FEATURES_JSON: &str =
+    include_str!("../../../../../config/contracts/permission-features.json");
+pub(super) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
+    load(
+        ("config/contracts/permission-features.json", FEATURES_JSON),
+        PermissionFeaturesContract::validate,
+    )
+});
+
+/// `config/contracts/permission-features.json`: the ordered classifier inputs and the class order
+/// of each of the four heads, shared with `training/permissions/features.py`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PermissionFeaturesContract {
+    pub fields: Vec<FeatureField>,
+    pub targets: Vec<FeatureTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FeatureField {
+    pub name: String,
+    /// Every input is categorical; deserialising rejects any other type.
+    #[serde(rename = "type")]
+    pub kind: FeatureKind,
+    #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
+    pub producer: String,
+    pub values: Vec<String>,
+    /// The value an absent fact takes. Absent evidence is never the same as verified absence.
+    pub missing: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum FeatureKind {
+    Categorical,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FeatureTarget {
+    pub name: String,
+    pub classes: Vec<String>,
+}
+
+impl PermissionFeaturesContract {
+    fn validate(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for field in &self.fields {
+            ensure!(names.insert(&field.name), "{} is repeated", field.name);
+            let values: BTreeSet<_> = field.values.iter().collect();
+            ensure!(
+                values.len() == field.values.len(),
+                "{} repeats a value",
+                field.name
+            );
+            ensure!(
+                values.contains(&field.missing),
+                "{} cannot represent a missing fact",
+                field.name
+            );
+        }
+        let mut targets = BTreeSet::new();
+        for target in &self.targets {
+            ensure!(targets.insert(&target.name), "{} is repeated", target.name);
+            let classes: BTreeSet<_> = target.classes.iter().collect();
+            ensure!(
+                !classes.is_empty() && classes.len() == target.classes.len(),
+                "{} has no classes or repeats one",
+                target.name
+            );
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
-
-    use serde::Deserialize;
-
     use super::*;
 
     /// `config/fixtures/host/permission-features.json`, also read by the Python tests.

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/evy-host", "crates/evy-desktop", "crates/test-support"]
+# So a bare `cargo build` here makes the app as shipped: `test-support` turns on the host's test seams.
+default-members = ["crates/evy-host", "crates/evy-desktop"]
 
 [workspace.package]
 version = "0.1.0"

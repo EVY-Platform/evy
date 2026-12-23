@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -39,9 +39,12 @@ use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
 
-use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
 use crate::contracts::load;
+use crate::digest::sha256_hex;
+use crate::runtime::files::{path_text, write_atomic};
+use crate::runtime_names::RuntimeKind;
+use std::fmt;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
@@ -406,9 +409,9 @@ impl Plan {
             "archives": used,
             "values": toolchain.values,
         });
-        let identity = HEXLOWER.encode(&Sha256::digest(
-            serde_json::to_vec(&identity_input).context("encoding the install identity")?,
-        ));
+        let identity = sha256_hex(
+            &serde_json::to_vec(&identity_input).context("encoding the install identity")?,
+        );
         Ok(Plan {
             name: name.to_owned(),
             label: label.to_owned(),
@@ -1137,28 +1140,6 @@ fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
     Ok(parse(found)? >= parse(minimum)?)
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    HEXLOWER.encode(&Sha256::digest(bytes))
-}
-
-/// [`sha256_hex`] of what `reader` holds, read to its end, and how many bytes that was.
-pub(crate) fn sha256_hex_read(mut reader: impl std::io::Read) -> std::io::Result<(String, u64)> {
-    struct Hashing(Sha256);
-    impl std::io::Write for Hashing {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut hasher = Hashing(Sha256::new());
-    let read = std::io::copy(&mut reader, &mut hasher)?;
-    Ok((HEXLOWER.encode(&hasher.0.finalize()), read))
-}
-
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
 /// writable first (npm and uv leave some).
 fn remove_path(path: &Path) -> Result<()> {
@@ -1209,6 +1190,47 @@ async fn lock(path: &Path) -> Result<std::fs::File> {
     })
     .await
     .context("waiting for the installs lock")?
+}
+
+/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
+/// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
+#[derive(Clone)]
+pub struct ProgressSink {
+    f: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl ProgressSink {
+    pub fn new(f: impl Fn(String) + Send + Sync + 'static) -> Self {
+        ProgressSink {
+            f: Some(Arc::new(f)),
+        }
+    }
+
+    pub fn discard() -> Self {
+        ProgressSink { f: None }
+    }
+
+    pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            ProgressSink::new(move |s| {
+                let _ = tx.send(s);
+            }),
+            rx,
+        )
+    }
+
+    pub fn report(&self, step: impl Into<String>) {
+        if let Some(f) = &self.f {
+            f(step.into());
+        }
+    }
+}
+
+impl fmt::Debug for ProgressSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProgressSink")
+    }
 }
 
 #[cfg(test)]

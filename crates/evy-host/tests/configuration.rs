@@ -12,12 +12,16 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStringExt as _;
 
+use evy_host::api::{Command, RuntimeState};
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
 use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
-use evy_host::runtime::browser::BrowserTarget;
-use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
+use evy_host::runtime::RuntimeAdapter;
+use evy_host::runtime::fake::FakeAdapter;
+use evy_host::runtime::hermes::HermesAdapter;
+use evy_host::runtime::pi::PiAdapter;
+use evy_host::runtime_names::{BrowserTarget, RuntimeKind};
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
 
@@ -30,6 +34,7 @@ struct Fixture {
     defaults: PerOs<Expect>,
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
+    rejected_at_start: Vec<RejectedAtStart>,
     non_unicode: NonUnicode,
     invalid_name: String,
 }
@@ -83,6 +88,15 @@ struct Rejected {
     /// Further text the error must contain, such as the host-network refusal.
     #[serde(default)]
     says: Option<String>,
+}
+
+/// A value EVY can read but the runtime cannot run with.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RejectedAtStart {
+    runtime: RuntimeKind,
+    env: BTreeMap<String, String>,
+    names: String,
 }
 
 fn operating_systems(os: Option<Os>) -> Vec<Os> {
@@ -204,6 +218,52 @@ fn invalid_overrides_name_the_variable_without_echoing_secrets() {
     }
 }
 
+/// Each runtime refuses its own bad settings when it starts, before Ollama is given them or
+/// anything is installed, and the start stays failed.
+#[tokio::test]
+async fn a_runtime_fails_to_start_on_settings_it_cannot_run_with() {
+    for case in fixture().rejected_at_start {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("host");
+        let mut config = HostConfig::new("host", &dir, BrowserTarget::idle(&dir));
+        config.settings = std::sync::Arc::new(Settings::resolve(&env(&case.env)).unwrap());
+        config.runtime = Some(case.runtime);
+        let adapters: [std::sync::Arc<dyn RuntimeAdapter>; 2] = [
+            std::sync::Arc::new(PiAdapter::new(&config)),
+            std::sync::Arc::new(HermesAdapter::new(&config)),
+        ];
+        let model = std::sync::Arc::new(NoopModelManager::new());
+        let parts = EngineParts::new(
+            adapters.into_iter().map(|a| (a.kind(), a)).collect(),
+            model.clone(),
+            SyncConfig::disabled(),
+        );
+        let mut host = Engine::start_with(config, parts).unwrap();
+        let ended = |state: &RuntimeState| {
+            matches!(state, RuntimeState::Failed { .. } | RuntimeState::Ready)
+        };
+        let state = host
+            .snapshot
+            .wait_for(|snap| ended(&snap.runtime.state))
+            .await
+            .unwrap()
+            .runtime
+            .state
+            .clone();
+        let RuntimeState::Failed { error } = state else {
+            panic!("{:?} started", case.env);
+        };
+        assert!(error.contains(&case.names), "{error}");
+        assert_eq!(model.starts(), 0, "{:?} reached the model", case.env);
+        assert_eq!(
+            std::fs::read_dir(dir.join("runtimes/installs")).map_or(0, Iterator::count),
+            0
+        );
+        host.commands.send(Command::Shutdown).unwrap();
+        host.done.await.unwrap();
+    }
+}
+
 /// A non-Unicode URL is an error; a non-Unicode data directory is a valid macOS path.
 #[test]
 fn non_unicode_values() {
@@ -227,7 +287,7 @@ fn non_unicode_values() {
 /// Regenerate with `cargo test -p evy-host --test configuration -- --ignored write_env_example`.
 #[test]
 fn env_example_matches_the_mapping() {
-    let expected = evy_host::config::environment::env_example();
+    let expected = evy_host::config::env_example();
     assert_eq!(
         ENV_EXAMPLE, expected,
         ".env.example is stale; regenerate it (see this test's doc comment)"
@@ -238,7 +298,7 @@ fn env_example_matches_the_mapping() {
 #[ignore = "writes .env.example"]
 fn write_env_example() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env.example");
-    std::fs::write(path, evy_host::config::environment::env_example()).unwrap();
+    std::fs::write(path, evy_host::config::env_example()).unwrap();
 }
 
 #[tokio::test]

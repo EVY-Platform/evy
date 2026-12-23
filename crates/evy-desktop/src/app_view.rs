@@ -23,11 +23,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::Enter;
 
+use crate::actions::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::debug_panel::DebugPanel;
 use crate::settings::{DesktopSettings, LayoutSettings, current, desktop};
 use crate::sidebar::{Sidebar, SidebarEvent};
-use crate::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownState {

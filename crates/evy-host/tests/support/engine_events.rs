@@ -2,7 +2,7 @@
 //! waits, deadlines and timing; this only says which events count and how a turn reduces to a reply.
 
 use evy_host::api::{ChunkKind, Event};
-use evy_host::runtime::RuntimeKind;
+use evy_host::runtime_names::RuntimeKind;
 
 #[derive(Debug)]
 pub struct TurnReply {

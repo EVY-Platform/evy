@@ -9,7 +9,7 @@ use serde::Deserialize;
 const LIMITS_JSON: &str = include_str!("../../../../config/limits.json");
 
 pub(crate) static PACKAGED: LazyLock<Limits> =
-    LazyLock::new(|| super::defaults::embedded("config/limits.json", LIMITS_JSON));
+    LazyLock::new(|| crate::contracts::embedded("config/limits.json", LIMITS_JSON));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

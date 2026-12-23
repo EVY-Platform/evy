@@ -71,9 +71,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::api::{LogSink, ToolActivity};
 use crate::config::{AcpSettings, Component};
-use crate::contracts::{ACP, RPC, head};
+use crate::contracts::{ACP, APP_VERSION, RPC};
+use crate::log::LogSink;
+use crate::record::ToolActivity;
+use crate::text::clip;
 
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
@@ -1519,21 +1521,15 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
-pub(crate) fn clip(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    format!("{}…", head(s, max))
-}
-
 fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
         .client_capabilities(ClientCapabilities::default())
-        .client_info(Implementation::new(ACP.client_name, crate::APP_VERSION))
+        .client_info(Implementation::new(ACP.client_name, APP_VERSION))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use serde::Deserialize;
     use std::sync::LazyLock;
 
     use super::*;
@@ -1746,7 +1742,7 @@ pub(crate) mod tests {
         conn: AcpConnection,
         dispatcher: Dispatcher,
         written: mpsc::UnboundedReceiver<Outgoing>,
-        logs: mpsc::UnboundedReceiver<crate::api::LogLine>,
+        logs: mpsc::UnboundedReceiver<crate::log::LogLine>,
         closed: watch::Sender<Option<String>>,
     }
 
@@ -2244,7 +2240,7 @@ pub(crate) mod tests {
     fn initialize_names_this_build_and_offers_no_files_or_terminal() {
         let params = to_params(&initialize_request()).unwrap();
         assert_eq!(params["clientInfo"]["name"], ACP.client_name);
-        assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
+        assert_eq!(params["clientInfo"]["version"], APP_VERSION);
         let offered = &params["clientCapabilities"];
         assert_eq!(offered["fs"]["readTextFile"], false);
         assert_eq!(offered["fs"]["writeTextFile"], false);

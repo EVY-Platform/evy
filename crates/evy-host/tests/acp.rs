@@ -17,9 +17,9 @@ use evy_host::acp::{
     AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
     ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
 };
-use evy_host::api::{LogLevel, LogLine, LogSink};
-use evy_host::config::operational::millis;
+use evy_host::config::timing::millis;
 use evy_host::contracts::fill;
+use evy_host::log::{LogLevel, LogLine, LogSink};
 use evy_host::runtime::fake::FAKE;
 use serde::Deserialize;
 use tokio::sync::mpsc;

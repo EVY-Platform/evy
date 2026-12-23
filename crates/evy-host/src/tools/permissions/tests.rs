@@ -5,12 +5,12 @@ use axum::http::header;
 use serde::de::IgnoredAny;
 
 use super::*;
-use crate::api::LogLine;
 use crate::config::Settings;
-use crate::config::operational::millis;
+use crate::config::timing::millis;
 use crate::contracts::{MCP, RPC};
-use crate::runtime::RuntimeKind;
-use crate::runtime::native_tools::HookEndpoint;
+use crate::log::LogLine;
+use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime_names::RuntimeKind;
 use crate::tools::{ToolRequest, ToolServer};
 
 /// `config/fixtures/host/tools.json`.
@@ -80,6 +80,8 @@ fn fx() -> &'static Fixture {
 struct Wire {
     path: String,
     environment: BTreeMap<String, String>,
+    token: String,
+    headers: BTreeMap<String, String>,
     cases: Vec<WireCase>,
 }
 
@@ -95,6 +97,17 @@ struct WireStep {
     request: Option<Value>,
     #[serde(default)]
     answer: Value,
+    #[serde(default)]
+    expect: Value,
+}
+
+impl WireStep {
+    /// The answer to a check, when it is one the host can give.
+    fn host_answer(&self) -> Option<CheckReply> {
+        (self.answer["status"] == StatusCode::OK.as_u16())
+            .then(|| host_answer(&self.answer["body"]))
+            .flatten()
+    }
 }
 
 static WIRE: LazyLock<Wire> = LazyLock::new(|| {
@@ -209,6 +222,41 @@ fn the_hooks_speak_this_protocol() {
             ("token".to_owned(), environment.token.clone()),
         ])
     );
+    assert_eq!(
+        WIRE.headers,
+        BTreeMap::from([
+            (
+                header::AUTHORIZATION.to_string(),
+                format!("{} {}", PREFLIGHT.authorization_scheme, WIRE.token),
+            ),
+            (
+                header::CONTENT_TYPE.to_string(),
+                "application/json".to_owned(),
+            ),
+        ])
+    );
+}
+
+/// A hook blocks with the host's own reason, or with the text for `unavailable` when the answer
+/// is none the host can give. Both hook suites hold their hook to the texts checked here.
+#[test]
+fn the_hooks_block_with_the_contracts_texts() {
+    let mut without_an_answer = 0;
+    for case in &WIRE.cases {
+        for step in &case.steps {
+            if step.expect["outcome"] != "block" {
+                continue;
+            }
+            let reason = if let Some(CheckReply::Deny { reason }) = step.host_answer() {
+                reason
+            } else {
+                without_an_answer += 1;
+                denial(Denial::Unavailable.as_str())
+            };
+            assert_eq!(step.expect["message"], reason, "{}", case.name);
+        }
+    }
+    assert!(without_an_answer > 0, "no case blocks without an answer");
 }
 
 #[tokio::test]
@@ -376,7 +424,7 @@ async fn outside_a_turn_every_call_reaches_the_engine_stamped_with_no_turn() {
     };
     assert_eq!(stamp.turn, None);
     let outside = Denial::NoActiveTurn;
-    reply.send(CheckReply::denied(outside)).unwrap();
+    reply.send(CheckReply::denied(outside.as_str())).unwrap();
     assert_eq!(
         call.await.unwrap(),
         (StatusCode::OK, denied(outside.as_str()))
@@ -417,7 +465,7 @@ async fn a_full_queue_holds_a_call_and_a_stopped_engine_is_a_refusal() {
         panic!("expected the report that waited");
     };
     let busy = Denial::Unavailable;
-    reply.send(CheckReply::denied(busy)).unwrap();
+    reply.send(CheckReply::denied(busy.as_str())).unwrap();
     recorded.send(ReportReply::Recorded).unwrap();
     assert_eq!(
         first.await.unwrap(),
@@ -589,9 +637,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
                     assert_eq!(verb, Verb::Check.as_str(), "{name}");
                     assert_eq!(check.tool_call_id, request["tool_call_id"], "{name}");
                     assert_eq!(check.arguments, request["arguments"], "{name}");
-                    let answer = (status == Some(StatusCode::OK.as_u16().into()))
-                        .then(|| host_answer(body))
-                        .flatten();
+                    let answer = step.host_answer();
                     let sent = answer.clone().unwrap_or_else(|| CheckReply::Deny {
                         reason: denial(name),
                     });

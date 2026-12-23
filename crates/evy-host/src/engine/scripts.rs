@@ -1,0 +1,94 @@
+//! Answers from a test's script in place of the local models (see `EngineParts::with_*_script`).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use super::classifier::{Score, verified};
+use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
+use super::policy::Prediction;
+use super::{ClassifierSource, EngineParts};
+
+/// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
+pub type IntentScript =
+    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
+/// fails).
+pub type ClassifierScript =
+    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// A page's address and title in, a subject word out (`None`: the naming fails).
+pub type PageScript = Arc<
+    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
+>;
+
+impl EngineParts {
+    /// Answer the classifier from a script instead of the native models, for tests: an
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
+    /// table's answer stands).
+    #[must_use]
+    pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
+        self.classifier = ClassifierSource::Ready(Arc::new(ScriptedClassifier(script)));
+        self
+    }
+
+    /// Answer what each web page is about from a script instead of a model, for tests: the
+    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
+    /// naming fails, so the page is not established).
+    #[must_use]
+    pub fn with_page_script(self, script: PageScript) -> Self {
+        self.with_page_namer(Arc::new(ScriptedPages(script)))
+    }
+
+    /// Answer intent extraction from a script instead of a model, for tests: the owner's text
+    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    #[must_use]
+    pub fn with_intent_script(self, script: IntentScript) -> Self {
+        self.with_intent(Arc::new(Scripted(script)))
+    }
+}
+
+/// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
+struct Scripted(IntentScript);
+
+#[async_trait]
+impl IntentExtractor for Scripted {
+    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
+        let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
+        Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
+    }
+}
+
+/// A page namer answering from a script, for tests (see `EngineParts::with_page_script`).
+struct ScriptedPages(PageScript);
+
+#[async_trait]
+impl PageNamer for ScriptedPages {
+    async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
+        (self.0)(&page.address, page.title.as_deref())
+            .await
+            .ok_or(Failure::Unreachable)
+    }
+}
+
+/// A classifier answering from a script, for tests (see
+/// `EngineParts::with_classifier_script`).
+struct ScriptedClassifier(ClassifierScript);
+
+#[async_trait]
+impl Score for ScriptedClassifier {
+    async fn score(&self, vector: Vec<String>) -> Result<Prediction, String> {
+        let verified = verified(&vector);
+        let json = (self.0)(vector)
+            .await
+            .ok_or_else(|| String::from("the script gave no answer"))?;
+        let prediction: Prediction =
+            serde_json::from_str(&json).map_err(|e| format!("the script's answer: {e}"))?;
+        // Like the native models: whether the facts were verified comes from the inputs.
+        Ok(Prediction {
+            verified,
+            ..prediction
+        })
+    }
+}

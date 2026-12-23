@@ -42,10 +42,11 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
+use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus};
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::contracts::{CloseCode, SYNC};
 use crate::host_rank::HostRank;
+use crate::log::LogSink;
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
 
@@ -1047,7 +1048,7 @@ mod tests {
         backoff_multiplier: u32,
         #[serde(
             rename = "backoff_max_ms",
-            deserialize_with = "crate::config::operational::millis"
+            deserialize_with = "crate::config::timing::millis"
         )]
         backoff_max: Duration,
         attempts: usize,

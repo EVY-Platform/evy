@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::api::LogSink;
 use crate::config::{Component, HostConfig, short_id};
+use crate::log::LogSink;
 use crate::store::Store;
 use crate::sync::SyncService;
 

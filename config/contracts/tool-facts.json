@@ -241,10 +241,6 @@
       ]
     }
   },
-  "own_tools": {
-    "name": "mcp__{server}__{tool}",
-    "separator": "_"
-  },
   "native_questions": {
     "command": "command",
     "tool": "tool",

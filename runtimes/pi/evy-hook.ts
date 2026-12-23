@@ -2,7 +2,7 @@
 // itself, on the arguments the model wrote. The hook knows no tool names, paths or rules: EVY decides.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// Model-facing. The Hermes hook and wire.json carry the same text.
+// Model-facing: the text of `unavailable` in config/contracts/preflight.json, which owns it.
 const FAILED = "EVY could not check this step, so it did not run.";
 
 type Allowed = { operation: string; result: number };

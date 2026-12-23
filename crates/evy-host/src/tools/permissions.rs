@@ -40,9 +40,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{IngressSlot, Refused, read_body};
-use crate::api::LogSink;
 use crate::config::{Component, ToolSettings};
-use crate::contracts::PREFLIGHT;
+use crate::contracts::{Denial, Outcome, PREFLIGHT, Verb, denial};
+use crate::log::LogSink;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
 pub(crate) type PermissionReceiver = mpsc::Receiver<HookRequest>;
@@ -77,15 +77,6 @@ pub(crate) enum HookRequest {
         request: ReportRequest,
         reply: oneshot::Sender<ReportReply>,
     },
-}
-
-crate::contracts::wire_enum! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Verb {
-        Attach => "attach",
-        Check => "check",
-        Report => "report",
-    }
 }
 
 #[derive(Deserialize)]
@@ -142,14 +133,6 @@ impl fmt::Debug for ReportRequest {
     }
 }
 
-crate::contracts::wire_enum! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Outcome {
-        Completed => "completed",
-        Failed => "failed",
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachReply {
     Attached,
@@ -172,92 +155,11 @@ pub(crate) enum CheckReply {
 }
 
 impl CheckReply {
-    /// A denial for `why`.
-    pub(crate) fn denied(why: impl Into<Why>) -> CheckReply {
+    /// A denial for the reason word `why`.
+    pub(crate) fn denied(why: &str) -> CheckReply {
         CheckReply::Deny {
-            reason: denial(&why.into().word()),
+            reason: denial(why),
         }
-    }
-}
-
-crate::contracts::wire_enum! {
-    /// A reason of EVY's own to deny a check. `preflight.json`'s `denials` holds the text a hook
-    /// shows the model for each of these words, and for nothing else but its default.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Denial {
-        Declined => "declined",
-        Expired => "expired",
-        Cancelled => "cancelled",
-        TooManyQuestions => "too_many_questions",
-        /// No turn is streaming, so the call belongs to nothing the owner asked for.
-        NoActiveTurn => "no_active_turn",
-        /// The engine cannot take the call, or could not look at its file in time.
-        Unavailable => "unavailable",
-        /// The engine took the call and did not answer in time.
-        NoAnswer => "no_answer",
-        /// A tool outside the enabled groups, the browser and EVY's own.
-        NotEnabled => "not_enabled",
-        /// A session EVY did not open on this launch.
-        UnknownSession => "unknown_session",
-        /// An empty tool call id, or one already checked this turn.
-        RepeatedCall => "repeated_call",
-        /// The path no longer leads to the target EVY checked, or the target changed.
-        Changed => "changed",
-        /// A change to EVY's own folder.
-        Protected => "protected",
-        /// An argument no checked path binds.
-        Unbound => "unbound",
-        /// A path that is not absolute, on a runtime whose folder for it EVY does not know.
-        RelativePath => "relative_path",
-        /// A path the runtime and the file system resolve to different files.
-        AmbiguousPath => "ambiguous_path",
-        StoreUnavailable => "store_unavailable",
-    }
-}
-
-/// Why a check is denied: a reason of EVY's own, a rule of the decision table, or the store's
-/// refusal to record the operation. Each is shown by its word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Why {
-    Evy(Denial),
-    Policy(crate::engine::policy::Reason),
-    Store(crate::engine::operations::Code),
-}
-
-impl Why {
-    fn word(self) -> String {
-        match self {
-            Why::Evy(denial) => denial.as_str().to_owned(),
-            Why::Policy(reason) => crate::contracts::wire_name(&reason),
-            Why::Store(code) => crate::contracts::wire_name(&code),
-        }
-    }
-}
-
-impl From<Denial> for Why {
-    fn from(denial: Denial) -> Why {
-        Why::Evy(denial)
-    }
-}
-
-impl From<crate::engine::policy::Reason> for Why {
-    fn from(reason: crate::engine::policy::Reason) -> Why {
-        Why::Policy(reason)
-    }
-}
-
-impl From<crate::engine::operations::Code> for Why {
-    fn from(code: crate::engine::operations::Code) -> Why {
-        Why::Store(code)
-    }
-}
-
-/// What a hook shows the model for the reason word `reason`.
-pub fn denial(reason: &str) -> String {
-    let denials = &PREFLIGHT.denials;
-    match denials.get(reason) {
-        Some(text) => text.clone(),
-        None => format!("{} ({reason})", denials["default"]),
     }
 }
 
@@ -356,7 +258,7 @@ async fn permissions(State(state): State<PermissionState>, request: Request) -> 
                     reply,
                 })
                 .await
-                .unwrap_or_else(CheckReply::denied);
+                .unwrap_or_else(|why| CheckReply::denied(why.as_str()));
             Json(answer).into_response()
         }
         Body::Report(request) => {

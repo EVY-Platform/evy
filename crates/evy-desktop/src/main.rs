@@ -19,8 +19,7 @@ use anyhow::Result;
 use clap::Parser;
 use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
-use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::browser::BrowserTarget;
+use evy_host::runtime_names::{BrowserTarget, RuntimeKind};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Parser)]

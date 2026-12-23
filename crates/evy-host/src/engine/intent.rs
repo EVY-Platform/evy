@@ -3,7 +3,7 @@
 //!
 //! This module is the interface only. An [`IntentExtractor`] turns the owner's message into
 //! [`Candidates`]. Nothing here grants anything: a candidate is a hint that
-//! [`super::policy::match_intent`] compares with the verified facts of one operation. The
+//! [`crate::engine::intent::coverage::match_intent`] compares with the verified facts of one operation. The
 //! candidates are parsed strictly (no extra fields, no unsupported kinds) and every quoted piece
 //! of evidence must occur in the owner's own text, outside anything the owner merely quoted.
 //!
@@ -15,11 +15,14 @@ use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::policy::Kind;
-use crate::contracts::PERMISSIONS;
+use crate::contracts::wire_name;
+use crate::engine::intent::contract::Term;
+use crate::engine::policy::table::{Kind, PERMISSIONS};
 
 #[cfg(feature = "test-support")]
 pub mod benchmark;
+pub(crate) mod contract;
+pub(crate) mod coverage;
 pub(crate) mod ollama;
 
 /// The extractor's proposal for one owner turn. Zero or many requests are both valid.
@@ -54,27 +57,6 @@ pub(crate) struct Constraint {
     pub term: Term,
     pub value: String,
     pub evidence: String,
-}
-
-/// What a [`Constraint`] limits. `Other` is a condition the host cannot check, which therefore
-/// covers nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Term {
-    /// The most the owner agreed to pay, as a plain decimal.
-    AmountLimit,
-    Currency,
-    Recurrence,
-    Other,
-}
-
-impl Term {
-    pub(crate) const ALL: [Term; 4] = [
-        Term::AmountLimit,
-        Term::Currency,
-        Term::Recurrence,
-        Term::Other,
-    ];
 }
 
 /// Something the owner said not to do, including a correction of an earlier request and an
@@ -159,7 +141,7 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
 pub(crate) trait IntentExtractor: Send + Sync {
     /// `message` is authenticated owner text: never runtime summaries, web content, synced history
     /// or anything a model wrote.
-    async fn extract(&self, message: String) -> Result<Candidates, ollama::Failure>;
+    async fn extract(&self, message: String) -> Result<Candidates, Failure>;
 }
 
 /// No local extractor: every turn gets no candidates, so nothing is covered by inference.
@@ -168,7 +150,7 @@ pub(crate) struct Unavailable;
 
 #[async_trait]
 impl IntentExtractor for Unavailable {
-    async fn extract(&self, _message: String) -> Result<Candidates, ollama::Failure> {
+    async fn extract(&self, _message: String) -> Result<Candidates, Failure> {
         Ok(Candidates::default())
     }
 }
@@ -193,13 +175,42 @@ impl std::fmt::Debug for PageQuestion {
 /// what that means. Never an input to the classifier.
 #[async_trait]
 pub(crate) trait PageNamer: Send + Sync {
-    async fn name(&self, page: PageQuestion) -> Result<String, ollama::Failure>;
+    async fn name(&self, page: PageQuestion) -> Result<String, Failure>;
 }
 
 #[async_trait]
 impl PageNamer for Unavailable {
-    async fn name(&self, _page: PageQuestion) -> Result<String, ollama::Failure> {
-        Err(ollama::Failure::Unreachable)
+    async fn name(&self, _page: PageQuestion) -> Result<String, Failure> {
+        Err(Failure::Unreachable)
+    }
+}
+
+/// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
+/// recorded about a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    /// The configured origin is not this machine's loopback over http: nothing was sent.
+    NotLoopback,
+    /// Ollama did not answer, or answered with a redirect (never followed).
+    Unreachable,
+    MissingWeights,
+    /// Ollama answers but this build cannot run the model or the request.
+    Unsupported,
+    Timeout,
+    OversizedReply,
+    InvalidReply,
+    /// A piece of evidence is not the owner's own words.
+    InvalidEvidence,
+    /// The prompt and reply may not have fitted the model's context.
+    Truncated,
+    /// The request is over its budget: nothing was sent.
+    OversizedRequest,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&wire_name(self))
     }
 }
 

@@ -1,9 +1,9 @@
 //! The engine: one `select!` loop that owns all host state (`Core`).
 //!
 //! - **Startup:** validate the configuration → take the lock → open the store → load or create
-//!   the secret key → start sync → `cleanup()` both adapters → start the model manager →
-//!   `prepare` + `start` the saved runtime. A model identity change marks each runtime's cached
-//!   sessions dirty before any can be reused.
+//!   the secret key → start sync → `cleanup()` both adapters → start the model manager, unless
+//!   the saved runtime refuses its settings → `prepare` + `start` the saved runtime. A model
+//!   identity change marks each runtime's cached sessions dirty before any can be reused.
 //! - **One turn at a time per host** (`turn.rs`). A prompt sent while `Busy` is rejected.
 //! - **The loop never waits.** Long work (prepare, start, stop, import, load) runs in spawned
 //!   tasks that report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always
@@ -40,7 +40,10 @@ pub(crate) mod policy;
 #[cfg(feature = "test-support")]
 mod records;
 mod scheduler;
+#[cfg(feature = "test-support")]
+pub mod scripts;
 mod switch;
+mod texts;
 mod turn;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
@@ -55,7 +58,7 @@ pub use history::Gate;
 pub use records::{AuditRecord, PermissionRecords};
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
@@ -73,22 +76,22 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, TurnEvent};
-use crate::api::{
-    ActiveTurn, Command, Event, HistoryRequest, HostSnapshot, LogLine, LogSink, RuntimeState,
-};
+use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot, RuntimeState};
 use crate::config::{
     Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
 };
 use crate::host_rank::{self, HostRank, HostRankSample};
+use crate::log::{LogLine, LogSink};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::Record;
-use crate::runtime::install::HostEnvironment;
 #[cfg(feature = "test-support")]
-use crate::runtime::native_tools::HookEndpoint;
-use crate::runtime::{
-    HermesAdapter, LeftRunning, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind,
-    StartedRuntime, profiles,
-};
+use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::hermes::HermesAdapter;
+use crate::runtime::install::{HostEnvironment, ProgressSink};
+use crate::runtime::pi::PiAdapter;
+use crate::runtime::process::LeftRunning;
+use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
+use crate::runtime_names::RuntimeKind;
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
@@ -97,16 +100,22 @@ use crate::tools::{ToolRequest, ToolServer};
 /// The embedded resources of the engine's private modules, for `contracts::force_all`.
 #[cfg(test)]
 pub(crate) fn force_contracts() {
-    approval::force_contracts();
+    use std::sync::LazyLock;
+    LazyLock::force(&policy::table::PERMISSIONS);
+    LazyLock::force(&grants::PERMISSION_STORE);
+    LazyLock::force(&intent::contract::INTENT);
+    LazyLock::force(&intent::contract::PAGE_SUBJECT);
+    LazyLock::force(&facts::TOOL_FACTS);
+    LazyLock::force(&TEXT);
     classifier::force_contracts();
 }
 
-use grants::PermissionStore;
 use history::HistoryWorker;
 use intent::{IntentExtractor, PageNamer};
 use peers::PeerBook;
 use scheduler::Scheduler;
 use switch::Switch;
+use texts::TEXT;
 use turn::{SessionReady, Turn};
 
 #[derive(Debug)]
@@ -150,6 +159,7 @@ enum ClassifierSource {
     Absent,
     /// The packaged bundle and the pinned native library, loaded off the loop at startup.
     Packaged,
+    #[cfg(feature = "test-support")]
     Ready(Arc<dyn classifier::Score>),
 }
 
@@ -179,26 +189,9 @@ impl EngineParts {
         self
     }
 
-    /// Answer the classifier from a script instead of the native models, for tests: an
-    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
-    /// table's answer stands).
-    #[must_use]
-    pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
-        self.classifier = ClassifierSource::Ready(Arc::new(approval::ScriptedClassifier(script)));
-        self
-    }
-
     pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
         self.pages = pages;
         self
-    }
-
-    /// Answer what each web page is about from a script instead of a model, for tests: the
-    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
-    /// naming fails, so the page is not established).
-    #[must_use]
-    pub fn with_page_script(self, script: PageScript) -> Self {
-        self.with_page_namer(Arc::new(approval::ScriptedPages(script)))
     }
 
     fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
@@ -209,28 +202,7 @@ impl EngineParts {
         self.intent = intent;
         self
     }
-
-    /// Answer intent extraction from a script instead of a model, for tests: the owner's text
-    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
-    #[must_use]
-    pub fn with_intent_script(self, script: IntentScript) -> Self {
-        self.with_intent(Arc::new(approval::Scripted(script)))
-    }
 }
-
-/// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
-pub type IntentScript =
-    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
-
-/// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
-/// fails).
-pub type ClassifierScript =
-    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
-
-/// A page's address and title in, a subject word out (`None`: the naming fails).
-pub type PageScript = Arc<
-    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
->;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -543,7 +515,6 @@ fn start_inner<T>(
         adapters: parts.adapters,
         model: parts.model,
         peers,
-        sync_setup: Some((secret_key, parts.sync)),
         hooks: parts.hooks,
         clock: parts.clock,
         lock: Some(lock),
@@ -577,17 +548,11 @@ fn start_inner<T>(
         tool_server,
         tool_requests,
         permission_requests,
-        permissions,
-        intent: parts.intent,
-        page_namer: parts.pages,
-        classifier_source: Some(parts.classifier),
-        classifier: None,
-        page_subjects: facts::Subjects::new(),
-        naming: HashSet::new(),
+        approvals: approval::Services::new(permissions, parts.intent, parts.pages),
         launched: None,
         history,
     };
-    rt.spawn(core.run(done_tx));
+    rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx));
 
     let handle = EngineHandle {
         commands: commands_tx,
@@ -760,8 +725,6 @@ pub(crate) struct Core {
     store: Arc<Store>,
     adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
     model: Arc<dyn ModelManager>,
-    /// Taken by startup.
-    sync_setup: Option<(SecretKey, SyncConfig)>,
     peers: PeerBook,
     hooks: EngineHooks,
     clock: Clock,
@@ -774,6 +737,7 @@ pub(crate) struct Core {
     store_feed: broadcast::Receiver<Record>,
     log_rx: mpsc::UnboundedReceiver<LogLine>,
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
+    /// `None` until the model manager is started.
     model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
 
     events: mpsc::UnboundedSender<Event>,
@@ -803,35 +767,29 @@ pub(crate) struct Core {
     commands_closed: bool,
     refresh_at: Option<Instant>,
     store_changed: bool,
-    /// Context length the Hermes warning was last logged for.
+    /// Context length the warning of a short one was last logged for.
     context_warned: Option<u64>,
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
-    /// Grants, operations and audit history.
-    permissions: PermissionStore,
-    intent: Arc<dyn IntentExtractor>,
+    approvals: approval::Services,
     /// The hook of the launch that is running or starting.
     launched: Option<hooks::Launched>,
-    page_namer: Arc<dyn PageNamer>,
-    /// Taken by startup.
-    classifier_source: Option<ClassifierSource>,
-    /// The local classifier once it is ready. `None` before that and when it could not load (see
-    /// the [`classifier`] module).
-    classifier: Option<Arc<dyn classifier::Score>>,
-    /// Each site's subject, as the local model named it, for the life of the host process.
-    /// Memory only, never logged.
-    page_subjects: facts::Subjects,
-    naming: HashSet<String>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
 
 impl Core {
-    async fn run(mut self, done: oneshot::Sender<()>) {
-        self.startup().await;
+    async fn run(
+        mut self,
+        key: SecretKey,
+        sync: SyncConfig,
+        classifier: ClassifierSource,
+        done: oneshot::Sender<()>,
+    ) {
+        self.startup(key, sync, classifier).await;
         let exit = loop {
             self.reap_tasks();
             self.publish();
@@ -854,7 +812,7 @@ impl Core {
         let _ = done.send(());
     }
 
-    async fn startup(&mut self) {
+    async fn startup(&mut self, key: SecretKey, sync: SyncConfig, classifier: ClassifierSource) {
         let dir = self.config.data_dir.display().to_string();
         self.log.info(
             Component::Engine,
@@ -866,33 +824,31 @@ impl Core {
             ),
         );
 
-        if let Some((key, sync_config)) = self.sync_setup.take() {
-            match SyncService::start(key, self.store.clone(), sync_config, self.log.clone()).await {
-                Ok(sync) => {
-                    self.peers.open(&sync, &self.log);
-                    let addrs = sync.bound_addrs();
-                    if !addrs.is_empty() {
-                        let mut text = String::new();
-                        for a in &addrs {
-                            let _ = writeln!(text, "{a}");
-                        }
-                        let path = self.config.layout().sync_addr();
-                        if let Err(e) = std::fs::write(&path, text) {
-                            self.log.warn(
-                                Component::Engine,
-                                format!("writing {}: {e}", path.display()),
-                            );
-                        }
+        match SyncService::start(key, self.store.clone(), sync, self.log.clone()).await {
+            Ok(sync) => {
+                self.peers.open(&sync, &self.log);
+                let addrs = sync.bound_addrs();
+                if !addrs.is_empty() {
+                    let mut text = String::new();
+                    for a in &addrs {
+                        let _ = writeln!(text, "{a}");
                     }
-                    let mut peers = sync.peers();
-                    self.snap.peers.clone_from(&peers.borrow_and_update());
-                    self.peers_rx = Some(peers);
-                    self.sync = Some(sync);
+                    let path = self.config.layout().sync_addr();
+                    if let Err(e) = std::fs::write(&path, text) {
+                        self.log.warn(
+                            Component::Engine,
+                            format!("writing {}: {e}", path.display()),
+                        );
+                    }
                 }
-                Err(e) => self
-                    .log
-                    .error(Component::Engine, format!("sync could not start: {e:#}")),
+                let mut peers = sync.peers();
+                self.snap.peers.clone_from(&peers.borrow_and_update());
+                self.peers_rx = Some(peers);
+                self.sync = Some(sync);
             }
+            Err(e) => self
+                .log
+                .error(Component::Engine, format!("sync could not start: {e:#}")),
         }
 
         for kind in RuntimeKind::ALL {
@@ -917,16 +873,28 @@ impl Core {
         }
 
         self.refresh_grants();
-        self.start_classifier();
+        self.start_classifier(&classifier);
 
+        // Ollama is given the runtime's context when it starts and EVY never stops it, so settings
+        // the runtime refuses must not reach it. The launch below fails on them and says why.
+        if self.adapter(self.selected).check_settings().is_ok() {
+            self.start_model();
+        }
+
+        self.launch(self.selected, StartReason::Initial, true);
+        self.recover_schedules();
+    }
+
+    /// Starts the model manager, once: for the first runtime that accepts its settings.
+    fn start_model(&mut self) {
+        if self.model_rx.is_some() {
+            return;
+        }
         self.model.start(self.log.clone());
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();
         self.model_rx = Some(model);
         self.check_model_context();
-
-        self.launch(self.selected, StartReason::Initial, true);
-        self.recover_schedules();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -1071,6 +1039,36 @@ impl Core {
         }
     }
 
+    /// Why no turn can start now, in words for the owner.
+    fn admission_error(&self) -> Option<String> {
+        if self.closing.is_some() {
+            return Some("EVY is closing.".to_owned());
+        }
+        if let Some(s) = &self.switch
+            && s.admission_closed()
+        {
+            return Some(format!(
+                "EVY is switching to {}. Try again in a moment.",
+                s.to
+            ));
+        }
+        if self.turn.is_some() {
+            return Some("EVY is still answering. Wait for the reply or stop it first.".to_owned());
+        }
+        match &self.runtime {
+            Runtime::Running(_) => None,
+            Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
+            Runtime::Stopping {
+                then: AfterStop::Fail { why },
+                ..
+            } => Some(format!(
+                "EVY can't answer right now: {}",
+                self.stopped_text(why, &TEXT.runtime_stops.stopping)
+            )),
+            _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
+        }
+    }
+
     fn on_timer(&mut self) -> Option<Exit> {
         self.expire_approvals();
         self.expire_attach();
@@ -1081,8 +1079,10 @@ impl Core {
                 .grants
                 .retain(|grant| grant.expires_at_ms > now_ms);
         }
-        if self.scheduler.tick_at <= now {
-            self.tick_scheduler();
+        if self.scheduler.tick_at <= now
+            && let Some(due) = self.tick_scheduler()
+        {
+            self.admit_prompt(Some(due.conversation_id), due.prompt, Some(due.turn));
         }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
@@ -1188,6 +1188,7 @@ impl Core {
     /// Ends `conn` (when there is one) and stops `kind`'s adapter in a task of its own; `then`
     /// follows once that ended ([`Core::on_stopped`]).
     fn stop(&mut self, conn: Option<Arc<AcpConnection>>, kind: RuntimeKind, then: AfterStop) {
+        self.forget_hook();
         let op = self.next_op();
         match &then {
             AfterStop::Start { kind, .. } => self.show_starting(*kind),
@@ -1287,6 +1288,11 @@ impl Core {
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
         let work = async move {
+            // Every start passes here, a rollback to a runtime that never ran included.
+            if let Err(e) = target.check_settings() {
+                let result = Err(e.context(format!("preparing {kind}")));
+                return TaskMsg::Started { op, result };
+            }
             if prepare {
                 let progress_tx = tx.clone();
                 let progress = ProgressSink::new(move |step| {
@@ -1632,7 +1638,7 @@ impl Core {
                 if !std::mem::replace(&mut self.host_log_failed, true) {
                     let path = self.config.layout().host_log();
                     self.emit(Event::Log(LogLine::new(
-                        crate::api::LogLevel::Error,
+                        crate::log::LogLevel::Error,
                         Component::Engine,
                         format!("writing {}: {e}", path.display()),
                     )));
@@ -1648,10 +1654,7 @@ impl Core {
     }
 
     fn check_model_context(&mut self) {
-        if self.selected != RuntimeKind::Hermes {
-            return;
-        }
-        let expected = self.config.settings.model().ollama_context();
+        let expected = self.adapter(self.selected).context_window();
         if let Some(len) = self.snap.model.context_length
             && len < expected
             && self.context_warned != Some(len)
@@ -1660,8 +1663,9 @@ impl Core {
             self.log.warn(
                 Component::Engine,
                 format!(
-                    "the model serves a {len}-token context but Hermes expects {expected}; \
-                     long chats may be cut short"
+                    "the model serves a {len}-token context but {} expects {expected}; \
+                     long chats may be cut short",
+                    self.selected.display_name()
                 ),
             );
         }
@@ -1695,11 +1699,9 @@ impl Core {
 
     /// Graceful: the active turn has finished or was given up on.
     async fn shutdown(&mut self) {
-        if let Some(turn) = &self.turn {
-            let conversation_id = turn.conversation_id.clone();
-            self.turn = None;
+        if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
-                conversation_id,
+                conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),
                 cancelled: true,
             });
@@ -1853,7 +1855,7 @@ mod tests {
         let mut config = HostConfig::new(
             "linked",
             &named,
-            crate::runtime::browser::BrowserTarget::idle(&named),
+            crate::runtime_names::BrowserTarget::idle(&named),
         );
 
         let layout = data_folder(&mut config).unwrap();

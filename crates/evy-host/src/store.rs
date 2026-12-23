@@ -25,11 +25,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-use crate::api::{ConversationHistory, ConversationSummary, ConversationTurn};
+use crate::api::{
+    ConversationHistory, ConversationSummary, ConversationTurn, StoreCounts, ToolView,
+};
 use crate::config::StoreSettings;
 use crate::contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
 use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, max_body_bytes};
-use crate::runtime::RuntimeKind;
+use crate::runtime_names::RuntimeKind;
 use crate::schedule::RunState;
 
 pub(crate) mod schedules;
@@ -109,17 +111,9 @@ impl From<TurnRow> for ConversationTurn {
             assistant_text: turn.assistant_text,
             runtime: turn.runtime,
             scheduled: turn.scheduled.is_some(),
-            tool_activity: turn.tool_activity,
+            tool_activity: turn.tool_activity.into_iter().map(ToolView::from).collect(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct StoreCounts {
-    pub conversations: u64,
-    pub turns: u64,
-    pub records: u64,
-    pub runtime_sessions: u64,
 }
 
 pub struct Store {

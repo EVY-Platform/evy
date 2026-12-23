@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde::{Deserialize, Deserializer};
 
 pub use super::limits::Limits;
 use super::limits::{
@@ -16,6 +15,7 @@ use super::limits::{
 };
 use super::os::Os;
 pub use super::timing::Timing;
+use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
 
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
     timing: super::timing::PACKAGED.clone(),
@@ -30,7 +30,7 @@ pub struct Operational {
 
 crate::contracts::wire_enum! {
     /// A component that writes to the host log, named by its stable identifier. The runtimes log
-    /// under their own [`RuntimeKind`](crate::runtime::RuntimeKind) names.
+    /// under their own [`RuntimeKind`](crate::runtime_names::RuntimeKind) names.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Component {
         Engine => "engine",
@@ -47,57 +47,6 @@ impl From<Component> for String {
     fn from(component: Component) -> Self {
         component.as_str().to_owned()
     }
-}
-
-/// Deserializes a whole number of milliseconds (fields named `*_ms`). Public so test fixtures
-/// can describe their timings the same way.
-pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
-    u64::deserialize(d).map(Duration::from_millis)
-}
-
-/// How this host's mains state is read. The macOS command was calibrated against `pmset`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-pub enum PowerProbe {
-    Command {
-        program: String,
-        args: Vec<String>,
-        plugged_in_marker: String,
-    },
-    /// A sysfs `power_supply` class. Tests point `root` at a temporary tree.
-    PowerSupply { root: String },
-}
-
-/// How this host's available memory is read. The macOS command was calibrated against `vm_stat`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MemoryProbe {
-    Command {
-        program: String,
-        args: Vec<String>,
-        /// Precedes the page size on the first output line.
-        page_size_marker: String,
-        /// Lines whose page counts add up to the available memory.
-        available_labels: Vec<String>,
-    },
-    /// `sysinfo`: refresh the monitor's [`sysinfo::System`], then `available_memory`.
-    /// Zero is unknown.
-    System {},
-}
-
-/// How this host's default route is read. The macOS probe is frust-connectivity.
-///
-/// A [`Self::DefaultRoute`] reading never yields metered: the route table has no expensive or
-/// constrained flag.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ConnectivityProbe {
-    System {},
-    /// IPv4 route table and the sysfs net class. Tests point both at a temporary tree.
-    DefaultRoute {
-        routes: String,
-        interfaces: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,6 +319,8 @@ impl Operational {
 mod tests {
     use super::*;
     use crate::config::Settings;
+    use crate::config::timing::millis;
+    use serde::Deserialize;
 
     /// The `operational` section of `config/fixtures/host/config.json`.
     #[derive(Deserialize)]

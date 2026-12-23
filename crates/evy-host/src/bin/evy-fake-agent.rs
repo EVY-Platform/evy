@@ -79,12 +79,12 @@ use agent_client_protocol_schema::v1::{
 };
 use clap::Parser;
 use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
-use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::fake::{
     FAKE, FakeHookCall, FakeOpen, hook_post, opens_path, prompted_path, reply_release_path,
     session_hold_path, turn_hold_path,
 };
-use evy_host::runtime::native_tools::HookEndpoint;
+use evy_host::runtime_names::RuntimeKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
