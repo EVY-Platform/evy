@@ -36,6 +36,8 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
+pub(crate) mod app;
+
 use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
 use crate::contracts::load;
@@ -746,15 +748,20 @@ impl Installer {
         Ok(Installed { dir, values })
     }
 
-    pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
+    /// The same installer with its installs folder created and named by its absolute path.
+    fn absolute(&self) -> Result<Installer> {
         std::fs::create_dir_all(&self.installs)
             .with_context(|| format!("creating {}", self.installs.display()))?;
         let installs = std::path::absolute(&self.installs)
             .with_context(|| format!("resolving {}", self.installs.display()))?;
-        let this = Installer {
+        Ok(Installer {
             installs,
             ..self.clone()
-        };
+        })
+    }
+
+    pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
+        let this = self.absolute()?;
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
         if let Ok(installed) = this.locate(plan) {
             return Ok(installed);
@@ -869,6 +876,25 @@ impl Installer {
     }
 
     async fn download(&self, name: &str, url: &str, sha256: &str, file: &Path) -> Result<()> {
+        let actual = self.fetch(name, url, file, None).await?;
+        if !actual.eq_ignore_ascii_case(sha256) {
+            let _ = std::fs::remove_file(file);
+            bail!(
+                "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
+            );
+        }
+        Ok(())
+    }
+
+    /// Downloads `url` to `file` and returns the SHA-256 of what arrived. More than `max_bytes`
+    /// is an error.
+    async fn fetch(
+        &self,
+        name: &str,
+        url: &str,
+        file: &Path,
+        max_bytes: Option<u64>,
+    ) -> Result<String> {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
@@ -889,11 +915,19 @@ impl Installer {
                 .await
                 .with_context(|| format!("creating {}", file.display()))?;
             let mut hasher = Sha256::new();
+            let mut left = max_bytes;
             while let Some(chunk) = response
                 .chunk()
                 .await
                 .with_context(|| format!("downloading {name} from {url}"))?
             {
+                if let Some(left) = &mut left {
+                    *left = left
+                        .checked_sub(u64::try_from(chunk.len())?)
+                        .with_context(|| {
+                            format!("the download of {name} is larger than allowed")
+                        })?;
+                }
                 hasher.update(&chunk);
                 out.write_all(&chunk)
                     .await
@@ -902,21 +936,14 @@ impl Installer {
             out.flush().await?;
             anyhow::Ok(HEXLOWER.encode(&hasher.finalize()))
         };
-        let actual = tokio::time::timeout(self.settings.step_timeout, fetch)
+        tokio::time::timeout(self.settings.step_timeout, fetch)
             .await
             .map_err(|_elapsed| {
                 anyhow!(
                     "downloading {name} took longer than {:?}",
                     self.settings.step_timeout
                 )
-            })??;
-        if !actual.eq_ignore_ascii_case(sha256) {
-            let _ = std::fs::remove_file(file);
-            bail!(
-                "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
-            );
-        }
-        Ok(())
+            })?
     }
 
     async fn unpack(&self, file: &Path, into: &Path, strip: u32) -> Result<()> {

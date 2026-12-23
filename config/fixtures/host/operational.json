@@ -66,7 +66,8 @@
     "install": {
       "connect_timeout_ms": 2000,
       "read_timeout_ms": 120000,
-      "step_timeout_ms": 1800000
+      "step_timeout_ms": 1800000,
+      "cleanup_timeout_ms": 30000
     },
     "pi": {
       "stop_wait_ms": 5000,
@@ -88,6 +89,7 @@
   "sync_page": 200,
   "hermes_stop_timeout_ms": 10000,
   "install_output_tail_lines": 40,
+  "install_max_app_bytes": 1073741824,
   "approval_max_pending": 1,
   "approval_preview_bytes": 65536,
   "permission_audit_rows": 10000,

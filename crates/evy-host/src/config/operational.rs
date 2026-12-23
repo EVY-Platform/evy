@@ -217,8 +217,12 @@ pub struct InstallSettings {
     pub read_timeout: Duration,
     /// One step (a download, an unpack or a command) fails after this long.
     pub step_timeout: Duration,
+    /// The cleanup of a dropped install stops waiting after this long.
+    pub cleanup_timeout: Duration,
     /// Lines of a failed command's output kept for its error.
     pub output_tail_lines: usize,
+    /// The largest app download.
+    pub max_app_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,7 +353,9 @@ impl Operational {
                 connect_timeout: t.install.connect_timeout,
                 read_timeout: t.install.read_timeout,
                 step_timeout: t.install.step_timeout,
+                cleanup_timeout: t.install.cleanup_timeout,
                 output_tail_lines: l.install.output_tail_lines,
+                max_app_bytes: l.install.max_app_bytes,
             },
         }
     }
@@ -453,6 +459,10 @@ mod tests {
         assert_eq!(
             s.install().output_tail_lines,
             count("install_output_tail_lines")
+        );
+        assert_eq!(
+            s.install().max_app_bytes as usize,
+            count("install_max_app_bytes")
         );
         let approvals = s.engine().approvals.limits;
         assert_eq!(approvals.max_pending, count("approval_max_pending"));

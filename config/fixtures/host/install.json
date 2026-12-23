@@ -74,6 +74,7 @@
   "failing_mode": { "variable": "TOOL_MODE", "value": "fail", "says": "the tool failed on purpose" },
   "wrong_sha": "0000000000000000000000000000000000000000000000000000000000000000",
   "messages": {
+    "too_large": "is larger than allowed",
     "mismatch": "does not match its pinned SHA-256",
     "incomplete": "is incomplete",
     "not_installed": "is not installed yet",

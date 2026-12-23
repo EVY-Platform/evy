@@ -52,7 +52,8 @@
     "max_response_bytes": 4096
   },
   "install": {
-    "output_tail_lines": 40
+    "output_tail_lines": 40,
+    "max_app_bytes": 1073741824
   },
   "session_id_bytes": 128
 }

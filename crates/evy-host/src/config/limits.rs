@@ -151,6 +151,8 @@ pub struct PageSubjectLimits {
 pub struct InstallLimits {
     /// Lines of a failed install command's output kept for its error message.
     pub output_tail_lines: usize,
+    /// The largest app EVY downloads for the owner (a browser's disk image).
+    pub max_app_bytes: u64,
 }
 
 impl Limits {
@@ -222,6 +224,9 @@ impl Limits {
             if value == 0 {
                 bail!("the {what} must be positive");
             }
+        }
+        if self.install.max_app_bytes == 0 {
+            bail!("the largest app download must be positive");
         }
         let low = self.low_memory_bytes();
         if low == 0 || low >= self.host_rank.enough_memory_bytes {

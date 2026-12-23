@@ -318,6 +318,49 @@ async fn a_hash_mismatch_installs_nothing() {
     assert!(installer.locate(&plan).is_err());
 }
 
+/// A download over its limit fails; the packaged limit lets a small one through.
+#[tokio::test]
+async fn a_download_over_its_limit_fails() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut installer = installer(dir.path());
+    let url = format!("{}/extra.tar.gz", server.url);
+    let file = dir.path().join("extra");
+    app::Machine::download(&installer, "extra", &url, &file)
+        .await
+        .unwrap();
+    let size = file.metadata().unwrap().len();
+    installer.settings.max_app_bytes = size;
+    app::Machine::download(&installer, "extra", &url, &file)
+        .await
+        .unwrap();
+    installer.settings.max_app_bytes = size - 1;
+    let error = app::Machine::download(&installer, "extra", &url, &file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(message("too_large")), "{error}");
+}
+
+/// The command a dropped install runs ends before the drop does, or is killed at the limit.
+#[tokio::test]
+async fn a_cleanup_command_is_waited_for_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut installer = installer(dir.path());
+    let done = dir.path().join("done");
+    let shell = |script: String| ["/bin/sh", "-c", &script].map(str::to_owned);
+    let slow = shell(format!("sleep 0.2; echo > '{}'", done.display()));
+    app::Machine::run_now(&installer, &slow);
+    assert!(done.is_file());
+    std::fs::remove_file(&done).unwrap();
+    installer.settings.cleanup_timeout = Duration::ZERO;
+    let before = std::time::Instant::now();
+    let endless = shell(format!("sleep 60; echo > '{}'", done.display()));
+    app::Machine::run_now(&installer, &endless);
+    assert!(before.elapsed() < installer.settings.step_timeout);
+    assert!(!done.exists());
+}
+
 #[tokio::test]
 async fn an_interrupted_or_failed_install_is_rebuilt() {
     let server = server().await;

@@ -5,7 +5,7 @@
 //!
 //! | what | how |
 //! | --- | --- |
-//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference`; only one that is installed. None: the runtime does not start, and says so |
+//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference`; only one that is installed. None: EVY installs one where `app_install` says how (macOS, see `runtime::install::app`), then looks again; elsewhere the runtime does not start, and says so (`none_installed`) |
 //! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
 //! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and `CrUX` lookups; `env` turns off its update check |
 //! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The engine shows it to the owner once in a turn when a browser step's reported failure carries one of the server's `unreachable` texts (`FirstStep`) |
@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::config::{HostConfig, Os};
 use crate::contracts::load;
+use crate::runtime::install::app::AppRecipe;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
 use crate::runtime::native_tools::{self, ToolGroup};
 use crate::runtime::{ProgressSink, RuntimeKind, path_text};
@@ -46,9 +47,20 @@ struct Catalog {
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
     preference: Vec<Browser>,
+    /// What the owner is told when no supported browser is installed.
+    none_installed: HashMap<Os, String>,
+    /// The browser EVY installs then; an OS without one has none it can install.
+    app_install: HashMap<Os, AppInstall>,
     default_browser: HashMap<Os, DefaultProbe>,
     launch_services: LaunchServices,
     servers: BTreeMap<String, ServerRules>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppInstall {
+    browser: Browser,
+    app: AppRecipe,
 }
 
 /// The names of the placeholders the resource fills, written `{name}`.
@@ -205,6 +217,26 @@ impl Catalog {
                 os.as_str()
             );
         }
+        for os in Os::ALL {
+            ensure!(
+                self.none_installed
+                    .get(&os)
+                    .is_some_and(|text| !text.is_empty()),
+                "nothing to say when {} has no browser",
+                os.as_str()
+            );
+        }
+        for (os, install) in &self.app_install {
+            install.app.validate()?;
+            ensure!(
+                self.browsers
+                    .get(&install.browser)
+                    .is_some_and(|entry| entry.installed[os].contains(&install.app.destination)),
+                "{} is not where an installed {:?} is looked for",
+                install.app.destination,
+                install.browser
+            );
+        }
         for (name, rules) in &self.servers {
             ensure!(
                 rules
@@ -268,7 +300,7 @@ pub(crate) fn choose(
     home: &str,
     default_id: Option<&str>,
     installed: impl Fn(&Path) -> bool,
-) -> Result<BrowserChoice> {
+) -> Option<BrowserChoice> {
     let fill = |template: &str| {
         crate::contracts::fill(template, &[(CATALOG.placeholders.home.as_str(), home)])
     };
@@ -286,19 +318,8 @@ pub(crate) fn choose(
             CATALOG.browsers[browser].installed[&os]
                 .iter()
                 .any(|path| installed(Path::new(&fill(path))))
-        })
-        .with_context(|| {
-            let labels: Vec<&str> = CATALOG
-                .preference
-                .iter()
-                .map(|b| CATALOG.browsers[b].label.as_str())
-                .collect();
-            format!(
-                "the browser tools need {}, and none is installed",
-                labels.join(" or ")
-            )
         })?;
-    Ok(BrowserChoice {
+    Some(BrowserChoice {
         browser,
         user_data_dir: PathBuf::from(fill(&CATALOG.browsers[&browser].user_data_dir[&os])),
     })
@@ -351,12 +372,51 @@ fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
     default_id(os, &String::from_utf8_lossy(&output.stdout))
 }
 
-fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
+fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
+    native_tools::owner_home(host).context("the owner's home folder is not known")
+}
+
+/// The owner's browser, or `None` when no supported one is installed.
+fn detect(host: &HostEnvironment) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
-    let home = native_tools::owner_home(host).context("the owner's home folder is not known")?;
+    let home = owner_home(host)?;
     let home = path_text(&home)?;
     let default = probe_default(os, home, host);
-    choose(os, home, default.as_deref(), Path::exists)
+    Ok(choose(os, home, default.as_deref(), Path::exists))
+}
+
+fn none_installed(os: Os) -> &'static str {
+    &CATALOG.none_installed[&os]
+}
+
+/// The browser `find` finds, after `install` (`None` where EVY has none to install) when there
+/// is none at first.
+async fn find_or_install(
+    os: Os,
+    find: impl Fn() -> Result<Option<BrowserChoice>>,
+    install: Option<impl Future<Output = Result<()>>>,
+) -> Result<BrowserChoice> {
+    if let Some(choice) = find()? {
+        return Ok(choice);
+    }
+    if let Some(install) = install {
+        install.await.context(none_installed(os))?;
+    }
+    find()?.context(none_installed(os))
+}
+
+async fn install_browser(
+    install: &AppInstall,
+    installer: &Installer,
+    progress: &ProgressSink,
+) -> Result<()> {
+    let home = owner_home(installer.host())?;
+    let home = [(CATALOG.placeholders.home.as_str(), path_text(&home)?)];
+    let destination = PathBuf::from(crate::contracts::fill(&install.app.destination, &home));
+    let label = &CATALOG.browsers[&install.browser].label;
+    installer
+        .install_app(&install.app, label, &destination, progress)
+        .await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,14 +514,18 @@ impl NativeLaunch {
         }
     }
 
-    /// Installs the browser server, once there is a browser for it.
+    /// Installs the browser server, once there is a browser for it: the owner's own is installed
+    /// first when they have none.
     pub(crate) async fn ensure(
         &self,
         installer: &Installer,
         progress: &ProgressSink,
     ) -> Result<()> {
         if self.target == BrowserTarget::Owners {
-            detect(installer.host())?;
+            let os = Os::current()?;
+            let install = (CATALOG.app_install.get(&os))
+                .map(|install| install_browser(install, installer, progress));
+            find_or_install(os, || detect(installer.host()), install).await?;
         }
         installer.ensure(servers_plan()?, progress).await?;
         Ok(())
@@ -512,7 +576,9 @@ fn launch_groups(
 ) -> Result<LaunchGroups> {
     let installed = installer.locate(servers_plan()?)?;
     let choice = match target {
-        BrowserTarget::Owners => detect(installer.host())?,
+        BrowserTarget::Owners => {
+            detect(installer.host())?.context(none_installed(Os::current()?))?
+        }
         BrowserTarget::Profile(choice) => choice.clone(),
     };
     Ok(LaunchGroups {
@@ -525,6 +591,12 @@ fn launch_groups(
 #[cfg(test)]
 pub(crate) fn seed_server(installer: &Installer) {
     installer.seed(servers_plan().unwrap());
+}
+
+/// The app EVY installs on macOS (the installer's tests).
+#[cfg(test)]
+pub(crate) fn macos_app() -> &'static AppRecipe {
+    &CATALOG.app_install[&Os::Macos].app
 }
 
 #[cfg(test)]
@@ -550,6 +622,9 @@ mod tests {
         server: ServerTemplate,
         /// One row per browser and OS; the profile path is the only part that varies.
         servers: Vec<ServerCase>,
+        /// Read by the `install::app` tests.
+        #[serde(rename = "app_install")]
+        _app_install: serde::de::IgnoredAny,
     }
 
     #[derive(Deserialize)]
@@ -615,7 +690,7 @@ mod tests {
             let installed = |path: &Path| case.installed.iter().any(|p| Path::new(p) == path);
             let chosen = choose(case.os, &f.home, case.default_id.as_deref(), installed);
             match (&case.expect, chosen) {
-                (Some(browser), Ok(choice)) => {
+                (Some(browser), Some(choice)) => {
                     assert_eq!(choice.browser, *browser, "{}", case.name);
                     assert_eq!(
                         choice.user_data_dir,
@@ -624,15 +699,52 @@ mod tests {
                         case.name
                     );
                 }
-                (None, Err(error)) => {
-                    let text = format!("{error:#}");
-                    for entry in CATALOG.browsers.values() {
-                        assert!(text.contains(&entry.label), "{}: {text}", case.name);
-                    }
-                }
+                (None, None) => {}
                 (want, got) => panic!("{}: want {want:?}, got {got:?}", case.name),
             }
         }
+    }
+
+    /// With no browser EVY installs one and looks again. Where it has none to install, or the
+    /// install fails, the owner is told what to do; a browser found at once installs nothing.
+    #[tokio::test]
+    async fn without_a_browser_one_is_installed_and_chosen() {
+        let BrowserTarget::Profile(choice) = BrowserTarget::idle(Path::new("data")) else {
+            panic!("a profile");
+        };
+        for os in Os::ALL {
+            let here = std::cell::Cell::new(false);
+            let find = || Ok(here.get().then(|| choice.clone()));
+            let install = async || {
+                assert!(!here.replace(true), "installed once");
+                Ok(())
+            };
+            assert_eq!(
+                find_or_install(os, find, Some(install())).await.unwrap(),
+                choice
+            );
+            assert_eq!(
+                find_or_install(os, find, Some(install())).await.unwrap(),
+                choice
+            );
+
+            here.set(false);
+            let text = |error: anyhow::Error| format!("{error:#}");
+            let fails = async { Err(anyhow!("no network")) };
+            let failed = text(find_or_install(os, find, Some(fails)).await.unwrap_err());
+            assert!(failed.contains("no network"), "{failed}");
+            let useless = async { Ok(()) };
+            let still = text(find_or_install(os, find, Some(useless)).await.unwrap_err());
+            let nothing = None::<std::future::Ready<Result<()>>>;
+            let none = text(find_or_install(os, find, nothing).await.unwrap_err());
+            for error in [&failed, &still, &none] {
+                assert!(error.starts_with(none_installed(os)), "{error}");
+                for entry in CATALOG.browsers.values() {
+                    assert!(error.contains(&entry.label), "{error}");
+                }
+            }
+        }
+        assert!(!CATALOG.app_install.contains_key(&Os::Linux));
     }
 
     #[test]
