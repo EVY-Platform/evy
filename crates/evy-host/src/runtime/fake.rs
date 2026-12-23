@@ -753,8 +753,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            // As a launch with the browser tools on.
-            first_step: Some(super::browser::FirstStep::preferred()),
+            first_step: super::browser::FirstStep::preferred(),
         })
     }
 

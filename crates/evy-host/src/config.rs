@@ -50,6 +50,7 @@ use iroh::SecretKey;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
+use crate::runtime::browser::BrowserTarget;
 use crate::runtime::native_tools::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
@@ -88,16 +89,20 @@ pub struct HostConfig {
     /// Where runtimes are installed, when not in the data folder's own `runtimes/installs/`.
     /// Tests share one install between many temporary data folders.
     pub runtime_installs: Option<PathBuf>,
-    /// The browser the browser tools attach to, when not the owner's own (tests attach to a
-    /// throwaway browser profile).
-    pub browser: Option<crate::runtime::browser::BrowserChoice>,
+    /// The browser the browser tools attach to. It has no default, so that nothing but the app
+    /// itself reaches the owner's own.
+    pub browser: BrowserTarget,
     /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
 }
 
 impl HostConfig {
-    pub fn new(name: impl Into<String>, data_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        data_dir: impl Into<PathBuf>,
+        browser: BrowserTarget,
+    ) -> Self {
         HostConfig {
             name: name.into(),
             data_dir: data_dir.into(),
@@ -108,7 +113,7 @@ impl HostConfig {
             sync_bind: None,
             settings: Arc::new(Settings::defaults()),
             runtime_installs: None,
-            browser: None,
+            browser,
             classifier_library: None,
         }
     }
@@ -354,7 +359,7 @@ impl Settings {
         env: &Environment,
         adjust: impl FnOnce(&mut Operational),
     ) -> Result<Self> {
-        use environment::{flag, model, name, tokens};
+        use environment::{flag, model, tokens};
         environment::check_mapping()?;
         let mut operational = operational::PACKAGED.clone();
         adjust(&mut operational);
@@ -424,26 +429,31 @@ impl Settings {
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
             native_tools: HOST.native_tools.clone(),
         };
-        settings.validate().map_err(|e| {
-            anyhow!(
-                "{e:#} (check {} and {})",
-                name(EnvTarget::OllamaContextLength),
-                name(EnvTarget::PiContextLength)
-            )
-        })?;
+        settings.validate()?;
         Ok(settings)
     }
 
     pub fn validate(&self) -> Result<()> {
-        let m = &self.model;
-        for (kind, groups) in &self.native_tools {
-            crate::runtime::native_tools::check_groups(*kind, groups)?;
+        for kind in RuntimeKind::ALL {
+            crate::runtime::native_tools::check_groups(kind, self.native_tools(kind))?;
         }
         crate::runtime::profiles::check_hermes_timeouts(&self.tools)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
         self.classifier.validate()?;
+        self.check_contexts().map_err(|e| {
+            anyhow!(
+                "{e:#} (check {} and {})",
+                environment::name(EnvTarget::OllamaContextLength),
+                environment::name(EnvTarget::PiContextLength)
+            )
+        })
+    }
+
+    /// The context lengths fit Hermes' minimum, each other and Pi's own budgets.
+    fn check_contexts(&self) -> Result<()> {
+        let m = &self.model;
         if m.ollama_context < m.hermes_minimum {
             bail!(
                 "the Ollama context of {} tokens is below the {} tokens Hermes requires",
@@ -521,7 +531,7 @@ impl Settings {
     }
 
     /// The native tool groups `kind` may use, each call checked by EVY. The packaged settings give
-    /// `files`, `shell` and `browser`; an empty list means the runtime's native tools are off.
+    /// `files`, `shell` and `browser`; `browser` is always among them ([`Self::validate`]).
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
@@ -539,13 +549,20 @@ impl Settings {
     }
 
     /// The same settings with `group` off for every runtime. How a test keeps a group the
-    /// packaged default turns on out of a run that is not about it: only the browser tests turn
-    /// the browser on, with a throwaway browser, so no other test reaches the owner's browser.
+    /// packaged default turns on out of a run that is not about it.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn without_tool_group(mut self, group: ToolGroup) -> Settings {
         for groups in self.native_tools.values_mut() {
             groups.retain(|g| *g != group);
         }
+        self
+    }
+
+    /// As a settings file with no `native_tools` key for `kind`.
+    #[cfg(test)]
+    pub(crate) fn without_runtime(mut self, kind: RuntimeKind) -> Settings {
+        self.native_tools.remove(&kind);
         self
     }
 
@@ -1081,7 +1098,12 @@ mod tests {
         assert_eq!(l.permissions_dir(), want.permissions_dir);
         assert_eq!(l.permissions_db(), want.permissions_db);
         assert_eq!(
-            HostConfig::new(case.host_name.as_str(), &case.data_dir).layout(),
+            HostConfig::new(
+                case.host_name.as_str(),
+                &case.data_dir,
+                BrowserTarget::idle(&case.data_dir)
+            )
+            .layout(),
             l
         );
     }

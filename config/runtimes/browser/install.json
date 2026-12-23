@@ -5,6 +5,7 @@
     "NODE": "{root}/node",
     "NPM": "{NODE}/bin/npm",
     "SERVERS": "{root}/servers",
+    "CHROME_SERVER": "{SERVERS}/node_modules/{CHROME_SERVER_PACKAGE}/out/Default/gen/src/bin/chrome-devtools-mcp.js",
     "SCRATCH": "{root}/scratch"
   },
   "environment": {
@@ -14,7 +15,9 @@
       "npm_config_cache": "{SCRATCH}/npm-cache",
       "npm_config_userconfig": "{SCRATCH}/npmrc",
       "npm_config_globalconfig": "{SCRATCH}/npmrc-global",
-      "npm_config_update_notifier": "false"
+      "npm_config_update_notifier": "false",
+      "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
+      "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
     }
   },
   "steps": [
@@ -26,8 +29,12 @@
     { "keep": ["bin"], "in": "{NODE}" },
     { "remove": ["{NODE}/bin/npm", "{NODE}/bin/npx", "{NODE}/bin/corepack", "{SCRATCH}"] }
   ],
-  "install_checks": [],
+  "install_checks": [
+    { "minimum": ["{NODE}/bin/node", "{CHROME_SERVER}", "--version"], "at_least": "{CHROME_SERVER_VERSION}", "what": "the browser server" }
+  ],
   "checks": [
+    { "program": "{NODE}/bin/node" },
+    { "file": "{CHROME_SERVER}" },
     { "json": "{SERVERS}/node_modules/{CHROME_SERVER_PACKAGE}/package.json", "field": "version", "equals": "{CHROME_SERVER_VERSION}" }
   ],
   "versions": {
@@ -37,7 +44,7 @@
     "servers": {
       "chrome-devtools": {
         "program": "{NODE}/bin/node",
-        "args": ["{SERVERS}/node_modules/{CHROME_SERVER_PACKAGE}/out/Default/gen/src/bin/chrome-devtools-mcp.js"]
+        "args": ["{CHROME_SERVER}"]
       }
     }
   }

@@ -18,9 +18,9 @@
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
 //! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
-//! browser's own MCP server ([`super::browser`]); without a supported browser or its server the
-//! launch leaves it out and the other groups stay. The hook sends every call, whatever its group;
-//! the engine refuses a tool no enabled group lists.
+//! browser's own MCP server ([`super::browser`]). It is required: settings without it are refused,
+//! and a runtime whose browser or server cannot be had does not start. The hook sends every call,
+//! whatever its group; the engine refuses a tool no enabled group lists.
 //!
 //! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
 //! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
@@ -40,7 +40,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::config::DataLayout;
-use crate::contracts::{PREFLIGHT, load};
+use crate::contracts::{PREFLIGHT, load, wire_name};
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
@@ -218,6 +218,11 @@ pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()
             "native_tools.{kind}: {group:?} is listed twice"
         );
     }
+    ensure!(
+        seen.contains(&ToolGroup::Browser),
+        "config/host.json: native_tools.{kind} must list \"{}\"",
+        wire_name(&ToolGroup::Browser)
+    );
     Ok(())
 }
 
@@ -454,25 +459,40 @@ mod tests {
                 [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser],
                 "{kind}"
             );
-            let without = settings.clone().without_tool_group(ToolGroup::Browser);
+            let without = settings.clone().without_tool_group(ToolGroup::Shell);
+            without.validate().unwrap();
             assert_eq!(
                 without.native_tools(kind),
-                [ToolGroup::Files, ToolGroup::Shell],
+                [ToolGroup::Files, ToolGroup::Browser],
                 "{kind}"
             );
-            let off = settings.clone().with_native_tools(kind, &[]).unwrap();
-            assert!(off.native_tools(kind).is_empty(), "{kind}");
-            assert!(
-                settings
-                    .clone()
-                    .with_native_tools(kind, &[ToolGroup::Shell, ToolGroup::Shell])
-                    .is_err()
-            );
-            let shell = settings
+            let twice = [ToolGroup::Browser, ToolGroup::Shell, ToolGroup::Shell];
+            assert!(settings.clone().with_native_tools(kind, &twice).is_err());
+            let only = settings
                 .clone()
-                .with_native_tools(kind, &[ToolGroup::Shell])
+                .with_native_tools(kind, &[ToolGroup::Browser])
                 .unwrap();
-            assert_eq!(shell.native_tools(kind), [ToolGroup::Shell], "{kind}");
+            assert_eq!(only.native_tools(kind), [ToolGroup::Browser], "{kind}");
+        }
+    }
+
+    /// Settings without the browser are refused, naming the file and the key, whether the
+    /// runtime's list lacks it or the runtime has no list.
+    #[test]
+    fn the_browser_cannot_be_turned_off() {
+        let settings = Settings::defaults();
+        for kind in RuntimeKind::ALL {
+            for groups in [&[][..], &[ToolGroup::Files, ToolGroup::Shell]] {
+                let error = settings
+                    .clone()
+                    .with_native_tools(kind, groups)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("config/host.json"), "{error}");
+                assert!(error.contains(&format!("native_tools.{kind}")), "{error}");
+                assert!(!error.contains("EVY_"), "no context hint: {error}");
+            }
+            assert!(settings.clone().without_runtime(kind).validate().is_err());
         }
     }
 

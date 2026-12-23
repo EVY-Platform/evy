@@ -19,8 +19,11 @@
         "macos": ["/Applications/Google Chrome.app", "{home}/Applications/Google Chrome.app"],
         "linux": [
           "/usr/share/applications/google-chrome.desktop",
+          "/usr/share/applications/google-chrome-stable.desktop",
           "/usr/local/share/applications/google-chrome.desktop",
-          "{home}/.local/share/applications/google-chrome.desktop"
+          "/usr/local/share/applications/google-chrome-stable.desktop",
+          "{home}/.local/share/applications/google-chrome.desktop",
+          "{home}/.local/share/applications/google-chrome-stable.desktop"
         ]
       },
       "user_data_dir": {
@@ -40,8 +43,11 @@
         "macos": ["/Applications/Microsoft Edge.app", "{home}/Applications/Microsoft Edge.app"],
         "linux": [
           "/usr/share/applications/microsoft-edge.desktop",
+          "/usr/share/applications/microsoft-edge-stable.desktop",
           "/usr/local/share/applications/microsoft-edge.desktop",
-          "{home}/.local/share/applications/microsoft-edge.desktop"
+          "/usr/local/share/applications/microsoft-edge-stable.desktop",
+          "{home}/.local/share/applications/microsoft-edge.desktop",
+          "{home}/.local/share/applications/microsoft-edge-stable.desktop"
         ]
       },
       "user_data_dir": {

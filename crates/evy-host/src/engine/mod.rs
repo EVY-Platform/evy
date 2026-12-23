@@ -1437,7 +1437,7 @@ impl Core {
             first_step,
         } = started;
         if let Some(launched) = self.launched.as_mut() {
-            launched.first_step = first_step;
+            launched.first_step = Some(first_step);
         }
         self.log.info(
             Component::Engine,
@@ -1868,7 +1868,11 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, top.join(name("link"))).unwrap();
         let named = top.join(name("link")).join(name("data_dir"));
-        let mut config = HostConfig::new("linked", &named);
+        let mut config = HostConfig::new(
+            "linked",
+            &named,
+            crate::runtime::browser::BrowserTarget::idle(&named),
+        );
 
         let layout = data_folder(&mut config).unwrap();
         let data = real.join(name("data_dir"));

@@ -391,6 +391,8 @@ async fn a_new_identity_installs_beside_the_others() {
 
 #[tokio::test]
 async fn a_changed_install_is_refused_before_activation() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
     let installer = installer(installs.path());
@@ -416,6 +418,22 @@ async fn a_changed_install_is_refused_before_activation() {
     std::fs::write(dir.join("stamp.json"), stamp).unwrap();
     let error = installer.locate(&plan).unwrap_err().to_string();
     assert!(error.contains(message("pins")), "{error}");
+
+    installer
+        .ensure(&plan, &ProgressSink::discard())
+        .await
+        .unwrap();
+    let plain = std::fs::Permissions::from_mode(crate::contracts::FILES.private_mode);
+    std::fs::set_permissions(dir.join("tool/bin/tool"), plain).unwrap();
+    let error = installer.locate(&plan).unwrap_err().to_string();
+    assert!(error.contains(message("not_executable")), "{error}");
+    installer
+        .ensure(&plan, &ProgressSink::discard())
+        .await
+        .unwrap();
+    std::fs::remove_file(dir.join("extra/kept.txt")).unwrap();
+    let error = installer.locate(&plan).unwrap_err().to_string();
+    assert!(error.contains(message("missing")), "{error}");
 
     installer
         .ensure(&plan, &ProgressSink::discard())

@@ -62,7 +62,8 @@ pub(super) struct Launched {
     /// `tools.max_unreported_calls`.
     calls: Vec<Call>,
     limits: ToolLimits,
-    /// What the owner does once so this launch's browser server can attach.
+    /// What the owner does once so this launch's browser server can attach; `None` until the
+    /// launch is up.
     pub first_step: Option<FirstStep>,
 }
 

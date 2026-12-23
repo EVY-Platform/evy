@@ -36,6 +36,7 @@ use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
+use evy_host::runtime::browser::BrowserTarget;
 use evy_host::runtime::fake::{FAKE, FakeOpen};
 use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
@@ -156,7 +157,7 @@ struct InvalidPeerIds {
 #[serde(deny_unknown_fields)]
 struct Rollback {
     native_tools_on: Vec<ToolGroup>,
-    native_tools_off: Vec<ToolGroup>,
+    browser_only: Vec<ToolGroup>,
     /// A page whose access grant stays in force.
     kept: String,
     /// A send remembered for access and action and reported, sent again under its grants and
@@ -613,7 +614,7 @@ impl Host {
     }
 
     fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> anyhow::Result<Host> {
-        let mut config = HostConfig::new(opts.name, dir);
+        let mut config = HostConfig::new(opts.name, dir, BrowserTarget::idle(dir));
         if let Some(settings) = opts.settings {
             config = config.with_settings(settings);
         }
@@ -5065,14 +5066,13 @@ async fn approval_a_restart_forgets_the_pending_question() {
     fixture.assert_intact();
 }
 
-/// Turning native tools off (README "To turn commands off", architecture
-/// `#permission-rollback`): quit normally, restart with `native_tools` empty for both runtimes
-/// over the same data folder, then turn them on again. Saved grants stay listed and in force, a
+/// Turning files and commands off (README "To turn commands off", architecture
+/// `#permission-rollback`): quit normally, restart with the browser alone in `native_tools` for
+/// both runtimes over the same data folder, then turn them on again. Saved grants stay listed and in force, a
 /// withdrawn one stays withdrawn, an interrupted dispatch is unknown in the owner's history and
 /// never runs again, no question survives, and EVY's time and schedule tools keep working.
 #[tokio::test]
-async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_duplicate_prevention()
- {
+async fn approval_turning_browser_only_and_on_keeps_grants_revocations_and_duplicate_prevention() {
     let fx = &FX.rollback;
     let (kept, sent) = (call(&fx.kept), call(&fx.sent));
     let opts = |groups: &[ToolGroup]| Opts {
@@ -5159,7 +5159,7 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     let withdrawn_at = revoked_at().expect("the action grant is withdrawn");
     assert_eq!(recovered(), 0);
 
-    for groups in [&fx.native_tools_off, &fx.native_tools_on] {
+    for groups in [&fx.browser_only, &fx.native_tools_on] {
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts(groups)).await;
         let snap = host.snap();
         assert!(snap.pending_approvals.is_empty(), "{groups:?}");

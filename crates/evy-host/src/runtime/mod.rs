@@ -278,9 +278,8 @@ impl fmt::Debug for ProgressSink {
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
-    /// What the owner does once so this launch's browser server can attach; `None` without the
-    /// browser tools.
-    pub(crate) first_step: Option<browser::FirstStep>,
+    /// What the owner does once so this launch's browser server can attach.
+    pub(crate) first_step: browser::FirstStep,
 }
 
 /// What a stop left running: processes a command started that no longer carry EVY's mark, or

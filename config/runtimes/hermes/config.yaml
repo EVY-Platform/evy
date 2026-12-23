@@ -3,8 +3,8 @@
 # base URL and the context (model.default, model.base_url, model.context_length,
 # model.ollama_num_ctx) and the reasoning effort (agent.reasoning_effort) from its settings, and
 # the EVY tool server when one is running, each enabled native tool group's toolset in
-# platform_toolsets.acp (config/runtimes/native_tools.json) and the browser's MCP server with the
-# browser group. It enables EVY's hook plugin alone (plugins.enabled) with a hook_callback_timeout
+# platform_toolsets.acp (config/runtimes/native_tools.json) and the browser's MCP server.
+# It enables EVY's hook plugin alone (plugins.enabled) with a hook_callback_timeout
 # covering everything before a check's answer plus the reply margin, and writes the plugin into
 # this profile.
 # No .env / API key needed: the custom provider sends "Bearer no-key-required".

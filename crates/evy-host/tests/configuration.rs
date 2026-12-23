@@ -16,6 +16,7 @@ use evy_host::config::endpoints::{OllamaManagement, mcp_url};
 use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
+use evy_host::runtime::browser::BrowserTarget;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
@@ -232,6 +233,11 @@ fn non_unicode_values() {
 
 /// Settings are values: resolving one host's overrides never changes another's, nor the
 /// packaged defaults.
+fn isolated(name: &str, data_dir: impl AsRef<std::path::Path>) -> HostConfig {
+    let data_dir = data_dir.as_ref();
+    HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
+}
+
 #[test]
 fn hosts_resolve_independently() {
     let f = fixture();
@@ -251,12 +257,12 @@ fn hosts_resolve_independently() {
             f.mcp_port,
             "defaults after an override",
         );
-        let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+        let config_a = isolated(&host_a.name, &host_a.data_dir).with_settings(a.clone());
         assert_eq!(*config_a.settings, a);
     }
     // `HostConfig::new` uses the OS this build runs on.
     let current = Settings::defaults();
-    let config_b = HostConfig::new(&host_b.name, &host_b.data_dir);
+    let config_b = isolated(&host_b.name, &host_b.data_dir);
     assert_eq!(*config_b.settings, current);
 }
 
@@ -298,7 +304,7 @@ async fn invalid_config_creates_nothing() {
         std::sync::Arc::new(NoopModelManager::new()),
         SyncConfig::disabled(),
     );
-    let err = Engine::start_with(HostConfig::new(fixture().invalid_name, &dir), parts)
+    let err = Engine::start_with(isolated(&fixture().invalid_name, &dir), parts)
         .expect_err("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());

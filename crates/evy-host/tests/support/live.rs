@@ -19,7 +19,8 @@ use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::native_tools::{HookEndpoint, ToolGroup};
+use evy_host::runtime::browser::BrowserTarget;
+use evy_host::runtime::native_tools::HookEndpoint;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -429,17 +430,19 @@ pub struct Asked {
     pub called_a_tool: bool,
 }
 
-/// Live tests run on the real environment, like the app: `EVY_*` overrides apply. The browser
-/// group is off: the owner's own browser is never a test's, and only `live_browser` turns the
-/// group on, with a throwaway browser.
+/// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
 pub fn live_settings() -> Settings {
-    Settings::resolve(&Environment::from_process())
-        .expect("the EVY_* environment is invalid")
-        .without_tool_group(ToolGroup::Browser)
+    Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
+}
+
+/// A host whose browser tools attach to no browser: the owner's own is never a test's, and only
+/// `live_browser` names another, a throwaway one.
+pub fn isolated(name: &str, data_dir: &Path) -> HostConfig {
+    HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
 }
 
 pub fn live_config(name: &str, path: &Path) -> HostConfig {
-    shared_installs(HostConfig::new(name, path).with_settings(live_settings()))
+    shared_installs(isolated(name, path).with_settings(live_settings()))
 }
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),
@@ -476,7 +479,7 @@ impl Dir {
 /// A host config for `kind` on `settings`, with the shared runtime installs and relays off, so
 /// the test stays on this machine.
 pub fn host_config(name: &str, dir: &Path, settings: Settings, kind: RuntimeKind) -> HostConfig {
-    let mut config = shared_installs(HostConfig::new(name, dir).with_settings(settings));
+    let mut config = shared_installs(isolated(name, dir).with_settings(settings));
     config.runtime = Some(kind);
     config.no_relay = true;
     config

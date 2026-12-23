@@ -1,6 +1,6 @@
 name: Runtime installs
 description: >-
-  Restores or saves the Pi and Hermes installs the live tests share, as a workflow artifact named
+  Restores or saves the Pi, Hermes and browser server installs the live tests share, as a workflow artifact named
   for the runtime pins, so that a finished install serves every later run of the repository
 inputs:
   mode:
@@ -104,7 +104,7 @@ runs:
         echo "restored=true" >> "$GITHUB_OUTPUT"
         echo "Runtime installs restored from artifact $artifact_id of run $run_id." >> "$GITHUB_STEP_SUMMARY"
 
-    # Only with both installs complete: EVY writes an install's marker last and removes a failed
+    # Only with every install complete: EVY writes an install's marker last and removes a failed
     # install. Saved even when a test failed, so a failure after the install does not leave the
     # next runs to download the runtimes again.
     - name: Check the runtime installs
@@ -116,8 +116,9 @@ runs:
         FILE: ${{ steps.name.outputs.file }}
       run: |
         marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-        # The two runtimes the live suites install.
-        for kind in pi hermes; do
+        # The two runtimes the live suites install, and the browser server both start.
+        browser=$(jq -er .install.name config/runtimes/browser.json)
+        for kind in pi hermes "$browser"; do
           found=("$INSTALLS/$kind"-*/"$marker")
           if [ ! -f "${found[0]}" ]; then
             echo "::warning::The $kind install is missing or incomplete, so the installs are not saved."

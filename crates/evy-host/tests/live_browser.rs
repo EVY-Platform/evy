@@ -270,7 +270,7 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         .with_native_tools(kind, &[ToolGroup::Browser])
         .unwrap();
     let mut config = host_config(&BROWSER.host_name, &dir.path, settings, kind);
-    config.browser = Some(throwaway.choice());
+    config.browser = throwaway.target();
     let layout = config.layout();
     let (mut host, mut observed) = Engine::start_observed(config.clone()).unwrap();
     let store = &observed.store;

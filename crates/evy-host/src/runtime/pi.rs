@@ -77,7 +77,7 @@ struct PiLaunch {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     spec: LaunchSpec,
-    first_step: Option<FirstStep>,
+    first_step: FirstStep,
 }
 
 static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
@@ -155,7 +155,7 @@ impl PiAdapter {
         self.write_config(groups, Some(&command_prefix))?;
         Ok(Launch {
             spec: self.spec(installed, Some(hook))?,
-            first_step: groups.first_step(),
+            first_step: groups.browser.first_step.clone(),
         })
     }
 
@@ -395,10 +395,9 @@ impl RuntimeAdapter for PiAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
-        // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = self.native.ensure(&self.installer, progress).await;
+        self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Pi settings…");
-        let groups = self.native.resolve(&self.installer, &self.log()).await?;
+        let groups = self.native.resolve(&self.installer).await?;
         self.write_config(&groups, None)?;
         self.native.keep(groups);
         Ok(())
@@ -413,7 +412,7 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let groups = self.native.for_start(&self.installer, &log).await?;
+        let groups = self.native.for_start(&self.installer).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let launch = self.launch_from(&installed, &hook, &groups)?;
         log.info(
@@ -534,6 +533,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
     use serde_json::json;
 
@@ -660,13 +660,17 @@ mod tests {
         serde_json::from_str(include_str!("../../../../config/fixtures/host/pi.json")).unwrap()
     });
 
+    fn config_in(root: &Path) -> HostConfig {
+        HostConfig::new(&FX.host.name, root, BrowserTarget::idle(root))
+    }
+
     fn adapter() -> PiAdapter {
         let h = &FX.host;
-        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir))
+        PiAdapter::new(&config_in(Path::new(&h.data_dir)))
     }
 
     fn adapter_in(root: &Path) -> PiAdapter {
-        PiAdapter::new(&HostConfig::new(&FX.host.name, root))
+        PiAdapter::new(&config_in(root))
     }
 
     #[test]
@@ -697,7 +701,7 @@ mod tests {
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-        let config = HostConfig::new(&FX.host.name, root);
+        let config = config_in(root);
         let installer = Installer::new(config.layout().installs_dir(), &config.settings)
             .with_host(install::HostEnvironment::from_vars(vars));
         let a = PiAdapter::new(&config).with_installer(installer);
@@ -778,16 +782,9 @@ mod tests {
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
         a.write_config(&a.launch_now(), None).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        // No browser server is installed here, so EVY's is the only one.
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(
-            &a.model,
-            Some(&endpoint),
-            &LaunchGroups::default(),
-            &hook,
-            None,
-        )
-        .unwrap();
+        let expected =
+            profiles::render_pi(&a.model, Some(&endpoint), &a.launch_now(), &hook, None).unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -805,13 +802,8 @@ mod tests {
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
-        // No browser server is installed here: the browser group stays off.
-        let launch = LaunchGroups {
-            groups: native_tools::builtin_groups(&a.native.groups),
-            browser: None,
-        };
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(&a.model, None, &launch, &hook, None).unwrap();
+        let expected = profiles::render_pi(&a.model, None, &a.launch_now(), &hook, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
@@ -839,7 +831,7 @@ mod tests {
                 o.model.as_str(),
             )]))
             .unwrap();
-        let a = PiAdapter::new(&HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings));
+        let a = PiAdapter::new(&config_in(tmp.path()).with_settings(settings));
         a.import_history(&o.session_id, &[]).await.unwrap();
         let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
         let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
@@ -925,7 +917,7 @@ mod tests {
         let settings = crate::config::Settings::defaults()
             .with_native_tools(RuntimeKind::Pi, groups)
             .unwrap();
-        let config = HostConfig::new(&FX.host.name, root).with_settings(settings);
+        let config = config_in(root).with_settings(settings);
         PiAdapter::new(&config).with_installer(plain.installer.clone())
     }
 
@@ -940,7 +932,8 @@ mod tests {
                 .unwrap()
         };
         let hook = HookEndpoint::fixture();
-        for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
+        let all = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
+        for groups in [&all[..], &[ToolGroup::Browser]] {
             let a = with_groups(tmp.path(), &plain, groups);
             let Launch { spec, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
@@ -949,9 +942,25 @@ mod tests {
             let settings = read(&PI_SESSION.layout.settings);
             assert_eq!(
                 settings["defaultTools"],
-                json!(native_tools::tools(RuntimeKind::Pi, groups))
+                json!(native_tools::builtin_tools(RuntimeKind::Pi, groups))
             );
         }
+    }
+
+    /// A start without the browser server fails, saying so, and runs nothing.
+    #[tokio::test]
+    async fn a_start_without_the_browser_server_runs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, _) = launching(tmp.path());
+        a.installer
+            .seed(install::packaged(RuntimeKind::Pi).unwrap());
+        let error = a
+            .start(LogSink::discard(), HookEndpoint::fixture())
+            .await
+            .unwrap_err();
+        let missing = a.native.resolve(&a.installer).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), format!("{missing:#}"));
+        assert!(a.group.lock().unwrap().is_none());
     }
 
     /// A hook that cannot be written fails the launch: nothing is started without it.

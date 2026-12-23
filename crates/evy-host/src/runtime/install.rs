@@ -295,6 +295,10 @@ enum Check {
     },
     /// A text file, trimmed, is `equals`.
     Text { text: String, equals: String },
+    /// A file exists.
+    File { file: String },
+    /// A file exists and can be executed.
+    Program { program: String },
 }
 
 /// A command prints a dotted version of at least `at_least`.
@@ -685,8 +689,15 @@ impl Installer {
                 Check::Text { text, equals } => {
                     (values.fill(text).unwrap(), values.fill(equals).unwrap())
                 }
+                Check::File { file } => (values.fill(file).unwrap(), String::new()),
+                Check::Program { program } => (values.fill(program).unwrap(), String::new()),
             };
             write_atomic(Path::new(&path), text.as_bytes()).unwrap();
+            if matches!(check, Check::Program { .. }) {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = crate::contracts::FILES.private_dir_mode;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
         }
         let marker = Marker {
             identity: plan.identity.clone(),
@@ -1008,6 +1019,22 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
                 text.trim() == expected,
                 "{label}: {path} has {:?}, EVY pins {expected:?}",
                 text.trim()
+            );
+        }
+        Check::File { file } => {
+            let path = values.fill(file)?;
+            ensure!(Path::new(&path).is_file(), "{label}: {path} is missing");
+        }
+        Check::Program { program } => {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = values.fill(program)?;
+            let mode = std::fs::metadata(&path)
+                .with_context(|| format!("{label}: reading {path}"))?
+                .permissions()
+                .mode();
+            ensure!(
+                Path::new(&path).is_file() && mode & crate::contracts::FILES.executable_bits != 0,
+                "{label}: {path} cannot be executed"
             );
         }
     }

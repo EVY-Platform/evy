@@ -1284,6 +1284,7 @@ mod live {
     use evy_desktop::app_view::ShutdownState;
     use evy_host::config::{DataLayout, HostConfig, host_id};
     use evy_host::engine::Engine;
+    use evy_host::runtime::browser::BrowserTarget;
     use gpui_kit::component::input::InputEvent;
 
     use crate::processes::RuntimeGuard;
@@ -1516,14 +1517,13 @@ mod live {
         // Both hosts' runtime processes, ended on drop (also when a scene fails).
         let runtimes = RuntimeGuard::new(&dirs);
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        // The machine's own settings, as the app resolves them, so overrides apply. The browser
-        // group is off: the scenes never reach the owner's own browser.
+        // The machine's own settings, as the app resolves them, so overrides apply.
         let settings =
-            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?
-                .without_tool_group(evy_host::runtime::native_tools::ToolGroup::Browser);
+            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
         let config = |me: usize, name: &str, runtime: RuntimeKind| {
             let other = 1 - me;
-            let mut c = HostConfig::new(name, &dirs[me]).with_settings(settings.clone());
+            let mut c = HostConfig::new(name, &dirs[me], BrowserTarget::idle(&dirs[me]))
+                .with_settings(settings.clone());
             c.runtime = Some(runtime);
             c.no_relay = true;
             c.sync_bind = Some(addrs[me]);

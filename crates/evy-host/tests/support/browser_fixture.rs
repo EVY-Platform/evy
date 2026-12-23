@@ -24,7 +24,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::Html;
 use axum::routing::{get, post};
-use evy_host::runtime::browser::{Browser, BrowserChoice};
+use evy_host::runtime::browser::{Browser, BrowserChoice, BrowserTarget};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -314,11 +314,11 @@ impl ThrowawayBrowser {
         started
     }
 
-    pub fn choice(&self) -> BrowserChoice {
-        BrowserChoice {
+    pub fn target(&self) -> BrowserTarget {
+        BrowserTarget::Profile(BrowserChoice {
             browser: self.browser,
             user_data_dir: self.profile.clone(),
-        }
+        })
     }
 
     /// Processes whose command line names this profile: the browser, its helpers and a browser

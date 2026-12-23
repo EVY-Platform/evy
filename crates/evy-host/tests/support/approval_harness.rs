@@ -392,6 +392,7 @@ impl Bench {
         .await
     }
 
+    /// `kind` with `groups` on beside the browser, whose server attaches to nothing.
     pub(super) async fn start_in(
         kind: RuntimeKind,
         groups: &[ToolGroup],
@@ -404,7 +405,7 @@ impl Bench {
         let settings = model
             .settings
             .clone()
-            .with_native_tools(kind, groups)
+            .with_native_tools(kind, &[groups, &[ToolGroup::Browser]].concat())
             .unwrap();
         let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
         let folder = workspace(&config.layout(), kind);

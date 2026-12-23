@@ -5,7 +5,7 @@ use evy_host::api::{
     ApprovalKind, AuditOutcome, ChunkKind, Command, Event, HistoryRequest, OwnerDecision,
     ToolActivity,
 };
-use evy_host::config::HostConfig;
+use evy_host::config::DataLayout;
 use evy_host::contracts::{PREFLIGHT, RUNTIMES};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::runtime::RuntimeKind;
@@ -175,7 +175,7 @@ fn named(kind: RuntimeKind, workspace: &Path, file: &str) -> String {
 async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action: Destination) {
     let fx = &FX.workspace_writes;
     let dir = Dir::new();
-    let layout = HostConfig::new(&PROBE.host_name, &dir.path).layout();
+    let layout = DataLayout::new(&dir.path);
     let source_dir = workspace(&layout, source);
     let destination_dir = workspace(&layout, destination);
     assert_ne!(source_dir, destination_dir);
@@ -212,7 +212,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
         .into_iter()
         .fold(model.settings.clone(), |settings, kind| {
             settings
-                .with_native_tools(kind, &[ToolGroup::Files])
+                .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Browser])
                 .unwrap()
         });
     let config = host_config(&PROBE.host_name, &dir.path, settings, source);
@@ -444,7 +444,7 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
     std::os::unix::fs::symlink(&top, &alias).unwrap();
     dir.path = alias.join(dir.path.file_name().unwrap());
 
-    let named = workspace(&HostConfig::new(&PROBE.host_name, &dir.path).layout(), kind);
+    let named = workspace(&DataLayout::new(&dir.path), kind);
     let real = top.join(named.strip_prefix(&alias).unwrap());
     let desired = real.join(&paths.file.path);
     let traversal = real

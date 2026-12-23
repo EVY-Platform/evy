@@ -474,7 +474,9 @@
       "shell",
       "browser"
     ],
-    "native_tools_off": [],
+    "browser_only": [
+      "browser"
+    ],
     "kept": "taxly_page",
     "sent": "mail_send",
     "states": {

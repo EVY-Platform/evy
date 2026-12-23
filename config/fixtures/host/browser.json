@@ -5,7 +5,9 @@
       "name": "the default Chrome on macOS",
       "os": "macos",
       "default_id": "com.google.chrome",
-      "installed": [],
+      "installed": [
+        "/Applications/Google Chrome.app"
+      ],
       "expect": "chrome",
       "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
     },
@@ -13,7 +15,9 @@
       "name": "the default Edge on macOS, as Launch Services spells it",
       "os": "macos",
       "default_id": "com.microsoft.edgemac",
-      "installed": [],
+      "installed": [
+        "/Applications/Microsoft Edge.app"
+      ],
       "expect": "edge",
       "user_data_dir": "/Users/owner/Library/Application Support/Microsoft Edge"
     },
@@ -21,7 +25,9 @@
       "name": "a bundle id in another case",
       "os": "macos",
       "default_id": "com.Google.Chrome",
-      "installed": [],
+      "installed": [
+        "/Users/owner/Applications/Google Chrome.app"
+      ],
       "expect": "chrome",
       "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
     },
@@ -57,6 +63,35 @@
       "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
     },
     {
+      "name": "Edge by default, both installed",
+      "os": "macos",
+      "default_id": "com.microsoft.edgemac",
+      "installed": [
+        "/Applications/Google Chrome.app",
+        "/Applications/Microsoft Edge.app"
+      ],
+      "expect": "edge",
+      "user_data_dir": "/Users/owner/Library/Application Support/Microsoft Edge"
+    },
+    {
+      "name": "a removed Edge still the default, Chrome installed",
+      "os": "macos",
+      "default_id": "com.microsoft.edgemac",
+      "installed": [
+        "/Applications/Google Chrome.app"
+      ],
+      "expect": "chrome",
+      "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
+    },
+    {
+      "name": "a removed Chrome still the default, nothing supported installed",
+      "os": "macos",
+      "default_id": "com.google.chrome",
+      "installed": [],
+      "expect": null,
+      "user_data_dir": null
+    },
+    {
       "name": "Firefox by default, nothing supported installed",
       "os": "macos",
       "default_id": "org.mozilla.firefox",
@@ -68,7 +103,9 @@
       "name": "the default Chrome on Linux",
       "os": "linux",
       "default_id": "google-chrome.desktop",
-      "installed": [],
+      "installed": [
+        "/usr/share/applications/google-chrome.desktop"
+      ],
       "expect": "chrome",
       "user_data_dir": "/Users/owner/.config/google-chrome"
     },
@@ -76,7 +113,29 @@
       "name": "the default Edge on Linux",
       "os": "linux",
       "default_id": "microsoft-edge.desktop",
-      "installed": [],
+      "installed": [
+        "/usr/share/applications/microsoft-edge.desktop"
+      ],
+      "expect": "edge",
+      "user_data_dir": "/Users/owner/.config/microsoft-edge"
+    },
+    {
+      "name": "the default Chrome on Linux, under its other name",
+      "os": "linux",
+      "default_id": "google-chrome-stable.desktop",
+      "installed": [
+        "/usr/share/applications/google-chrome-stable.desktop"
+      ],
+      "expect": "chrome",
+      "user_data_dir": "/Users/owner/.config/google-chrome"
+    },
+    {
+      "name": "a removed Chrome still the default on Linux, Edge installed",
+      "os": "linux",
+      "default_id": "google-chrome.desktop",
+      "installed": [
+        "/usr/share/applications/microsoft-edge.desktop"
+      ],
       "expect": "edge",
       "user_data_dir": "/Users/owner/.config/microsoft-edge"
     },

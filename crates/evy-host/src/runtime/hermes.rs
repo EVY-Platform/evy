@@ -135,7 +135,7 @@ struct HermesLaunchSpecs {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     specs: HermesLaunchSpecs,
-    first_step: Option<FirstStep>,
+    first_step: FirstStep,
 }
 
 #[derive(Debug)]
@@ -216,7 +216,7 @@ impl HermesAdapter {
         self.write_files(groups)?;
         Ok(Launch {
             specs: self.specs(installed, Some((hook, &mark)))?,
-            first_step: groups.first_step(),
+            first_step: groups.browser.first_step.clone(),
         })
     }
 
@@ -578,10 +578,9 @@ impl RuntimeAdapter for HermesAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
             .await?;
-        // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = self.native.ensure(&self.installer, progress).await;
+        self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
-        let groups = self.native.resolve(&self.installer, &self.log()).await?;
+        let groups = self.native.resolve(&self.installer).await?;
         self.write_files(&groups)?;
         self.native.keep(groups);
         Ok(())
@@ -597,7 +596,7 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let groups = self.native.for_start(&self.installer, &log).await?;
+        let groups = self.native.for_start(&self.installer).await?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
         let launch = self.launch_from(&installed, &hook, &groups)?;
@@ -823,6 +822,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
     use evy_test_support::timing::TIMING;
 
@@ -1008,8 +1008,12 @@ mod tests {
         serde_json::from_str(include_str!("../../../../config/fixtures/host/hermes.json")).unwrap()
     });
 
+    fn config_in(root: &Path) -> HostConfig {
+        HostConfig::new(&FX.host.name, root, BrowserTarget::idle(root))
+    }
+
     fn adapter(root: &Path) -> HermesAdapter {
-        HermesAdapter::new(&HostConfig::new(&FX.host.name, root))
+        HermesAdapter::new(&config_in(root))
     }
 
     fn fixture_root() -> &'static Path {
@@ -1029,18 +1033,20 @@ mod tests {
             .collect();
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
         vars.extend(extra.iter().map(|(k, v)| (k.into(), v.into())));
-        let config = HostConfig::new(&FX.host.name, root).with_settings(settings);
+        let config = config_in(root).with_settings(settings);
         let installer = Installer::new(config.layout().installs_dir(), &config.settings)
             .with_host(install::HostEnvironment::from_vars(vars));
         HermesAdapter::new(&config).with_installer(installer)
     }
 
-    /// A seeded install whose `hermes` and `python` are the given shell scripts.
+    /// A seeded install whose `hermes` and `python` are the given shell scripts, beside a seeded
+    /// browser server.
     fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Installed {
         use std::os::unix::fs::PermissionsExt as _;
         let installed = a
             .installer
             .seed(install::packaged(RuntimeKind::Hermes).unwrap());
+        crate::runtime::browser::seed_server(&a.installer);
         let bin = installed.path(&LAUNCH.bin, &[]).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         let mode = u32::from_str_radix(&FX.fake_bin.mode, 8).unwrap();
@@ -1052,13 +1058,9 @@ mod tests {
         installed
     }
 
-    /// The profile `a` writes when no browser server is installed (the browser group stays off).
+    /// The profile `a` writes.
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
-        let launch = LaunchGroups {
-            groups: native_tools::builtin_groups(&a.native.groups),
-            browser: None,
-        };
-        profiles::render_hermes(&a.model, tools, &launch, &a.timing).unwrap()
+        profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
     }
 
     fn at(template: &str, installed: &Installed) -> PathBuf {
@@ -1539,13 +1541,15 @@ mod tests {
     fn every_launch_runs_the_gateway_with_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
         let hook = HookEndpoint::fixture();
-        for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
+        let all = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
+        for groups in [&all[..], &[ToolGroup::Browser]] {
             let settings = crate::config::Settings::defaults()
                 .with_native_tools(RuntimeKind::Hermes, groups)
                 .unwrap();
             let a = hosted(tmp.path(), settings, &[]);
             let installed = seeded(&a, "", "");
-            let Launch { specs, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
+            let launch = a.launch_now();
+            let Launch { specs, .. } = a.launch_from(&installed, &hook, &launch).unwrap();
             let bin = at(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
@@ -1556,10 +1560,9 @@ mod tests {
             }
             let profile: Value =
                 serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
-            assert_eq!(
-                profile["platform_toolsets"]["acp"],
-                json!(native_tools::hermes_toolsets(groups))
-            );
+            let mut toolsets = native_tools::hermes_toolsets(groups);
+            toolsets.push(launch.browser.name);
+            assert_eq!(profile["platform_toolsets"]["acp"], json!(toolsets));
         }
     }
 

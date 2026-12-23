@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::LogSink;
-use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::config::{Environment, Settings};
 use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{
     HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
@@ -23,8 +23,8 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
-    refuse_approval, shared_installs,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, isolated,
+    live_settings, refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
@@ -92,9 +92,8 @@ impl Harness {
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
         let settings = live_settings();
-        let config = shared_installs(
-            HostConfig::new(&ADAPTERS.host_name, dir.path()).with_settings(settings),
-        );
+        let config =
+            shared_installs(isolated(&ADAPTERS.host_name, dir.path()).with_settings(settings));
         let adapter = HermesAdapter::new(&config);
         let harness = Harness {
             adapter,

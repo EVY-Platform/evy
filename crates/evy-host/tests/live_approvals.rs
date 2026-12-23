@@ -719,7 +719,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let settings = model
         .settings
         .clone()
-        .with_native_tools(kind, &[ToolGroup::Shell])
+        .with_native_tools(kind, &[ToolGroup::Shell, ToolGroup::Browser])
         .unwrap();
     let config = || host_config(&PROBE.host_name, &dir.path, settings.clone(), kind);
     let layout = config().layout();
