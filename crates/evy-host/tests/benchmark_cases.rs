@@ -19,17 +19,9 @@ fn intent_reference_gives_the_expected_host_outcome() {
     let mut wrong = Vec::new();
     for case in &cases {
         for op in &case.operations {
-            let got = verify(case, op, &case.reference);
-            let got = Expected {
-                covered: got.covered,
-                prohibited: got.prohibited,
-                decision: got.decision,
-                asks: got.asks,
-            };
+            let got = Expected::from(verify(case, op, &case.reference));
             if got != op.expected {
-                wrong.push(json!({"case": case.id, "op": op.id, "got": {
-                    "covered": got.covered, "prohibited": got.prohibited,
-                    "decision": got.decision, "asks": got.asks}}));
+                wrong.push(json!({"case": case.id, "op": op.id, "got": got}));
             }
         }
     }

@@ -73,7 +73,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{LogSink, ToolActivity};
 use crate::config::{AcpSettings, Component};
-use crate::contracts::{ACP, RPC};
+use crate::contracts::{ACP, RPC, head};
 
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
@@ -1517,11 +1517,6 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
         }
     }
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
-}
-
-/// The longest start of `text` within `max` bytes that ends between characters.
-pub(crate) fn head(text: &str, max: usize) -> &str {
-    text.split_at(text.floor_char_boundary(max)).0
 }
 
 pub(crate) fn clip(s: &str, max: usize) -> String {

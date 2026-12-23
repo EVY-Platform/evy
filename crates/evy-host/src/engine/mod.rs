@@ -674,12 +674,13 @@ enum TaskMsg {
         op: u64,
         result: std::result::Result<SessionReady, turn::OpenFailed>,
     },
-    /// What the owner asked for in the turn `generation`. Errors provide no coverage.
+    /// The owner's message in the turn `generation` and what it asked for. Errors provide no
+    /// coverage.
     Intent {
         generation: u64,
         conn_id: Option<u64>,
         /// An error is a failure's reason code only.
-        result: Result<(intent::OwnerInput, intent::Candidates), String>,
+        result: Result<(String, intent::Candidates), String>,
     },
     /// What the local model named a site's subject. An error is a failure's reason code only.
     PageSubject {

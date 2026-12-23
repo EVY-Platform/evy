@@ -251,15 +251,16 @@ set of runtime installs per set of pins, kept as a workflow artifact
 ([why](.github/actions/runtime-installs/action.yml)). `live_browser` runs only on a Mac: its throwaway
 browser starts Chrome from its macOS path.
 
-**Model benchmarks.** `model_benchmark` scores the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
+**Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
 
-- `intent` extracts the owner's request from each case in `training/permissions/intent/cases.jsonl`. It prints the scores and every miss, and writes one JSON line per case under `training/permissions/artifacts/intent/`. A run the model cannot finish writes nothing.
+- `intent` extracts the owner's request from each case in `training/permissions/intent/cases.jsonl`. It prints the delays and every miss, and writes one JSON line per case under `training/permissions/artifacts/intent/`; `python3 training/permissions/intent/evaluate.py` adds up the scores from there. A run the model cannot finish writes nothing.
 - `pages` names 72 fictional sites from their address and title. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
 
 `--split tune` runs the half to work on the prompt with; `--split final` runs the held-out half.
 
 ```sh
 cargo run --locked -p evy-host --example model_benchmark -- intent
+python3 training/permissions/intent/evaluate.py
 cargo run --locked -p evy-host --example model_benchmark -- pages --split final
 ```
 

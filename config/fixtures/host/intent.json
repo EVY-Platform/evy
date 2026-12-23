@@ -123,10 +123,6 @@
     "file": "{os}-{arch}-{digest}.jsonl",
     "split_file": "splits/{os}-{arch}-{digest}-{split}.jsonl",
     "digest_prefix": 12,
-    "unload": {
-      "path": "/api/generate",
-      "keep_alive": 0
-    },
     "warm_up": "Please open my calendar for tomorrow.",
     "access_through_service": {
       "kind": "access",
@@ -135,8 +131,6 @@
         "submit"
       ]
     },
-    "positive_control": "positive_control",
-    "short": "short",
-    "long": "long"
+    "positive_control": "positive_control"
   }
 }

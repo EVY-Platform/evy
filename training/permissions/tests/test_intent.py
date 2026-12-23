@@ -79,6 +79,17 @@ class IntentCases(unittest.TestCase):
                 self.assertTrue(case["operations"])
                 self.assertEqual(len({op["id"] for op in case["operations"]}), len(case["operations"]))
 
+    def test_identical_input_has_identical_expectations(self):
+        read, decided = {}, {}
+        for case in self.cases:
+            message = case["message"]
+            labels = [case[key] for key in ("prohibitions", "constraints", "unresolved", "reference")]
+            with self.subTest(case=case["id"]):
+                self.assertEqual(read.setdefault(message, labels), labels)
+                for op in case["operations"]:
+                    key = json.dumps([message, op["facts"], op["parameters"]], sort_keys=True)
+                    self.assertEqual(decided.setdefault(key, op["expected"]), op["expected"])
+
     def test_size_and_splits(self):
         self.assertGreaterEqual(len(self.cases), 60)
         self.assertGreaterEqual(len(self.families), 12)
@@ -111,7 +122,7 @@ class IntentCases(unittest.TestCase):
                 "decisive_middle",
                 "decisive_end",
                 "spending_limit",
-                "pronoun_selection",
+                "choice_open",
                 "multiple_services",
                 "unrelated_purchase",
                 "distracting_background",
@@ -236,8 +247,7 @@ class Evaluate(unittest.TestCase):
         return path
 
     def test_scores_a_synthetic_run(self):
-        ready = {"status": "ready", "os": "macos", "arch": "aarch64", "model": "m"}
-        missing = {"status": "missing_weights", "os": "linux", "arch": "x86_64", "model": "m"}
+        ready = {"os": "macos", "arch": "aarch64", "model": "m"}
         empty = {"withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": ["plan"]}
         lines = [
             run_line("a-01", "s1", ["short"], "ok", [op(["action"], ["action"])], empty),
@@ -263,13 +273,11 @@ class Evaluate(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory:
             run = self.write(directory, "run.jsonl", ready, lines)
-            omitted = self.write(directory, "omitted.jsonl", missing, [])
-            summary = evaluate.score([evaluate.load_run(run), evaluate.load_run(omitted)])
+            summary = evaluate.score([evaluate.load_run(run)])
             with contextlib.redirect_stdout(io.StringIO()) as shown:
-                self.assertEqual(evaluate.main([str(run), str(omitted)]), 0)
-        self.assertIn("omitted: linux-x86_64 m (missing_weights)", shown.getvalue())
+                self.assertEqual(evaluate.main([str(run)]), 0)
+        self.assertIn("cases scored: 4", shown.getvalue())
         self.assertEqual(summary["cases"], 4)
-        self.assertEqual(summary["omitted"], [{"platform": "linux-x86_64", "model": "m", "reason": "missing_weights"}])
         everything = summary["slices"]["all=all"]
         self.assertEqual((everything["false_kinds"], everything["not_expected"]), (1, 6))
         self.assertEqual(everything["false_actions"], 1)
@@ -287,7 +295,7 @@ class Evaluate(unittest.TestCase):
         self.assertEqual(summary["slices"]["platform=macos-aarch64"]["ops"], 4)
 
     def test_access_through_a_service_is_counted_apart(self):
-        ready = {"status": "ready", "os": "macos", "arch": "aarch64", "model": "m"}
+        ready = {"os": "macos", "arch": "aarch64", "model": "m"}
         lines = [
             # The access of a payment, covered by a request to look at the same service.
             run_line(

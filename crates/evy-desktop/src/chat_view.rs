@@ -896,8 +896,13 @@ impl ChatView {
             return;
         }
         self.scroller.update(cx, |s, cx| {
+            assert_eq!(
+                s.item_count(),
+                old_len,
+                "the scroller holds one item for each row"
+            );
             let spliced = s.splice(common..old_len, new_len - common, cx);
-            debug_assert!(spliced, "the scroller holds one item for each row");
+            assert!(spliced, "the scroller took the changed rows");
         });
         cx.notify();
     }

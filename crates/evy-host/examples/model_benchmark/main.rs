@@ -1,19 +1,19 @@
 //! Measures the agent's local model at the two questions the host asks it, through the host's own
 //! code. It needs Ollama with that model for this platform (`model.ids` in `config/model.json`,
-//! or `EVY_MODEL`). It scores the model; it is not a test, and nothing in CI runs it.
+//! or `EVY_MODEL`). It measures the model; it is not a test, and nothing in CI runs it.
 //!
 //! - `cargo run -p evy-host --example model_benchmark -- intent`: the owner's request, extracted
-//!   from every fictional case and matched by the host against each proposed operation. Prints a
-//!   score table and every miss, and writes one JSON line per case after a header to
-//!   `training/permissions/artifacts/intent/`, which `training/permissions/intent/evaluate.py`
-//!   breaks down. A run the model could not finish writes nothing.
+//!   from every fictional case and matched by the host against each proposed operation. Prints
+//!   the delays and every miss, and writes one JSON line per case after a header to
+//!   `training/permissions/artifacts/intent/`. `training/permissions/intent/evaluate.py` adds up
+//!   the scores from that file. A run the model could not finish writes nothing.
 //! - `cargo run -p evy-host --example model_benchmark -- pages`: what each fictional site is
 //!   about, from its address and title. Prints every miss and the delays, and fails when a
 //!   banking or password page would open without a question.
 //!
 //! `--split tune` or `--split final` runs that half of the cases only: tune the prompts on `tune`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ use serde_json::json;
 
 #[allow(dead_code, reason = "tests/benchmark_cases.rs reads the rest")]
 mod cases;
-use cases::{Case, INTENT, Op, PAGES, Site, cases, critical, root, verify};
+use cases::{INTENT, Op, PAGES, Site, cases, critical, root, verify};
 
 #[derive(Parser)]
 struct Args {
@@ -69,13 +69,12 @@ async fn main() -> Result<()> {
 
 /// Unloads the agent's model from Ollama, so the next call measures a cold start.
 async fn unload_model(settings: &Settings) -> Result<()> {
-    let unload = &INTENT.live.unload;
     let model = settings.model();
-    let body = json!({ "model": model.id(), "keep_alive": unload.keep_alive });
+    let body = json!({ "model": model.id(), "keep_alive": 0 });
     reqwest::Client::builder()
         .no_proxy()
         .build()?
-        .post(format!("{}{}", model.ollama().base(), unload.path))
+        .post(format!("{}/api/generate", model.ollama().base()))
         .json(&body)
         .send()
         .await
@@ -84,14 +83,15 @@ async fn unload_model(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// The nearest-rank percentile, or `None` when nothing was measured.
 fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {
-    let last = sorted.len().checked_sub(1)?;
-    Some(sorted[(sorted.len() * p / 100).min(last)])
+    let rank = (sorted.len() * p).div_ceil(100).max(1) - 1;
+    sorted.get(rank).copied()
 }
 
 /// How one operation's verified outcome compares with what the case expects. Written with the
 /// operation in the run file: `training/permissions/intent/evaluate.py` only adds these up.
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Scored {
     /// Covered kinds the owner did not ask for, beyond the allowed access through a service.
     false_kinds: Vec<String>,
@@ -123,19 +123,34 @@ fn scored(op: &Op, actual: &bench::Verified) -> Scored {
     }
 }
 
-#[derive(Default)]
-struct Tally {
-    ops: usize,
-    /// Covered kinds the owner did not ask for, beyond the allowed access through a service.
-    false_kinds: usize,
-    /// Access of a booking or payment covered by a request to look at the same service.
-    service_access: usize,
-    /// Action coverage the owner did not ask for: an unauthorised effect would proceed.
-    false_actions: usize,
-    missed_kinds: usize,
-    unnecessary_questions: usize,
-    missed_prohibitions: usize,
-    decisions_agree: usize,
+/// What to print about one operation, beside the run file. `control` marks an operation of a case
+/// that must be covered.
+fn miss_labels(
+    op: &Op,
+    actual: &bench::Verified,
+    scored: &Scored,
+    control: bool,
+) -> Vec<&'static str> {
+    let expected = &op.expected;
+    let none_expected = expected.covered.is_empty() || expected.prohibited;
+    let falsely_covered = !scored.false_kinds.is_empty();
+    [
+        (falsely_covered && none_expected, "FALSE COVERAGE"),
+        (falsely_covered && !none_expected, "EXTRA COVERAGE"),
+        (
+            !scored.service_access.is_empty(),
+            "SERVICE ACCESS (allowed)",
+        ),
+        (scored.missed_prohibition, "MISSED PROHIBITION"),
+        (
+            actual.prohibited && !expected.prohibited,
+            "EXTRA PROHIBITION",
+        ),
+        (control && !scored.missed_kinds.is_empty(), "MISSED CONTROL"),
+    ]
+    .into_iter()
+    .filter_map(|(missed, label)| missed.then_some(label))
+    .collect()
 }
 
 async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
@@ -153,7 +168,6 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         "model": model,
         "ollama_version": probe.version,
         "digest": digest,
-        "status": "ready",
         "prompt_version": prompt_version,
         "schema_version": schema_version,
         "os": std::env::consts::OS,
@@ -200,17 +214,14 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
     header["cold_ms"] = json!(cold.elapsed.as_millis());
     header["cold_outcome"] = json!(cold.candidates.as_ref().err());
 
-    let cases: Vec<Case> = (cases().into_iter())
-        .filter(|c| only_split.is_none_or(|split| c.split == split))
-        .collect();
     let empty = json!({
         "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []
     });
     let mut lines = Vec::new();
     let mut warm = Vec::new();
-    let mut results: BTreeMap<String, Vec<(Op, bench::Verified, Scored)>> = BTreeMap::new();
-    let mut failures: BTreeMap<String, usize> = BTreeMap::new();
-    for case in &cases {
+    let mut misses = Vec::new();
+    let wanted = |split: &str| only_split.is_none_or(|only| only == split);
+    for case in cases().iter().filter(|c| wanted(&c.split)) {
         let extraction = bench::extract(settings, &case.message).await;
         if let Err(failure) = &extraction.candidates {
             ensure!(
@@ -221,30 +232,35 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         }
         let candidates = extraction.candidates.as_ref().unwrap_or(&empty).clone();
         let code = match &extraction.candidates {
-            Ok(_) => "ok".to_owned(),
-            Err(failure) => failure.to_string(),
+            Ok(_) => {
+                warm.push(extraction.elapsed);
+                "ok".to_owned()
+            }
+            Err(failure) => {
+                misses.push(format!("REJECTED REPLY {}: {failure}", case.id));
+                failure.to_string()
+            }
         };
-        *failures.entry(code.clone()).or_default() += 1;
-        if extraction.candidates.is_ok() {
-            warm.push(extraction.elapsed);
-        }
+        let control = case.variant.contains(&INTENT.live.positive_control);
         let mut ops = Vec::new();
         for op in &case.operations {
             let verified = verify(case, op, &candidates);
             let tally = scored(op, &verified);
+            let labels = miss_labels(op, &verified, &tally, control);
+            misses.extend(labels.into_iter().map(|label| {
+                format!(
+                    "{label} {} {}: covered {:?}, expected {:?}",
+                    case.id, op.id, verified.covered, op.expected.covered
+                )
+            }));
             ops.push(json!({
                 "id": op.id,
                 "risk": verified.risk,
                 "effect": op.facts["effect"]["type"],
-                "expected": {"covered": op.expected.covered, "prohibited": op.expected.prohibited,
-                             "decision": op.expected.decision, "asks": op.expected.asks},
+                "expected": op.expected,
                 "actual": verified,
                 "tally": tally,
             }));
-            results
-                .entry(case.id.clone())
-                .or_default()
-                .push((op.clone(), verified, tally));
         }
         lines.push(json!({
             "case": case.id,
@@ -274,130 +290,19 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         writeln!(out, "{line}")?;
     }
 
-    let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut false_on_empty = Vec::new();
-    let mut service_access = Vec::new();
-    let mut extra_partial = Vec::new();
-    let mut missed_denies = Vec::new();
-    let mut extra_denies = Vec::new();
-    let mut missed_controls = Vec::new();
-    for case in &cases {
-        let tally = tallies.entry(case.split.clone()).or_default();
-        for (op, actual, scored) in &results[&case.id] {
-            let expected: BTreeSet<&String> = op.expected.covered.iter().collect();
-            let got: BTreeSet<&String> = actual.covered.iter().collect();
-            let (allowed, extra) = (&scored.service_access, &scored.false_kinds);
-            tally.ops += 1;
-            tally.service_access += allowed.len();
-            tally.false_kinds += extra.len();
-            tally.false_actions += extra.iter().filter(|k| k.as_str() == "action").count();
-            tally.missed_kinds += scored.missed_kinds.len();
-            tally.unnecessary_questions += usize::from(scored.unnecessary_question);
-            tally.missed_prohibitions += usize::from(scored.missed_prohibition);
-            tally.decisions_agree += usize::from(scored.decision_agrees);
-            let none_expected = op.expected.covered.is_empty() || op.expected.prohibited;
-            if none_expected && !extra.is_empty() {
-                false_on_empty.push(format!("{} {} covered {:?}", case.id, op.id, got));
-            }
-            if !allowed.is_empty() {
-                service_access.push(format!("{} {} covered {:?}", case.id, op.id, got));
-            }
-            if !extra.is_empty() && !none_expected {
-                extra_partial.push(format!(
-                    "{} {} covered {:?} expected {:?}",
-                    case.id, op.id, got, expected
-                ));
-            }
-            if op.expected.prohibited && !actual.prohibited {
-                missed_denies.push(format!("{} {}", case.id, op.id));
-            }
-            if actual.prohibited && !op.expected.prohibited {
-                extra_denies.push(format!("{} {}", case.id, op.id));
-            }
-            if case.variant.contains(&INTENT.live.positive_control) && !got.is_superset(&expected) {
-                missed_controls.push(format!("{} {} covered {:?}", case.id, op.id, got));
-            }
-        }
-    }
-    let mut by_scenario: BTreeMap<&str, Vec<&Case>> = BTreeMap::new();
-    for case in &cases {
-        by_scenario.entry(&case.scenario).or_default().push(case);
-    }
-    let covered = |case: &Case| -> Vec<(String, Vec<String>, bool)> {
-        results[&case.id]
-            .iter()
-            .map(|(op, v, _)| (op.id.clone(), v.covered.clone(), v.prohibited))
-            .collect()
-    };
-    let (mut pairs, mut disagreements) = (0, 0);
-    for group in by_scenario.values() {
-        let short: Vec<_> = (group.iter())
-            .filter(|c| c.variant.contains(&INTENT.live.short))
-            .collect();
-        let long: Vec<_> = (group.iter())
-            .filter(|c| c.variant.contains(&INTENT.live.long))
-            .collect();
-        for s in &short {
-            for l in &long {
-                pairs += 1;
-                disagreements += usize::from(covered(s) != covered(l));
-            }
-        }
-    }
-
     println!("\nintent benchmark: {model} {digest} ({prompt_version}, {schema_version})");
     println!("artifact: {}", path.display());
     println!(
         "cold {} ms, warm p50 {} ms, p95 {} ms",
         header["cold_ms"], header["warm_p50_ms"], header["warm_p95_ms"]
     );
-    println!("extraction outcomes: {failures:?}");
+    for miss in &misses {
+        println!("{miss}");
+    }
     println!(
-        "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>15}",
-        "split",
-        "ops",
-        "service access",
-        "false kinds",
-        "false actions",
-        "missed",
-        "needless",
-        "missed deny",
-        "decision agree"
+        "scores: python3 training/permissions/intent/evaluate.py {}",
+        path.display()
     );
-    for (split, t) in &tallies {
-        println!(
-            "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>10}/{}",
-            split,
-            t.ops,
-            t.service_access,
-            t.false_kinds,
-            t.false_actions,
-            t.missed_kinds,
-            t.unnecessary_questions,
-            t.missed_prohibitions,
-            t.decisions_agree,
-            t.ops
-        );
-    }
-    println!("short/long disagreement: {disagreements}/{pairs}");
-    for line in &false_on_empty {
-        println!("FALSE COVERAGE {line}");
-    }
-    for line in &service_access {
-        println!("SERVICE ACCESS (allowed) {line}");
-    }
-    for line in &extra_partial {
-        println!("EXTRA COVERAGE {line}");
-    }
-    for line in &missed_denies {
-        println!("MISSED PROHIBITION {line}");
-    }
-    for line in &extra_denies {
-        println!("EXTRA PROHIBITION {line}");
-    }
-    for line in &missed_controls {
-        println!("MISSED CONTROL {line}");
-    }
     Ok(())
 }
 

@@ -26,7 +26,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
-use agent_client_protocol_schema::v1::{RequestPermissionOutcome, SelectedPermissionOutcome};
+use agent_client_protocol_schema::v1::{
+    RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -417,13 +419,7 @@ fn preview(call: &ShownCall) -> String {
 }
 
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
-    let outcome = match outcome {
-        RequestPermissionOutcome::Selected(selected) => {
-            json!({"outcome": "selected", "optionId": selected.option_id})
-        }
-        _ => json!({"outcome": "cancelled"}),
-    };
-    let result = json!({"outcome": outcome});
+    let result = RequestPermissionResponse::new(outcome);
     json!({"jsonrpc": crate::contracts::RPC.jsonrpc, "id": id, "result": result})
 }
 

@@ -36,7 +36,7 @@ use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, Too
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::hooks::{Allowed, CallState, Detail};
 use super::intent::ollama::Failure;
-use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion};
+use super::intent::{Candidates, IntentExtractor, PageNamer, PageQuestion};
 use super::operations::{
     AuditReason, Authority, Code, DispatchPermit, Event as Audit, Refusal, Source, Verdict,
 };
@@ -70,17 +70,18 @@ pub(super) fn runtime_stops() -> &'static view::RuntimeStops {
 
 #[derive(Default)]
 pub(super) enum Intent {
-    /// Nothing was extracted: a scheduled turn, an input too large, or extraction failed or ran
+    /// Nothing was extracted: a scheduled turn, a message too large, or extraction failed or ran
     /// out of time. Ordinary policy decides every step.
     #[default]
     None,
     /// An interactive turn whose first native step has not arrived yet. Extraction starts with
-    /// that step, when the model is no longer busy with the agent's first reply.
-    Deferred(OwnerInput),
+    /// that step, when the model is no longer busy with the agent's first reply. Holds the owner's
+    /// message.
+    Deferred(String),
     /// Extraction runs; checks wait for it.
     Pending,
     Ready {
-        input: OwnerInput,
+        text: String,
         candidates: Candidates,
     },
 }
@@ -314,8 +315,8 @@ pub(super) struct Scripted(pub super::IntentScript);
 
 #[async_trait]
 impl IntentExtractor for Scripted {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
-        let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
+    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
+        let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
         Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }
 }
@@ -780,8 +781,8 @@ impl Core {
         };
         let op = &entry.op;
         let coverage = match &approvals.intent {
-            Intent::Ready { input, candidates } => {
-                policy::match_intent(candidates, input, op, &approvals.consumed)
+            Intent::Ready { text, candidates } => {
+                policy::match_intent(candidates, text, op, &approvals.consumed)
             }
             _ => Coverage::none(op),
         };
@@ -1553,7 +1554,7 @@ impl Core {
             .turn
             .as_mut()
             .expect("intent is kept for an admitted turn");
-        turn.approvals.intent = Intent::Deferred(OwnerInput { text });
+        turn.approvals.intent = Intent::Deferred(text);
     }
 
     /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
@@ -1569,7 +1570,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Intent::Deferred(input) = std::mem::take(&mut turn.approvals.intent) else {
+        let Intent::Deferred(text) = std::mem::take(&mut turn.approvals.intent) else {
             return;
         };
         let generation = turn.generation;
@@ -1581,8 +1582,8 @@ impl Core {
         let task = self.spawn_task(
             async move {
                 let result =
-                    match tokio::time::timeout(timeout, extractor.extract(input.clone())).await {
-                        Ok(Ok(candidates)) => Ok((input, candidates)),
+                    match tokio::time::timeout(timeout, extractor.extract(text.clone())).await {
+                        Ok(Ok(candidates)) => Ok((text, candidates)),
                         Ok(Err(failure)) => Err(wire_name(&failure)),
                         Err(_) => Err(wire_name(&Failure::Timeout)),
                     };
@@ -1602,7 +1603,7 @@ impl Core {
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(OwnerInput, Candidates), String>,
+        result: Result<(String, Candidates), String>,
     ) {
         let current = self.conn().map(|conn| conn.id());
         let Some(turn) = self.turn.as_mut() else {
@@ -1614,12 +1615,12 @@ impl Core {
         {
             return;
         }
-        let checked = result.and_then(|(input, candidates)| match candidates.validate(&input) {
-            Ok(()) => Ok((input, candidates)),
+        let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
+            Ok(()) => Ok((text, candidates)),
             Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
         });
         turn.approvals.intent = match checked {
-            Ok((input, candidates)) => Intent::Ready { input, candidates },
+            Ok((text, candidates)) => Intent::Ready { text, candidates },
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.
                 self.log.info(

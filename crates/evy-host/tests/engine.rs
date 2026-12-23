@@ -1278,11 +1278,12 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_import_is_retried_under_a_new_session_id() {
     type Fail = fn(&FakeAdapter);
-    let faults: [(bool, Fail); 2] = [
-        (false, FakeAdapter::fail_next_import),
-        (true, FakeAdapter::corrupt_next_import),
+    // What fails, and whether the import itself succeeded before it.
+    let faults: [(&str, bool, Fail); 2] = [
+        ("import", false, FakeAdapter::fail_next_import),
+        ("load", true, FakeAdapter::corrupt_next_import),
     ];
-    for (imported, fail) in faults {
+    for (cause, imported, fail) in faults {
         let fixture = HostFixture::new();
         let hermes = &fixture.fakes.hermes;
         let mut host = fixture.ready().await;
@@ -1291,28 +1292,33 @@ async fn a_failing_import_is_retried_under_a_new_session_id() {
 
         fail(hermes);
         let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-        assert!(failed.turn_id.is_none() && !failed.cancelled, "{failed:?}");
+        assert!(
+            failed.turn_id.is_none() && !failed.cancelled,
+            "{cause}: {failed:?}"
+        );
         let error = failed.error.as_deref().unwrap();
-        assert_eq!(error.contains("loading"), imported, "{error}");
+        assert_eq!(error.contains("loading"), imported, "{cause}: {error}");
         assert!(
             host.store
                 .runtime_session(&conv, RuntimeKind::Hermes)
                 .unwrap()
                 .is_none(),
-            "no mapping after {error}"
+            "{cause}: no mapping after {error}"
         );
 
         let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
-        assert_eq!(ok.ok(), FX.recall.code.answer);
+        assert!(ok.turn_id.is_some(), "{cause}: {ok:?}");
+        assert_eq!(ok.text, FX.recall.code.answer, "{cause}");
         let imports = hermes.imports();
-        assert_eq!(imports.len(), 2);
-        assert_eq!((imports[0].ok, imports[1].ok), (imported, true));
-        assert_ne!(imports[0].session_id, imports[1].session_id);
+        assert_eq!(imports.len(), 2, "{cause}");
+        assert_eq!((imports[0].ok, imports[1].ok), (imported, true), "{cause}");
+        assert_ne!(imports[0].session_id, imports[1].session_id, "{cause}");
         assert_eq!(
             host.row(&conv, RuntimeKind::Hermes).session_id,
-            imports[1].session_id
+            imports[1].session_id,
+            "{cause}"
         );
-        assert_eq!(host.turn_ids(&conv).len(), 2);
+        assert_eq!(host.turn_ids(&conv).len(), 2, "{cause}");
         host.shutdown().await;
         fixture.assert_intact();
     }
@@ -3687,22 +3693,10 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
         s.grants == grants[1..]
     })
     .await;
-    // Until it can be read again, a protected step is neither asked about nor dispatched, and
-    // routine work runs without a record.
-    let recorded = || -> i64 {
-        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
-            .unwrap()
-    };
-    let before = recorded();
     let unread = hook.check("unread", form).await;
     assert!(denied(&unread, reason("store_unavailable")), "{unread}");
     host.wait_logged("reading the saved permissions for operation ")
         .await;
-    assert!(host.snap().pending_approvals.is_empty());
-    let routine = hook.check("routine", call("workspace_write")).await;
-    assert!(allowed(&routine), "{routine}");
-    assert!(hook.report(&routine).await.is_some());
-    assert_eq!(recorded(), before);
     db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
         .unwrap();
     assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
@@ -3715,6 +3709,50 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(host.stop(&chat).await.cancelled);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
+    host.shutdown().await;
+}
+
+/// A saved grant EVY could not have written makes the store unavailable: a protected step is
+/// neither asked about nor dispatched, and routine work runs without a record.
+#[tokio::test]
+async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let page = call("mail_page");
+    let waiting = hook.ask("first", page);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(allowed(&reply), "{reply}");
+    assert!(hook.report(&reply).await.is_some());
+    let saved = host
+        .wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await
+        .grants;
+
+    let path = DataLayout::new(&fixture.dir).permissions_db();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("UPDATE grants SET kind = '' WHERE id = ?1", [&saved[0].id])
+        .unwrap();
+    let recorded = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = recorded();
+    let protected = hook.check("protected", page).await;
+    assert!(
+        denied(&protected, reason("store_unavailable")),
+        "{protected}"
+    );
+    host.wait_logged("reading the saved permissions for operation ")
+        .await;
+    assert!(host.snap().pending_approvals.is_empty());
+
+    let routine = hook.check("routine", call("workspace_write")).await;
+    assert!(allowed(&routine), "{routine}");
+    assert!(hook.report(&routine).await.is_some());
+    assert_eq!(recorded(), before);
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 

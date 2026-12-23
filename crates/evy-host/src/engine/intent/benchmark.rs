@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::ollama::OllamaExtractor;
 pub use super::ollama::{Failure, Probe};
-use super::{Candidates, OwnerInput, PageQuestion};
+use super::{Candidates, PageQuestion};
 use crate::config::Settings;
 use crate::contracts::{INTENT, PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::engine::facts;
@@ -85,10 +85,9 @@ impl fmt::Debug for Extraction {
 
 /// Run the host's extractor once on `message`.
 pub async fn extract(settings: &Settings, message: &str) -> Extraction {
-    let input = owner_input(message);
     let extractor = OllamaExtractor::new(settings);
     let started = Instant::now();
-    let result = extractor.run(&input).await;
+    let result = extractor.run(message).await;
     let elapsed = started.elapsed();
     let candidates = result.map(|c| serde_json::to_value(c).expect("candidates serialize"));
     Extraction {
@@ -131,7 +130,6 @@ pub fn verify(
     facts: &Value,
     parameters: &Value,
 ) -> Result<Verified> {
-    let input = owner_input(message);
     let candidates = Candidates::parse(&candidates.to_string())?;
     let op = Operation::new(
         id,
@@ -139,7 +137,7 @@ pub fn verify(
         serde_json::from_value(facts.clone()).context("facts")?,
         parameters.clone(),
     )?;
-    let coverage = match_intent(&candidates, &input, &op, &BTreeSet::new());
+    let coverage = match_intent(&candidates, message, &op, &BTreeSet::new());
     let assessment = assess(&op);
     let decision = decide(&op, &assessment, &coverage, &[]).decision;
     let (decided, asks) = match &decision {
@@ -163,10 +161,4 @@ pub fn verify(
         decision: wire_name(&decided),
         asks,
     })
-}
-
-fn owner_input(message: &str) -> OwnerInput {
-    OwnerInput {
-        text: message.to_owned(),
-    }
 }

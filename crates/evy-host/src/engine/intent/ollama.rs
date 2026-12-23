@@ -28,7 +28,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use super::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, quoted_spans};
+use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
@@ -264,9 +264,10 @@ impl OllamaExtractor {
 
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
     /// choice; every other failure is its reason code.
-    pub(crate) async fn run(&self, input: &OwnerInput) -> Result<Candidates, Failure> {
+    pub(crate) async fn run(&self, message: &str) -> Result<Candidates, Failure> {
         let chat = INTENT.chat();
-        let Some(request) = self.request(&chat, user_turn(input), self.limits.max_request_bytes)?
+        let Some(request) =
+            self.request(&chat, user_turn(message), self.limits.max_request_bytes)?
         else {
             return Ok(Candidates {
                 unresolved: vec![INTENT.over_budget.clone()],
@@ -282,7 +283,7 @@ impl OllamaExtractor {
         let candidates =
             Candidates::parse(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)?;
         candidates
-            .validate(input)
+            .validate(message)
             .map_err(|_invalid| Failure::InvalidEvidence)?;
         Ok(candidates)
     }
@@ -400,8 +401,8 @@ impl OllamaExtractor {
 
 #[async_trait]
 impl IntentExtractor for OllamaExtractor {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
-        self.run(&input).await
+    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
+        self.run(&message).await
     }
 }
 
@@ -434,12 +435,11 @@ fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     clippy::string_slice,
     reason = "quoted_spans returns char_indices positions"
 )]
-fn user_turn(input: &OwnerInput) -> String {
+fn user_turn(message: &str) -> String {
     let u = &INTENT.user;
-    let text = &input.text;
-    let quoted: Vec<String> = quoted_spans(text)
+    let quoted: Vec<String> = quoted_spans(message)
         .into_iter()
-        .map(|(start, end)| fill(&u.quoted_item, &[("text", &text[start..end])]))
+        .map(|(start, end)| fill(&u.quoted_item, &[("text", &message[start..end])]))
         .collect();
     let quoted = if quoted.is_empty() {
         u.none.clone()
@@ -447,7 +447,7 @@ fn user_turn(input: &OwnerInput) -> String {
         quoted.join("\n")
     };
     [
-        fill(&u.message, &[("text", text)]),
+        fill(&u.message, &[("text", message)]),
         fill(&u.quoted, &[("items", &quoted)]),
         u.no_selections.clone(),
     ]
@@ -676,17 +676,11 @@ mod tests {
         .unwrap()
     }
 
-    fn input() -> OwnerInput {
-        OwnerInput {
-            text: FX.input.text.clone(),
-        }
-    }
-
     async fn extract_with(reply: Reply) -> (Result<Candidates, Failure>, Arc<Fake>) {
         let fake = Fake::new(reply);
         let endpoint = serve(fake.clone()).await;
         let result = OllamaExtractor::new(&settings(&endpoint, None))
-            .run(&input())
+            .run(&FX.input.text)
             .await;
         (result, fake)
     }
@@ -796,7 +790,7 @@ mod tests {
         let reply = FX.replies.valid.to_string();
         let fake = Fake::new(Reply::Content(reply.clone()));
         let settings = settings(&serve(fake.clone()).await, None);
-        let result = OllamaExtractor::new(&settings).run(&input()).await;
+        let result = OllamaExtractor::new(&settings).run(&FX.input.text).await;
         assert_eq!(result.unwrap(), Candidates::parse(&reply).unwrap());
         let chats = fake.chats.lock().unwrap();
         let [body] = chats.as_slice() else {
@@ -877,7 +871,7 @@ mod tests {
         let endpoint = serve(fake).await;
         let extractor = OllamaExtractor::new(&settings(&endpoint, Some(FX.fake.timeout)));
         let started = tokio::time::Instant::now();
-        assert_eq!(extractor.run(&input()).await, Err(Failure::Timeout));
+        assert_eq!(extractor.run(&FX.input.text).await, Err(Failure::Timeout));
         assert!(started.elapsed() < FX.fake.delay);
     }
 
@@ -910,7 +904,10 @@ mod tests {
             OllamaManagement::External
         );
         let extractor = OllamaExtractor::new(&settings);
-        assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
+        assert_eq!(
+            extractor.run(&FX.input.text).await,
+            Err(Failure::NotLoopback)
+        );
         assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
         assert!(
             futures::FutureExt::now_or_never(listener.accept()).is_none(),
@@ -926,9 +923,8 @@ mod tests {
         let limit = settings.engine().intent.limits.max_request_bytes;
         let filler = &FX.fake.filler;
         // The decisive request comes last, after the budget.
-        let mut input = input();
-        input.text = format!("{}{}", filler.repeat(limit / filler.len()), input.text);
-        let candidates = OllamaExtractor::new(&settings).run(&input).await.unwrap();
+        let message = format!("{}{}", filler.repeat(limit / filler.len()), FX.input.text);
+        let candidates = OllamaExtractor::new(&settings).run(&message).await.unwrap();
         assert!(candidates.requests.is_empty());
         assert_eq!(
             candidates.unresolved,
@@ -982,7 +978,10 @@ mod tests {
             .unwrap();
         let endpoint = fill(&FX.fake.endpoint, &[("addr", &addr.to_string())]);
         let extractor = OllamaExtractor::new(&settings(&endpoint, None));
-        assert_eq!(extractor.run(&input()).await, Err(Failure::Unreachable));
+        assert_eq!(
+            extractor.run(&FX.input.text).await,
+            Err(Failure::Unreachable)
+        );
         assert_eq!(extractor.probe().await.failure, Some(Failure::Unreachable));
     }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use evy_host::intent_benchmark as bench;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// `config/fixtures/host/intent.json` (the sections the benchmark reads).
@@ -29,24 +29,13 @@ pub struct Live {
     /// Like `file`, for a run of one `{split}`, so it never replaces a full run.
     pub split_file: String,
     pub digest_prefix: usize,
-    pub unload: Unload,
     /// Sent once after unloading the model, to measure a cold start.
     pub warm_up: String,
     /// Extra coverage the owner's rulings allow: a request to look at something on a service
     /// may cover the access of a booking or payment on that service (never its action).
     pub access_through_service: ThroughService,
-    /// Variant tags.
+    /// Variant tag.
     pub positive_control: String,
-    pub short: String,
-    pub long: String,
-}
-
-/// The Ollama request that unloads a model.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Unload {
-    pub path: String,
-    pub keep_alive: u64,
 }
 
 #[derive(Deserialize)]
@@ -86,13 +75,24 @@ pub struct Op {
 }
 
 /// The host's outcome for one operation, as `bench::verify` reports it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expected {
     pub covered: Vec<String>,
     pub prohibited: bool,
     pub decision: String,
     pub asks: Vec<String>,
+}
+
+impl From<bench::Verified> for Expected {
+    fn from(verified: bench::Verified) -> Expected {
+        Expected {
+            covered: verified.covered,
+            prohibited: verified.prohibited,
+            decision: verified.decision,
+            asks: verified.asks,
+        }
+    }
 }
 
 pub static INTENT: LazyLock<Intent> = LazyLock::new(|| {

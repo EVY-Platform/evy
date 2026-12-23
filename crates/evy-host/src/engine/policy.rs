@@ -43,7 +43,7 @@ use std::path::{Component, Path};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::intent::{Candidates, OwnerInput, Term};
+use super::intent::{Candidates, Term};
 use crate::contracts::PERMISSIONS;
 use crate::runtime::RuntimeKind;
 
@@ -1356,7 +1356,7 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
 }
 
 /// Which kinds of `op` the owner's current instruction covers, from the extractor's
-/// `candidates` and the authenticated `input` they were extracted from.
+/// `candidates` and the authenticated `message` they were extracted from.
 ///
 /// A quote is never enough. The candidate's verb must mean the operation's verified effect and
 /// its target must name the operation's verified resource, by a name the integration vouches
@@ -1372,12 +1372,12 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
 /// are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
-    input: &OwnerInput,
+    message: &str,
     op: &Operation,
     spent: &BTreeSet<usize>,
 ) -> Coverage {
     let mut coverage = Coverage::none(op);
-    if op.source() != TaskSource::Interactive || candidates.validate(input).is_err() {
+    if op.source() != TaskSource::Interactive || candidates.validate(message).is_err() {
         return coverage;
     }
     let rules = &PERMISSIONS.intent;
@@ -2363,10 +2363,9 @@ pub(crate) mod tests {
         }
         for case in &intent.cases {
             let name = &case.name;
-            let input = intent_input(case);
             let decisions = RuntimeKind::ALL.map(|runtime| {
                 let op = operation(name, &case.operation, &case.vary, runtime);
-                let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
+                let coverage = match_intent(&case.candidates, &case.text, &op, &BTreeSet::new());
                 assert_eq!(coverage.operation, op.id(), "{name}");
                 let covered: Vec<Kind> = coverage.kinds.iter().copied().collect();
                 assert_eq!(covered, case.covered, "{name}: covered kinds");
@@ -2381,12 +2380,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn intent_input(case: &IntentCase) -> OwnerInput {
-        OwnerInput {
-            text: case.text.clone(),
-        }
-    }
-
     #[test]
     fn policy_an_access_request_never_covers_an_action() {
         let mut covered_access = false;
@@ -2395,8 +2388,7 @@ pub(crate) mod tests {
             candidates.requests.retain(|r| r.kind == Kind::Access);
             for runtime in RuntimeKind::ALL {
                 let op = operation(&case.name, &case.operation, &case.vary, runtime);
-                let coverage =
-                    match_intent(&candidates, &intent_input(case), &op, &BTreeSet::new());
+                let coverage = match_intent(&candidates, &case.text, &op, &BTreeSet::new());
                 assert!(!coverage.kinds.contains(&Kind::Action), "{}", case.name);
                 let pays = matches!(op.effect().kind(), EffectKind::Pay | EffectKind::Submit);
                 covered_access |= pays && coverage.kinds.contains(&Kind::Access);
@@ -2458,8 +2450,7 @@ pub(crate) mod tests {
             exclusions,
             ..Candidates::default()
         };
-        let input = OwnerInput { text };
-        match_intent(&candidates, &input, op, &BTreeSet::new())
+        match_intent(&candidates, &text, op, &BTreeSet::new())
     }
 
     fn ruled(op: &Operation, coverage: &Coverage) -> Decision {
@@ -2658,8 +2649,7 @@ pub(crate) mod tests {
             ],
             ..Candidates::default()
         };
-        let input = OwnerInput { text: text.into() };
-        let both = match_intent(&candidates, &input, &draft, &BTreeSet::new());
+        let both = match_intent(&candidates, text, &draft, &BTreeSet::new());
         assert!(both.prohibited, "a later exact name still denies");
         assert_eq!(
             ruled(&draft, &both),

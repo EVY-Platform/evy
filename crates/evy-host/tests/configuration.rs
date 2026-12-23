@@ -315,11 +315,7 @@ fn every_resource_and_fixture_has_a_reader() {
         let by_macro = file
             .strip_prefix(&contracts)
             .is_ok_and(|name| readers.contains(&format!("resource!({name:?})")));
-        // `python -m unittest` names a test by its module.
-        let by_module = (rel.strip_suffix("_test.py"))
-            .and_then(|path| path.rsplit('/').next())
-            .is_some_and(|name| readers.contains(&format!("{name}_test")));
-        if !by_macro && !by_module && !readers.contains(&rel) {
+        if !by_macro && !readers.contains(&rel) {
             unread.push(rel);
         }
     }

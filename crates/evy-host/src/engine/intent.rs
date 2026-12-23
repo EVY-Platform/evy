@@ -1,7 +1,7 @@
 //! Owner intent: what the authenticated owner asked for in the current turn, as candidates a
 //! local extractor proposes and the host then verifies.
 //!
-//! This module is the interface only. An [`IntentExtractor`] turns one [`OwnerInput`] into
+//! This module is the interface only. An [`IntentExtractor`] turns the owner's message into
 //! [`Candidates`]. Nothing here grants anything: a candidate is a hint that
 //! [`super::policy::match_intent`] compares with the verified facts of one operation. The
 //! candidates are parsed strictly (no extra fields, no unsupported kinds) and every quoted piece
@@ -21,13 +21,6 @@ use crate::contracts::PERMISSIONS;
 #[cfg(feature = "test-support")]
 pub mod benchmark;
 pub(crate) mod ollama;
-
-/// What the extractor is given: authenticated owner text. Never runtime summaries, web content,
-/// synced history or anything a model wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OwnerInput {
-    pub text: String,
-}
 
 /// The extractor's proposal for one owner turn. Zero or many requests are both valid.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,17 +93,17 @@ impl Candidates {
         serde_json::from_str(json).context("the intent candidates are not in the agreed shape")
     }
 
-    /// Every piece of evidence must be the owner's own words: present in the authenticated
-    /// text, and not only inside something the owner quoted.
-    pub(crate) fn validate(&self, input: &OwnerInput) -> Result<()> {
-        let quoted = quoted_spans(&input.text);
+    /// Every piece of evidence must be the owner's own words: present in `message`, the
+    /// authenticated text, and not only inside something the owner quoted.
+    pub(crate) fn validate(&self, message: &str) -> Result<()> {
+        let quoted = quoted_spans(message);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
             .chain(self.constraints.iter().map(|c| &c.evidence))
             .chain(self.exclusions.iter().map(|e| &e.evidence));
         for quote in evidence {
             let quote = quote.trim();
             ensure!(!quote.is_empty(), "a candidate has no evidence");
-            if !said_by_owner(&input.text, quote, &quoted) {
+            if !said_by_owner(message, quote, &quoted) {
                 // The evidence itself is turn-local owner text: never echo it.
                 bail!("a candidate's evidence is not in the owner's own words");
             }
@@ -164,7 +157,9 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
 /// its first native step, off the engine loop; neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates, ollama::Failure>;
+    /// `message` is authenticated owner text: never runtime summaries, web content, synced history
+    /// or anything a model wrote.
+    async fn extract(&self, message: String) -> Result<Candidates, ollama::Failure>;
 }
 
 /// No local extractor: every turn gets no candidates, so nothing is covered by inference.
@@ -173,7 +168,7 @@ pub(crate) struct Unavailable;
 
 #[async_trait]
 impl IntentExtractor for Unavailable {
-    async fn extract(&self, _input: OwnerInput) -> Result<Candidates, ollama::Failure> {
+    async fn extract(&self, _message: String) -> Result<Candidates, ollama::Failure> {
         Ok(Candidates::default())
     }
 }
@@ -260,12 +255,6 @@ mod tests {
         .unwrap()
     });
 
-    fn input(text: &str) -> OwnerInput {
-        OwnerInput {
-            text: text.to_owned(),
-        }
-    }
-
     #[test]
     fn intent_example_reply_parses_into_typed_candidates() {
         let example = &FX.intent.example;
@@ -278,7 +267,7 @@ mod tests {
         assert_eq!(requests, example.requests);
         assert_eq!(candidates.unresolved, example.unresolved);
         assert!(candidates.constraints.is_empty() && candidates.exclusions.is_empty());
-        candidates.validate(&input(&example.text)).unwrap();
+        candidates.validate(&example.text).unwrap();
         let empty = serde_json::to_string(&serde_json::json!({
             "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []
         }))
@@ -316,7 +305,7 @@ mod tests {
         assert!(FX.intent.evidence.iter().any(|c| !c.accepted));
         for case in &FX.intent.evidence {
             let candidates = Candidates::parse(&case.reply.to_string()).unwrap();
-            let result = candidates.validate(&input(&case.text));
+            let result = candidates.validate(&case.text);
             assert_eq!(result.is_ok(), case.accepted, "{}", case.why);
             // A refusal never repeats the owner's text or what the model claimed they said.
             let Err(error) = result else { continue };
