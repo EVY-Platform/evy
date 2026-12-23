@@ -140,7 +140,7 @@ impl<A: RuntimeAdapter> Harness<A> {
     async fn import(&self, conn: &AcpConnection, turns: &[HistoryTurn]) -> String {
         let session = imported_session_id();
         (self.adapter.import_history(&session, turns).await)
-            .unwrap_or_else(|e| panic!("import {session}: {e:#}"));
+            .unwrap_or_else(|e| panic!("import: {e:#}"));
         let dropped = self.load(conn, &session).await;
         // The load replays a user and an assistant message per turn.
         assert!(
@@ -154,7 +154,7 @@ impl<A: RuntimeAdapter> Harness<A> {
 
     async fn load(&self, conn: &AcpConnection, session: &str) -> u64 {
         let dropped = (conn.load_session(session, &self.cwd()).await)
-            .unwrap_or_else(|e| panic!("load {session}: {e:#}"));
+            .unwrap_or_else(|e| panic!("load: {e:#}"));
         self.route.assert_attached(session);
         dropped
     }

@@ -78,7 +78,7 @@ impl HookRoute {
         let attached = self.attached.lock().unwrap();
         assert!(
             attached.iter().any(|s| s == session),
-            "the hook of {session} did not attach"
+            "the session's hook did not attach"
         );
     }
 }
