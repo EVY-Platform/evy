@@ -190,6 +190,13 @@
       "expect": null
     }
   ],
+  "probe": {
+    "answers": "echo google-chrome.desktop",
+    "reply": "google-chrome.desktop\n",
+    "fails": "echo google-chrome.desktop; exit 1",
+    "hangs": "echo google-chrome.desktop; sleep 600",
+    "limit_ms": 200
+  },
   "app_install": {
     "home": "{root}/home",
     "requirement": [

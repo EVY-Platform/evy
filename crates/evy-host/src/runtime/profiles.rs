@@ -244,7 +244,7 @@ pub fn identity(kind: RuntimeKind, model: &ModelSettings) -> RuntimeIdentity {
 
 /// The four files of Pi's `agent/` directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PiProfile {
+pub(crate) struct PiProfile {
     pub models_json: String,
     pub settings_json: String,
     /// Holds this launch's credential: written owner-only.

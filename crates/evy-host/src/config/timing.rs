@@ -223,8 +223,12 @@ pub struct InstallTiming {
     pub read_timeout: Duration,
     #[serde(rename = "step_timeout_ms", with = "ms")]
     pub step_timeout: Duration,
+    #[serde(rename = "check_timeout_ms", with = "ms")]
+    pub check_timeout: Duration,
     #[serde(rename = "cleanup_timeout_ms", with = "ms")]
     pub cleanup_timeout: Duration,
+    #[serde(rename = "default_browser_timeout_ms", with = "ms")]
+    pub default_browser_timeout: Duration,
 }
 
 /// The durations of [`PiLifecycle`](super::operational::PiLifecycle).

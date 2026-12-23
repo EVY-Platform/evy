@@ -217,8 +217,12 @@ pub struct InstallSettings {
     pub read_timeout: Duration,
     /// One step (a download, an unpack or a command) fails after this long.
     pub step_timeout: Duration,
-    /// The cleanup of a dropped install stops waiting after this long.
+    /// A check that runs what was installed fails after this long.
+    pub check_timeout: Duration,
+    /// Detaching an app's disk image fails after this long.
     pub cleanup_timeout: Duration,
+    /// The owner's default browser is unknown when the OS has not named it after this long.
+    pub default_browser_timeout: Duration,
     /// Lines of a failed command's output kept for its error.
     pub output_tail_lines: usize,
     /// The largest app download.
@@ -353,7 +357,9 @@ impl Operational {
                 connect_timeout: t.install.connect_timeout,
                 read_timeout: t.install.read_timeout,
                 step_timeout: t.install.step_timeout,
+                check_timeout: t.install.check_timeout,
                 cleanup_timeout: t.install.cleanup_timeout,
+                default_browser_timeout: t.install.default_browser_timeout,
                 output_tail_lines: l.install.output_tail_lines,
                 max_app_bytes: l.install.max_app_bytes,
             },

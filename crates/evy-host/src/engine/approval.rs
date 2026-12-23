@@ -10,10 +10,10 @@
 //!   is consumed once), looks up saved grants and decides. Each (session, call id) is checked
 //!   once per turn. Before an allow is answered, one store transaction checks its saved
 //!   grants again and records it as dispatched; routine work with no authority to record stays
-//!   in memory. A file call's path is resolved again just before that: one that leads to
-//!   another file, or to a changed one, is denied. A deny is recorded and answered at
-//!   once; a question holds the check until the owner answers, the question expires, the hook hangs up, or the turn is stopped, switched
-//!   or shut down. The hook's `report` records the outcome once, even after the turn ended.
+//!   in memory. A file call's path is resolved again after that, just before the answer: one
+//!   that leads to another file, or to a changed one, is denied, and its record ends failed. A
+//!   deny is recorded and answered at once; a question holds the check until the owner answers,
+//!   the question expires, the hook hangs up, or the turn is stopped, switched or shut down. The hook's `report` records the outcome once, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
 //!   operation; Remember (offered only when the decision table allows remembering) stages a
 //!   grant and saves it only after every check is approved and the hook reported the call.
@@ -228,11 +228,8 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Allowed on `authority`: a file call's path is resolved again first, then the allow is sent.
-    Committing {
-        authority: Vec<(Kind, Authority)>,
-        store_ok: bool,
-    },
+    /// Recorded as dispatched: a file call's path is resolved again, then the allow is sent.
+    Committed(Option<DispatchPermit>),
 }
 
 enum Asks {
@@ -909,7 +906,7 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, authority, store_ok);
+                self.begin_operation(id, &authority, store_ok);
             }
             Decision::Ask(_) if !store_ok => {
                 self.close_operation(id, Denial::StoreUnavailable, None);
@@ -944,37 +941,45 @@ impl Core {
             return;
         };
         deny(entry.reply, why);
+        if let OpState::Committed(Some(permit)) = &entry.state {
+            // It was recorded as dispatched, and never ran.
+            self.record_outcome(permit.idempotency_key(), false);
+        }
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
         }
         self.drop_questions_of(id);
     }
 
-    /// Let `id` run on `authority`. A file call's own path argument is resolved again first, off
-    /// the loop and within `tools.observe_wait`: unless it still finds the target that was
-    /// checked, in that time, nothing is dispatched.
-    fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
+    /// Let `id` run on `authority`. It is recorded as dispatched first, because the store can
+    /// block: a file call's own path argument is then resolved again, off the loop and within
+    /// `tools.observe_wait`, and the allow is sent only if it still finds the target that was
+    /// checked.
+    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         if !self.check_waiting(id) {
             return;
         }
-        let (Some(paths), Some(turn)) = (self.path_context(), self.turn.as_mut()) else {
+        let permit = match self.record_dispatch(id, authority, store_ok) {
+            Ok(permit) => permit,
+            Err(why) => return self.close_operation(id, why, None),
+        };
+        self.drop_questions_of(id);
+        let paths = self.path_context();
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let generation = turn.generation;
         let Some(entry) = turn.approvals.op_mut(id) else {
             return;
         };
-        entry.state = OpState::Committing {
-            authority,
-            store_ok,
-        };
+        entry.state = OpState::Committed(permit);
         let Some(target) = entry.target.clone() else {
-            return self.commit_operation(id);
+            return self.dispatch(id);
         };
-        let Ok(look) = facts::Look::of(entry.rule, entry.op.parameters()) else {
+        let look = facts::Look::of(entry.rule, entry.op.parameters());
+        let (Some(paths), Ok(look)) = (paths, look) else {
             return self.close_operation(id, Denial::Unavailable, None);
         };
-        self.drop_questions_of(id);
         let operation = id.to_owned();
         self.spawn_read(
             move || look.finds(&target, &paths),
@@ -986,7 +991,7 @@ impl Core {
         );
     }
 
-    /// The target of `operation` was read again: commit it if nothing changed and the call is
+    /// The target of `operation` was read again: allow it if nothing changed and the call is
     /// still the turn's, on the same connection, and still waiting.
     pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {
         let connection = self.conn().map(|conn| conn.id());
@@ -997,7 +1002,7 @@ impl Core {
         let Some(entry) = turn.approvals.op(operation) else {
             return;
         };
-        if !matches!(entry.state, OpState::Committing { .. }) {
+        if !matches!(entry.state, OpState::Committed(_)) {
             return;
         }
         if !current || Some(entry.op.context().connection) != connection {
@@ -1006,78 +1011,63 @@ impl Core {
         if !unchanged {
             return self.close_operation(operation, Denial::Changed, None);
         }
-        self.commit_operation(operation);
+        if self.check_waiting(operation) {
+            self.dispatch(operation);
+        }
     }
 
-    /// Record `id` as checked and dispatched on its authority in one store transaction, then
-    /// allow it once under a fresh key.
+    /// Record `id` as checked and dispatched on its authority in one store transaction. `None`
+    /// is routine work the store cannot record.
     ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
     /// allow leaves the operation dispatched, so it ends unknown.
-    fn commit_operation(&mut self, id: &str) {
-        if !self.check_waiting(id) {
-            return;
-        }
-        let Some(entry) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
-            return;
-        };
-        let OpState::Committing {
-            authority,
-            store_ok,
-        } = &entry.state
-        else {
-            return;
+    fn record_dispatch(
+        &self,
+        id: &str,
+        authority: &[(Kind, Authority)],
+        store_ok: bool,
+    ) -> Result<Option<DispatchPermit>, Why> {
+        let entry = (self.turn.as_ref())
+            .and_then(|t| t.approvals.op(id))
+            .ok_or(Denial::Cancelled)?;
+        let Some(store) = self.store().filter(|_| store_ok) else {
+            // Protected work needs a durable record of its authority.
+            return if authority.is_empty() {
+                Ok(None)
+            } else {
+                Err(Denial::StoreUnavailable.into())
+            };
         };
         let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
-        let now_ms = self.clock.now_ms();
-        let dispatched = match self.store() {
-            Some(store) if *store_ok => Some(store.dispatch(
-                &entry.op,
-                &entry.assessment.category,
-                authority,
-                &checks,
-                now_ms,
-            )),
-            _ => None,
-        };
-        let permit = match dispatched {
-            Some(Ok(permit)) => Some(permit),
-            Some(Err(refusal)) => {
-                let reason: Why = match refusal {
-                    Refusal::Refused(code) => {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("commit of operation {id} refused: {}", wire_name(&code)),
-                        );
-                        code.into()
-                    }
-                    Refusal::Unavailable(e) => {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("commit of operation {id} failed: {e}"),
-                        );
-                        Denial::StoreUnavailable.into()
-                    }
-                };
-                return self.close_operation(id, reason, None);
-            }
-            None => None,
-        };
-        if permit.is_none() && !authority.is_empty() {
-            // Protected work needs a durable record of its authority.
-            self.close_operation(id, Denial::StoreUnavailable, None);
-            return;
-        }
-        self.dispatch(id, permit.as_ref());
+        let category = &entry.assessment.category;
+        store
+            .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
+            .map(Some)
+            .map_err(|refusal| match refusal {
+                Refusal::Refused(code) => {
+                    self.log.warn(
+                        Component::Engine,
+                        format!("commit of operation {id} refused: {}", wire_name(&code)),
+                    );
+                    code.into()
+                }
+                Refusal::Unavailable(e) => {
+                    self.log.warn(
+                        Component::Engine,
+                        format!("commit of operation {id} failed: {e}"),
+                    );
+                    Denial::StoreUnavailable.into()
+                }
+            })
     }
 
     /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
-    /// call's record until its report. Without a `permit` the operation is known in memory only.
-    fn dispatch(&mut self, id: &str, permit: Option<&DispatchPermit>) {
+    /// call's record until its report. Without a permit the operation is known in memory only.
+    fn dispatch(&mut self, id: &str) {
         let key = crate::record::secret();
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
@@ -1086,6 +1076,11 @@ impl Core {
         let Some(entry) = turn.approvals.take(id) else {
             return;
         };
+        let permit = match &entry.state {
+            OpState::Committed(permit) => permit.as_ref(),
+            OpState::Held | OpState::Asking { .. } => None,
+        };
+        let recorded = permit.map(|permit| permit.idempotency_key().to_owned());
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
         // A browser step's result may list the open pages or say the server cannot reach the
@@ -1109,7 +1104,7 @@ impl Core {
             session,
             tool_call_id: entry.tool_call_id,
             allowed: Some(Allowed {
-                recorded: permit.map(|permit| permit.idempotency_key().to_owned()),
+                recorded,
                 staged: entry.staged,
                 rule,
                 state: CallState::Running,
@@ -1421,7 +1416,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, authority, self.store().is_some()),
+            Some(authority) => self.begin_operation(id, &authority, self.store().is_some()),
             None => self.ask_next(id),
         }
     }

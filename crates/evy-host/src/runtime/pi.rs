@@ -106,9 +106,15 @@ pub struct PiAdapter {
 impl PiAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
+        Self::for_owner(config, install::HostEnvironment::from_process())
+    }
+
+    /// The adapter for the owner whose environment is `host`: what the runtime inherits and the
+    /// owner's own `HOME` and `PATH` a command gets.
+    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
         let layout = config.layout();
         PiAdapter {
-            installer: Installer::new(layout.installs_dir(), &config.settings),
+            installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
@@ -122,14 +128,6 @@ impl PiAdapter {
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
-        self
-    }
-
-    /// The same adapter with another host environment: what the runtime inherits and the owner's
-    /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
-    #[must_use]
-    pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
-        self.installer = self.installer.with_host(host);
         self
     }
 
@@ -394,9 +392,8 @@ impl RuntimeAdapter for PiAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
-        self.native.ensure(&self.installer, progress).await?;
+        let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Pi settings…");
-        let groups = self.native.resolve(&self.installer).await?;
         self.write_config(&groups, None)?;
         self.native.keep(groups);
         Ok(())
@@ -701,8 +698,11 @@ mod tests {
             .collect();
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
         let config = config_in(root);
-        let installer = Installer::new(config.layout().installs_dir(), &config.settings)
-            .with_host(install::HostEnvironment::from_vars(vars));
+        let installer = Installer::new(
+            config.layout().installs_dir(),
+            &config.settings,
+            install::HostEnvironment::from_vars(vars),
+        );
         let a = PiAdapter::new(&config).with_installer(installer);
         let plan = install::packaged(RuntimeKind::Pi).unwrap();
         let installed =
@@ -957,7 +957,7 @@ mod tests {
             .start(LogSink::discard(), HookEndpoint::fixture())
             .await
             .unwrap_err();
-        let missing = a.native.resolve(&a.installer).await.unwrap_err();
+        let missing = a.native.for_start(&a.installer).await.unwrap_err();
         assert_eq!(format!("{error:#}"), format!("{missing:#}"));
         assert!(a.group.lock().unwrap().is_none());
     }
@@ -1008,27 +1008,6 @@ mod tests {
         let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
-        let commands = a.command_environment().unwrap();
-        assert_eq!(
-            commands.set.get("HOME").map(String::as_str),
-            FX.launch.host_env.get("HOME").map(String::as_str)
-        );
-        for (name, _) in &launch.spec.env {
-            let name = name.to_str().unwrap();
-            let launched = LAUNCH.env.contains_key(name)
-                || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
-            if launched && !commands.set.contains_key(name) {
-                assert!(commands.unset.iter().any(|u| u == name), "{name}");
-            }
-        }
-        assert!(commands.unset.iter().any(|u| u == "PI_CODING_AGENT_DIR"));
-        assert!(commands.unset.iter().any(|u| u == "PI_OFFLINE"));
-        assert!(!commands.unset_prefixes.is_empty());
-        assert_eq!(commands.mark.variable, a.command_marks().variable);
-
-        let launch = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
-            .unwrap();
         let path = a.agent_dir().join(&PI_SESSION.layout.settings);
         let settings: Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -1042,6 +1021,7 @@ mod tests {
             .args(["-c", &format!("{prefix}\n{command}")])
             .env_clear()
             .envs(launch.spec.env.iter().map(|(k, v)| (k, v)))
+            .env("PI_SET_BY_PI_ITSELF", "1")
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
@@ -1050,6 +1030,12 @@ mod tests {
         let owner = &FX.launch.host_env["HOME"];
         assert!(ran.starts_with(&format!("{owner}|{value}|")), "{ran}");
         assert!(!ran.contains("PI_"), "{ran}");
+        let hook = HookEndpoint::fixture().env();
+        let launched = LAUNCH.env.keys().chain(hook.iter().map(|(name, _)| name));
+        for name in launched.filter(|name| *name != "HOME") {
+            let set = format!("{name}=");
+            assert!(!ran.lines().any(|line| line.starts_with(&set)), "{name}");
+        }
         assert!(!ran.contains(HookEndpoint::fixture().token()), "{ran}");
     }
 }

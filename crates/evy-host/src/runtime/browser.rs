@@ -295,7 +295,7 @@ pub struct BrowserChoice {
 /// The owner's browser on `os`: the default browser `default_id` when it is supported, else the
 /// first of the preference, either only when `installed` finds it (the OS can name a default that
 /// was removed). `home` is the owner's home.
-pub(crate) fn choose(
+fn choose(
     os: Os,
     home: &str,
     default_id: Option<&str>,
@@ -349,27 +349,15 @@ fn default_id(os: Os, reply: &str) -> Option<String> {
     }
 }
 
-/// Asks the OS for the owner's default browser, as the owner. `None` when it cannot tell.
-fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
-    let probe = &CATALOG.default_browser[&os];
+/// What the OS answers when `probe` asks it for the owner's default browser, as the owner. `None`
+/// when it cannot tell, or not in time.
+async fn ask(probe: &DefaultProbe, home: &str, installer: &Installer) -> Option<String> {
     let program = probe.program.iter().find(|p| p.is_file())?;
-    let output = std::process::Command::new(program)
-        .args(
-            probe
-                .args
-                .iter()
-                .map(|a| crate::contracts::fill(a, &[(CATALOG.placeholders.home.as_str(), home)])),
-        )
-        .env_clear()
-        .envs(host.vars().iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    default_id(os, &String::from_utf8_lossy(&output.stdout))
+    let mut argv = vec![path_text(program).ok()?.to_owned()];
+    let home_value = [(CATALOG.placeholders.home.as_str(), home)];
+    argv.extend((probe.args.iter()).map(|a| crate::contracts::fill(a, &home_value)));
+    let output = (installer.default_browser(&argv, Path::new(home)).await).ok()?;
+    (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
@@ -377,11 +365,12 @@ fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
 }
 
 /// The owner's browser, or `None` when no supported one is installed.
-fn detect(host: &HostEnvironment) -> Result<Option<BrowserChoice>> {
+async fn detect(installer: &Installer) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
-    let home = owner_home(host)?;
+    let home = owner_home(installer.host())?;
     let home = path_text(&home)?;
-    let default = probe_default(os, home, host);
+    let default = (ask(&CATALOG.default_browser[&os], home, installer).await)
+        .and_then(|reply| default_id(os, &reply));
     Ok(choose(os, home, default.as_deref(), Path::exists))
 }
 
@@ -391,32 +380,40 @@ fn none_installed(os: Os) -> &'static str {
 
 /// The browser `find` finds, after `install` (`None` where EVY has none to install) when there
 /// is none at first.
-async fn find_or_install(
+async fn find_or_install<F: Future<Output = Result<Option<BrowserChoice>>>>(
     os: Os,
-    find: impl Fn() -> Result<Option<BrowserChoice>>,
+    find: impl Fn() -> F,
     install: Option<impl Future<Output = Result<()>>>,
 ) -> Result<BrowserChoice> {
-    if let Some(choice) = find()? {
+    if let Some(choice) = find().await? {
         return Ok(choice);
     }
     if let Some(install) = install {
         install.await.context(none_installed(os))?;
     }
-    find()?.context(none_installed(os))
+    find().await?.context(none_installed(os))
 }
 
-async fn install_browser(
-    install: &AppInstall,
-    installer: &Installer,
-    progress: &ProgressSink,
-) -> Result<()> {
-    let home = owner_home(installer.host())?;
-    let home = [(CATALOG.placeholders.home.as_str(), path_text(&home)?)];
-    let destination = PathBuf::from(crate::contracts::fill(&install.app.destination, &home));
+impl AppInstall {
+    fn destination(&self, host: &HostEnvironment) -> Result<PathBuf> {
+        let home = owner_home(host)?;
+        let home = [(CATALOG.placeholders.home.as_str(), path_text(&home)?)];
+        Ok(crate::contracts::fill(&self.app.destination, &home).into())
+    }
+}
+
+/// The owner's browser, installed first when they have none.
+async fn owners(installer: &Installer, progress: &ProgressSink) -> Result<BrowserChoice> {
+    let os = Os::current()?;
+    let find = || detect(installer);
+    let Some(install) = CATALOG.app_install.get(&os) else {
+        return find_or_install(os, find, None::<std::future::Ready<Result<()>>>).await;
+    };
+    let destination = install.destination(installer.host())?;
+    installer.clear_app(&install.app, &destination).await?;
     let label = &CATALOG.browsers[&install.browser].label;
-    installer
-        .install_app(&install.app, label, &destination, progress)
-        .await
+    let install = installer.install_app(&install.app, label, &destination, progress);
+    find_or_install(os, find, Some(install)).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,7 +436,7 @@ pub(crate) struct FirstStep {
 
 impl FirstStep {
     /// `browser`'s step, through the server that drives it.
-    pub(crate) fn of(browser: Browser) -> FirstStep {
+    fn of(browser: Browser) -> FirstStep {
         let entry = &CATALOG.browsers[&browser];
         FirstStep {
             text: entry.first_step.clone(),
@@ -459,7 +456,7 @@ impl FirstStep {
     }
 }
 
-pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
+fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
     let launch: InstallLaunch = install::launch_section(INSTALL_JSON)?;
@@ -514,31 +511,25 @@ impl NativeLaunch {
         }
     }
 
-    /// Installs the browser server, once there is a browser for it: the owner's own is installed
-    /// first when they have none.
+    /// Finds the browser, installing one when the owner has none, and installs its server.
     pub(crate) async fn ensure(
         &self,
         installer: &Installer,
         progress: &ProgressSink,
-    ) -> Result<()> {
-        if self.target == BrowserTarget::Owners {
-            let os = Os::current()?;
-            let install = (CATALOG.app_install.get(&os))
-                .map(|install| install_browser(install, installer, progress));
-            find_or_install(os, || detect(installer.host()), install).await?;
-        }
-        installer.ensure(servers_plan()?, progress).await?;
-        Ok(())
+    ) -> Result<LaunchGroups> {
+        let choice = match &self.target {
+            BrowserTarget::Owners => owners(installer, progress).await?,
+            BrowserTarget::Profile(choice) => choice.clone(),
+        };
+        let installed = installer.ensure(servers_plan()?, progress).await?;
+        self.launch(&choice, &installed)
     }
 
-    /// [`launch_groups`] on a blocking thread: finding the owner's default browser runs a system
-    /// tool.
-    pub(crate) async fn resolve(&self, installer: &Installer) -> Result<LaunchGroups> {
-        let (groups, target) = (self.groups.clone(), self.target.clone());
-        let installer = installer.clone();
-        tokio::task::spawn_blocking(move || launch_groups(&groups, &installer, &target))
-            .await
-            .context("looking for the browser tools")?
+    fn launch(&self, choice: &BrowserChoice, installed: &Installed) -> Result<LaunchGroups> {
+        Ok(LaunchGroups {
+            groups: self.groups.clone(),
+            browser: server(choice, installed)?,
+        })
     }
 
     /// Keeps what `prepare` resolved for the next [`Self::for_start`].
@@ -546,13 +537,22 @@ impl NativeLaunch {
         *self.prepared() = Some(launch);
     }
 
-    /// What `prepare` kept, once; a start with nothing kept (a restart) resolves again.
+    /// What `prepare` kept, once; a start with nothing kept (a restart) looks for the browser
+    /// again. Fails, saying why, when the browser server is not installed or there is no
+    /// supported browser.
     pub(crate) async fn for_start(&self, installer: &Installer) -> Result<LaunchGroups> {
         let kept = self.prepared().take();
-        match kept {
-            Some(launch) => Ok(launch),
-            None => self.resolve(installer).await,
+        let installed = installer.locate(servers_plan()?)?;
+        if let Some(launch) = kept {
+            return Ok(launch);
         }
+        let choice = match &self.target {
+            BrowserTarget::Owners => {
+                (detect(installer).await?).context(none_installed(Os::current()?))?
+            }
+            BrowserTarget::Profile(choice) => choice.clone(),
+        };
+        self.launch(&choice, &installed)
     }
 
     fn prepared(&self) -> MutexGuard<'_, Option<LaunchGroups>> {
@@ -562,29 +562,12 @@ impl NativeLaunch {
     /// What a launch would turn on with the browser server installed, which it need not be.
     #[cfg(test)]
     pub(crate) fn now(&self, installer: &Installer) -> LaunchGroups {
-        seed_server(installer);
-        launch_groups(&self.groups, installer, &self.target).unwrap()
+        let installed = installer.seed(servers_plan().unwrap());
+        let BrowserTarget::Profile(choice) = &self.target else {
+            panic!("a test names its own profile");
+        };
+        self.launch(choice, &installed).unwrap()
     }
-}
-
-/// The groups one launch activates, with the server of the browser it drives. Fails, saying why,
-/// when the browser server is not installed or there is no supported browser.
-fn launch_groups(
-    groups: &[ToolGroup],
-    installer: &Installer,
-    target: &BrowserTarget,
-) -> Result<LaunchGroups> {
-    let installed = installer.locate(servers_plan()?)?;
-    let choice = match target {
-        BrowserTarget::Owners => {
-            detect(installer.host())?.context(none_installed(Os::current()?))?
-        }
-        BrowserTarget::Profile(choice) => choice.clone(),
-    };
-    Ok(LaunchGroups {
-        groups: groups.to_vec(),
-        browser: server(&choice, &installed)?,
-    })
 }
 
 /// Makes the browser server pass for installed, with nothing downloaded.
@@ -612,6 +595,7 @@ pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Settings;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -619,6 +603,7 @@ mod tests {
         home: String,
         choices: Vec<ChoiceCase>,
         replies: Vec<ReplyCase>,
+        probe: ProbeCase,
         server: ServerTemplate,
         /// One row per browser and OS; the profile path is the only part that varies.
         servers: Vec<ServerCase>,
@@ -654,6 +639,18 @@ mod tests {
         os: Os,
         reply: String,
         expect: Option<String>,
+    }
+
+    /// Shell scripts that stand in for the OS's own program.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ProbeCase {
+        answers: String,
+        reply: String,
+        fails: String,
+        hangs: String,
+        /// How long the one that hangs is given.
+        limit_ms: u64,
     }
 
     #[derive(Deserialize)]
@@ -714,7 +711,7 @@ mod tests {
         };
         for os in Os::ALL {
             let here = std::cell::Cell::new(false);
-            let find = || Ok(here.get().then(|| choice.clone()));
+            let find = async || Ok(here.get().then(|| choice.clone()));
             let install = async || {
                 assert!(!here.replace(true), "installed once");
                 Ok(())
@@ -757,6 +754,32 @@ mod tests {
                 case.reply
             );
         }
+    }
+
+    /// A program that fails or does not answer in time leaves the default unknown.
+    #[tokio::test]
+    async fn a_default_browser_the_os_does_not_name_in_time_is_unknown() {
+        let case = fixture().probe;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let installer = |settings: &Settings| {
+            Installer::new(dir.path(), settings, HostEnvironment::from_process())
+        };
+        let probe = |script: &str| DefaultProbe {
+            program: vec!["/bin/sh".into()],
+            args: vec!["-c".to_owned(), script.to_owned()],
+            reply: ProbeReply::Line,
+        };
+        let packaged = installer(&Settings::defaults());
+        let answer = ask(&probe(&case.answers), home, &packaged).await;
+        assert_eq!(answer.as_deref(), Some(case.reply.as_str()));
+        assert_eq!(ask(&probe(&case.fails), home, &packaged).await, None);
+        let hurried = Settings::defaults_with(|operational| {
+            operational.timing.install.default_browser_timeout =
+                std::time::Duration::from_millis(case.limit_ms);
+        });
+        let hurried = installer(&hurried.unwrap());
+        assert_eq!(ask(&probe(&case.hangs), home, &hurried).await, None);
     }
 
     #[test]
@@ -805,38 +828,50 @@ mod tests {
     async fn a_launch_without_the_browser_server_fails() {
         let dir = tempfile::tempdir().unwrap();
         let config = HostConfig::new("browser", dir.path(), BrowserTarget::idle(dir.path()));
-        let installer = Installer::new(dir.path(), &config.settings);
+        let installer = Installer::new(
+            dir.path(),
+            &config.settings,
+            HostEnvironment::from_process(),
+        );
         for kind in RuntimeKind::ALL {
             let native = NativeLaunch::new(kind, &config);
-            let error = native.resolve(&installer).await.unwrap_err();
+            let error = native.for_start(&installer).await.unwrap_err();
             assert!(
                 format!("{error:#}").contains(&CATALOG.install.label),
                 "{error:#}"
             );
-            assert!(native.for_start(&installer).await.is_err());
         }
     }
 
-    /// A start after a prepare uses what the prepare found; a start with nothing kept looks
-    /// again.
+    /// A start uses the browser its prepare found, and a start with nothing kept looks again.
+    /// Either needs the browser server: one removed since the prepare fails the start.
     #[tokio::test]
-    async fn a_launch_looks_for_the_browser_once() {
+    async fn a_start_uses_what_its_prepare_found_while_the_server_is_there() {
         let dir = tempfile::tempdir().unwrap();
         let config = HostConfig::new("browser", dir.path(), BrowserTarget::idle(dir.path()));
-        let installer = Installer::new(dir.path(), &config.settings);
+        let installer = Installer::new(
+            dir.path(),
+            &config.settings,
+            HostEnvironment::from_process(),
+        );
         let native = NativeLaunch::new(RuntimeKind::Hermes, &config);
         let installed = installer.seed(servers_plan().unwrap());
-        native.keep(native.resolve(&installer).await.unwrap());
-        std::fs::remove_dir_all(installed.dir()).unwrap();
-        let launch = native.for_start(&installer).await.unwrap();
-        assert_eq!(launch.groups, native.groups);
         let BrowserTarget::Profile(choice) = &config.browser else {
             panic!("a test names its own profile");
         };
-        assert_eq!(launch.browser, server(choice, &installed).unwrap());
-        assert!(
-            native.for_start(&installer).await.is_err(),
-            "a restart looks again"
-        );
+        let mut found = choice.clone();
+        found.user_data_dir.push("found");
+        let kept = || native.launch(&found, &installed).unwrap();
+        for expected in [&found, choice] {
+            if expected == &found {
+                native.keep(kept());
+            }
+            let launch = native.for_start(&installer).await.unwrap();
+            assert_eq!(launch.groups, native.groups);
+            assert_eq!(launch.browser, server(expected, &installed).unwrap());
+        }
+        native.keep(kept());
+        std::fs::remove_dir_all(installed.dir()).unwrap();
+        assert!(native.for_start(&installer).await.is_err());
     }
 }

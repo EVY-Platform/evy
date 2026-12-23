@@ -354,7 +354,8 @@ impl Script for Scripted {
 pub(super) enum Launch {
     /// Exactly as the app does.
     Production,
-    /// As the app does for an owner whose home is an empty folder of the test's own.
+    /// As the app does for an owner whose home is an empty folder of the test's own: for every
+    /// test that runs commands, which can read the owner's shell startup files.
     OwnHome,
     /// With [`Fault`] applied to every launch.
     Faulted(Fault),
@@ -363,6 +364,16 @@ pub(super) enum Launch {
 /// The owner's home under [`Launch::OwnHome`].
 pub(super) fn own_home(dir: &Dir) -> PathBuf {
     dir.path.with_file_name(&FX.files.owner_home)
+}
+
+/// The owner whose home is [`own_home`], created here.
+pub(super) fn own_owner(dir: &Dir) -> HostEnvironment {
+    let home = own_home(dir);
+    std::fs::create_dir_all(&home).unwrap();
+    HostEnvironment::from_vars(
+        (std::env::vars_os().filter(|(name, _)| name != "HOME"))
+            .chain([("HOME".into(), home.into_os_string())]),
+    )
 }
 
 /// The real engine on one runtime with `groups` on, the scripted model, the planted files, and
@@ -416,11 +427,7 @@ impl Bench {
                 (host, observed, ProxySlot::default())
             }
             Launch::OwnHome => {
-                let home = own_home(&dir);
-                std::fs::create_dir_all(&home).unwrap();
-                let vars = (std::env::vars_os().filter(|(name, _)| name != "HOME"))
-                    .chain([("HOME".into(), home.into_os_string())]);
-                let owner = HostEnvironment::from_vars(vars);
+                let owner = own_owner(&dir);
                 let (host, observed) = Engine::start_observed_as(config.clone(), &owner).unwrap();
                 (host, observed, ProxySlot::default())
             }

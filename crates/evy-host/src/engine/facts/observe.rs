@@ -12,8 +12,9 @@
 //! A change reads the target's existence and SHA-256, bounded; a target that is not a regular
 //! file, has more than one hard link, is too large or cannot be read is unresolved. A change
 //! inside EVY's data folder but not inside the runtime's own workspace is protected (a write
-//! into Pi's extensions folder runs as code in the next session). Before an allow is sent, the
-//! model's path is resolved again and must find the same target ([`Look::finds`]).
+//! into Pi's extensions folder runs as code in the next session). As the last step before an allow
+//! is sent, the model's path is resolved again and must find the same target ([`Look::finds`]).
+//! What changes after that is not caught: the runtime resolves the path itself when it acts.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -140,10 +141,16 @@ impl Look {
         let Some(path) = absolute(&self.raw, paths) else {
             return unresolved(&self.raw);
         };
-        if rules.lexical_parents && !same_without_parents(&path) {
-            return refused(Denial::AmbiguousPath, &self.raw);
+        let mut found = canonical(&path);
+        if rules.lexical_parents
+            && let Some(respelled) = without_parents(&path)
+        {
+            found = found.filter(|found| canonical(&respelled).as_ref() == Some(found));
+            if found.is_none() {
+                return refused(Denial::AmbiguousPath, &self.raw);
+            }
         }
-        match resolve(&path, self.change, paths) {
+        match found.and_then(|found| judge(&path, &found, self.change, paths)) {
             Some(target) => Observation::File(target),
             None => unresolved(&self.raw),
         }
@@ -215,11 +222,11 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// Whether the absolute `path` leads to the same file when each `..` is removed from its text with
-/// the name before it.
-fn same_without_parents(path: &Path) -> bool {
+/// The absolute `path` with each `..` removed from its text with the name before it: `None` when
+/// it has none.
+fn without_parents(path: &Path) -> Option<PathBuf> {
     if !(path.components()).any(|part| part == Component::ParentDir) {
-        return true;
+        return None;
     }
     let mut lexical = PathBuf::new();
     for part in path.components() {
@@ -229,7 +236,7 @@ fn same_without_parents(path: &Path) -> bool {
             lexical.push(part);
         }
     }
-    canonical(path) == canonical(&lexical)
+    Some(lexical)
 }
 
 /// Whether the runtime replaces a character of `text` in every path it is given.
@@ -246,32 +253,26 @@ fn respelled(runtime: RuntimeKind, text: &str) -> bool {
         || (rules.missing_read_non_ascii && !text.is_ascii())
 }
 
-/// The target at the absolute `path`, judged after links: `None` when EVY cannot tell what the
-/// runtime would act on.
-fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
+/// The target of the absolute `path`, which resolved to `found`: `None` when EVY cannot tell
+/// what the runtime would act on.
+fn judge(path: &Path, found: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     // A workspace root that leads elsewhere than where the launch pinned it resolves nothing.
     let workspace = &paths.workspace;
     if canonical(&paths.cwd).as_ref() != Some(workspace) {
         return None;
     }
-    let canonical = canonical(path)?;
-    let text = canonical.to_str()?;
-    if !change
-        && fs::symlink_metadata(&canonical).is_err()
-        && respelled(paths.runtime, path.to_str()?)
-    {
+    let text = found.to_str()?;
+    if !change && fs::symlink_metadata(found).is_err() && respelled(paths.runtime, path.to_str()?) {
         return None;
     }
     let version = if change {
-        Some(version(&canonical, paths.max_bytes)?)
+        Some(version(found, paths.max_bytes)?)
     } else {
         None
     };
     Some(Target {
-        outside: !canonical.starts_with(workspace),
-        protected: change
-            && canonical.starts_with(&paths.data)
-            && !canonical.starts_with(workspace),
+        outside: !found.starts_with(workspace),
+        protected: change && found.starts_with(&paths.data) && !found.starts_with(workspace),
         path: text.to_owned(),
         version,
     })

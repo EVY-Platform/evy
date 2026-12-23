@@ -67,7 +67,9 @@
       "connect_timeout_ms": 2000,
       "read_timeout_ms": 120000,
       "step_timeout_ms": 1800000,
-      "cleanup_timeout_ms": 30000
+      "check_timeout_ms": 60000,
+      "cleanup_timeout_ms": 30000,
+      "default_browser_timeout_ms": 5000
     },
     "pi": {
       "stop_wait_ms": 5000,

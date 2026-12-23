@@ -10,6 +10,8 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 
+use evy_test_support::timing::TIMING;
+
 use super::*;
 use crate::contracts::fill;
 
@@ -33,6 +35,18 @@ struct Fixture {
     changed_version: String,
     versions: Vec<VersionCase>,
     packaged: Packaged,
+    cleanup: Cleanup,
+}
+
+/// Commands for a shell; `{pid}` is the file each writes its process id to.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cleanup {
+    ends: String,
+    fails: String,
+    endless: String,
+    /// Longer than `endless` takes to write its process id, however busy the machine.
+    limit_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +219,11 @@ fn installer(installs: &Path) -> Installer {
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
     vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-    Installer::new(installs, &Settings::defaults()).with_host(HostEnvironment::from_vars(vars))
+    Installer::new(
+        installs,
+        &Settings::defaults(),
+        HostEnvironment::from_vars(vars),
+    )
 }
 
 fn set_env(recipe: &mut Value, name: &str, value: &str) {
@@ -342,23 +360,53 @@ async fn a_download_over_its_limit_fails() {
     assert!(error.contains(message("too_large")), "{error}");
 }
 
-/// The command a dropped install runs ends before the drop does, or is killed at the limit.
-#[tokio::test]
-async fn a_cleanup_command_is_waited_for_and_bounded() {
+/// A cleanup command is waited for and its failure told; one that does not end in time is killed.
+#[test]
+fn a_cleanup_command_is_waited_for_and_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let mut installer = installer(dir.path());
-    let done = dir.path().join("done");
-    let shell = |script: String| ["/bin/sh", "-c", &script].map(str::to_owned);
-    let slow = shell(format!("sleep 0.2; echo > '{}'", done.display()));
-    app::Machine::run_now(&installer, &slow);
-    assert!(done.is_file());
-    std::fs::remove_file(&done).unwrap();
-    installer.settings.cleanup_timeout = Duration::ZERO;
-    let before = std::time::Instant::now();
-    let endless = shell(format!("sleep 60; echo > '{}'", done.display()));
-    app::Machine::run_now(&installer, &endless);
-    assert!(before.elapsed() < installer.settings.step_timeout);
-    assert!(!done.exists());
+    let pid = dir.path().join("pid");
+    let run = |installer: &Installer, script: &str| {
+        let script = fill(script, &[("pid", pid.to_str().unwrap())]);
+        app::Machine::run_now(installer, &["/bin/sh", "-c", &script].map(str::to_owned))
+    };
+    let case = &F.cleanup;
+    run(&installer, &case.ends).unwrap();
+    assert!(pid.is_file());
+    run(&installer, &case.fails).unwrap_err();
+
+    installer.settings.cleanup_timeout = Duration::from_millis(case.limit_ms);
+    run(&installer, &case.endless).unwrap_err();
+    let group: u32 = (std::fs::read_to_string(&pid).unwrap().trim())
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + TIMING.timeout();
+    while crate::runtime::process::group_alive(group) {
+        assert!(std::time::Instant::now() < deadline, "it still runs");
+        std::thread::sleep(TIMING.poll());
+    }
+}
+
+/// An install whose checks pass but which no longer runs is built again.
+#[tokio::test]
+async fn an_install_that_no_longer_runs_is_rebuilt() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = server().await;
+    let installs = tempfile::tempdir().unwrap();
+    let installer = installer(installs.path());
+    let plan = server.plan(|_| {});
+    let progress = ProgressSink::discard();
+    let installed = installer.ensure(&plan, &progress).await.unwrap();
+    let tool = installed.dir().join("tool/bin/tool");
+    let whole = std::fs::read(&tool).unwrap();
+    std::fs::write(&tool, "").unwrap();
+    let mode = u32::from_str_radix(&F.executable_mode, 8).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(mode)).unwrap();
+    installer.locate(&plan).unwrap();
+    installer.ensure(&plan, &progress).await.unwrap();
+    assert_eq!(std::fs::read(&tool).unwrap(), whole);
+    assert_eq!(server.served(), 2 * F.expected.downloads);
 }
 
 #[tokio::test]

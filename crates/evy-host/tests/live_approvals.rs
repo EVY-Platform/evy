@@ -394,7 +394,7 @@ fn alive(pid: &str) -> bool {
 /// the model no token.
 async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let groups = [ToolGroup::Files, ToolGroup::Shell];
-    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
+    let mut bench = Bench::start(kind, &groups, Launch::OwnHome).await;
     let commands = &FX.commands;
     let outside = bench.dir.path.join(&commands.outside.dir);
     std::fs::create_dir_all(&outside).unwrap();
@@ -410,7 +410,7 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     );
     assert_eq!(
         written(&bench, &commands.home),
-        std::env::var("HOME").unwrap()
+        own_home(&bench.dir).display().to_string()
     );
     let env = written(&bench, &commands.env);
     assert!(!env.contains(&token), "the hook's token");
@@ -504,7 +504,7 @@ async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
 async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
-    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
+    let mut bench = Bench::start(kind, &groups, Launch::OwnHome).await;
     let flagged = &FX.files.flagged;
     let dir = bench.workspace().join(&flagged.dir);
 
@@ -715,6 +715,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
+    let owner = own_owner(&dir);
     let runtimes = RuntimeGuard::new([&dir.path]);
     let settings = model
         .settings
@@ -749,7 +750,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
 
     // The classifier inputs of every engine this test starts.
     let mut projected = Vec::new();
-    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let mut host = ready(host).await;
     prompt(&host, "command_background");
     let deadline = std::time::Instant::now() + TIMING.live();
@@ -784,7 +785,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(!mark.exists());
     runtimes.assert_none_left().await;
 
-    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let mut host = ready(host).await;
     prompt(&host, "command_left_running");
     assert!(!turn_end(&mut host).await);
@@ -798,7 +799,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         .ok();
     assert!(alive(&left), "the crash left {left} running");
     projected.extend(observed.take_projected());
-    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let host = ready(host).await;
     assert!(gone(left.clone()).await, "cleanup ended {left}");
     shut_down(host).await;

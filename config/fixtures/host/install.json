@@ -85,6 +85,12 @@
     "minimum": "EVY needs at least",
     "unsupported": "EVY cannot install"
   },
+  "cleanup": {
+    "ends": "sleep 0.2; echo $$ > '{pid}'",
+    "fails": "exit 3",
+    "endless": "echo $$ > '{pid}'; sleep 600",
+    "limit_ms": 2000
+  },
   "stray": "left-by-an-interrupted-install",
   "changed_commit": "fedcba9876543210",
   "changed_version": "2.0.1",

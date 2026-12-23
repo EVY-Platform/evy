@@ -502,7 +502,7 @@ impl Core {
 
     /// Records the outcome the hook reported for the operation `operation`: whether it was
     /// recorded.
-    fn record_outcome(&self, operation: &str, completed: bool) -> bool {
+    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
         let outcome = if completed {
             operations::Outcome::Completed { provider_ref: None }
         } else {

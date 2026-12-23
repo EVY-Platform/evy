@@ -404,14 +404,11 @@ impl Engine {
 
     fn parts_for(config: &HostConfig, tools: &ToolServer, owner: &HostEnvironment) -> EngineParts {
         let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-            PiAdapter::new(config)
-                .with_tools(tools.endpoint(RuntimeKind::Pi))
-                .with_host(owner.clone()),
+            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
         );
         let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-            HermesAdapter::new(config)
-                .with_tools(tools.endpoint(RuntimeKind::Hermes))
-                .with_host(owner.clone()),
+            HermesAdapter::for_owner(config, owner.clone())
+                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
         );
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         EngineParts::new(

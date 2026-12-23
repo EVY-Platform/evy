@@ -5,15 +5,16 @@
 //! and the environment a runtime child may inherit. `config/runtimes/<kind>/install.json` is one
 //! runtime's recipe: its `inputs` (pins and paths; a string may name another input, a toolchain
 //! value or `{root}` as `{NAME}`), its own `archives`, the environment of its install `steps`,
-//! the `checks` made before every activation, the `install_checks` made once after building, the
-//! `versions` the debug panel shows (`{NAME|short}` keeps the first `short_chars` characters) and
-//! a `launch` section the adapter reads.
+//! the `checks` made before every activation, the `install_checks`, which run what was installed
+//! after building it and each time a runtime prepares, the `versions` the debug panel shows
+//! (`{NAME|short}` keeps the first `short_chars` characters) and a `launch` section the adapter
+//! reads.
 //!
 //! | step | what happens |
 //! | --- | --- |
 //! | identity | SHA-256 over the recipe (without `launch` and `versions`), the toolchain archives and values it uses, and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
 //! | lock | `<installs>/install.lock` is held for the whole check-and-build, so two host processes never build or remove the same install at once |
-//! | reuse | a folder whose marker names this identity and folder, and whose checks pass, is used as is |
+//! | reuse | a folder whose marker names this identity and folder, and whose checks and install checks pass, is used as is |
 //! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
 //! | verify | the install checks, then the checks |
 //! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
@@ -651,18 +652,16 @@ pub struct Installer {
 }
 
 impl Installer {
-    pub fn new(installs: impl Into<PathBuf>, settings: &Settings) -> Installer {
+    pub fn new(
+        installs: impl Into<PathBuf>,
+        settings: &Settings,
+        host: HostEnvironment,
+    ) -> Installer {
         Installer {
             installs: installs.into(),
             settings: *settings.install(),
-            host: HostEnvironment::from_process(),
+            host,
         }
-    }
-
-    #[must_use]
-    pub fn with_host(mut self, host: HostEnvironment) -> Installer {
-        self.host = host;
-        self
     }
 
     pub(crate) fn host(&self) -> &HostEnvironment {
@@ -764,7 +763,12 @@ impl Installer {
     pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
         let this = self.absolute()?;
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        if let Ok(installed) = this.locate(plan) {
+        if let Ok(installed) = this.locate(plan)
+            && (this
+                .install_checks(plan, &installed.values, &installed.dir)
+                .await)
+                .is_ok()
+        {
             return Ok(installed);
         }
         let dir = plan.dir(&this.installs);
@@ -843,9 +847,7 @@ impl Installer {
             }
         }
         remove_path(&dir.join(&TOOLCHAIN.layout.downloads))?;
-        for check in &plan.recipe.install_checks {
-            self.install_check(plan, &values, check, &env, dir).await?;
-        }
+        self.install_checks(plan, &values, dir).await?;
         for check in &plan.recipe.checks {
             run_check(plan, &values, check)?;
         }
@@ -962,6 +964,16 @@ impl Installer {
         self.run(&argv, into, &env).await
     }
 
+    /// Asks the OS for the default browser with `argv`, as the owner.
+    pub(crate) async fn default_browser(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+    ) -> Result<std::process::Output> {
+        let limit = self.settings.default_browser_timeout;
+        command_output(argv, cwd, self.host.vars(), limit).await
+    }
+
     async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
         let output = command_output(argv, cwd, env, self.settings.step_timeout).await?;
         if !output.status.success() {
@@ -1070,6 +1082,15 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
 }
 
 impl Installer {
+    /// Runs what is installed in `dir`, as its recipe asks.
+    async fn install_checks(&self, plan: &Plan, values: &Values, dir: &Path) -> Result<()> {
+        let env = self.step_environment(plan, values)?;
+        for check in &plan.recipe.install_checks {
+            self.install_check(plan, values, check, &env, dir).await?;
+        }
+        Ok(())
+    }
+
     async fn install_check(
         &self,
         plan: &Plan,
@@ -1084,7 +1105,7 @@ impl Installer {
             .iter()
             .map(|a| values.fill(a))
             .collect::<Result<Vec<_>>>()?;
-        let output = command_output(&argv, cwd, env, self.settings.step_timeout).await?;
+        let output = command_output(&argv, cwd, env, self.settings.check_timeout).await?;
         ensure!(
             output.status.success(),
             "{label}: checking {} failed ({})",

@@ -4,23 +4,25 @@
 //!
 //! | step | what happens |
 //! | --- | --- |
-//! | lock | the installs lock is held throughout: one install at a time |
-//! | download | to a private work folder in EVY's installs, no larger than `install.max_app_bytes`. The image has no pinned hash (its maker replaces it with every release): the signature is what is checked |
+//! | lock | the installs lock is held until the folders are gone, by an install that was dropped too: one install at a time |
+//! | clear | what an install that did not end cleanly left is detached and removed, or nothing is installed. EVY also does this each time a runtime prepares, with the app installed or not |
+//! | download | to a new private work folder in EVY's installs, no larger than `install.max_app_bytes`. The image has no pinned hash (its maker replaces it with every release): the signature is what is checked |
 //! | attach, check | the image is attached read-only and the app in it must meet the recipe's signature requirement before anything is copied |
 //! | copy, check | to a private staging folder beside the destination, where the copy must meet the requirement too |
-//! | publish | one rename. An app or a link already at the destination is never replaced |
-//! | clean up | the image is detached and both folders removed when the install ends, fails or is dropped; the next install removes what a killed one left |
+//! | publish | one rename that never replaces: an app already at the destination is kept, a link there fails the install |
+//! | clean up | the image is detached and both folders removed when the install ends, fails or is dropped. What is left behind fails an install that was not dropped |
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 use serde::Deserialize;
 
 use super::{Installer, TOOLCHAIN, lock, remove_path, sha256_hex};
-use crate::config::create_private_dir;
-use crate::contracts::fill;
+use crate::contracts::{FILES, fill};
 use crate::runtime::{ProgressSink, path_text, process};
 
 #[derive(Debug, Deserialize)]
@@ -101,7 +103,7 @@ pub(crate) trait Machine: Clone + Send + Sync + 'static {
     async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()>;
     async fn run(&self, argv: &[String]) -> Result<()>;
     /// Runs `argv` to its end on this thread (an install that is dropped cannot wait otherwise).
-    fn run_now(&self, argv: &[String]);
+    fn run_now(&self, argv: &[String]) -> Result<()>;
 }
 
 #[async_trait]
@@ -116,70 +118,175 @@ impl Machine for Installer {
         Installer::run(self, argv, &self.installs, &env).await
     }
 
-    fn run_now(&self, argv: &[String]) {
-        let Some((program, args)) = argv.split_first() else {
-            return;
-        };
-        let Ok(env) = self.host.child(&[], &[], &[]) else {
-            return;
-        };
+    fn run_now(&self, argv: &[String]) -> Result<()> {
+        let (program, args) = argv.split_first().context("an empty command")?;
         let mut command = std::process::Command::new(program);
         command
             .args(args)
             .env_clear()
-            .envs(env)
+            .envs(self.host.child(&[], &[], &[])?)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let Ok(mut child) = command.spawn() else {
-            return;
-        };
+        let mut child = (command.spawn()).with_context(|| format!("starting {program}"))?;
         let group = child.id();
         let (ended, end) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = child.wait();
-            let _ = ended.send(());
+            let _ = ended.send(child.wait());
         });
-        if end.recv_timeout(self.settings.cleanup_timeout).is_err() {
+        let limit = self.settings.cleanup_timeout;
+        let Ok(status) = end.recv_timeout(limit) else {
             process::signal_group(group, libc::SIGKILL);
-        }
+            bail!("{} took longer than {limit:?}", argv.join(" "));
+        };
+        let status = status.with_context(|| format!("running {program}"))?;
+        ensure!(status.success(), "{} failed ({status})", argv.join(" "));
+        Ok(())
     }
 }
 
-/// The folders of one install, and the image attached in them. Dropping it detaches the image
-/// and removes them.
+/// The folders of one install and the image attached in them, with the installs lock, which is
+/// held for as long as they may be used. Dropping it detaches the image and removes them, as far
+/// as that goes.
 struct Workspace<M: Machine> {
     machine: M,
+    recipe: &'static AppRecipe,
     work: PathBuf,
+    image: PathBuf,
     mount: PathBuf,
+    /// The app in the image.
+    app: PathBuf,
     staging: PathBuf,
-    detach: Vec<String>,
+    /// The app's copy in `staging`.
+    staged: PathBuf,
+    _lock: std::fs::File,
 }
 
 impl<M: Machine> Workspace<M> {
-    /// Creates the folders, owner-only, once what a killed install left in them is gone.
-    fn create(self) -> Result<Self> {
-        self.clear();
-        create_private_dir(&self.mount)?;
-        create_private_dir(&self.work)?;
-        create_private_dir(&self.staging)?;
-        Ok(self)
+    /// Waits for the installs lock. Creates nothing.
+    async fn open(
+        machine: &M,
+        installs: &Path,
+        recipe: &'static AppRecipe,
+        destination: &Path,
+    ) -> Result<Self> {
+        let work = installs.join(&recipe.files.work);
+        let mount = work.join(&recipe.files.mount);
+        let mut id = sha256_hex(path_text(installs)?.as_bytes());
+        id.truncate(TOOLCHAIN.layout.identity_chars);
+        let staging = (destination.parent().context("no destination")?)
+            .join(fill(&recipe.files.staging, &[("id", &id)]));
+        Ok(Workspace {
+            machine: machine.clone(),
+            recipe,
+            image: work.join(&recipe.files.image),
+            app: mount.join(&recipe.app),
+            staged: staging.join(&recipe.app),
+            work,
+            mount,
+            staging,
+            _lock: lock(&installs.join(&TOOLCHAIN.layout.lock)).await?,
+        })
     }
 
-    fn clear(&self) {
-        if self.mount.exists() {
-            self.machine.run_now(&self.detach);
+    fn line(&self, command: &[String]) -> Result<Vec<String>> {
+        let values = [
+            ("image", path_text(&self.image)?),
+            ("mount", path_text(&self.mount)?),
+            ("app", path_text(&self.app)?),
+            ("staged", path_text(&self.staged)?),
+            ("requirement", self.recipe.requirement.as_str()),
+        ];
+        Ok(command.iter().map(|a| fill(a, &values)).collect())
+    }
+
+    /// Creates the folders, owner-only. Fails when one is there already.
+    fn create(&self) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let beside = self.staging.parent().context("no destination")?;
+        std::fs::create_dir_all(beside)
+            .with_context(|| format!("creating {}", beside.display()))?;
+        for folder in [&self.work, &self.mount, &self.staging] {
+            std::fs::DirBuilder::new()
+                .mode(FILES.private_dir_mode)
+                .create(folder)
+                .with_context(|| format!("creating {}", folder.display()))?;
         }
-        for folder in [&self.staging, &self.work] {
-            let _ = remove_path(folder);
+        Ok(())
+    }
+
+    /// Detaches the image and removes the folders, whichever install left them. Fails when
+    /// something is left: an image that is still attached keeps its folder.
+    fn clear(&self) -> Result<()> {
+        self.recipe.at(&self.work)?;
+        self.recipe.at(&self.staging)?;
+        let detached = if self.mount.exists() {
+            self.machine
+                .run_now(&self.line(&self.recipe.commands.detach)?)
+        } else {
+            Ok(())
+        };
+        let staging = remove_path(&self.staging);
+        let work = remove_path(&self.work);
+        staging.and(work).map_err(|left| match detached {
+            Ok(()) => left,
+            Err(error) => left.context(format!("{error:#}")),
+        })
+    }
+
+    async fn run(&self, command: &[String]) -> Result<()> {
+        self.machine.run(&self.line(command)?).await
+    }
+
+    async fn fill(&self, label: &str, destination: &Path, progress: &ProgressSink) -> Result<()> {
+        let AppRecipe {
+            url,
+            commands,
+            progress: steps,
+            ..
+        } = self.recipe;
+        self.create()?;
+        progress.report(&*steps.download);
+        self.machine.download(label, url, &self.image).await?;
+        progress.report(&*steps.check);
+        self.run(&commands.attach).await?;
+        self.recipe.present(&self.app)?;
+        self.run(&commands.check_image).await?;
+        progress.report(&*steps.copy);
+        self.run(&commands.copy).await?;
+        self.recipe.present(&self.staged)?;
+        self.run(&commands.check_copy).await?;
+        match renameat_with(CWD, &self.staged, CWD, destination, RenameFlags::NOREPLACE) {
+            // An app that appeared there meanwhile is kept, and used like any other.
+            Err(Errno::EXIST) => self.recipe.present(destination),
+            published => published.with_context(|| format!("publishing {}", destination.display())),
         }
     }
 }
 
 impl<M: Machine> Drop for Workspace<M> {
     fn drop(&mut self) {
-        self.clear();
+        let _ = self.clear();
+    }
+}
+
+impl AppRecipe {
+    /// Whether something is at `path`. Fails on a link, which is never followed or replaced.
+    fn at(&self, path: &Path) -> Result<bool> {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                bail!(fill(&self.linked, &[("destination", path_text(path)?)]))
+            }
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    fn present(&self, path: &Path) -> Result<()> {
+        ensure!(self.at(path)?, "{} is missing", path.display());
+        Ok(())
     }
 }
 
@@ -187,7 +294,7 @@ impl Installer {
     /// Installs `recipe`'s app, which messages call `label`, at `destination`.
     pub(crate) async fn install_app(
         &self,
-        recipe: &AppRecipe,
+        recipe: &'static AppRecipe,
         label: &str,
         destination: &Path,
         progress: &ProgressSink,
@@ -197,87 +304,58 @@ impl Installer {
             .await
             .with_context(|| format!("installing {label}"))
     }
+
+    /// Removes what an install of `recipe`'s app that did not end cleanly left, whether or not
+    /// the app is installed.
+    pub(crate) async fn clear_app(
+        &self,
+        recipe: &'static AppRecipe,
+        destination: &Path,
+    ) -> Result<()> {
+        let this = self.absolute()?;
+        cleared(&this, &this.installs, recipe, destination)
+            .await
+            .map(drop)
+    }
 }
 
-/// Whether something is at `destination` already. Fails on a link, which is never followed or
-/// replaced.
-fn taken(recipe: &AppRecipe, destination: &Path) -> Result<bool> {
-    match destination.symlink_metadata() {
-        Ok(meta) if meta.is_symlink() => {
-            bail!(fill(
-                &recipe.linked,
-                &[("destination", path_text(destination)?)]
-            ))
-        }
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("reading {}", destination.display())),
-    }
+/// The workspace, with nothing in it.
+async fn cleared<M: Machine>(
+    machine: &M,
+    installs: &Path,
+    recipe: &'static AppRecipe,
+    destination: &Path,
+) -> Result<Workspace<M>> {
+    let workspace = Workspace::open(machine, installs, recipe, destination).await?;
+    blocking(move || workspace.clear().map(|()| workspace)).await
+}
+
+/// Detaching blocks. An abandoned `work` runs on, and keeps the lock until it ends.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    (tokio::task::spawn_blocking(work).await).context("clearing the install's folders")?
 }
 
 async fn install<M: Machine>(
     machine: &M,
     installs: &Path,
-    recipe: &AppRecipe,
+    recipe: &'static AppRecipe,
     label: &str,
     destination: &Path,
     progress: &ProgressSink,
 ) -> Result<()> {
-    let _lock = lock(&installs.join(&TOOLCHAIN.layout.lock)).await?;
+    let workspace = cleared(machine, installs, recipe, destination).await?;
     // Another EVY can have installed it while this one waited.
-    if taken(recipe, destination)? {
+    if recipe.at(destination)? {
         return Ok(());
     }
-    let work = installs.join(&recipe.files.work);
-    let mount = work.join(&recipe.files.mount);
-    let image = work.join(&recipe.files.image);
-    let mut id = sha256_hex(path_text(installs)?.as_bytes());
-    id.truncate(TOOLCHAIN.layout.identity_chars);
-    let staging = (destination.parent().context("no destination")?)
-        .join(fill(&recipe.files.staging, &[("id", &id)]));
-    let app = mount.join(&recipe.app);
-    let staged = staging.join(&recipe.app);
-    let values = [
-        ("image", path_text(&image)?),
-        ("mount", path_text(&mount)?),
-        ("app", path_text(&app)?),
-        ("staged", path_text(&staged)?),
-        ("requirement", recipe.requirement.as_str()),
-    ];
-    let line =
-        |command: &[String]| -> Vec<String> { command.iter().map(|a| fill(a, &values)).collect() };
-    let commands = &recipe.commands;
-    let workspace = Workspace {
-        machine: machine.clone(),
-        work,
-        mount: mount.clone(),
-        staging,
-        detach: line(&commands.detach),
-    };
-    let workspace = tokio::task::spawn_blocking(move || workspace.create())
-        .await
-        .context("preparing the install's folders")??;
-
-    let installed = async {
-        progress.report(&*recipe.progress.download);
-        machine.download(label, &recipe.url, &image).await?;
-        progress.report(&*recipe.progress.check);
-        machine.run(&line(&commands.attach)).await?;
-        machine.run(&line(&commands.check_image)).await?;
-        progress.report(&*recipe.progress.copy);
-        machine.run(&line(&commands.copy)).await?;
-        machine.run(&line(&commands.check_copy)).await?;
-        if !taken(recipe, destination)? {
-            // Fails, rather than replaces, when an app appears there first.
-            std::fs::rename(&staged, destination)
-                .with_context(|| format!("publishing {}", destination.display()))?;
-        }
-        Ok(())
+    let installed = workspace.fill(label, destination, progress).await;
+    let cleaned = blocking(move || workspace.clear()).await;
+    match (installed, cleaned) {
+        (Err(error), Err(left)) => Err(error.context(format!("{left:#}"))),
+        (installed, cleaned) => installed.and(cleaned),
     }
-    .await;
-    // Detaching blocks.
-    let _ = tokio::task::spawn_blocking(move || drop(workspace)).await;
-    installed
 }
 
 #[cfg(test)]

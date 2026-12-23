@@ -3831,6 +3831,9 @@ async fn approval_pi_replacements_require_one_decision_each() {
     assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.snap().grants.is_empty());
     let audit = permission_records(&fixture.dir).audit().unwrap();
+    let ended = |outcome: &str| audit.iter().filter(|row| row.outcome == outcome).count();
+    assert_eq!(ended("completed"), 2);
+    assert_eq!(ended("failed"), 1, "the refused write");
     assert!(
         !audit.is_empty() && audit.iter().all(|row| !row.outside),
         "{audit:?}"
@@ -6035,6 +6038,29 @@ async fn hooks_a_link_swapped_while_the_owner_decides_refuses_the_write() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&other, &link).unwrap();
     host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Nothing EVY waits for comes between its last look at the file and the allow: a change made
+/// while the permission store is busy recording the call refuses the write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let mut write = call("workspace_write").clone();
+    let existing = publish_fake_write(&fixture.fakes.pi, &write);
+    write["tool"] = json!("write");
+    let waiting = hook.ask("busy", &write);
+    let question = host.questions(1).await;
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    host.answer(&question, OwnerDecision::Approve);
+    tokio::time::sleep(TIMING.settle()).await;
+    std::fs::write(&existing, FX.approvals.changed_content.as_bytes()).unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
     assert!(host.stop(&chat).await.cancelled);

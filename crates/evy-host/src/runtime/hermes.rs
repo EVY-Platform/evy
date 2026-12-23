@@ -166,9 +166,15 @@ pub struct HermesAdapter {
 impl HermesAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
+        Self::for_owner(config, install::HostEnvironment::from_process())
+    }
+
+    /// The adapter for the owner whose environment is `host`: what the runtime inherits and the
+    /// owner's own `HOME` and `PATH` a command gets.
+    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
         let layout = config.layout();
         HermesAdapter {
-            installer: Installer::new(layout.installs_dir(), &config.settings),
+            installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
@@ -183,14 +189,6 @@ impl HermesAdapter {
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
-        self
-    }
-
-    /// The same adapter with another host environment: what the runtime inherits and the owner's
-    /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
-    #[must_use]
-    pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
-        self.installer = self.installer.with_host(host);
         self
     }
 
@@ -578,9 +576,8 @@ impl RuntimeAdapter for HermesAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
             .await?;
-        self.native.ensure(&self.installer, progress).await?;
+        let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
-        let groups = self.native.resolve(&self.installer).await?;
         self.write_files(&groups)?;
         self.native.keep(groups);
         Ok(())
@@ -1034,8 +1031,11 @@ mod tests {
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
         vars.extend(extra.iter().map(|(k, v)| (k.into(), v.into())));
         let config = config_in(root).with_settings(settings);
-        let installer = Installer::new(config.layout().installs_dir(), &config.settings)
-            .with_host(install::HostEnvironment::from_vars(vars));
+        let installer = Installer::new(
+            config.layout().installs_dir(),
+            &config.settings,
+            install::HostEnvironment::from_vars(vars),
+        );
         HermesAdapter::new(&config).with_installer(installer)
     }
 

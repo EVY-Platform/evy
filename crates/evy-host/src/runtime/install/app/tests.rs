@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+use evy_test_support::timing::TIMING;
+
 use super::*;
 use crate::runtime::browser::macos_app;
 
@@ -40,6 +42,10 @@ enum Trouble {
     Fails,
     /// Never ends.
     Hangs,
+    /// An empty folder appears at the destination meanwhile.
+    Intrudes,
+    /// What it makes is a link.
+    Links,
 }
 
 #[derive(Clone)]
@@ -53,6 +59,8 @@ struct Bench {
     fixture: Fixture,
     asked: Mutex<Vec<String>>,
     trouble: Mutex<Option<(String, Trouble)>>,
+    /// Set to a channel: detaching waits until its sender is dropped.
+    detaching: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Fake {
@@ -66,6 +74,7 @@ impl Fake {
                 fixture: fixture(),
                 asked: Mutex::default(),
                 trouble: Mutex::default(),
+                detaching: Mutex::default(),
             }),
         };
         std::fs::create_dir_all(fake.installs()).unwrap();
@@ -132,6 +141,10 @@ impl Fake {
         match trouble {
             Some((at, Trouble::Fails)) if at == step => bail!("{step} went wrong"),
             Some((at, Trouble::Hangs)) if at == step => std::future::pending().await,
+            Some((at, Trouble::Intrudes)) if at == step => {
+                std::fs::create_dir_all(self.destination())?;
+                Ok(step)
+            }
             _ => Ok(step),
         }
     }
@@ -146,6 +159,25 @@ impl Fake {
             progress,
         )
         .await
+    }
+
+    /// Whether the work folder can be removed.
+    fn writable(&self, writable: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if writable { FILES.private_dir_mode } else { 0 };
+        let mode = std::fs::Permissions::from_mode(mode | FILES.executable_bits);
+        std::fs::set_permissions(self.installs(), mode).unwrap();
+    }
+
+    fn lock_is_free(&self) -> bool {
+        let lock = self.installs().join(&TOOLCHAIN.layout.lock);
+        std::fs::File::open(lock).unwrap().try_lock().is_ok()
+    }
+
+    async fn until_asked(&self, step: &str) {
+        while self.asked().last().is_none_or(|asked| asked != step) {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn assert_nothing_left(&self) {
@@ -169,7 +201,14 @@ impl Machine for Fake {
 
     async fn run(&self, argv: &[String]) -> Result<()> {
         let step = self.ask(&argv.join(" ")).await?;
+        let links = matches!(
+            &*self.bench.trouble.lock().unwrap(),
+            Some((at, Trouble::Links)) if *at == step
+        );
         let write = |app: &Path| {
+            if links {
+                return std::os::unix::fs::symlink(&self.bench.root, app).unwrap();
+            }
             let file = self.app_file(app);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "new").unwrap();
@@ -182,9 +221,18 @@ impl Machine for Fake {
         Ok(())
     }
 
-    fn run_now(&self, argv: &[String]) {
+    fn run_now(&self, argv: &[String]) -> Result<()> {
         let step = self.step(&argv.join(" "));
-        self.bench.asked.lock().unwrap().push(step);
+        self.bench.asked.lock().unwrap().push(step.clone());
+        if let Some(held) = self.bench.detaching.lock().unwrap().take() {
+            let _ = held.recv();
+        }
+        if self.bench.trouble.lock().unwrap().as_ref() == Some(&(step, Trouble::Fails)) {
+            // An attached image keeps its folder from being removed.
+            self.writable(false);
+            bail!("detach went wrong");
+        }
+        Ok(())
     }
 }
 
@@ -246,11 +294,7 @@ async fn a_dropped_install_cleans_up() {
             tokio::pin!(install);
             tokio::select! {
                 _ = &mut install => panic!("{step} never ends"),
-                () = async {
-                    while fake.asked().last().is_none_or(|asked| asked != step) {
-                        tokio::task::yield_now().await;
-                    }
-                } => {}
+                () = fake.until_asked(step) => {}
             }
             assert!(fake.work().exists());
         }
@@ -270,6 +314,104 @@ async fn a_killed_install_is_cleaned_up_by_the_next() {
     fake.install(&ProgressSink::discard()).await.unwrap();
     assert_eq!(fake.asked()[0], "detach");
     assert_eq!(fake.asked()[1..], fake.bench.fixture.order);
+    fake.assert_nothing_left();
+}
+
+/// The app being there does not keep a killed install's image attached.
+#[tokio::test]
+async fn what_a_killed_install_left_is_cleared_with_the_app_there() {
+    let fake = Fake::new();
+    std::fs::create_dir_all(fake.work().join("mount")).unwrap();
+    std::fs::create_dir_all(fake.destination()).unwrap();
+    fake.install(&ProgressSink::discard()).await.unwrap();
+    assert_eq!(fake.asked(), ["detach"]);
+    fake.assert_nothing_left();
+}
+
+/// An install that is dropped while it clears what another left keeps the lock until it has.
+#[tokio::test]
+async fn a_dropped_install_keeps_the_lock_while_it_clears() {
+    let fake = Fake::new();
+    std::fs::create_dir_all(fake.work().join("mount")).unwrap();
+    let (held, wait) = std::sync::mpsc::channel();
+    *fake.bench.detaching.lock().unwrap() = Some(wait);
+    let progress = ProgressSink::discard();
+    tokio::select! {
+        _ = fake.install(&progress) => panic!("detaching never ends"),
+        () = fake.until_asked("detach") => {}
+    }
+    assert!(!fake.lock_is_free());
+    drop(held);
+    let deadline = std::time::Instant::now() + TIMING.timeout();
+    while !fake.lock_is_free() {
+        assert!(std::time::Instant::now() < deadline, "the lock is held");
+        tokio::time::sleep(TIMING.poll()).await;
+    }
+    fake.assert_nothing_left();
+}
+
+/// An image that stays attached fails the install that attached it, though the app is in
+/// place, and the next one until it can be detached.
+#[tokio::test]
+async fn what_cannot_be_cleaned_up_is_an_error() {
+    let fake = Fake::failing("detach", Trouble::Fails);
+    for _ in 0..2 {
+        let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
+        fake.writable(true);
+        assert!(
+            format!("{error:#}").contains("detach went wrong"),
+            "{error:#}"
+        );
+        assert!(fake.app_file(&fake.destination()).is_file());
+        assert!(fake.work().exists());
+        std::fs::create_dir_all(fake.work().join("mount")).unwrap();
+    }
+    *fake.bench.trouble.lock().unwrap() = None;
+    fake.install(&ProgressSink::discard()).await.unwrap();
+    fake.assert_nothing_left();
+}
+
+/// A link in place of a folder of the install, or of the app in the image or its copy, stops
+/// the install; what it points to is left alone.
+#[tokio::test]
+async fn a_link_is_never_installed_through() {
+    let refused = |fake: Fake, link: PathBuf| async move {
+        let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
+        let text = fill(
+            &macos_app().linked,
+            &[("destination", link.to_str().unwrap())],
+        );
+        assert!(format!("{error:#}").contains(&text), "{error:#}");
+        assert!(fake.installs().is_dir());
+        assert!(!fake.destination().exists());
+    };
+    for folder in [Fake::work, Fake::staging] {
+        let fake = Fake::new();
+        let link = folder(&fake);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&fake.bench.root, &link).unwrap();
+        refused(fake.clone(), link.clone()).await;
+        assert!(link.is_symlink());
+        assert!(fake.asked().is_empty());
+    }
+    let app = &macos_app().app;
+    let fake = Fake::failing("attach", Trouble::Links);
+    let link = fake.work().join("mount").join(app);
+    refused(fake.clone(), link).await;
+    fake.assert_nothing_left();
+    let fake = Fake::failing("copy", Trouble::Links);
+    let link = fake.staging().join(app);
+    refused(fake.clone(), link).await;
+    fake.assert_nothing_left();
+}
+
+/// Even an empty folder that appears at the destination during the install is kept.
+#[tokio::test]
+async fn a_destination_taken_meanwhile_is_kept() {
+    let fake = Fake::failing("check_copy", Trouble::Intrudes);
+    fake.install(&ProgressSink::discard()).await.unwrap();
+    let mut kept = std::fs::read_dir(fake.destination()).unwrap();
+    assert!(kept.next().is_none());
     fake.assert_nothing_left();
 }
 
