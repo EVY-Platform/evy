@@ -137,6 +137,8 @@ struct RecallImport {
 struct Commands {
     missing: String,
     exits: String,
+    /// The shell and its flag taking a script.
+    shell: Vec<String>,
     /// A program that never speaks ACP, with its arguments.
     silent: Vec<String>,
     /// A shell that writes its pid to the file named next, runs the agent given after that,
@@ -149,8 +151,6 @@ struct Commands {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LateReply {
-    /// The shell and its flag taking the script.
-    shell: Vec<String>,
     script: String,
     session: String,
     #[serde(rename = "drain_ms", deserialize_with = "millis")]
@@ -161,7 +161,7 @@ struct LateReply {
     after: Duration,
 }
 
-/// A shell agent (run by [`LateReply::shell`]) that answers `initialize`, reads one prompt of
+/// A shell agent that answers `initialize`, reads one prompt of
 /// `{session}`, closes its input, streams `{reply}` and goes on with `{then}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +245,14 @@ async fn spawn_command(
         .expect("spawn timed out")
         .expect("spawn failed");
     Agent { conn, info, logs }
+}
+
+/// An agent that is a shell script.
+async fn spawn_script(script: &str, settings: &evy_host::config::AcpSettings) -> AcpConnection {
+    let (program, args) = FX.commands.shell.split_first().unwrap();
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).arg(script);
+    spawn_command(cmd, settings).await.conn
 }
 
 /// Reads the stream to its end and checks the contract: exactly one `Done`, last, then closed.
@@ -1063,9 +1071,9 @@ async fn permission_withdrawn_on_shutdown() {
     assert_eq!(withdrawn(&events), [&request.key], "{events:?}");
 }
 
-/// While a request waits, an update for its own tool call is only the agent's card for the
-/// question and is dropped; a start with that id, and another tool's progress, still arrive.
-/// Once started, that id is a real tool call: its end arrives after the answer, untitled as it is.
+/// An update for a request's own tool call is only the agent's card for the question and is
+/// dropped; a start with that id, and another tool's progress, still arrive. Once started, that
+/// id is a real tool call: its updates arrive while the question waits and after the answer.
 #[tokio::test]
 async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     let dir = tempfile::tempdir().unwrap();
@@ -1080,6 +1088,15 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     match &started {
         TurnEvent::ToolStarted(activity) => assert_eq!(activity.id, p.tool_call),
         other => panic!("expected the start with the question's id, got {other:?}"),
+    }
+    // From then on its updates arrive too, though the question still waits.
+    let running = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    match &running {
+        TurnEvent::ToolActivity(activity) => {
+            assert_eq!(activity.id, p.tool_call);
+            assert_eq!(activity.status.as_deref(), Some(card.started.as_str()));
+        }
+        other => panic!("expected the started call's progress, got {other:?}"),
     }
     // The other tool's start arrives while the request still waits.
     let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
@@ -1187,6 +1204,17 @@ fn process_exists(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// Waits for the child to be gone; `what` names the end it must not outlive.
+async fn assert_exits(pid: i32, what: &str) {
+    timeout(FX.timeouts.exit_bound, async {
+        while process_exists(pid) {
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("child {pid} outlived {what}"));
+}
+
 fn read_pid(state_dir: &Path) -> i32 {
     read_pid_file(&state_dir.join(&FAKE.session_files.pid_file))
 }
@@ -1272,13 +1300,7 @@ async fn shutdown_kills_a_child_that_closed_its_output_but_runs_on() {
     let pid = read_pid_file(&pid_file);
     let _held = conn.clone();
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
-    timeout(FX.timeouts.exit_bound, async {
-        while process_exists(pid) {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("child {pid} outlived the stop"));
+    assert_exits(pid, "the stop").await;
 }
 
 #[tokio::test]
@@ -1342,10 +1364,7 @@ async fn late_session(
             ("session", &late.session),
         ],
     );
-    let (program, args) = late.shell.split_first().unwrap();
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args).arg(script);
-    let conn = spawn_command(cmd, settings).await.conn;
+    let conn = spawn_script(&script, settings).await;
     let result = timeout(t(), conn.new_session(&FX.cwd))
         .await
         .expect("session/new stalled");
@@ -1385,10 +1404,7 @@ async fn write_to_a_deaf_agent(then: &str) -> (AcpConnection, String) {
             ("then", then),
         ],
     );
-    let (program, args) = FX.late_reply.shell.split_first().unwrap();
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args).arg(script);
-    let conn = spawn_command(cmd, &settings.engine().acp).await.conn;
+    let conn = spawn_script(&script, &settings.engine().acp).await;
 
     let mut rx = conn.prompt(&deaf.session, &FX.prompts.hi);
     // Sent once the input is closed, so the next write cannot succeed.
@@ -1416,13 +1432,7 @@ async fn failed_write_closes_the_connection_of_an_agent_that_runs_on() {
     assert!(reason.contains("writing to the agent failed"), "{reason}");
     assert!(conn.new_session(&FX.cwd).await.is_err());
     drop(conn);
-    timeout(FX.timeouts.exit_bound, async {
-        while process_exists(pid) {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("child {pid} outlived its connection"));
+    assert_exits(pid, "its connection").await;
 }
 
 #[tokio::test]

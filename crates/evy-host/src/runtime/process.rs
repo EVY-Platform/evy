@@ -35,7 +35,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{path_text, write_atomic};
+use super::{RuntimeKind, path_text, write_atomic};
 use crate::api::LogSink;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +245,53 @@ impl ProcessRecord {
                 }
             }
         }
+    }
+}
+
+/// A process group a runtime's start has just spawned and its adapter already holds, so that a
+/// stop ends it.
+pub(crate) struct StartedGroup<'a> {
+    pub kind: RuntimeKind,
+    /// What runs in it, for the log and errors.
+    pub name: &'a str,
+    pub group: u32,
+    /// The install folder it runs from.
+    pub install: &'a Path,
+    /// Where it is recorded.
+    pub record: &'a Path,
+    pub log: &'a LogSink,
+}
+
+impl StartedGroup<'_> {
+    /// Records the group before anything else, so a host that starts after a crash can end it,
+    /// then runs the start's remaining `steps`. If either fails, `steps` is dropped and `stop`
+    /// runs before this returns.
+    pub(crate) async fn finish<T>(
+        self,
+        steps: impl Future<Output = Result<T>>,
+        stop: impl Future<Output = Result<super::LeftRunning>>,
+    ) -> Result<T> {
+        let StartedGroup { name, group, .. } = self;
+        let component = self.kind.as_str();
+        self.log
+            .info(component, format!("started {name} (process {group})"));
+        let ready = async move {
+            path_text(self.install)
+                .and_then(|marker| ProcessRecord::new(group, marker))
+                .and_then(|record| record.write(self.record))
+                .with_context(|| format!("recording {name}"))?;
+            steps.await
+        }
+        .await;
+        if ready.is_err()
+            && let Err(e) = stop.await
+        {
+            self.log.error(
+                component,
+                format!("stopping {name} after a failed start: {e:#}"),
+            );
+        }
+        ready
     }
 }
 

@@ -22,6 +22,8 @@ exceptions=$ROOT/scripts/advisory-exceptions.json
 
 # shellcheck source=scripts/versions.env
 . "$ROOT/scripts/versions.env"
+# shellcheck source=scripts/lib/python-tool.sh
+. "$ROOT/scripts/lib/python-tool.sh"
 
 # audit_npm <name> <install recipe> <package input> <version input>
 audit_npm() {
@@ -50,14 +52,9 @@ audit_npm() {
 audit_python() {
     local name=$1 lock=$ROOT/$2 status=0
     echo "auditing $2"
-    # As in changed-lines.sh: CI's runners have pipx, and scripts/check.sh requires uv.
-    if command -v uv >/dev/null; then
-        runner=(uv tool run --from "pip-audit==$PIP_AUDIT_VERSION")
-    else
-        runner=(pipx run --spec "pip-audit==$PIP_AUDIT_VERSION")
-    fi
     rm -f "$work/$name.json"
-    "${runner[@]}" pip-audit --disable-pip --require-hashes --strict --progress-spinner off \
+    python_tool pip-audit "$PIP_AUDIT_VERSION" pip-audit \
+        --disable-pip --require-hashes --strict --progress-spinner off \
         --format json --output "$work/$name.json" -r "$lock" || status=$?
     # Exits 1 for findings and for errors alike: an error writes no report.
     if ! jq -e '.dependencies | length > 0' "$work/$name.json" >/dev/null; then

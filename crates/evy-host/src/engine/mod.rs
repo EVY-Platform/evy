@@ -836,8 +836,8 @@ pub(crate) struct Core {
     page_namer: Arc<dyn PageNamer>,
     /// Taken by startup.
     classifier_source: Option<ClassifierSource>,
-    /// The local classifier once it is ready. `None` before that and when it could not load. Today
-    /// steps are then decided without it, although it is a required part.
+    /// The local classifier once it is ready. `None` before that and when it could not load (see
+    /// the [`classifier`] module).
     classifier: Option<Arc<dyn classifier::Score>>,
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
@@ -1654,19 +1654,20 @@ impl Core {
     fn on_log(&mut self, line: LogLine) {
         let written = writeln!(self.host_log, "{line}");
         self.emit(Event::Log(line));
-        // Told once per run of failures, as an event only: the log is what cannot be written.
-        let failed = written.is_err();
-        if let Err(e) = written
-            && !self.host_log_failed
-        {
-            let path = self.config.layout().host_log();
-            self.emit(Event::Log(LogLine::new(
-                crate::api::LogLevel::Error,
-                Component::Engine,
-                format!("writing {}: {e}", path.display()),
-            )));
+        match written {
+            Ok(()) => self.host_log_failed = false,
+            // Told once per run of failures, as an event only: the log is what cannot be written.
+            Err(e) => {
+                if !std::mem::replace(&mut self.host_log_failed, true) {
+                    let path = self.config.layout().host_log();
+                    self.emit(Event::Log(LogLine::new(
+                        crate::api::LogLevel::Error,
+                        Component::Engine,
+                        format!("writing {}: {e}", path.display()),
+                    )));
+                }
+            }
         }
-        self.host_log_failed = failed;
     }
 
     fn drain_logs(&mut self) {

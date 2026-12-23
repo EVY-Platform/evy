@@ -129,13 +129,27 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// Set each of `pragmas` on the database at `path`, in order.
+pub(crate) fn set_pragmas(
+    conn: &mut Connection,
+    pragmas: &[(String, String)],
+    path: &Path,
+    busy_timeout: Duration,
+) -> Result<()> {
+    for (pragma, value) in pragmas {
+        set_pragma(conn, pragma, value, busy_timeout)
+            .with_context(|| format!("setting {pragma} on {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Set `pragma`, waiting up to `busy_timeout` for another connection that is writing.
 ///
 /// Switching to WAL upgrades a read transaction to a write one, and SQLite reports that as busy
 /// at once instead of applying the connection's busy timeout. It cannot run inside a transaction
 /// either, so wait for the other writer with an immediate one, which does honour the timeout, and
 /// try again.
-pub(crate) fn set_pragma(
+fn set_pragma(
     conn: &mut Connection,
     pragma: &str,
     value: &str,
@@ -173,10 +187,7 @@ impl Store {
         let mut conn =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(settings.busy_timeout)?;
-        for (pragma, value) in &STORAGE.pragmas {
-            set_pragma(&mut conn, pragma, value, settings.busy_timeout)
-                .with_context(|| format!("setting {pragma} on {}", path.display()))?;
-        }
+        set_pragmas(&mut conn, &STORAGE.pragmas, path, settings.busy_timeout)?;
         conn.execute_batch(STORE_SQL)
             .context("creating the store schema")?;
         conn.execute_batch(SCHEDULES_SQL)

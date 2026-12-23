@@ -68,7 +68,7 @@
   "launch": {
     "installs": "runtimes/installs",
     "program": "{install}/node/bin/node",
-    "fake_program": "#!/bin/sh\necho $$ > pid\nwhile IFS= read -r line; do\n  id=${line#*\\\"id\\\":}; id=${id%%[,\\}]*}\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"sessions\":[]}}\\n' \"$id\"\ndone\n",
+    "fake_program": "#!/bin/sh\nsleep 600 > /dev/null 2>&1 &\nread -r line\ncp ../process.json recorded\nexit 1\n",
     "args": [
       "{install}/pi-acp/dist/index.js"
     ],

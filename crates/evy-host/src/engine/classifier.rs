@@ -612,8 +612,7 @@ impl Classifier {
 
 /// Verify the packaged bundle, load the pinned library for this platform from `library_dir` and
 /// check parity with the golden vectors. Blocking: the engine calls it on a blocking thread at
-/// every start. On an error the engine today reports the classifier unavailable and carries on
-/// without a required part (see the module documentation).
+/// every start.
 pub(crate) fn start(
     settings: &ClassifierSettings,
     library_dir: &Path,

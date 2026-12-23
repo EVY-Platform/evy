@@ -52,7 +52,8 @@ use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::contracts::{
-    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
+    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PERMISSIONS, PageSubjectReply, fill,
+    wire_name,
 };
 #[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
@@ -340,7 +341,7 @@ impl OllamaExtractor {
         }
         let named: PageSubjectReply = serde_json::from_str(&reply.message.content)
             .map_err(|_invalid| Failure::InvalidReply)?;
-        if !PAGE_SUBJECT.subjects().contains(&named.subject) {
+        if !PERMISSIONS.vocabulary.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)

@@ -2369,13 +2369,11 @@ pub(crate) mod tests {
         assert!(!Category::unknown().is_known());
         assert_eq!(Category::unknown().as_str(), v.unknown_category);
         assert!(Category::try_from(String::from("weather")).is_err());
-        let mut subjects: BTreeSet<&str> = v.categories.iter().map(String::as_str).collect();
-        subjects.insert(&v.unknown_category);
-        let labelled: BTreeSet<&str> = corpus()
+        let labelled: BTreeSet<String> = corpus()
             .values()
-            .map(|(a, _)| a.category.as_str())
+            .map(|(a, _)| a.category.as_str().to_owned())
             .collect();
-        assert_eq!(labelled, subjects);
+        assert_eq!(labelled, v.subjects());
     }
 
     /// The labels of an authored example (`training/permissions/data/*.jsonl`).

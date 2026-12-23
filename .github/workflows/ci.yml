@@ -198,10 +198,6 @@ jobs:
           fi
           cargo test --workspace --locked --test screenshots
 
-      - name: Verify screenshots
-        if: runner.os == 'Linux'
-        run: scripts/screenshots-check.sh target/screenshots
-
       # Merges the profiles of the tests and the screenshots into lcov.info for the next step.
       # Its paths are absolute; diff-cover maps them to the repository's.
       - name: Coverage report

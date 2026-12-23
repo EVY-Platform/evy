@@ -330,6 +330,34 @@
           "expect": "invalid"
         },
         {
+          "name": "a tool call given as a list",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": [
+              "call-9",
+              "Run a command",
+              "execute",
+              null,
+              {
+                "command": "ls -la"
+              }
+            ],
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
           "name": "an empty tool call id",
           "params": {
             "sessionId": "s1",
@@ -722,6 +750,10 @@
     "commands": {
       "missing": "/nonexistent/evy-agent",
       "exits": "/usr/bin/true",
+      "shell": [
+        "/bin/sh",
+        "-c"
+      ],
       "silent": [
         "/bin/sleep",
         "10"
@@ -734,10 +766,6 @@
       ]
     },
     "late_reply": {
-      "shell": [
-        "/bin/sh",
-        "-c"
-      ],
       "script": "read line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\"\nread line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n(sleep {delay}; printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"{session}\"}}\\n' \"$id\") &\nexit 0",
       "session": "late-session",
       "drain_ms": 600,

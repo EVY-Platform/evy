@@ -5,7 +5,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); write EVY's hook plugin to `<hermes-data>/profiles/evy/plugins/evy/` and render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then, within the start timeout, run `hermes -p evy gateway attach` until it exits 0, and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway, and an early `session/new` would make Hermes start a gateway of its own). A start that fails leaves nothing running |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then, within the start timeout and side by side, run `hermes -p evy gateway attach` until it exits 0, and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway; an early `session/new` would make Hermes start a gateway of its own, and none can be sent until the start returns, which takes both). A start that fails leaves nothing running |
 //! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
@@ -60,7 +60,7 @@ use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::native_tools::HookEndpoint;
-use crate::runtime::process::{self, CommandMark, LaunchSpec, ProcessRecord};
+use crate::runtime::process::{self, CommandMark, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     native_tools, path_text, profiles, valid_session_id, write_atomic, write_atomic_private,
@@ -350,13 +350,6 @@ impl HermesAdapter {
         Ok(Gateway { child, group })
     }
 
-    /// Records the gateway, so a host that starts after a crash can end it.
-    fn record_gateway(&self, group: u32, installed: &Installed) -> Result<()> {
-        ProcessRecord::new(group, path_text(installed.dir())?)
-            .and_then(|record| record.write(&self.record_path()))
-            .context("recording the Hermes gateway")
-    }
-
     fn gateway_log(&self) -> PathBuf {
         self.layout.logs_dir().join(&LAUNCH.log)
     }
@@ -372,42 +365,45 @@ impl HermesAdapter {
         ))
     }
 
-    /// Records the gateway `group`, waits until it takes clients, then starts ACP once, all
-    /// before the ready timeout.
+    /// Waits until the gateway `group` takes clients and, meanwhile, starts ACP once; both have
+    /// until the ready timeout. The first failure drops the other.
     async fn bring_up(
         &self,
-        launch: &Launch,
+        specs: &HermesLaunchSpecs,
         group: u32,
-        installed: &Installed,
         started: Instant,
         log: &LogSink,
     ) -> Result<(AcpConnection, AgentInfo)> {
-        self.record_gateway(group, installed)?;
         let timeout = self.lifecycle.ready_timeout;
-        until_ready(
-            started,
-            timeout,
-            self.lifecycle.ready_retry,
-            log,
-            || self.attach(&launch.specs.attach, group),
-            || self.gateway_stopped(),
-        )
-        .await?;
-        let connected = tokio::time::timeout_at(
-            started + timeout,
-            self.connect(&launch.specs.acp, group, log),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow!(
-                "Hermes' ACP process did not answer within {}s of the start",
-                timeout.as_secs()
-            ))
-        });
-        match connected {
-            Ok(ready) => Ok(ready),
-            Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
-        }
+        let connect = async {
+            let connected =
+                tokio::time::timeout_at(started + timeout, self.connect(&specs.acp, group, log))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(anyhow!(
+                            "Hermes' ACP process did not answer within {}s of the start",
+                            timeout.as_secs()
+                        ))
+                    });
+            match connected {
+                Ok(ready) => Ok(ready),
+                Err(e) => Err(self.gateway_stopped().await.unwrap_or(e)),
+            }
+        };
+        let ((), ready) = tokio::try_join!(
+            // At the deadline, a gateway that takes no client is the error to report.
+            biased;
+            until_ready(
+                started,
+                timeout,
+                self.lifecycle.ready_retry,
+                log,
+                || self.attach(&specs.attach, group),
+                || self.gateway_stopped(),
+            ),
+            connect,
+        )?;
+        Ok(ready)
     }
 
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then
@@ -466,25 +462,24 @@ fn for_profile(args: &[String]) -> Vec<String> {
 /// that deadline is cut short, and no attempt starts that could not get `retry` before it.
 /// After each failed attempt `stopped` says why waiting longer is pointless (the gateway
 /// exited), if it is. On tokio's clock.
-async fn until_ready<T, Probe, Stopped>(
+async fn until_ready<Probe, Stopped>(
     started: Instant,
     timeout: Duration,
     retry: Duration,
     log: &LogSink,
     mut probe: impl FnMut() -> Probe,
     mut stopped: impl FnMut() -> Stopped,
-) -> Result<T>
+) -> Result<()>
 where
-    Probe: Future<Output = Result<T>>,
+    Probe: Future<Output = Result<()>>,
     Stopped: Future<Output = Option<anyhow::Error>>,
 {
     let deadline = started + timeout;
     let mut attempts = 0u32;
     loop {
         attempts += 1;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let error = match tokio::time::timeout(remaining, probe()).await {
-            Ok(Ok(ready)) => {
+        let error = match tokio::time::timeout_at(deadline, probe()).await {
+            Ok(Ok(())) => {
                 log.info(
                     RuntimeKind::Hermes.as_str(),
                     format!(
@@ -493,7 +488,7 @@ where
                         if attempts == 1 { "" } else { "s" }
                     ),
                 );
-                return Ok(ready);
+                return Ok(());
             }
             Ok(Err(e)) => e,
             Err(_) => anyhow!("timed out"),
@@ -575,21 +570,20 @@ impl RuntimeAdapter for HermesAdapter {
         let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;
         *self.gateway.lock().await = Some(gateway);
-        log.info(
-            RuntimeKind::Hermes.as_str(),
-            format!("started the Hermes gateway (process {group}); waiting until it takes clients"),
-        );
-
-        let ready = (self.bring_up(&launch, group, &installed, started, &log)).await;
-        if ready.is_err()
-            && let Err(e) = self.stop_gateway().await
-        {
-            log.error(
-                RuntimeKind::Hermes.as_str(),
-                format!("stopping Hermes after a failed start: {e:#}"),
-            );
-        }
-        let (conn, info) = ready?;
+        let gateway = StartedGroup {
+            kind: RuntimeKind::Hermes,
+            name: "the Hermes gateway",
+            group,
+            install: installed.dir(),
+            record: &self.record_path(),
+            log: &log,
+        };
+        let (conn, info) = gateway
+            .finish(
+                self.bring_up(&launch.specs, group, started, &log),
+                self.stop_gateway(),
+            )
+            .await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -775,8 +769,11 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::runtime::block_atomic_write;
     use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime::process::ProcessRecord;
+    use crate::runtime::tests::{KillsGroup, in_install, started};
     use evy_test_support::timing::TIMING;
 
     impl HermesAdapter {
@@ -900,9 +897,12 @@ mod tests {
         shell: String,
         gateway: String,
         probe: String,
-        /// Answers `gateway attach`: prints `ticket`, and refuses until it was asked `ready_on`
-        /// times. Notes each ask in the file `attaches` of the workspace.
+        /// Answers `gateway attach`: prints `ticket`, and refuses unless the shell condition
+        /// `{ready}` holds.
         attach: String,
+        /// Holds once `acp` noted its start.
+        acp_started: String,
+        never: String,
         /// Answers every ACP request. Notes its start in the file `acps` of the workspace.
         acp: String,
         ticket: String,
@@ -927,8 +927,6 @@ mod tests {
             deserialize_with = "crate::config::operational::millis"
         )]
         stop_timeout: Duration,
-        /// What precedes the gateway's process group in the line announcing it.
-        announced: String,
         probe_error: String,
         never_ready: Vec<NeverReady>,
         ready_on: usize,
@@ -1008,13 +1006,6 @@ mod tests {
 
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
         profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
-    }
-
-    fn at(template: &str, installed: &Installed) -> PathBuf {
-        PathBuf::from(fill(
-            template,
-            &[("install", installed.dir().to_str().unwrap())],
-        ))
     }
 
     #[test]
@@ -1177,7 +1168,7 @@ mod tests {
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap()
             .specs;
-        let bin = at(&l.bin, &installed);
+        let bin = in_install(&l.bin, &installed);
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.args, l.gateway_args);
         assert_eq!(specs.acp.program, bin.join(&LAUNCH.executable));
@@ -1219,7 +1210,7 @@ mod tests {
         );
         assert_eq!(
             value(&HERMES_SESSION.environment.python_path),
-            Some(at(&l.source, &installed))
+            Some(in_install(&l.source, &installed))
         );
     }
 
@@ -1283,7 +1274,7 @@ mod tests {
             // When each attempt started and, if it ran to its end, ended.
             let (starts, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
             let (starts_ref, ends_ref) = (&starts, &ends);
-            let result: Result<()> = until_ready(
+            let result = until_ready(
                 started,
                 r.startup_timeout,
                 r.poll,
@@ -1326,28 +1317,25 @@ mod tests {
 
         let calls = Cell::new(0);
         let calls_ref = &calls;
-        let ready = until_ready(
+        until_ready(
             Instant::now(),
             r.startup_timeout,
             r.poll,
             &log,
             move || async move {
                 calls_ref.set(calls_ref.get() + 1);
-                if calls_ref.get() == r.ready_on {
-                    Ok(calls_ref.get())
-                } else {
-                    Err(failed())
-                }
+                ensure!(calls_ref.get() == r.ready_on, failed());
+                Ok(())
             },
             || async { None },
         )
         .await
         .unwrap();
-        assert_eq!((ready, calls.get()), (r.ready_on, r.ready_on));
+        assert_eq!(calls.get(), r.ready_on);
 
         let calls = Cell::new(0);
         let calls_ref = &calls;
-        let result: Result<()> = until_ready(
+        let result = until_ready(
             Instant::now(),
             r.startup_timeout,
             r.poll,
@@ -1384,40 +1372,33 @@ mod tests {
         assert_nothing_left(&a, group).await;
     }
 
-    /// ACP answers whether or not the gateway takes clients, so it starts only once the gateway
-    /// does, and only once. The ticket reaches no log.
+    /// The gateway takes no client until ACP started, so the two run side by side. ACP starts
+    /// once, and answers whether or not the gateway takes clients: a start that never sees the
+    /// gateway do so fails and takes ACP with it. The ticket reaches no log.
     #[tokio::test]
-    async fn acp_starts_once_after_the_gateway_takes_a_client() {
+    async fn acp_starts_once_while_the_gateway_becomes_ready() {
         let bin = &FX.fake_bin;
-        let r = &FX.readiness;
-        // Never, or in time: then with the packaged timeout, so a slow machine still passes.
+        // In time: then with the packaged timeout, so a slow machine still passes. Or never.
         let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
-        for (ready_on, timeout) in [(Some(r.ready_on), packaged), (None, r.startup_timeout)] {
+        for (ready, timeout) in [
+            (&bin.acp_started, packaged),
+            (&bin.never, FX.readiness.startup_timeout),
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let a = quick(tmp.path(), timeout);
-            let attach = fill(
-                &bin.attach,
-                &[
-                    ("ticket", &bin.ticket),
-                    ("ready_on", &ready_on.unwrap_or(usize::MAX >> 1).to_string()),
-                ],
-            );
+            let attach = fill(&bin.attach, &[("ticket", &bin.ticket), ("ready", ready)]);
             seeded(&a, &format!("{}{attach}{}", bin.gateway, bin.acp), "");
             let (result, group, logged) = started(&a).await;
-            let lines = |file: &str| {
-                std::fs::read_to_string(a.workspace().join(file))
-                    .map_or(0, |text| text.lines().count())
-            };
-            if let Some(ready_on) = ready_on {
-                let runtime = result.unwrap();
-                assert_eq!((lines("attaches"), lines("acps")), (ready_on, 1));
-                drop(runtime);
-                a.stop().await.unwrap();
-            } else {
+            if ready == &bin.never {
                 let err = failure(result);
                 assert!(err.contains(&FX.not_ready), "{err}");
                 assert!(!err.contains(&bin.ticket), "{err}");
-                assert_eq!(lines("acps"), 0);
+            } else {
+                let runtime = result.unwrap();
+                let starts = std::fs::read_to_string(a.workspace().join("acps")).unwrap();
+                assert_eq!(starts.lines().count(), 1);
+                drop(runtime);
+                a.stop().await.unwrap();
             }
             assert!(!logged.contains(&bin.ticket), "{logged}");
             assert_nothing_left(&a, group).await;
@@ -1429,10 +1410,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let a = quick(tmp.path(), FX.readiness.startup_timeout);
         seeded(&a, &FX.fake_bin.gateway, "");
-        // Where the record is written first: only writing it fails.
-        let mut blocked = a.record_path().into_os_string();
-        blocked.push(".tmp");
-        std::fs::create_dir_all(&blocked).unwrap();
+        block_atomic_write(&a.record_path());
         let (result, group, _) = started(&a).await;
         let err = failure(result);
         assert!(err.contains("recording the Hermes gateway"), "{err}");
@@ -1451,26 +1429,6 @@ mod tests {
         hosted(root, settings)
     }
 
-    /// Starts `a`: how that went, the process group of the gateway as the start announced it,
-    /// and what was logged.
-    async fn started(a: &HermesAdapter) -> (Result<StartedRuntime>, KillsGroup, String) {
-        let (log, mut lines) = LogSink::channel();
-        let result = a.start(log, HookEndpoint::fixture()).await;
-        let logged: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok())
-            .map(|line| line.message)
-            .collect();
-        let group = (logged.iter())
-            .find_map(|line| {
-                let (_, rest) = line.split_once(&FX.readiness.announced)?;
-                rest.split(|c: char| !c.is_ascii_digit())
-                    .next()?
-                    .parse()
-                    .ok()
-            })
-            .expect("the start announced its gateway");
-        (result, KillsGroup(group), logged.join("\n"))
-    }
-
     fn failure(result: Result<StartedRuntime>) -> String {
         format!("{:#}", result.expect_err("the start fails"))
     }
@@ -1484,15 +1442,6 @@ mod tests {
         );
     }
 
-    /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
-    struct KillsGroup(u32);
-
-    impl Drop for KillsGroup {
-        fn drop(&mut self) {
-            process::signal_group(self.0, libc::SIGKILL);
-        }
-    }
-
     #[tokio::test]
     async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1504,7 +1453,9 @@ mod tests {
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway).unwrap();
         let group = gateway.group;
-        crashed.record_gateway(group, &installed).unwrap();
+        (ProcessRecord::new(group, path_text(installed.dir()).unwrap()).unwrap())
+            .write(&crashed.record_path())
+            .unwrap();
         let _gateway = KillsGroup(group);
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;
@@ -1547,7 +1498,7 @@ mod tests {
             let installed = seeded(&a, "", "");
             let launch = a.launch_now();
             let Launch { specs, .. } = a.launch_from(&installed, &hook, &launch).unwrap();
-            let bin = at(&FX.launch.bin, &installed);
+            let bin = in_install(&FX.launch.bin, &installed);
             assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
             assert_eq!(specs.gateway.args, LAUNCH.gateway);
             for spec in [&specs.gateway, &specs.acp] {

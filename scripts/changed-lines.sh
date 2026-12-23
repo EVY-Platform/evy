@@ -12,12 +12,8 @@ shift 2
 
 # shellcheck source=scripts/versions.env
 . "$ROOT/scripts/versions.env"
+# shellcheck source=scripts/lib/python-tool.sh
+. "$ROOT/scripts/lib/python-tool.sh"
 
-# CI's runners have pipx; scripts/check.sh requires uv.
-if command -v uv >/dev/null; then
-    runner=(uv tool run --from "diff-cover==$DIFF_COVER_VERSION")
-else
-    runner=(pipx run --spec "diff-cover==$DIFF_COVER_VERSION")
-fi
-"${runner[@]}" diff-cover "$lcov" --compare-branch "$base" \
+python_tool diff-cover "$DIFF_COVER_VERSION" diff-cover "$lcov" --compare-branch "$base" \
     --fail-under "$CHANGED_LINES_FLOOR" "$@"

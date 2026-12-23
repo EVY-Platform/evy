@@ -63,7 +63,7 @@
 //! | `permission-replay` | the same request twice under one wire id, then waits |
 //! | `permission-disconnect` | one request, then exits with code 3 |
 //! | `permission-clarify` | a question whose options are all answers (none refuses), then waits and closes the card |
-//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id, a `tool_call` for another tool that runs meanwhile; waits, then completes both |
+//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id and its progress, a `tool_call` for another tool that runs meanwhile; waits, then completes both |
 //! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
 //! | `checked-question-other` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing `permission.command` instead, then reports the call; replies with the question's outcome as `permission` does |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
@@ -1084,6 +1084,7 @@ impl Agent {
                 session_id,
                 SessionUpdate::ToolCall(ToolCall::new(p.tool_call.as_str(), p.title.as_str())),
             );
+            tool_status(session_id, &p.tool_call, status(&p.card.started));
             notify_update(
                 session_id,
                 SessionUpdate::ToolCall(

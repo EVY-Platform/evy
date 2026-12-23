@@ -37,9 +37,9 @@
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
 //!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
-//!   A `tool_call_update` for the question's own tool call id only mirrors the question and is
-//!   dropped: while the request waits, and until its prompt ends unless a `tool_call` starts
-//!   that id. The start itself always arrives.
+//!   A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
+//!   the question and is dropped, unless a `tool_call` started that id. The start and every
+//!   update after it arrive, whether or not the question still waits.
 //! - A permission request outside a live prompt (no prompt in that session, one being
 //!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
@@ -348,16 +348,72 @@ fn queue(out: &mpsc::UnboundedSender<Outgoing>, line: String) -> bool {
     out.send(Outgoing::Line(line)).is_ok()
 }
 
+/// An agent process that runs and has not been asked anything yet. Dropping it kills the child.
+pub(crate) struct LaunchedAgent {
+    conn: AcpConnection,
+    program: String,
+}
+
+impl LaunchedAgent {
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.conn.pid()
+    }
+
+    /// Runs `initialize` and checks the protocol version.
+    pub(crate) async fn initialize(self) -> Result<(AcpConnection, AgentInfo)> {
+        let LaunchedAgent { mut conn, program } = self;
+        let timeout = conn.shared.settings.initialize_timeout;
+        let request = initialize_request();
+        let result = match tokio::time::timeout(
+            timeout,
+            conn.call(ACP.methods.initialize, to_params(&request)?),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => bail!("agent {program} did not answer initialize within {timeout:?}"),
+        };
+        let info = parse_initialize(&result)?;
+        if info.protocol_version != u32::from(ACP.protocol_version) {
+            bail!(
+                "agent {program} speaks ACP protocol version {}, EVY needs {}",
+                info.protocol_version,
+                ACP.protocol_version
+            );
+        }
+        conn.capabilities = info.capabilities.clone();
+        conn.log.info(
+            Component::Acp,
+            format!(
+                "connection {}: initialized {} {} (protocol {})",
+                conn.id, info.name, info.version, info.protocol_version
+            ),
+        );
+        Ok((conn, info))
+    }
+}
+
 impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
     /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
     /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
     /// fails or times out.
     pub async fn spawn(
-        mut cmd: tokio::process::Command,
+        cmd: tokio::process::Command,
         log: LogSink,
         settings: &AcpSettings,
     ) -> Result<(AcpConnection, AgentInfo)> {
+        AcpConnection::launch(cmd, log, settings)?
+            .initialize()
+            .await
+    }
+
+    /// The first half of [`AcpConnection::spawn`]: the child runs and has been asked nothing.
+    pub(crate) fn launch(
+        mut cmd: tokio::process::Command,
+        log: LogSink,
+        settings: &AcpSettings,
+    ) -> Result<LaunchedAgent> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -394,7 +450,7 @@ impl AcpConnection {
             .run(line_rx, exit_rx, write_failed_rx, closed_tx),
         );
 
-        let mut conn = AcpConnection {
+        let conn = AcpConnection {
             id,
             shared,
             out: out_tx,
@@ -404,37 +460,7 @@ impl AcpConnection {
             capabilities: Value::Null,
             log,
         };
-
-        let request = initialize_request();
-        let result = match tokio::time::timeout(
-            settings.initialize_timeout,
-            conn.call(ACP.methods.initialize, to_params(&request)?),
-        )
-        .await
-        {
-            Ok(result) => result?,
-            Err(_) => bail!(
-                "agent {program} did not answer initialize within {:?}",
-                settings.initialize_timeout
-            ),
-        };
-        let info = parse_initialize(&result)?;
-        if info.protocol_version != u32::from(ACP.protocol_version) {
-            bail!(
-                "agent {program} speaks ACP protocol version {}, EVY needs {}",
-                info.protocol_version,
-                ACP.protocol_version
-            );
-        }
-        conn.capabilities = info.capabilities.clone();
-        conn.log.info(
-            Component::Acp,
-            format!(
-                "connection {id}: initialized {} {} (protocol {})",
-                info.name, info.version, info.protocol_version
-            ),
-        );
-        Ok((conn, info))
+        Ok(LaunchedAgent { conn, program })
     }
 
     /// Unique per connection within the process; tags exit notices so the engine can tell a
@@ -1302,42 +1328,32 @@ impl Dispatcher {
             state.replay_dropped += 1;
             return;
         }
-        let State {
-            pending, inbound, ..
-        } = &mut *state;
-        let mut stream = None;
-        let mut card = false;
-        for p in pending.values_mut() {
-            if let Pending::Prompt {
+        let mut prompt = state.pending.values_mut().find_map(|p| match p {
+            Pending::Prompt {
                 session_id: s,
                 tx,
                 cards,
                 ..
-            } = p
-                && s == session_id
-            {
-                if let Some(id) = params["update"]["toolCallId"].as_str() {
-                    if kind == "tool_call" {
-                        cards.started.insert(id.to_owned());
-                    }
-                    card = kind == "tool_call_update"
-                        && (inbound.mirrors(session_id, id) || cards.only_asked(id));
-                }
-                stream = Some(tx);
-                break;
+            } if s == session_id => Some((tx, cards)),
+            _ => None,
+        });
+        if let Some((_, cards)) = &mut prompt
+            && let Some(id) = params["update"]["toolCallId"].as_str()
+        {
+            if kind == "tool_call" {
+                cards.started.insert(id.to_owned());
+            } else if kind == "tool_call_update" && cards.only_asked(id) {
+                // Not progress of a tool: the question is already on the stream.
+                self.log.debug(
+                    Component::Acp,
+                    format!("{kind} mirroring a permission request dropped"),
+                );
+                return;
             }
         }
-        if card {
-            // Not progress of a tool: the question is already on the stream.
-            self.log.debug(
-                Component::Acp,
-                format!("{kind} mirroring a permission request dropped"),
-            );
-            return;
-        }
         let event = self.classify(kind, &params);
-        match (stream, event) {
-            (Some(tx), Some(event)) => {
+        match (prompt, event) {
+            (Some((tx, _)), Some(event)) => {
                 let _ = tx.send(event);
             }
             (None, Some(_)) => self.log.debug(

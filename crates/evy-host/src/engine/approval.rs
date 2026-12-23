@@ -61,7 +61,7 @@ use super::policy::{
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
-use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
+use crate::contracts::{PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
@@ -740,7 +740,7 @@ impl Core {
     pub(super) fn on_page_subject(&mut self, site: &str, result: Result<String, String>) {
         self.naming.remove(site);
         let result = result.and_then(|subject| {
-            (PAGE_SUBJECT.subjects().contains(&subject))
+            (PERMISSIONS.vocabulary.subjects().contains(&subject))
                 .then_some(subject)
                 .ok_or_else(|| wire_name(&Failure::InvalidReply))
         });
@@ -882,7 +882,14 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, &authority, store_ok);
+                if store_ok {
+                    self.begin_operation(id, Some(&authority));
+                } else if authority.is_empty() {
+                    self.begin_operation(id, None);
+                } else {
+                    // Protected work needs a durable record of its authority.
+                    self.close_operation(id, Denial::StoreUnavailable, None);
+                }
             }
             Decision::Ask(_) if !store_ok => {
                 self.close_operation(id, Denial::StoreUnavailable, None);
@@ -929,11 +936,14 @@ impl Core {
 
     /// The call is recorded as dispatched before the last look at its file, because the store can
     /// block: nothing EVY waits for may come between that look and the allow.
-    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
+    ///
+    /// Without an `authority` to record, it is routine work the store cannot record.
+    fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
         if !self.check_waiting(id) {
             return;
         }
-        let permit = match self.record_dispatch(id, authority, store_ok) {
+        let recorded = authority.map(|authority| self.record_dispatch(id, authority));
+        let permit = match recorded.transpose() {
             Ok(permit) => permit,
             Err(why) => return self.close_operation(id, why, None),
         };
@@ -988,8 +998,6 @@ impl Core {
         }
     }
 
-    /// `None` is routine work the store cannot record.
-    ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
     /// allow leaves the operation dispatched, so it ends unknown.
@@ -997,19 +1005,10 @@ impl Core {
         &self,
         id: &str,
         authority: &[(Kind, Authority)],
-        store_ok: bool,
-    ) -> Result<Option<DispatchPermit>, Why> {
+    ) -> Result<DispatchPermit, Why> {
         let entry = (self.turn.as_ref())
             .and_then(|t| t.approvals.op(id))
             .ok_or(Denial::Cancelled)?;
-        if !store_ok {
-            // Protected work needs a durable record of its authority.
-            return if authority.is_empty() {
-                Ok(None)
-            } else {
-                Err(Denial::StoreUnavailable.into())
-            };
-        }
         let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
@@ -1017,7 +1016,6 @@ impl Core {
         let category = &entry.assessment.category;
         self.permissions
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
-            .map(Some)
             .map_err(|refusal| match refusal {
                 Refusal::Refused(code) => {
                     self.log.warn(
@@ -1384,7 +1382,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, &authority, true),
+            Some(authority) => self.begin_operation(id, Some(&authority)),
             None => self.ask_next(id),
         }
     }
@@ -1415,9 +1413,7 @@ impl Core {
     }
 
     /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
-    /// if it fails, steps are decided without it, by the decision table alone. That is what the
-    /// code does today, not what it should do: a classifier that cannot load is a missing
-    /// required part.
+    /// if it fails, steps are decided by the decision table alone (see [`super::classifier`]).
     pub(super) fn start_classifier(&mut self) {
         use super::ClassifierSource;
         use crate::api::ClassifierStatus;

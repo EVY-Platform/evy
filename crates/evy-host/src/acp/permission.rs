@@ -26,8 +26,7 @@ use std::fmt;
 
 pub use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use agent_client_protocol_schema::v1::{
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome,
+    RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -161,9 +160,10 @@ impl fmt::Debug for PermissionRequest {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct PermissionChoice {
     /// Sent back unchanged when chosen.
+    #[serde(rename = "optionId")]
     pub id: String,
     pub name: String,
     pub kind: PermissionOptionKind,
@@ -241,12 +241,22 @@ impl fmt::Display for Rejection {
     }
 }
 
-/// The parts of the tool call the owner decides on. The schema types replace an optional field
-/// they cannot read with nothing: an unreadable `oldText` would show an edit as a new file. Here
-/// anything that cannot be read or shown is an error, so the ask is refused.
+/// The `params` of a `session/request_permission`, as far as EVY uses them. The schema types
+/// replace an optional field they cannot read with nothing: an unreadable `oldText` would show
+/// an edit as a new file. Here anything that cannot be read or shown is an error, so the ask is
+/// refused.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ask {
+    session_id: String,
+    tool_call: ShownCall,
+    options: Vec<PermissionChoice>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ShownCall {
+    tool_call_id: String,
     title: Option<String>,
     kind: Option<ToolKind>,
     content: Option<Vec<ShownContent>>,
@@ -285,25 +295,21 @@ pub(super) fn validate(
     if wire_bytes > limits.permission_request_bytes {
         return Err(Rejection::Invalid("it is larger than the size limit"));
     }
-    let request: RequestPermissionRequest = serde_json::from_value(params.clone())
-        .map_err(|_invalid| Rejection::Invalid("it is not a valid permission request"))?;
-    let shown = ShownCall::deserialize(&params["toolCall"])
-        .map_err(|_invalid| Rejection::Invalid("part of what it asks cannot be read or shown"))?;
+    // Serde would also read a list as the call's fields in order.
+    if !params["toolCall"].is_object() {
+        return Err(Rejection::Invalid("its tool call is not an object"));
+    }
+    let Ask {
+        session_id,
+        tool_call: shown,
+        options,
+    } = Ask::deserialize(params).map_err(|_invalid| {
+        Rejection::Invalid("part of what it asks is missing or cannot be read or shown")
+    })?;
 
-    let tool_call_id = request.tool_call.tool_call_id.0.to_string();
-    if tool_call_id.trim().is_empty() {
+    if shown.tool_call_id.trim().is_empty() {
         return Err(Rejection::Invalid("it names no tool call"));
     }
-
-    let options: Vec<PermissionChoice> = request
-        .options
-        .iter()
-        .map(|option| PermissionChoice {
-            id: option.option_id.0.to_string(),
-            name: option.name.clone(),
-            kind: option.kind,
-        })
-        .collect();
     if options.is_empty() {
         return Err(Rejection::Invalid("it offers no options"));
     }
@@ -330,8 +336,8 @@ pub(super) fn validate(
     let preview_clipped = preview.len() > limits.permission_preview_bytes;
     Ok(PermissionRequest {
         key,
-        session_id: request.session_id.0.to_string(),
-        tool_call_id,
+        session_id,
+        tool_call_id: shown.tool_call_id,
         title,
         kind: shown.kind,
         preview: if preview_clipped {
@@ -488,14 +494,6 @@ impl Inbound {
             .collect();
         retired.sort_by_key(|request| request.key.serial);
         retired
-    }
-
-    /// A waiting request in `session_id` is about this tool call, so an update for it only
-    /// mirrors the question.
-    pub(super) fn mirrors(&self, session_id: &str, tool_call_id: &str) -> bool {
-        self.waiting.values().any(|entry| {
-            entry.request.session_id == session_id && entry.request.tool_call_id == tool_call_id
-        })
     }
 
     /// Consumes the request `key` names if `reply` may answer it and returns the request with

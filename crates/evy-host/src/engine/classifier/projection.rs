@@ -557,7 +557,7 @@ mod tests {
             .collect();
         let vectors: Vec<_> = pages.iter().map(|c| project(&facts(c)).unwrap()).collect();
         assert!(vectors.windows(2).all(|w| w[0] == w[1]));
-        let subjects = crate::contracts::PAGE_SUBJECT.subjects();
+        let subjects = PERMISSIONS.vocabulary.subjects();
         for case in pages.iter().copied().chain([case("a form submission")]) {
             let expected = project(&facts(case)).unwrap();
             let site = facts(case).account.unwrap();

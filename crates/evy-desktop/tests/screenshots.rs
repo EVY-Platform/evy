@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_host::acp::AgentInfo;
@@ -463,13 +463,19 @@ fn check_drawn(
         dimensions == expected,
         "the picture is {dimensions:?} pixels, the window {expected:?}"
     );
-    let colours = pixels.collect::<HashSet<_>>().len();
-    ensure!(
-        colours >= FX.min_colours,
-        "the picture has {colours} colours, fewer than {}: nothing was drawn",
+    // Stops at enough colours: hashing every pixel is slow in a debug build.
+    let mut colours = HashSet::new();
+    for pixel in pixels {
+        colours.insert(pixel);
+        if colours.len() >= FX.min_colours {
+            return Ok(());
+        }
+    }
+    bail!(
+        "the picture has {} colours, fewer than {}: nothing was drawn",
+        colours.len(),
         FX.min_colours
-    );
-    Ok(())
+    )
 }
 
 fn ready<T: 'static>(task: gpui::Task<T>) -> Result<T> {

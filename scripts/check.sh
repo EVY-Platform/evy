@@ -59,12 +59,8 @@ python_env() {
         -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
 }
 
-# The old pictures go first, so a scene that is no longer drawn is noticed.
 screenshots() {
-    local dir=target/llvm-cov-target/screenshots
-    rm -f "$dir"/*.png
     cargo llvm-cov --no-report test --workspace --locked --test screenshots
-    scripts/screenshots-check.sh "$dir"
 }
 
 docs() {

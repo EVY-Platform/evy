@@ -15,7 +15,7 @@ use crate::api::{
 use crate::contracts::{PERMISSIONS, fill};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 use tokio::time::Instant;
@@ -151,11 +151,8 @@ pub(super) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
 
 impl ApprovalText {
     fn validate(&self) -> Result<()> {
-        let vocabulary = &PERMISSIONS.vocabulary;
-        let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
-        wanted.insert(&vocabulary.unknown_category);
         ensure!(
-            self.subjects.keys().collect::<BTreeSet<_>>() == wanted,
+            (self.subjects.keys()).eq(&PERMISSIONS.vocabulary.subjects()),
             "subjects must name every category and the unknown one"
         );
         ensure!(
@@ -414,13 +411,8 @@ mod tests {
             text.validate()
         };
         with(&|_| {}).unwrap();
-        let vocabulary = &PERMISSIONS.vocabulary;
-        for category in vocabulary
-            .categories
-            .iter()
-            .chain([&vocabulary.unknown_category])
-        {
-            let missing = with(&|subjects| drop(subjects.remove(category)));
+        for category in PERMISSIONS.vocabulary.subjects() {
+            let missing = with(&|subjects| drop(subjects.remove(&category)));
             assert!(missing.is_err(), "{category} is missing");
             let empty = with(&|subjects| drop(subjects.insert(category.clone(), " ".to_owned())));
             assert!(empty.is_err(), "{category} is empty");
