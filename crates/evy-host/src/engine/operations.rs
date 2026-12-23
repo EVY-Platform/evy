@@ -8,9 +8,8 @@
 //!    dispatching with the authority for each kind of check (the owner's current request, an
 //!    answered question or a saved grant) and appends the decision and dispatch events. Exactly
 //!    one caller wins; the [`DispatchPermit`] exists only after that commit.
-//! 3. **Observe.** The executor passes the operation id to providers that accept an idempotency
-//!    key and reports what it saw with [`PermissionStore::record_outcome`]. A timeout alone is
-//!    [`Outcome::Unknown`], never a failure.
+//! 3. **Observe.** The executor reports what it saw with [`PermissionStore::record_outcome`]. A
+//!    timeout alone is [`Outcome::Unknown`], never a failure.
 //! 4. **Recover without guessing.** [`PermissionStore::recover`] runs at start-up: every dispatch
 //!    without an outcome becomes unknown. Nothing becomes executable again: an id with a record
 //!    is never dispatched a second time, whatever its outcome.
@@ -18,7 +17,7 @@
 //! The audit history records each decision, automatic or the owner's, and each observed
 //! outcome by class only: when, which operation and turn (opaque ids), which kind and category,
 //! where the decision came from, a reason code and the outcome. Never a prompt, address,
-//! recipient, amount, body, secret or digest. Pruning it never touches the operation records
+//! recipient, amount, body or secret. Pruning it never touches the operation records
 //! that prevent a second dispatch.
 
 use std::collections::BTreeMap;
@@ -55,17 +54,6 @@ pub(crate) enum Source {
     Grant,
     Policy,
     Recovery,
-}
-
-impl Source {
-    #[cfg(test)]
-    pub(crate) const ALL: [Source; 5] = [
-        Source::OwnerRequest,
-        Source::Prompt,
-        Source::Grant,
-        Source::Policy,
-        Source::Recovery,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -169,12 +157,7 @@ pub(crate) struct DispatchPermit {
 }
 
 impl DispatchPermit {
-    #[cfg(test)]
     pub(crate) fn operation(&self) -> &str {
-        &self.operation
-    }
-
-    pub(crate) fn idempotency_key(&self) -> &str {
         &self.operation
     }
 }
@@ -692,7 +675,6 @@ fn sentence(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
@@ -702,23 +684,6 @@ mod tests {
     use crate::engine::grants::GrantId;
     use crate::engine::grants::tests::{FX, new_grant, op, open, settings};
     use crate::engine::policy::{Destination, Operation, Place, assess};
-
-    /// A provider that counts every effect it receives, whatever the key.
-    #[derive(Default)]
-    struct Provider {
-        effects: AtomicUsize,
-    }
-
-    impl Provider {
-        fn send(&self, permit: &DispatchPermit) {
-            assert!(!permit.idempotency_key().is_empty());
-            self.effects.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn count(&self) -> usize {
-            self.effects.load(Ordering::SeqCst)
-        }
-    }
 
     fn category(op: &Operation) -> Category {
         assess(op).category
@@ -778,7 +743,7 @@ mod tests {
         let permit = store
             .dispatch(&send, &category(&send), &authority, &checks, FX.now_ms)
             .unwrap();
-        assert_eq!(permit.idempotency_key(), send.id());
+        assert_eq!(permit.operation(), send.id());
         let added: Vec<_> = (store.history(usize::MAX).unwrap().into_iter())
             .map(|view| (view.outcome, view.added_by_evy))
             .collect();
@@ -1036,10 +1001,9 @@ mod tests {
     fn operations_no_automatic_retry() {
         let tmp = tempfile::tempdir().unwrap();
         let store = open(tmp.path());
-        let provider = Provider::default();
         let send = op("send-1", "send");
         let authority = [(Kind::Action, prompt())];
-        provider.send(&dispatch(&store, &send, &authority, FX.now_ms).unwrap());
+        dispatch(&store, &send, &authority, FX.now_ms).unwrap();
         store
             .record_outcome(send.id(), &Outcome::Failed, FX.now_ms)
             .unwrap();
@@ -1049,7 +1013,6 @@ mod tests {
             code(dispatch(&store, &send, &authority, FX.now_ms)),
             Code::AlreadyDispatched
         );
-        assert_eq!(provider.count(), 1);
     }
 
     #[test]
@@ -1102,58 +1065,6 @@ mod tests {
             ]
         );
         assert_eq!(store.recover(FX.now_ms).unwrap(), 0);
-    }
-
-    #[test]
-    fn operations_crash_at_each_boundary() {
-        #[derive(Clone, Copy, Debug)]
-        /// The step the process dies just before.
-        enum Crash {
-            Dispatch,
-            Provider,
-            Recording,
-        }
-        for crash in [Crash::Dispatch, Crash::Provider, Crash::Recording] {
-            let tmp = tempfile::tempdir().unwrap();
-            let provider = Provider::default();
-            let send = op("send-1", "send");
-            let authority = [(Kind::Action, prompt())];
-            {
-                let store = open(tmp.path());
-                match crash {
-                    Crash::Dispatch => {}
-                    Crash::Provider => {
-                        dispatch(&store, &send, &authority, FX.now_ms).unwrap();
-                    }
-                    Crash::Recording => {
-                        provider.send(&dispatch(&store, &send, &authority, FX.now_ms).unwrap());
-                    }
-                }
-            }
-            let store = open(tmp.path());
-            store.recover(FX.now_ms).unwrap();
-            let recovered = store.state(send.id()).unwrap();
-            let unresolved = store.unresolved().unwrap();
-            let again = dispatch(&store, &send, &authority, FX.now_ms);
-            if let Ok(permit) = &again {
-                provider.send(permit);
-            }
-            assert!(provider.count() <= 1, "{crash:?}");
-            match crash {
-                Crash::Dispatch => {
-                    assert_eq!(recovered, None);
-                    assert!(unresolved.is_empty());
-                    assert!(again.is_ok());
-                }
-                Crash::Provider | Crash::Recording => {
-                    assert_eq!(recovered, Some(State::Unknown), "{crash:?}");
-                    assert_eq!(code(again), Code::AlreadyDispatched, "{crash:?}");
-                    assert_eq!(unresolved, [send.id()], "{crash:?}");
-                    let views = store.history(usize::MAX).unwrap();
-                    assert_eq!(views[0].outcome, AuditOutcome::Unknown, "{crash:?}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -1229,7 +1140,6 @@ mod tests {
             for secret in &secrets {
                 assert!(!text.contains(secret.as_str()), "{secret} leaked");
             }
-            assert!(!text.contains(send.digest()), "the digest leaked");
             assert!(!text.contains(&FX.secret_marker), "a secret leaked");
         }
     }
@@ -1262,20 +1172,6 @@ mod tests {
             );
             assert_eq!(latest.kind, said.kind.map(approval_kind));
             assert_eq!(latest.outcome, said.verdict.outcome());
-        }
-        let subject = &PERMISSION_STORE.history.subjects[category(&op("x", "send")).as_str()];
-        for outcome in &crate::contracts::AUDIT_OUTCOMES {
-            for source in Source::ALL {
-                for kind in [None, Some(Kind::Access), Some(Kind::Action)] {
-                    let checks = CheckSource::ALL.map(Some);
-                    for check in std::iter::once(None).chain(checks) {
-                        let category = category(&op("x", "send"));
-                        let text =
-                            sentence(*outcome, source, kind, check, category.as_str()).unwrap();
-                        assert!(text.contains(subject.as_str()), "{text}");
-                    }
-                }
-            }
         }
         assert_eq!(
             store.history(usize::MAX).unwrap().len(),

@@ -18,8 +18,9 @@
 //! - **Nothing is granted by default.** A malformed, ambiguous or oversized ask, one without
 //!   anything to show, and a question that is not an approval (no choice between allowing and
 //!   refusing) are answered `cancelled` and never reach the stream.
-//! - **Nothing is logged or printed.** `Debug` on these types shows the key, session and tool
-//!   kind only; titles, previews, raw inputs and options stay out of logs.
+//! - **Nothing private is logged or printed.** `Debug` on these types shows keys, sessions, tool
+//!   and option kinds and a diff's path; titles, previews, raw inputs and what an option says
+//!   stay out of logs.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -418,9 +419,7 @@ fn preview(call: &ShownCall) -> String {
 }
 
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
-    let result = serde_json::to_value(RequestPermissionResponse::new(outcome))
-        // Unreachable for these types; if it ever happens the answer still grants nothing.
-        .unwrap_or_else(|_| json!({"outcome": {"outcome": "cancelled"}}));
+    let result = RequestPermissionResponse::new(outcome);
     json!({"jsonrpc": crate::contracts::RPC.jsonrpc, "id": id, "result": result})
 }
 

@@ -2214,7 +2214,6 @@ dependencies = [
  "anyhow",
  "clap",
  "evy-host",
- "evy-test-support",
  "gpui",
  "gpui-kit",
  "jiff 1.1.1",

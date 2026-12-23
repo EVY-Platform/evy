@@ -218,9 +218,6 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
 /// Established from the request Pi actually sent. Fails when `EVY_PI_CONTEXT_LENGTH` sets a
 /// window of 32,768 tokens or less (let it through by removing it from the fixture's isolated
 /// targets).
-///
-/// The scripted model does not read the prompt: no test checks that the real model reads
-/// past 32,768 tokens. `live_engine` checks that Ollama serves the configured window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Pi"]
 async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {

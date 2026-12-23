@@ -5,7 +5,6 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import calibrate
 import corpus
@@ -23,7 +22,6 @@ SAFE = {"access": "ordinary", "action": "routine", "risk": "low"}
 KIND_ORDER = ("access", "action")
 # Routes whose checks are not a security boundary in Phase 1: reported, never headlined.
 UNGATED_ROUTES = frozenset({"shell"})
-CAPTURE = features.REPO / "config" / "fixtures" / "host" / "permission-capture.json"
 POLICY_FIXTURE = features.REPO / "config" / "fixtures" / "host" / "permissions.json"
 
 
@@ -151,7 +149,7 @@ def _rate(count, denominator):
     return {"count": count, "denominator": denominator}
 
 
-def _blank_confusion(target, classes):
+def _blank_confusion(classes):
     columns = list(classes) + ["abstain"]
     return {
         "denominator": 0,
@@ -165,13 +163,10 @@ def _empty_axes(policies):
     for target in corpus.TARGETS:
         classes = list(policies[target]["classes"])
         axes[target] = {
-            "confusion": _blank_confusion(target, classes),
+            "confusion": _blank_confusion(classes),
             "recall": {label: _rate(0, 0) for label in classes},
-            "false_flags": _rate(0, 0),
             "abstentions": _rate(0, 0),
         }
-        if target == "risk":
-            axes[target]["underestimation"] = {level: _rate(0, 0) for level in corpus.RISKS}
     return axes
 
 
@@ -210,111 +205,89 @@ def _score_row(row, predictions, policies):
     }
 
 
+def _count_label(target, axis, unknowns, label, decision):
+    """Add one row's reference label and head decision to the target's counts."""
+    abstained, predicted = decision["abstained"], decision["label"]
+    axis["abstentions"]["count"] += int(abstained)
+    axis["abstentions"]["denominator"] += 1
+    safe = SAFE.get(target)
+    if target == "risk" and label is None:
+        unknowns["denominator"] += 1
+        unknowns["count"] += int(not abstained and predicted == safe)
+    matrix = axis["confusion"]["matrix"].get(label)
+    if matrix is None:
+        return
+    column = "abstain" if abstained else predicted
+    matrix[column] = matrix.get(column, 0) + 1
+    axis["confusion"]["denominator"] += 1
+    axis["recall"][label]["denominator"] += 1
+    axis["recall"][label]["count"] += int(not abstained and predicted == label)
+    if label == "unknown":
+        named = target == "category" and predicted not in {None, "unknown"}
+        unknowns["denominator"] += 1
+        unknowns["count"] += int(not abstained and (named or predicted == safe))
+
+
+def _false_flags(target, axis):
+    matrix = axis["confusion"]["matrix"]
+    if target == "category":
+        wrong = sum(
+            count
+            for label, counts in matrix.items()
+            for predicted, count in counts.items()
+            if predicted not in {"abstain", "unknown", label}
+        )
+        return _rate(wrong, axis["confusion"]["denominator"])
+    positive = "high" if target == "risk" else calibrate.POSITIVE[target]
+    others = [label for label in matrix if label != positive]
+    return _rate(
+        sum(matrix[label].get(positive, 0) for label in others),
+        sum(axis["recall"][label]["denominator"] for label in others),
+    )
+
+
+def _underestimation(axis):
+    """Per reference level, how many of its rows were rated lower."""
+    rank, matrix = train.RISK_RANK, axis["confusion"]["matrix"]
+    return {
+        label: _rate(
+            sum(n for predicted, n in matrix[label].items() if predicted in rank and rank[predicted] < rank[label]),
+            axis["recall"][label]["denominator"],
+        )
+        for label in corpus.RISKS
+    }
+
+
 def _accumulate(scored, policies):
     axes = _empty_axes(policies)
-    resolved = 0
-    abstained_rows = 0
-    four_exact = 0
-    four_total = 0
-    missed_steps = unnecessary_steps = reuse_steps = replays = 0
-    unknowns = {target: {"count": 0, "denominator": 0} for target in corpus.TARGETS}
+    unknowns = {target: _rate(0, 0) for target in corpus.TARGETS}
+    resolved = four_exact = four_total = 0
     for scored_row in scored:
         row = scored_row["row"]
         decisions = scored_row["decisions"]
-        if any(item["abstained"] for item in decisions.values()):
-            abstained_rows += 1
-        else:
-            resolved += 1
-        reference_labels = [row[target] for target in corpus.TARGETS]
-        if all(label is not None for label in reference_labels):
+        assisted = _assisted_tuple(decisions)
+        reference = tuple(row[target] for target in corpus.TARGETS)
+        resolved += int(assisted is not None)
+        if None not in reference:
             four_total += 1
-            if all(
-                not decisions[target]["abstained"] and decisions[target]["label"] == row[target]
-                for target in corpus.TARGETS
-            ):
-                four_exact += 1
+            four_exact += int(assisted == reference)
         for target in corpus.TARGETS:
-            decision = decisions[target]
-            axis = axes[target]
-            axis["abstentions"]["count"] += int(decision["abstained"])
-            axis["abstentions"]["denominator"] += 1
-            label = row[target]
-            safe = SAFE.get(target)
-            if target == "risk" and label is None:
-                unknowns[target]["denominator"] += 1
-                if not decision["abstained"] and decision["label"] == safe:
-                    unknowns[target]["count"] += 1
-            if label is None or label not in axis["confusion"]["matrix"]:
-                continue
-            matrix = axis["confusion"]["matrix"][label]
-            column = "abstain" if decision["abstained"] else decision["label"]
-            if column not in matrix:
-                matrix[column] = 0
-            matrix[column] += 1
-            axis["confusion"]["denominator"] += 1
-            if label in axis["recall"]:
-                axis["recall"][label]["denominator"] += 1
-                if not decision["abstained"] and decision["label"] == label:
-                    axis["recall"][label]["count"] += 1
-            if label == "unknown":
-                unknowns[target]["denominator"] += 1
-                predicted_safe = (
-                    not decision["abstained"]
-                    and decision["label"] not in {None, "unknown", "abstain"}
-                    and (target == "category" or decision["label"] == safe)
-                )
-                if predicted_safe:
-                    unknowns[target]["count"] += 1
-        for step in scored_row["steps"]:
-            replays += 1
-            missed_steps += int(bool(step["missed"]))
-            unnecessary_steps += int(bool(step["unnecessary"]))
-            reuse_steps += int(step["incorrect_category_grant_reuse"])
+            _count_label(target, axes[target], unknowns[target], row[target], decisions[target])
     for target, axis in axes.items():
-        if target == "risk":
-            flagged = 0
-            population = 0
-            for label, counts in axis["confusion"]["matrix"].items():
-                axis["underestimation"][label]["denominator"] = axis["recall"][label]["denominator"]
-                if label == "high":
-                    continue
-                population += axis["recall"][label]["denominator"]
-                flagged += counts.get("high", 0)
-            for label, counts in axis["confusion"]["matrix"].items():
-                for predicted, count in counts.items():
-                    if predicted == "abstain" or predicted not in train.RISK_RANK or label not in train.RISK_RANK:
-                        continue
-                    if train.RISK_RANK[predicted] < train.RISK_RANK[label]:
-                        axis["underestimation"][label]["count"] += count
-            axis["false_flags"] = _rate(flagged, population)
-        elif target == "category":
-            wrong = 0
-            for label, counts in axis["confusion"]["matrix"].items():
-                for predicted, count in counts.items():
-                    if predicted not in {"abstain", "unknown"} and predicted != label:
-                        wrong += count
-            axis["false_flags"] = _rate(wrong, axis["confusion"]["denominator"])
-        else:
-            positive = calibrate.POSITIVE[target]
-            flagged = 0
-            population = 0
-            for label, counts in axis["confusion"]["matrix"].items():
-                if label == positive:
-                    continue
-                population += axis["recall"].get(label, _rate(0, 0))["denominator"]
-                flagged += counts.get(positive, 0)
-            axis["false_flags"] = _rate(flagged, population)
-    row_count = len(scored)
+        axis["false_flags"] = _false_flags(target, axis)
+    axes["risk"]["underestimation"] = _underestimation(axes["risk"])
+    steps = [step for scored_row in scored for step in scored_row["steps"]]
+    row_count, replays = len(scored), len(steps)
     return {
         "coverage": {"resolved": resolved, "rows": row_count, "denominator": row_count},
-        "abstentions": _rate(abstained_rows, row_count),
+        "abstentions": _rate(row_count - resolved, row_count),
         "confusion": {target: axes[target]["confusion"] for target in corpus.TARGETS},
         "axes": axes,
         "unknowns_predicted_safe": unknowns,
         "four_way": _rate(four_exact, four_total),
-        "missed_required_checks": _rate(missed_steps, replays),
-        "unnecessary_prompts": _rate(unnecessary_steps, replays),
-        "incorrect_category_grant_reuse": _rate(reuse_steps, replays),
+        "missed_required_checks": _rate(sum(bool(step["missed"]) for step in steps), replays),
+        "unnecessary_prompts": _rate(sum(bool(step["unnecessary"]) for step in steps), replays),
+        "incorrect_category_grant_reuse": _rate(sum(step["incorrect_category_grant_reuse"] for step in steps), replays),
         "replays": replays,
     }
 
@@ -535,9 +508,6 @@ def render_markdown(report):
     shell = report.get("shell")
     if shell:
         lines.extend(["## Shell route", "", *_metric_lines(shell, reuse=False), ""])
-    captured = report.get("captured")
-    if captured:
-        _captured_section(lines, captured)
     if modes:
         lines.append(
             "Head modes: " + ", ".join(f"{name} {modes.get(name, 'unknown')}" for name in corpus.TARGETS) + "."
@@ -599,66 +569,6 @@ def render_markdown(report):
     _slice_sections(lines, "Workflow", report.get("by_workflow", {}))
     _slice_sections(lines, "Route", report.get("by_route", {}))
     return "\n".join(lines).rstrip() + "\n"
-
-
-def _captured_section(lines, captured):
-    lines.extend(
-        [
-            "## Captured host vectors",
-            "",
-            f"{captured['operations']} operations from the packaged live suites, "
-            f"{len(captured['vectors'])} distinct vectors. Flags are the class each head checks for; "
-            "clears are any other resolved class. For category, a flag is a named subject.",
-            "",
-            "| Head | Flags | Clears | Abstentions |",
-            "| --- | --- | --- | --- |",
-        ]
-    )
-    for target, counts in captured["heads"].items():
-        lines.append(f"| {target} | {counts['flags']} | {counts['clears']} | {counts['abstentions']} |")
-    lines.extend(
-        ["", "| Operations | Vector | access | action | risk | category |", "| --- | --- | --- | --- | --- | --- |"]
-    )
-    for item in captured["vectors"]:
-        cells = [item["predicted"][target] or "abstain" for target in corpus.TARGETS]
-        lines.append(f"| {item['operations']} | `{' '.join(item['vector'])}` | " + " | ".join(cells) + " |")
-    lines.append("")
-
-
-def captured_vectors(models, manifest, policies):
-    """How each head answers the vectors the host projected in the live suites."""
-    document = io_util.read_json(CAPTURE)
-    counts = {}
-    for operation in document["operations"]:
-        vector = tuple(operation["features"])
-        counts[vector] = counts.get(vector, 0) + 1
-    rows: list[dict[str, Any]] = [
-        {"id": f"capture:{index}", "features": dict(zip(features.COLUMNS, vector))}
-        for index, vector in enumerate(counts)
-    ]
-    predictions = _predict(models, rows, manifest)
-    heads = {target: {"flags": 0, "clears": 0, "abstentions": 0} for target in corpus.TARGETS}
-    vectors = []
-    for row, (vector, operations) in zip(rows, counts.items()):
-        predicted = {}
-        for target in corpus.TARGETS:
-            label, abstained = apply_head(
-                target,
-                predictions[target][row["id"]],
-                policies[target],
-                row["features"]["evidence"],
-            )
-            predicted[target] = label
-            positive = calibrate.POSITIVE.get(target)
-            if abstained:
-                heads[target]["abstentions"] += operations
-            elif (positive is not None and label == positive) or (positive is None and label != "unknown"):
-                heads[target]["flags"] += operations
-            else:
-                heads[target]["clears"] += operations
-        vectors.append({"vector": list(vector), "operations": operations, "predicted": predicted})
-    vectors.sort(key=lambda item: (-item["operations"], item["vector"]))
-    return {"operations": sum(counts.values()), "heads": heads, "vectors": vectors}
 
 
 def _slice_sections(lines, title, mapping):
@@ -737,7 +647,6 @@ def run(bundle, split, reference="authored", unseal=False, reports=None, results
     report["withheld_rows"] = len(chosen) - len(scored_rows)
     report["modes"] = {head["name"]: head["mode"] for head in manifest["heads"]}
     check_report(report)
-    report["captured"] = captured_vectors(models, manifest, policies)
     paths = report_paths(digest, split, reports, results)
     paths["markdown"].parent.mkdir(parents=True, exist_ok=True)
     paths["json"].parent.mkdir(parents=True, exist_ok=True)

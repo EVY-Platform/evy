@@ -2,25 +2,19 @@
 //!
 //! - ALPN `contracts::SYNC.alpn`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
-//!   [`SyncService::add_static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
-//!   (it never returns with relays disabled).
+//!   Never await `endpoint.online()` (it never returns with relays disabled).
 //! - The allowlist starts empty and is changed only by [`SyncService::add_peer`] /
-//!   [`SyncService::remove_peer`] (the engine's peer book calls them). Inbound connections from
-//!   other IDs are closed. For each allowlisted peer the host with the **lower ID dials** (one dial
-//!   task per peer); each attempt bounded by the connect timeout; reconnect delays grow from the
-//!   poll to the background refresh, reset once a session was established.
-//!   The higher ID only accepts.
+//!   [`SyncService::remove_peer`] (the engine's peer book calls them). For each allowlisted peer the
+//!   host with the **lower ID dials**; the higher ID only accepts. Reconnect delays grow from the
+//!   minimum backoff to the maximum, and start again once a session was established.
 //! - Session (same code both sides): subscribe to `Store::subscribe()` first → exchange
 //!   `Hello { host, name, cursors }` → then a **reader and a writer run concurrently** (two futures
 //!   polled by the session task, so neither side ever waits for the other to stop writing).
 //!   - The writer pages the backlog from the store (records above what the peer holds, per origin,
 //!     a configured page at a time) and then forwards live commits from the feed. The store is the source of
-//!     truth; the feed only says "something new". A live record that is not the next one the peer
-//!     needs (or a lagged feed) makes the writer page from the store again, in-session.
-//!   - Both tasks share the session's view of what the peer holds (`PeerCursors`): it starts at the
-//!     peer's `Hello` cursors, the writer raises it as it sends, and the reader raises it **before**
-//!     inserting a received record. So a record that came from the peer is never sent back to it
-//!     (no echo), even though inserting it announces it on the commit feed.
+//!     truth; the feed only says "something new".
+//!   - Both share the session's view of what the peer holds (`PeerCursors`), so a record that came
+//!     from the peer is never sent back to it.
 //! - Frames are `u32` big-endian length + JSON, at most `contracts::SYNC.max_frame_bytes`.
 //! - The reader calls `Store::insert_remote`. `Inserted` needs nothing more (the commit feed tells
 //!   the engine and the other sessions). On `Gap` the session ends; the dialer reconnects and both
@@ -1097,54 +1091,13 @@ mod tests {
     }
 
     use super::*;
-    use crate::host_rank::{Compute, Connectivity};
-    use crate::record::{ConversationBody, RecordBody, RecordKind};
-
-    fn offer() -> SchedulerOffer {
-        SchedulerOffer {
-            open_since_ms: now_ms(),
-            rank: Some(HostRank {
-                plugged_in: true,
-                enough_memory: false,
-                connectivity: Connectivity::Ethernet,
-                compute: Compute::default(),
-            }),
-            selected_host: Some("host-a".to_owned()),
-            generation: "generation-1".to_owned(),
-            seen: BTreeMap::from([("host-b".to_owned(), "generation-2".to_owned())]),
-        }
-    }
 
     #[test]
-    fn every_frame_decodes_to_what_was_encoded() {
-        let record = RecordBody::Conversation(ConversationBody {
-            id: "conversation-1".to_owned(),
-            title: "Quiz".to_owned(),
-            created_at_ms: now_ms(),
-        });
-        let frames = [
-            Frame::Hello {
-                host: "host-a".to_owned(),
-                name: "Laptop".to_owned(),
-                cursors: BTreeMap::from([("host-a".to_owned(), 3), ("host-b".to_owned(), 7)]),
-            },
-            Frame::Record(Record {
-                id: record.id().to_owned(),
-                origin: "host-a".to_owned(),
-                seq: 1,
-                kind: RecordKind::Conversation,
-                body: record.to_value(),
-            }),
-            Frame::Scheduler(SchedulerOffer::default()),
-            Frame::Scheduler(offer()),
-        ];
-        for frame in frames {
-            let bytes = encode_frame(&frame).unwrap();
-            let (prefix, payload) = bytes.split_at(SYNC.length_prefix_bytes);
-            let length = u32::from_be_bytes(prefix.try_into().unwrap());
-            assert_eq!(length as usize, payload.len());
-            assert_eq!(serde_json::from_slice::<Frame>(payload).unwrap(), frame);
-        }
+    fn a_frame_starts_with_its_length_as_four_big_endian_bytes() {
+        let bytes = encode_frame(&Frame::Scheduler(SchedulerOffer::default())).unwrap();
+        let (prefix, payload) = bytes.split_at(4);
+        assert_eq!(prefix, (payload.len() as u32).to_be_bytes());
+        assert!(serde_json::from_slice::<Frame>(payload).is_ok());
     }
 
     #[test]

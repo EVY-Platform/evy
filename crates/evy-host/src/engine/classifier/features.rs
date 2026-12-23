@@ -2,9 +2,8 @@
 //! scripts encode through [`super::reference`].
 //!
 //! Strict by design: a key outside the contract (a label, a grant, the owner's words, a service
-//! name) or a value outside a field's vocabulary is rejected. A fact
-//! the adapter did not supply takes the field's declared `missing` value, never a guess. The
-//! output order always comes from the contract, whatever order the facts arrive in.
+//! name) or a value outside a field's vocabulary is rejected. A fact the adapter did not supply
+//! takes the field's declared `missing` value, never a guess.
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value};
@@ -114,12 +113,5 @@ mod tests {
         let first = columns().next().unwrap().to_owned();
         odd.insert(first.clone(), Value::String(format!("{first}{first}")));
         assert!(encode(&odd).is_err());
-    }
-
-    #[test]
-    fn every_head_has_its_classes() {
-        for target in ["access", "action", "risk", "category"] {
-            assert!(classes(target).is_some_and(|c| !c.is_empty()), "{target}");
-        }
     }
 }

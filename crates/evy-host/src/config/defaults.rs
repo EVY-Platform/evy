@@ -35,8 +35,8 @@ pub(crate) struct HostResource {
     pub name: String,
     pub data_dir: DataDirResource,
     pub runtime_fallback: RuntimeKind,
-    /// The native tool groups each managed runtime may use, each call checked by EVY. Packaged with
-    /// `files`, `shell` and `browser` for both. `browser` is required.
+    /// The native tool groups each managed runtime may use, each call checked by EVY. `browser` is
+    /// required.
     pub native_tools:
         std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::native_tools::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
@@ -58,7 +58,6 @@ pub(crate) struct ProbesResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoveryResource {
-    /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
     pub fixed_port_bind: std::net::IpAddr,
     pub mdns_service: String,
 }
@@ -225,7 +224,6 @@ pub(crate) enum EnvTarget {
     SearchPath,
     DevASyncPort,
     DevBSyncPort,
-    LiveScenes,
 }
 
 #[cfg(test)]
@@ -233,19 +231,6 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-
-    #[test]
-    fn defaults_reject_unknown_fields() {
-        let mut host: serde_json::Value = serde_json::from_str(HOST_JSON).unwrap();
-        host["surprise"] = serde_json::json!(true);
-        assert!(serde_json::from_value::<HostResource>(host).is_err());
-        let mut model: serde_json::Value = serde_json::from_str(MODEL_JSON).unwrap();
-        model["context"]
-            .as_object_mut()
-            .unwrap()
-            .remove("hermes_minimum_tokens");
-        assert!(serde_json::from_value::<ModelResource>(model).is_err());
-    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

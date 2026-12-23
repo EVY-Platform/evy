@@ -81,29 +81,10 @@
     "slow_session_id": "evy-slow",
     "slow_script": "sleep 10"
   },
-  "session_ids": {
-    "valid": [
-      "evy-0193b7a2-4c1d-7e00-8000-000000000000",
-      "a_b.c"
-    ],
-    "invalid": [
-      "",
-      "../x",
-      ".hidden",
-      "a/b",
-      "a b",
-      "a\nb"
-    ],
-    "filler": "a"
-  },
   "description": {
     "installs": "runtimes/installs",
     "workspace": "runtimes/hermes/workspace",
-    "command_tail": "hermes gateway run",
-    "versions": {
-      "hermes": "1.0.0",
-      "commit": "2e0157dd"
-    }
+    "command_tail": "hermes gateway run"
   },
   "launch": {
     "host_env": {

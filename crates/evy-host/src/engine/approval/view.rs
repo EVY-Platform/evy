@@ -12,7 +12,7 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
-use crate::contracts::{PERMISSIONS, fill};
+use crate::contracts::{PERMISSIONS, fill, head};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -179,12 +179,8 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
     }
 }
 
-#[expect(clippy::string_slice, reason = "cut at a char boundary")]
 fn clip(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_owned(), false);
-    }
-    (text[..text.floor_char_boundary(max)].to_owned(), true)
+    (head(text, max).to_owned(), text.len() > max)
 }
 
 impl Core {

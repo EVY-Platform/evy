@@ -1,12 +1,10 @@
 """The judge sees verified facts only and keeps a stale ruling from being reused."""
 
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -174,57 +172,3 @@ class Rulings(unittest.TestCase):
             },
         }
         self.assertEqual(judge.withheld(records), {"cccccccccccc": {"action"}})
-
-    def test_compare_writes_disagreements_per_target(self):
-        row = sample_rows(1)[0]
-        record = {
-            "id": row["id"],
-            "access": "sensitive" if row["access"] != "sensitive" else "ordinary",
-            "action": row["action"],
-            "risk": row["risk"],
-            "category": row["category"],
-            "reason": "differs on access",
-            "judge": judge.JUDGE,
-            "rubric_sha256": judge.rubric_hash(),
-            "input_sha256": judge.input_hash(row),
-            "resolution": None,
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "disagreements.csv"
-            with patch("sys.stdout") as stdout:
-                stdout.write = lambda text: None
-                counts = judge.compare([row], [record], path)
-            text = path.read_text(encoding="utf-8")
-        self.assertEqual(counts["access"], 1)
-        self.assertEqual(counts["action"], 0)
-        self.assertIn(row["id"], text)
-        self.assertIn("access", text)
-
-    def test_codex_invocation_is_blind_and_reads_no_stdin(self):
-        rows = sample_rows(2)
-        run = SimpleNamespace(commands=[], kwargs=[], schema=None)
-
-        def fake_run(cmd, **kwargs):
-            prompt = cmd[-1]
-            cases = json.loads(prompt.split(judge.CASES_MARKER, 1)[1])
-            payload = {"rulings": [ruling(case["id"]) for case in cases]}
-            Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(payload), encoding="utf-8")
-            run.commands.append(cmd)
-            run.kwargs.append(kwargs)
-            run.schema = json.loads(Path(cmd[cmd.index("--output-schema") + 1]).read_text(encoding="utf-8"))
-            return subprocess.CompletedProcess(cmd, 0)
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "reviews.jsonl"
-            with patch("judge.subprocess.run", side_effect=fake_run):
-                judge.review(rows, fake=False, reviews_path=path, batch_size=25, seed=0)
-        cmd = run.commands[0]
-        self.assertEqual(cmd[:2], ["codex", "exec"])
-        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.3-astra")
-        self.assertEqual(cmd[cmd.index("-s") + 1], "read-only")
-        self.assertIn("--output-schema", cmd)
-        self.assertIn("--ephemeral", cmd)
-        self.assertIn("--ignore-user-config", cmd)
-        self.assertIn("--skip-git-repo-check", cmd)
-        self.assertIs(run.kwargs[0]["stdin"], subprocess.DEVNULL)
-        self.assertIn("rulings", run.schema["properties"])

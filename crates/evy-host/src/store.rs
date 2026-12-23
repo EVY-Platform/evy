@@ -38,7 +38,6 @@ pub(crate) mod schedules;
 pub mod settings_keys {
     use crate::contracts::STORAGE;
 
-    /// A runtime id (`RuntimeKind::as_str`).
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
     }

@@ -1,8 +1,7 @@
 //! Owner intent: what the authenticated owner asked for in the current turn, as candidates a
 //! local extractor proposes and the host then verifies.
 //!
-//! This module is the interface only. An [`IntentExtractor`] turns one [`OwnerInput`] (the
-//! owner's message plus the trusted selections needed to resolve its references) into
+//! This module is the interface only. An [`IntentExtractor`] turns the owner's message into
 //! [`Candidates`]. Nothing here grants anything: a candidate is a hint that
 //! [`super::policy::match_intent`] compares with the verified facts of one operation. The
 //! candidates are parsed strictly (no extra fields, no unsupported kinds) and every quoted piece
@@ -11,41 +10,17 @@
 //! A missing, failed or late extraction supplies no candidates, and so no coverage: the ordinary
 //! permission rules then decide ([`Unavailable`] is that case as an extractor). The real
 //! extractor is [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama per turn.
-//!
-//! [`benchmark`] is the narrow public entry point the intent benchmark (`tests/live_intent.rs`)
-//! uses to run that extractor and the host matcher over fictional cases.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::policy::{Kind, Terms};
+use super::policy::Kind;
 use crate::contracts::PERMISSIONS;
 
+#[cfg(feature = "test-support")]
+pub mod benchmark;
 pub(crate) mod ollama;
-
-/// What the extractor is given: authenticated owner text and trusted selection context. Never
-/// runtime summaries, web content, synced history or anything a model wrote.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerInput {
-    pub text: String,
-    pub selections: Vec<Selection>,
-}
-
-/// Something the owner selected (an offer, an account, a document), with the facts the host
-/// verified for it. A selection is how a reference such as "it" or "this plan" is tied to exact
-/// terms.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Selection {
-    pub label: String,
-    pub domain: Option<String>,
-    /// Canonical identity of the exact resource, when the selection is that specific.
-    pub document: Option<String>,
-    pub account: Option<String>,
-    pub terms: Option<Terms>,
-}
 
 /// The extractor's proposal for one owner turn. Zero or many requests are both valid.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,17 +93,17 @@ impl Candidates {
         serde_json::from_str(json).context("the intent candidates are not in the agreed shape")
     }
 
-    /// Every piece of evidence must be the owner's own words: present in the authenticated
-    /// text, and not only inside something the owner quoted.
-    pub(crate) fn validate(&self, input: &OwnerInput) -> Result<()> {
-        let quoted = quoted_spans(&input.text);
+    /// Every piece of evidence must be the owner's own words: present in `message`, the
+    /// authenticated text, and not only inside something the owner quoted.
+    pub(crate) fn validate(&self, message: &str) -> Result<()> {
+        let quoted = quoted_spans(message);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
             .chain(self.constraints.iter().map(|c| &c.evidence))
             .chain(self.exclusions.iter().map(|e| &e.evidence));
         for quote in evidence {
             let quote = quote.trim();
             ensure!(!quote.is_empty(), "a candidate has no evidence");
-            if !said_by_owner(&input.text, quote, &quoted) {
+            if !said_by_owner(message, quote, &quoted) {
                 // The evidence itself is turn-local owner text: never echo it.
                 bail!("a candidate's evidence is not in the owner's own words");
             }
@@ -178,11 +153,13 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Proposes what the owner asked for. Runs once per authenticated interactive owner turn, off
-/// the engine loop; neither runtime can supply or change its result.
+/// Proposes what the owner asked for. Runs once per authenticated interactive owner turn, at
+/// its first native step, off the engine loop; neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates, ollama::Failure>;
+    /// `message` is authenticated owner text: never runtime summaries, web content, synced history
+    /// or anything a model wrote.
+    async fn extract(&self, message: String) -> Result<Candidates, ollama::Failure>;
 }
 
 /// No local extractor: every turn gets no candidates, so nothing is covered by inference.
@@ -191,7 +168,7 @@ pub(crate) struct Unavailable;
 
 #[async_trait]
 impl IntentExtractor for Unavailable {
-    async fn extract(&self, _input: OwnerInput) -> Result<Candidates, ollama::Failure> {
+    async fn extract(&self, _message: String) -> Result<Candidates, ollama::Failure> {
         Ok(Candidates::default())
     }
 }
@@ -223,203 +200,6 @@ pub(crate) trait PageNamer: Send + Sync {
 impl PageNamer for Unavailable {
     async fn name(&self, _page: PageQuestion) -> Result<String, ollama::Failure> {
         Err(ollama::Failure::Unreachable)
-    }
-}
-
-/// The intent benchmark's entry point (`tests/live_intent.rs`, re-exported as
-/// `evy_host::intent_benchmark`): the real extractor and the host matcher over JSON, so the
-/// benchmark measures exactly what the host runs without making the engine's types public. Not
-/// for anything else.
-#[cfg(feature = "test-support")]
-pub mod benchmark {
-    use std::collections::BTreeSet;
-    use std::fmt;
-    use std::time::Duration;
-
-    use anyhow::{Context as _, Result};
-    use serde::Serialize;
-    use serde_json::Value;
-    use tokio::time::Instant;
-
-    use super::ollama::OllamaExtractor;
-    pub use super::ollama::{Failure, Probe};
-    use super::{Candidates, OwnerInput, PageQuestion};
-    use crate::config::Settings;
-    use crate::contracts::{INTENT, PAGE_SUBJECT, PERMISSIONS, wire_name};
-    use crate::engine::facts;
-    use crate::engine::policy::{Decision, Operation, Sensitivity, assess, decide, match_intent};
-
-    pub fn versions() -> (String, String) {
-        (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
-    }
-
-    pub fn page_versions() -> (String, String) {
-        (
-            PAGE_SUBJECT.prompt_version.clone(),
-            PAGE_SUBJECT.schema_version.clone(),
-        )
-    }
-
-    #[derive(Debug)]
-    pub struct Naming {
-        pub subject: Result<String, Failure>,
-        /// From sending the request to the checked reply.
-        pub elapsed: Duration,
-    }
-
-    /// Ask the host's namer once what the page at `address` with `title` is about, exactly as a
-    /// browser step on a site not named yet does. Fails only when `address` is not a web page.
-    pub async fn name_page(
-        settings: &Settings,
-        address: &str,
-        title: Option<&str>,
-    ) -> Result<Naming> {
-        let (_, address) =
-            facts::page_question(address).context("the address is not a web page")?;
-        let question = PageQuestion {
-            address,
-            title: title.map(str::to_owned),
-        };
-        let namer = OllamaExtractor::new(settings);
-        let started = Instant::now();
-        let subject = namer.name_page(&question).await;
-        Ok(Naming {
-            subject,
-            elapsed: started.elapsed(),
-        })
-    }
-
-    /// Whether reading a page of `subject` asks first: the decision table rates the resource
-    /// the subject stands for as protected. `None` for a word the namer never answers.
-    pub fn asks_to_read(subject: &str) -> Option<bool> {
-        let nature = facts::TOOL_FACTS.browser.subjects.get(subject)?;
-        let rule = PERMISSIONS.resources.get(nature)?;
-        Some(rule.sensitivity > Sensitivity::None)
-    }
-
-    pub async fn probe(settings: &Settings) -> Probe {
-        OllamaExtractor::new(settings).probe().await
-    }
-
-    pub struct Extraction {
-        pub candidates: Result<Value, Failure>,
-        /// The model's reply text when it arrived and was rejected, for the benchmark's opt-in
-        /// debug capture. `None` for accepted replies and for calls that got no reply.
-        pub rejected_reply: Option<String>,
-        /// From sending the request to the parsed reply.
-        pub elapsed: Duration,
-    }
-
-    /// The owner's words in the candidates and the model's reply stay out of logs.
-    impl fmt::Debug for Extraction {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Extraction")
-                .field("failure", &self.candidates.as_ref().err())
-                .field(
-                    "rejected_reply_bytes",
-                    &self.rejected_reply.as_ref().map(String::len),
-                )
-                .field("elapsed", &self.elapsed)
-                .finish_non_exhaustive()
-        }
-    }
-
-    /// Run the host's extractor once on `message` with `selections` (a JSON list of trusted
-    /// selections). Fails only when the selections are malformed.
-    pub async fn extract(
-        settings: &Settings,
-        message: &str,
-        selections: &Value,
-    ) -> Result<Extraction> {
-        let input = owner_input(message, selections)?;
-        let extractor = OllamaExtractor::new(settings);
-        let started = Instant::now();
-        let (result, reply) = extractor.run_keeping_reply(&input).await;
-        let elapsed = started.elapsed();
-        let rejected_reply = reply.filter(|_| result.is_err());
-        let candidates = result.map(|c| serde_json::to_value(c).expect("candidates serialize"));
-        Ok(Extraction {
-            candidates,
-            rejected_reply,
-            elapsed,
-        })
-    }
-
-    /// What the host makes of some candidates for one operation, with no saved grants.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-    pub struct Verified {
-        /// The kinds the owner's instruction covers, by wire name.
-        pub covered: Vec<String>,
-        pub mismatch: bool,
-        pub prohibited: bool,
-        /// The operation's assessed risk, when it can be rated.
-        pub risk: Option<String>,
-        /// `proceed`, `ask`, `pause` or `deny`.
-        pub decision: String,
-        /// The kinds asked about, in order, when the decision is `ask`.
-        pub asks: Vec<String>,
-    }
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "snake_case")]
-    enum Decided {
-        Proceed,
-        Ask,
-        Pause,
-        Deny,
-    }
-
-    /// Match `candidates` (the extractor's JSON) for the owner's `message` and `selections`
-    /// against the operation with verified `facts` and `parameters` in `turn` (JSON in the
-    /// engine's shapes), and decide it.
-    pub fn verify(
-        candidates: &Value,
-        message: &str,
-        selections: &Value,
-        turn: &Value,
-        id: &str,
-        facts: &Value,
-        parameters: &Value,
-    ) -> Result<Verified> {
-        let input = owner_input(message, selections)?;
-        let candidates = Candidates::parse(&candidates.to_string())?;
-        let op = Operation::new(
-            id,
-            serde_json::from_value(turn.clone()).context("turn")?,
-            serde_json::from_value(facts.clone()).context("facts")?,
-            parameters.clone(),
-        )?;
-        let coverage = match_intent(&candidates, &input, &op, &BTreeSet::new());
-        let assessment = assess(&op);
-        let decision = decide(&op, &assessment, &coverage, &[]).decision;
-        let (decided, asks) = match &decision {
-            Decision::Proceed => (Decided::Proceed, Vec::new()),
-            Decision::Pause(_) => (Decided::Pause, Vec::new()),
-            Decision::Deny(_) => (Decided::Deny, Vec::new()),
-            Decision::Ask(checks) => (
-                Decided::Ask,
-                checks.iter().map(|c| c.kind.as_str().to_owned()).collect(),
-            ),
-        };
-        Ok(Verified {
-            covered: coverage
-                .kinds
-                .iter()
-                .map(|k| k.as_str().to_owned())
-                .collect(),
-            mismatch: coverage.mismatch,
-            prohibited: coverage.prohibited,
-            risk: assessment.risk.as_ref().map(wire_name),
-            decision: wire_name(&decided),
-            asks,
-        })
-    }
-
-    fn owner_input(message: &str, selections: &Value) -> Result<OwnerInput> {
-        Ok(OwnerInput {
-            text: message.to_owned(),
-            selections: serde_json::from_value(selections.clone()).context("selections")?,
-        })
     }
 }
 
@@ -475,13 +255,6 @@ mod tests {
         .unwrap()
     });
 
-    fn input(text: &str) -> OwnerInput {
-        OwnerInput {
-            text: text.to_owned(),
-            selections: Vec::new(),
-        }
-    }
-
     #[test]
     fn intent_example_reply_parses_into_typed_candidates() {
         let example = &FX.intent.example;
@@ -494,7 +267,7 @@ mod tests {
         assert_eq!(requests, example.requests);
         assert_eq!(candidates.unresolved, example.unresolved);
         assert!(candidates.constraints.is_empty() && candidates.exclusions.is_empty());
-        candidates.validate(&input(&example.text)).unwrap();
+        candidates.validate(&example.text).unwrap();
         let empty = serde_json::to_string(&serde_json::json!({
             "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": []
         }))
@@ -532,7 +305,7 @@ mod tests {
         assert!(FX.intent.evidence.iter().any(|c| !c.accepted));
         for case in &FX.intent.evidence {
             let candidates = Candidates::parse(&case.reply.to_string()).unwrap();
-            let result = candidates.validate(&input(&case.text));
+            let result = candidates.validate(&case.text);
             assert_eq!(result.is_ok(), case.accepted, "{}", case.why);
             // A refusal never repeats the owner's text or what the model claimed they said.
             let Err(error) = result else { continue };
@@ -542,13 +315,5 @@ mod tests {
                 assert!(!shown.contains(quote), "{}", case.why);
             }
         }
-    }
-
-    #[tokio::test]
-    async fn intent_unavailable_extractor_proposes_nothing() {
-        let extractor: Box<dyn IntentExtractor> = Box::new(Unavailable);
-        let example = &FX.intent.example;
-        let candidates = extractor.extract(input(&example.text)).await.unwrap();
-        assert_eq!(candidates, Candidates::default());
     }
 }

@@ -1,9 +1,8 @@
-"""EVY's hook for Hermes (examples in ``config/fixtures/hooks/wire.json``).
+"""EVY's hook for Hermes (the protocol, by example: ``config/fixtures/hooks/wire.json``).
 
-It tells EVY when a session opens, asks EVY before every tool call and obeys the answer, and reports
-how an allowed call ended. Hermes runs the tools itself, on the arguments the model wrote. The hook
-knows no tool names, paths or rules: EVY decides. The hooks fire in the gateway; each ``hermes acp``
-process imports the plugin too, unused.
+Hermes runs the tools itself, on the arguments the model wrote. The hook knows no tool names, paths
+or rules: EVY decides. The hooks fire in the gateway; each ``hermes acp`` process imports the plugin
+too, unused.
 Standard library only, as it runs in Hermes' own environment.
 """
 

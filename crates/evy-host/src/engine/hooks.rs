@@ -3,8 +3,7 @@
 //!
 //! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]) and
 //!   pins what its file tools resolve paths against. A call is acted on only when it carries
-//!   this launch ([`Core::launched_for`]); the token of an earlier launch stopped opening the route
-//!   when this one was issued.
+//!   this launch ([`Core::launched_for`]).
 //! - **Attach.** A session is loaded in this connection, and prompted, only once its hook
 //!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
 //!   counts for the open in flight when the route stamped it after that open started. An open
@@ -18,10 +17,9 @@
 //!   whether the browser server could not reach the browser (the owner is then shown the one
 //!   step that fixes it, once in a turn) and the open pages from the session's latest listing.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
-//!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
-//!   call completed. Pi hides the end of a call with an empty id, so one still open when the
-//!   turn ends that was never checked counts too. EVY revokes the token, cancels the turn,
-//!   stops the connection and the adapter, and tells the owner how the stop went.
+//!   stops the runtime. What each stream shows of a call is in [`StreamFacts`]. EVY revokes the
+//!   token, cancels the turn, stops the connection and the adapter, and tells the owner how the
+//!   stop went.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;

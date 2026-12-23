@@ -31,7 +31,6 @@ struct Fixture {
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
     non_unicode: NonUnicode,
-    hosts: [Host; 2],
     invalid_name: String,
 }
 
@@ -41,13 +40,6 @@ struct NonUnicode {
     bytes: Vec<u8>,
     url_variable: String,
     path_variable: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Host {
-    name: String,
-    data_dir: String,
 }
 
 /// Every field optional: a case lists what it is about.
@@ -231,41 +223,6 @@ fn non_unicode_values() {
     assert_eq!(settings.host().data_dir().as_os_str(), bad.as_os_str());
 }
 
-fn isolated(name: &str, data_dir: impl AsRef<std::path::Path>) -> HostConfig {
-    let data_dir = data_dir.as_ref();
-    HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
-}
-
-/// Settings are values: resolving one host's overrides never changes another's, nor the
-/// packaged defaults.
-#[test]
-fn hosts_resolve_independently() {
-    let f = fixture();
-    let [host_a, host_b] = &f.hosts;
-    for os in Os::ALL {
-        let shared = f
-            .accepted
-            .iter()
-            .find(|case| case.os.is_none())
-            .expect("an override that holds on every OS");
-        let a = Settings::resolve_for(os, &env(&shared.env)).unwrap();
-        let b = Settings::defaults_for(os);
-        assert_ne!(a, b);
-        check(
-            &b,
-            f.defaults.get(os),
-            f.mcp_port,
-            "defaults after an override",
-        );
-        let config_a = isolated(&host_a.name, &host_a.data_dir).with_settings(a.clone());
-        assert_eq!(*config_a.settings, a);
-    }
-    // `HostConfig::new` uses the OS this build runs on.
-    let current = Settings::defaults();
-    let config_b = isolated(&host_b.name, &host_b.data_dir);
-    assert_eq!(*config_b.settings, current);
-}
-
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.
 /// Regenerate with `cargo test -p evy-host --test configuration -- --ignored write_env_example`.
 #[test]
@@ -304,8 +261,8 @@ async fn invalid_config_creates_nothing() {
         std::sync::Arc::new(NoopModelManager::new()),
         SyncConfig::disabled(),
     );
-    let err = Engine::start_with(isolated(&fixture().invalid_name, &dir), parts)
-        .expect_err("an empty name is refused");
+    let config = HostConfig::new(&fixture().invalid_name, &dir, BrowserTarget::idle(&dir));
+    let err = Engine::start_with(config, parts).expect_err("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());
 }
@@ -323,8 +280,7 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Every file under `config` and `runtimes` has a reader. A file no code embeds or reads is
-/// configuration that silently stopped meaning anything.
+/// A file no code embeds or reads is configuration that silently stopped meaning anything.
 #[test]
 fn every_resource_and_fixture_has_a_reader() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

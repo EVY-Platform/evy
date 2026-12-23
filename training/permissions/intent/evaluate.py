@@ -1,11 +1,14 @@
-"""Score local intent extraction runs written by `cargo test -p evy-host --test live_intent`.
+"""Score local intent extraction runs. The benchmark tool writes them and this script totals them.
+
+Run the tool first, then this script, from the repository root:
+
+    cargo run --locked -p evy-host --example model_benchmark -- intent
+    python3 training/permissions/intent/evaluate.py
+    python3 training/permissions/intent/evaluate.py path/to/run.jsonl --json
 
 Each run file holds a header line, then one line per case with the host's verified outcome for
 every proposed operation and the benchmark's own tally of it. This script only adds those
-tallies up by slice. Standard library only. From the repository root:
-
-    python3 training/permissions/intent/evaluate.py
-    python3 training/permissions/intent/evaluate.py path/to/run.jsonl --json
+tallies up by slice. Standard library only.
 
 Counts are reported with their denominators:
 
@@ -20,9 +23,6 @@ Counts are reported with their denominators:
 - schema failures: replies refused as malformed, with foreign evidence or truncated;
 - short/long disagreement: pairs of short and long wordings of one scenario whose coverage
   differs.
-
-Runs whose header says the model could not run (missing weights, unsupported build) are listed
-as omitted, by reason, and not scored.
 """
 
 import argparse
@@ -146,15 +146,11 @@ def short_long(cases):
 
 def score(runs):
     """Score `(header, cases)` runs. Returns a JSON-ready summary."""
-    omitted = []
     slices = defaultdict(Counts)
     scored = []
     outcomes = defaultdict(int)
     unresolved = {"spurious": 0, "none_expected": 0, "missed": 0, "expected": 0}
     for header, cases in runs:
-        if header.get("status") != "ready":
-            omitted.append({"platform": platform(header), "model": header.get("model"), "reason": header.get("status")})
-            continue
         where = platform(header)
         for case in cases:
             scored.append(case)
@@ -181,7 +177,6 @@ def score(runs):
     disagree, pairs = short_long(scored)
     return {
         "cases": len(scored),
-        "omitted": omitted,
         "outcomes": dict(sorted(outcomes.items())),
         "schema_failures": sum(n for code, n in outcomes.items() if code in SCHEMA_FAILURES),
         "other_failures": sum(n for code, n in outcomes.items() if code != "ok" and code not in SCHEMA_FAILURES),
@@ -194,8 +189,6 @@ def score(runs):
 
 def table(summary):
     lines = [f"cases scored: {summary['cases']}"]
-    for run in summary["omitted"]:
-        lines.append(f"omitted: {run['platform']} {run['model']} ({run['reason']})")
     lines.append(f"extraction outcomes: {summary['outcomes']}")
     lines.append(
         f"schema failures: {summary['schema_failures']}/{summary['cases']}, "
@@ -234,7 +227,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     paths = args.runs or sorted(RUNS.glob("*.jsonl"))
     if not paths:
-        print("no intent runs found", file=sys.stderr)
+        print("no intent runs found: run the model_benchmark tool first", file=sys.stderr)
         return 1
     summary = score([load_run(p) for p in paths])
     print(json.dumps(summary, indent=2) if args.json else table(summary))

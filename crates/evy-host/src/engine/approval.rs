@@ -2,33 +2,19 @@
 //! the owner answers the questions that needs from the desktop.
 //!
 //! - **Checks.** A runtime's hook sends `check` with the call as the model wrote it before the
-//!   tool runs. The engine derives the policy facts from what it reads on disk itself
-//!   ([`super::facts`]), builds one immutable [`Operation`] with a fresh, unpredictable id,
-//!   assesses it, has the local classifier score it off the loop (the check waits for the
-//!   answer, the classifier's timeout or the end of the turn) and joins the two answers
-//!   ([`policy::join`]), matches it against what the owner asked for in this turn (each match
-//!   is consumed once), looks up saved grants and decides. Each (session, call id) is checked
-//!   once per turn. Before an allow is answered, one store transaction checks its saved
-//!   grants again and records it as dispatched; routine work with no authority to record stays
-//!   in memory. A file call's path is resolved again after that, just before the answer: one
-//!   that leads to another file, or to a changed one, is denied, and its record ends failed. A
-//!   deny is recorded and answered at once; a question holds the check until the owner answers,
-//!   the question expires, the hook hangs up, or the turn is stopped, switched or shut down. The
-//!   hook's `report` records the outcome once, even after the turn ended.
+//!   tool runs. The engine derives the facts from what it reads on disk ([`super::facts`]), builds
+//!   one immutable [`Operation`], joins the decision table's answer with the classifier's
+//!   ([`policy::join`]), matches what the owner asked for in this turn and the saved grants, and
+//!   decides. Each (session, call id) is checked once per turn. Before an allow is answered, one
+//!   store transaction checks its saved grants again and records it as dispatched, and the path of
+//!   a file call is resolved once more. An allow never changes the call. The hook's `report`
+//!   records the outcome once, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
-//!   operation; Remember (offered only when the decision table allows remembering) stages a
-//!   grant and saves it only after every check is approved and the hook reported the call.
-//!   This call uses one-time prompt authority. Decline denies.
-//!   A command is decided like any other call, by what it touches: it never asks for being a
-//!   command. One whose text establishes nothing proceeds (Phase 1 does not isolate the shell),
-//!   and the audit records that with the `unestablished_resource` reason; a scheduled turn runs
-//!   none. An allow never changes the call: it runs on the arguments the model wrote.
-//!   Questions are display data ([`ApprovalView`]); the reply handles stay here. At most the
-//!   configured number wait at once: one more stops the turn and denies everything still waiting, granting nothing.
+//!   operation; Remember also saves a grant, once every check is approved and the hook reported the
+//!   call. Questions are display data ([`ApprovalView`]); the reply handles stay here.
 //! - **Native challenges.** A runtime may still ask through ACP about a call its hook was
-//!   allowed. When the request names exactly that call (the same command, or the same
-//!   tool, arguments and single diff), the allow answers it. Any other native request needs its
-//!   own decision, and approval selects only the allow-once option.
+//!   allowed. When the request names exactly that call, the allow answers it. Any other native
+//!   request needs its own decision, and approval selects only the allow-once option.
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
 //!   (questions stay answerable until the turn ends) and shutdown retire it: waiting checks are
 //!   denied, native requests are answered `cancelled`, in-flight intent extraction and scoring
@@ -50,20 +36,19 @@ use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, Too
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::hooks::{Allowed, CallState, Detail};
 use super::intent::ollama::Failure;
-use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
+use super::intent::{Candidates, IntentExtractor, PageNamer, PageQuestion};
 use super::operations::{
     AuditReason, Authority, Code, DispatchPermit, Event as Audit, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason,
-    Recurrence, Ruling, TaskSource, TurnContext,
+    self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason, Ruling,
+    TaskSource, TurnContext,
 };
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
-use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
+use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision};
 use crate::config::Component;
 use crate::contracts::{PERMISSIONS, wire_name};
 use crate::record::new_id;
-use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
 
 mod view;
@@ -85,17 +70,18 @@ pub(super) fn runtime_stops() -> &'static view::RuntimeStops {
 
 #[derive(Default)]
 pub(super) enum Intent {
-    /// Nothing was extracted: a scheduled turn, an input too large, or extraction failed or ran
+    /// Nothing was extracted: a scheduled turn, a message too large, or extraction failed or ran
     /// out of time. Ordinary policy decides every step.
     #[default]
     None,
     /// An interactive turn whose first native step has not arrived yet. Extraction starts with
-    /// that step, when the model is no longer busy with the agent's first reply.
-    Deferred(OwnerInput),
+    /// that step, when the model is no longer busy with the agent's first reply. Holds the owner's
+    /// message.
+    Deferred(String),
     /// Extraction runs; checks wait for it.
     Pending,
     Ready {
-        input: OwnerInput,
+        text: String,
         candidates: Candidates,
     },
 }
@@ -290,29 +276,6 @@ fn refusal(request: &PermissionRequest) -> PermissionReply {
         })
 }
 
-/// A trusted selection from the desktop, in the extractor's terms. A selection whose terms do
-/// not parse is dropped whole.
-pub(super) fn selection(selected: PromptSelection) -> Option<Selection> {
-    let terms = match selected.terms {
-        None => None,
-        Some(terms) => Some(policy::Terms {
-            amount: policy::Amount::parse(&terms.amount)?,
-            currency: terms.currency.trim().to_ascii_uppercase(),
-            recurrence: serde_json::from_value::<Recurrence>(serde_json::Value::String(
-                terms.recurrence,
-            ))
-            .ok()?,
-        }),
-    };
-    Some(Selection {
-        label: selected.label,
-        domain: selected.domain,
-        document: selected.document,
-        account: selected.account,
-        terms,
-    })
-}
-
 impl Audit {
     fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
         Audit {
@@ -352,8 +315,8 @@ pub(super) struct Scripted(pub super::IntentScript);
 
 #[async_trait]
 impl IntentExtractor for Scripted {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
-        let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
+    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
+        let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
         Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }
 }
@@ -658,7 +621,7 @@ impl Core {
             return deny(reply, Denial::Unavailable);
         }
         let id = op.id().to_owned();
-        let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
+        let scoring = self.start_scoring(&op, &request.tool, generation);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -770,8 +733,7 @@ impl Core {
             }
             entry.naming = None;
             let id = entry.op.id().to_owned();
-            // The same id, turn and arguments: only the page's nature is new, and the digest
-            // binds the new facts.
+            // The same id, turn and arguments: only the page's nature is new.
             if let Ok(op) = Operation::new(
                 id.clone(),
                 entry.op.context().clone(),
@@ -819,8 +781,8 @@ impl Core {
         };
         let op = &entry.op;
         let coverage = match &approvals.intent {
-            Intent::Ready { input, candidates } => {
-                policy::match_intent(candidates, input, op, &approvals.consumed)
+            Intent::Ready { text, candidates } => {
+                policy::match_intent(candidates, text, op, &approvals.consumed)
             }
             _ => Coverage::none(op),
         };
@@ -926,7 +888,7 @@ impl Core {
         deny(entry.reply, why);
         if let OpState::Committed(Some(permit)) = &entry.state {
             // It was recorded as dispatched, and never ran.
-            self.record_outcome(permit.idempotency_key(), false);
+            self.record_outcome(permit.operation(), false);
         }
         if let Some(audit) = audit {
             self.audit(&entry.op, &audit);
@@ -1049,7 +1011,7 @@ impl Core {
             OpState::Committed(permit) => permit.as_ref(),
             OpState::Held | OpState::Asking { .. } => None,
         };
-        let recorded = permit.map(|permit| permit.idempotency_key().to_owned());
+        let recorded = permit.map(|permit| permit.operation().to_owned());
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
         // A browser step's result may list the open pages or say the server cannot reach the
@@ -1489,7 +1451,6 @@ impl Core {
     fn start_scoring(
         &mut self,
         op: &Operation,
-        runtime: RuntimeKind,
         tool: &str,
         generation: u64,
     ) -> Option<AbortOnDrop> {
@@ -1511,9 +1472,7 @@ impl Core {
         if let Some(projected) = &self.hooks.projected {
             let _ = projected.send(super::Projected {
                 operation: op.id().to_owned(),
-                runtime,
                 tool: tool.to_owned(),
-                features: vector.clone(),
             });
         }
         let scorer = self.classifier.clone()?;
@@ -1582,16 +1541,9 @@ impl Core {
     /// Extraction shares the agent's model, which answers one request at a time, so starting it
     /// with the turn would delay the agent's first reply by the whole extraction. A turn that
     /// uses no native tool needs no extraction at all.
-    pub(super) fn defer_intent(&mut self, text: String, selections: Vec<Selection>) {
+    pub(super) fn defer_intent(&mut self, text: String) {
         let settings = &self.config.settings.engine().intent;
-        let input = OwnerInput { text, selections };
-        let size = input.text.len()
-            + input
-                .selections
-                .iter()
-                .map(|s| s.label.len() + s.document.as_ref().map_or(0, String::len))
-                .sum::<usize>();
-        if size > settings.limits.max_request_bytes {
+        if text.len() > settings.limits.max_request_bytes {
             self.log.info(
                 Component::Engine,
                 "this request is too long to read; ordinary permission checks apply",
@@ -1602,7 +1554,7 @@ impl Core {
             .turn
             .as_mut()
             .expect("intent is kept for an admitted turn");
-        turn.approvals.intent = Intent::Deferred(input);
+        turn.approvals.intent = Intent::Deferred(text);
     }
 
     /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
@@ -1618,7 +1570,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Intent::Deferred(input) = std::mem::take(&mut turn.approvals.intent) else {
+        let Intent::Deferred(text) = std::mem::take(&mut turn.approvals.intent) else {
             return;
         };
         let generation = turn.generation;
@@ -1630,8 +1582,8 @@ impl Core {
         let task = self.spawn_task(
             async move {
                 let result =
-                    match tokio::time::timeout(timeout, extractor.extract(input.clone())).await {
-                        Ok(Ok(candidates)) => Ok((input, candidates)),
+                    match tokio::time::timeout(timeout, extractor.extract(text.clone())).await {
+                        Ok(Ok(candidates)) => Ok((text, candidates)),
                         Ok(Err(failure)) => Err(wire_name(&failure)),
                         Err(_) => Err(wire_name(&Failure::Timeout)),
                     };
@@ -1651,7 +1603,7 @@ impl Core {
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(OwnerInput, Candidates), String>,
+        result: Result<(String, Candidates), String>,
     ) {
         let current = self.conn().map(|conn| conn.id());
         let Some(turn) = self.turn.as_mut() else {
@@ -1663,12 +1615,12 @@ impl Core {
         {
             return;
         }
-        let checked = result.and_then(|(input, candidates)| match candidates.validate(&input) {
-            Ok(()) => Ok((input, candidates)),
+        let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
+            Ok(()) => Ok((text, candidates)),
             Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
         });
         turn.approvals.intent = match checked {
-            Ok((input, candidates)) => Intent::Ready { input, candidates },
+            Ok((text, candidates)) => Intent::Ready { text, candidates },
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.
                 self.log.info(

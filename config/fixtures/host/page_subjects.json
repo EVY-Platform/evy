@@ -1,6 +1,5 @@
 {
   "about": "Fictional sites (address and title) and the subject the local model should name for each. Look-alikes: news about banks, shops selling password managers, a bank's public home page and its sign-in page, blogs and guides about taxes, banks and health apps. Tune the prompt on the tune split only.",
-  "split_variable": "EVY_PAGE_SPLIT",
   "host_suffix": ".example.test",
   "least_sites": 60,
   "warm_up": {

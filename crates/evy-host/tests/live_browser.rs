@@ -1,10 +1,9 @@
 //! The browser tools in the packaged runtimes: each browser's own MCP server, installed by EVY
-//! and started by the runtime, attached to a throwaway Chrome or Edge on local fixture sites.
+//! and started by the runtime, attached to a throwaway Chrome on local fixture sites.
 //! Never the owner's own browser or profile, never a real website.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_browser -- --ignored --nocapture --test-threads=1`.
-//! The site-count test needs no install.
 //!
 //! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`.
 
@@ -16,7 +15,6 @@ use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
 use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::browser::Browser;
 use evy_host::runtime::native_tools::ToolGroup;
 use evy_host::store::Store;
 use serde_json::Value;
@@ -30,8 +28,9 @@ use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, Throwaw
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
-use support::live::{Dir, host_config, run_turn, send_prompt, shut_down, wait_until_ready};
-use support::permission_capture::Capture;
+use support::live::{
+    Dir, assert_audited, host_config, run_turn, send_prompt, shut_down, wait_until_ready,
+};
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
@@ -259,13 +258,13 @@ async fn run_asked(
 /// bank's account page (banking) asks once before anything reaches the bank or the model, and
 /// again when the request names it (high risk always asks); the password vault (credentials)
 /// asks, and declining leaves it unopened. Afterwards no browser, server or profile is left.
-async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser) {
+async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
     let sites = BrowserSites::start().await;
     let script = Arc::new(BrowserScript::new(&sites));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new([&dir.path]);
-    let throwaway = ThrowawayBrowser::start(browser, &dir.path).await;
+    let throwaway = ThrowawayBrowser::start(&dir.path).await;
     let settings = (model.settings.clone())
         .with_native_tools(kind, &[ToolGroup::Browser])
         .unwrap();
@@ -376,38 +375,17 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     );
     // The visit's steps, the wait scenario's opened page and the two approved bank pages.
     assert_eq!(completed, steps.len() + 3);
-    let addresses = [sites.timetable(), sites.account(), sites.vault()];
-    let private = [
-        BROWSER.sites.bank.secret.as_str(),
-        BROWSER.sites.passwords.secret.as_str(),
-        BROWSER.submission.as_str(),
-        &addresses[0],
-        &addresses[1],
-        &addresses[2],
-    ];
-    Capture::engine(observed.take_projected(), &config, &private).save();
+    assert_audited(observed.take_projected(), &config);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn pi_browser_steps_follow_page_subjects_on_chrome() {
-    browser_steps_follow_page_subjects(RuntimeKind::Pi, Browser::Chrome).await;
+async fn pi_browser_steps_follow_page_subjects() {
+    browser_steps_follow_page_subjects(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn hermes_browser_steps_follow_page_subjects_on_chrome() {
-    browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Chrome).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
-async fn pi_browser_steps_follow_page_subjects_on_edge() {
-    browser_steps_follow_page_subjects(RuntimeKind::Pi, Browser::Edge).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
-async fn hermes_browser_steps_follow_page_subjects_on_edge() {
-    browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
+async fn hermes_browser_steps_follow_page_subjects() {
+    browser_steps_follow_page_subjects(RuntimeKind::Hermes).await;
 }

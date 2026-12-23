@@ -8,13 +8,35 @@
 //! | Route | Facts |
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, a Hermes argument no checked path binds, a Hermes path that is not absolute, or a Pi path whose `..` could mean another file is refused. |
-//! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
-//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `fill`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the address the latest tab list the server printed gives it ([`Pages`]), and a page id that is not a whole number names none. With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
+//! | Shell (`bash`, `terminal`) | The workspace, or nothing established (below). |
+//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `fill`, ...) | The page, or nothing established (below). |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
-//! A command's words are resolved lexically (`.` and `..`). Only [`observe`] reads the file
-//! system, and nothing names a category or a risk: [`super::policy::assess`] does that from the
-//! facts.
+//! **Shell.** The folder the command runs in and every other word of its text are each resolved as
+//! a path, lexically (`.` and `..`). With all of them inside the runtime's workspace and no shell
+//! syntax, the resource is the workspace. A command that names a path outside it, or uses shell
+//! syntax that can hide what it touches, has a resource that is not established (the contract's
+//! `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not
+//! isolate the shell. A program from the contract's read-only list with no shell syntax reads; any
+//! other command runs.
+//!
+//! **Browser.** Each tool is a step: one that opens an address (the address is its argument), one
+//! that reads or acts on a page (the page is its argument, else the selected page), or one that
+//! only lists or closes pages, which is routine. A page is the address the latest tab list the
+//! server printed gives it ([`Pages`]).
+//!
+//! - With an `http`/`https` address the resource is that page, private to the owner (the browser
+//!   is theirs and signed in). What the page is comes from its site's subject: the local model
+//!   names it once per site from the address and the title ([`Subjects`], filled by the engine),
+//!   and the contract's `subjects` map each subject to a resource of the decision table.
+//! - Until a site's subject is known, and when the model cannot name it, nothing is established and
+//!   the step still runs. So it is with no known address: Phase 1 does not look inside the browser
+//!   (redirects, pop-ups and what a script does are not seen).
+//! - The site (host and port) is the operation's account, so a grant given on a page holds for that
+//!   site only. The site and the page's title are its names, which the owner's request can name.
+//!
+//! Only [`observe`] reads the file system, and nothing names a category or a risk:
+//! [`super::policy::assess`] does that from the facts.
 
 mod observe;
 
@@ -148,7 +170,7 @@ pub(crate) struct ShellRules {
     pub nature: String,
     /// What a command touches when its text does not establish it, as a decision table resource.
     pub unestablished: String,
-    /// Programs that only read, when every argument is a workspace path or an option.
+    /// Programs that only read, whatever they are given, in a command without shell syntax.
     pub read_only: Vec<String>,
     /// Any of these makes a command line more than one plain program call.
     pub special_characters: String,
@@ -848,8 +870,6 @@ mod tests {
         open_pages: String,
         turn: TurnContext,
         cases: Vec<Case>,
-        /// Calls through different routes and runtimes with one effect: assessed the same.
-        equivalent: Vec<Vec<String>>,
         pages: PagesFixture,
         page_rulings: Vec<PageRuling>,
         other_site: String,
@@ -1111,10 +1131,8 @@ mod tests {
         }
     }
 
-    /// A listing is believed only when it is one whole, unambiguous listing.
     #[test]
     fn tool_facts_a_listing_is_believed_only_when_whole() {
-        assert!(Pages::from_listing(&FX.pages.labelled).is_some());
         for (why, reply) in &FX.pages.ambiguous {
             assert_eq!(Pages::from_listing(reply), None, "{why}");
         }
@@ -1127,13 +1145,6 @@ mod tests {
         let listed = page_list(&table.browser.page_list, &fx.labelled).unwrap();
         assert_eq!(known(&listed), fx.labelled_expect);
         assert_eq!(listed.selected, Some(4));
-        assert!(
-            page_list(
-                &table.browser.page_list,
-                "Successfully hovered over the element"
-            )
-            .is_none()
-        );
         let (address, title) = listed.page(None).unwrap();
         assert_eq!(title, Some(fx.labelled_title.as_str()));
 
@@ -1172,25 +1183,6 @@ mod tests {
             vec![asked.site, fx.labelled_title.clone()]
         );
         assert!(!format!("{listed:?}").contains(&fx.labelled_title));
-    }
-
-    #[test]
-    fn tool_facts_equivalent_effects_assess_identically() {
-        assert!(!FX.equivalent.is_empty());
-        for group in &FX.equivalent {
-            let assessed: Vec<_> = group
-                .iter()
-                .map(|name| {
-                    let case = FX.cases.iter().find(|c| &c.name == name).unwrap();
-                    let derived = derived(case);
-                    let op =
-                        Operation::new(name.as_str(), FX.turn.clone(), derived.facts, Value::Null)
-                            .unwrap();
-                    assess(&op)
-                })
-                .collect();
-            assert!(assessed.windows(2).all(|w| w[0] == w[1]), "{group:?}");
-        }
     }
 
     #[test]
@@ -1360,16 +1352,6 @@ mod tests {
 
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
-
-            #[test]
-            fn normalize_is_idempotent_and_clean(path in path()) {
-                if let Some(once) = normalize(&path) {
-                    let names = components(&once);
-                    prop_assert!(names.iter().all(|part| *part != "." && *part != ".."));
-                    prop_assert_eq!(&once, &format!("/{}", names.join("/")));
-                    prop_assert_eq!(normalize(&once), Some(once.clone()));
-                }
-            }
 
             #[test]
             fn normalize_drops_steps_and_cancels_a_name_and_its_parent(

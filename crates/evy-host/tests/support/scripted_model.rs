@@ -1,6 +1,6 @@
 //! The scripted model: a fixture Ollama on an ephemeral loopback port that answers the packaged
 //! runtimes' OpenAI-style completions from a [`Script`], so a live test decides every tool call
-//! and every word the "model" says. Shared by `live_tools` and `live_approvals`.
+//! and every word the "model" says.
 //!
 //! The server (routes, version, completion envelope and the environment that points EVY at it)
 //! is the `model` section of `config/fixtures/host/live_tools.json`. Ambient Ollama and model

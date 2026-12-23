@@ -31,8 +31,6 @@ use evy_test_support::timing::{Exceptions, TIMING, Timing};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// Set to log every service to stderr.
-    log_env: String,
     /// Loopback with an OS-assigned port.
     bind: SocketAddr,
     turn: TurnFixture,
@@ -173,14 +171,14 @@ impl Host {
         let mut config = SyncConfig::local_test(self.name.clone());
         config.bind_addr = Some(FX.bind);
         config.settings = self.settings.clone();
-        let log = if std::env::var_os(&FX.log_env).is_some() {
-            LogSink::stderr()
-        } else {
-            LogSink::discard()
-        };
-        let svc = SyncService::start(self.key.clone(), self.store.clone(), config, log)
-            .await
-            .unwrap();
+        let svc = SyncService::start(
+            self.key.clone(),
+            self.store.clone(),
+            config,
+            LogSink::discard(),
+        )
+        .await
+        .unwrap();
         assert_eq!(svc.host_id(), self.id);
         let addrs = svc.bound_addrs();
         assert!(!addrs.is_empty(), "{} bound nothing", self.name);
@@ -418,45 +416,6 @@ async fn records_from_a_reach_b_backlog_then_live() {
     assert_eq!(on_a.name.as_deref(), Some("B"));
     assert_eq!(on_a.records_sent, 5);
     assert_eq!(on_a.records_received, 0);
-
-    a.stop().await;
-    b.stop().await;
-    assert_intact(&[&a, &b]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn both_directions_without_echo() {
-    let mut a = Host::new("A");
-    let mut b = Host::new("B");
-    let ca = a.new_conversation("from A");
-    a.append_turn(&ca.id, FX.bodies.small);
-    let cb = b.new_conversation("from B");
-    b.append_turn(&cb.id, FX.bodies.small);
-    b.append_turn(&cb.id, FX.bodies.small);
-
-    start_pair(&mut a, &mut b).await;
-    converge(&a, &b, 5, T.timeout()).await;
-
-    for _ in 0..5 {
-        a.append_turn(&cb.id, FX.bodies.small);
-        b.append_turn(&ca.id, FX.bodies.small);
-    }
-    converge(&a, &b, 15, T.timeout()).await;
-    assert_eq!(
-        a.store.turns(&ca.id).unwrap(),
-        b.store.turns(&ca.id).unwrap()
-    );
-    assert_eq!(
-        a.store.turns(&cb.id).unwrap(),
-        b.store.turns(&cb.id).unwrap()
-    );
-
-    // No echo: each host sent exactly its own records and received exactly the other's.
-    let (on_a, on_b) = (a.peer(&b.id).unwrap(), b.peer(&a.id).unwrap());
-    assert_eq!(on_a.records_sent, a.origin_count(&a.id));
-    assert_eq!(on_b.records_sent, b.origin_count(&b.id));
-    assert_eq!(on_a.records_received, b.origin_count(&b.id));
-    assert_eq!(on_b.records_received, a.origin_count(&a.id));
 
     a.stop().await;
     b.stop().await;

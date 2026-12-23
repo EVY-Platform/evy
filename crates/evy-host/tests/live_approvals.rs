@@ -21,7 +21,6 @@ use evy_host::runtime::native_tools::{self, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error};
-use support::permission_capture::Capture;
 
 #[path = "support/approval_harness.rs"]
 mod harness;
@@ -678,7 +677,9 @@ async fn pi_files_under_a_linked_data_folder() {
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
     use evy_host::engine::{Engine, EngineHandle};
-    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+    use support::live::{
+        Dir, assert_audited, host_config, send_prompt, shut_down, wait_until_ready, workspace,
+    };
     use support::processes::RuntimeGuard;
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
@@ -739,8 +740,8 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         !alive(&pid)
     };
 
-    // The classifier inputs of every engine this test starts.
-    let mut projected = Vec::new();
+    // What every engine this test starts checked.
+    let mut checked = Vec::new();
     let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let mut host = ready(host).await;
     prompt(&host, "command_background");
@@ -768,7 +769,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(mark.is_file());
 
     shut_down(host).await;
-    projected.extend(observed.take_projected());
+    checked.extend(observed.take_projected());
     assert!(
         !alive(&left),
         "the background process {left} outlived the runtime"
@@ -789,20 +790,14 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         .expect("the engine stopped")
         .ok();
     assert!(alive(&left), "the crash left {left} running");
-    projected.extend(observed.take_projected());
+    checked.extend(observed.take_projected());
     let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let host = ready(host).await;
     assert!(gone(left.clone()).await, "cleanup ended {left}");
     shut_down(host).await;
-    projected.extend(observed.take_projected());
+    checked.extend(observed.take_projected());
     runtimes.assert_none_left().await;
-    let names = [
-        &FX.commands.pid,
-        &background.pid,
-        &background.check,
-        &background.left,
-    ];
-    Capture::engine(projected, &config(), &names.map(String::as_str)).save();
+    assert_audited(checked, &config());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

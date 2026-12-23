@@ -1,14 +1,9 @@
 {
   "data_dir": "host",
   "installs_dir": "runtime-installs",
-  "permission_capture": "permission-capture",
   "pong": {
     "prompt": "Reply with exactly: pong",
     "reply": "pong"
-  },
-  "unload": {
-    "path": "/api/generate",
-    "keep_alive": 0
   },
   "hook_route": "127.0.0.1:0"
 }

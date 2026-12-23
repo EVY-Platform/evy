@@ -9,7 +9,7 @@ Two parts take part in a turn's permission checks:
 
 ## How to rerun
 
-Run each live suite as its own command.
+Run each live suite and benchmark as its own command. The last command totals the intent run.
 
 ```sh
 scripts/fetch-classifier.sh
@@ -17,9 +17,10 @@ cargo test --locked -p evy-host --test live_approvals -- --ignored --test-thread
 cargo test --locked -p evy-host --test live_browser -- --ignored --test-threads=1
 cargo test --locked -p evy-host --lib classifier::replay -- --nocapture
 cargo test --release --locked -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture
-EVY_PAGE_SPLIT=tune cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
-EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
-cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
+cargo run --locked -p evy-host --example model_benchmark -- pages --split tune
+cargo run --locked -p evy-host --example model_benchmark -- pages --split final
+cargo run --locked -p evy-host --example model_benchmark -- intent
+python3 training/permissions/intent/evaluate.py
 ```
 
 The replay test compares its counts with `config/fixtures/host/host-replay.json`, keyed by the bundle's manifest digest. A bundle with no recorded counts fails and prints its own, to be reviewed and recorded.

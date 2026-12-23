@@ -44,13 +44,13 @@ clap = { version = "4.6.10", default-features = false, features = [
 url = "2.5.9"
 serde-saphyr = "3.0.0"
 
-# Desktop app. Each gpui-kit release pins one exact `gpui` (`=0.3.0` as of gpui-kit 1.x, which moved
-# off Longbridge's `gpui-pre` snapshot), so the requirement here is only a range: Cargo.lock holds
-# the version gpui-kit asks for. Both must resolve to the same crate or their types do not unify.
+# Desktop app. Each gpui-kit release pins one exact `gpui` (`=0.3.0` as of gpui-kit 1.x), so the
+# requirement here is only a range: Cargo.lock holds the version gpui-kit asks for. Both must
+# resolve to the same crate or their types do not unify.
 gpui = "0.3.0"
 gpui-kit = "1.0.0"
 
-# Tests
+# Tests (axum also serves evy-host's tool server)
 axum = "0.8.9"
 tempfile = "3.27.0"
 syn = { version = "3.0.10", features = ["full", "visit", "parsing"] }
@@ -72,12 +72,12 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 too_many_lines = "allow"
 similar_names = "allow"
-# 130 hits, nearly all in tests; the suggested `assert_eq!(x, [] as [T; 0])` reads worse.
+# Nearly all hits are in tests; the suggested `assert_eq!(x, [] as [T; 0])` reads worse.
 assert_is_empty = "allow"
 # Field names mirror serde config and wire keys and carry their unit (`*_ms`); renaming changes formats.
 struct_field_names = "allow"
 # Deliberate numeric conversions (SQLite's i64 columns, float display maths): a checked
-# conversion would change overflow behaviour, and an `expect` on each of ~45 sites adds only noise.
+# conversion would change overflow behaviour, and an `expect` on each site adds only noise.
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"

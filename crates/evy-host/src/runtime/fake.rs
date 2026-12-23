@@ -14,18 +14,9 @@
 //! `session/load` of any id whose file exists in the state dir works, which is how
 //! [`RuntimeAdapter::import_history`] imports: write the file (temp + rename), nothing else.
 //!
-//! The agent is started as
-//! `<agent_bin> --state-dir <state_dir> --name <fake-pi|fake-hermes> --chunk-delay-ms <ms>`.
-//!
-//! Every name, timing and scripted reply of the adapter and the agent is test data in
-//! `config/fixtures/host/fake.json` ([`FAKE`]); tests read their expectations from it too.
-//!
-//! # Test knobs
-//!
-//! Methods on [`FakeAdapter`] only (nothing in the trait or the engine): fail the next
-//! `prepare` / N `start`s / `import_history` / `stop`, write a corrupt import (so the following
-//! `session/load` fails), hold `prepare` or `stop` until released, run a callback inside `stop`,
-//! and read counters and the history of every import attempt.
+//! The names, timings and most scripted replies of the adapter and the agent are test data in
+//! `config/fixtures/host/fake.json` ([`FAKE`]); tests read their expectations from it too. The
+//! prompt keywords are documented in the agent's own header.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -205,33 +196,19 @@ pub struct FakeKeywords {
     pub noise: String,
     pub permission: String,
     pub permission_string_id: String,
-    /// Two permission requests at once, both awaited.
     pub permission_two: String,
-    /// A permission request the agent does not wait for: it finishes the prompt.
     pub permission_withdraw: String,
     pub permission_empty_option: String,
     pub permission_duplicate_option: String,
-    /// The same permission request sent twice under one wire id.
-    pub permission_replay: String,
-    pub permission_disconnect: String,
     pub permission_clarify: String,
-    /// A permission request, a `tool_call` update that only mirrors it, then a real tool call.
     pub permission_card: String,
-    /// The hook checks the runtime's call of `hook.calls`; an allowed call runs and is reported.
     pub checked_call: String,
-    /// A tool call that starts and completes with no check.
     pub unchecked_call: String,
-    /// A tool call that starts with an empty id and never ends, with no check (how pi-acp shows
-    /// a call whose end it hides).
     pub unchecked_open: String,
-    /// The hook checks the runtime's command of `hook.commands`; once it is allowed, the runtime
-    /// asks its own question about another command, then reports the call.
     pub checked_question_other: String,
-    /// The hook steps of `hook.steps` the rest of the prompt names, in order, then an echo.
     pub hook_steps: String,
     pub recall: String,
     pub unknown_update: String,
-    pub unknown_stop: String,
     pub trailing: String,
 }
 
@@ -316,7 +293,6 @@ impl FakeReplies {
 pub struct FakeUnknown {
     pub update: String,
     pub update_detail: u64,
-    pub stop: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -401,23 +377,18 @@ pub fn reply_release_path(state_dir: &std::path::Path, session_id: &str) -> Path
     ))
 }
 
-/// While this file exists, the fake process streams each reply and then waits before ending
-/// the prompt.
 pub fn turn_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.turn_hold_file)
 }
 
-/// Where the fake process writes the session of each prompt it receives, as it receives it.
 pub fn prompted_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.prompted_file)
 }
 
-/// While this file exists, the fake process leaves `session/new` unanswered.
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
 
-/// [`FakeSessionFiles::opens_file`].
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.opens_file)
 }
@@ -446,11 +417,8 @@ struct Knobs {
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
-    /// What the next stop says it left running.
     left_running: Vec<u32>,
-    /// Agents started from now on finish a cancelled prompt with `end_turn`.
     end_turn_after_cancel: bool,
-    /// Agents started from now on open sessions without their hook attaching.
     skip_attach: bool,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,

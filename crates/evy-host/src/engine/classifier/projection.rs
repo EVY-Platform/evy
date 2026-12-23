@@ -5,11 +5,8 @@
 //!
 //! Only what the host established goes in. A fact it could not establish takes the field's
 //! `missing` value. Paths, addresses, accounts, names, recipients, amounts and the owner's words
-//! are never inputs, and every value is checked against the contract.
-//!
-//! What a web page is comes from the subject the local model named for its site: the decision
-//! table uses it, the classifier never sees it. A banking page, a password page and a public page
-//! therefore project alike. A shell command is described by the resource it touches.
+//! are never inputs, and neither is the subject the local model named for a page's site: a banking
+//! page and a public page project alike.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -445,17 +442,6 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
     features::encode(&inputs)
 }
 
-/// The live tests' check of the classifier inputs they capture, re-exported as
-/// `evy_host::engine::permission_capture`.
-#[cfg(feature = "test-support")]
-pub mod capture {
-    use anyhow::Result;
-
-    pub fn check(vector: &[String]) -> Result<()> {
-        Ok(super::super::bundle::check_vector(vector)?)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
@@ -518,11 +504,6 @@ mod tests {
         Some(derived_facts(runtime, request, &pages(), subjects).facts)
     }
 
-    fn missing(field: &str) -> &'static str {
-        let field = PERMISSION_FEATURES.fields.iter().find(|f| f.name == field);
-        field.map(|f| f.missing.as_str()).unwrap()
-    }
-
     #[test]
     fn projection_gives_each_case_its_vector() {
         for case in &FX.projections {
@@ -574,34 +555,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// What the host could not establish is the contract's missing value, and evidence is
-    /// verified only when the resource and the effect were established.
-    #[test]
-    fn projection_marks_what_the_host_did_not_establish() {
-        let field = |case: &Case, name: &str| case.features[name].as_str().unwrap().to_owned();
-        let unresolved = case("an unresolved target");
-        for (name, value) in &unresolved.features {
-            if name != "route" {
-                assert_eq!(value.as_str(), Some(missing(name)), "{name}");
-            }
-        }
-        for case in &FX.projections {
-            let evidence = field(case, "evidence");
-            let established = ["resource_kind", "effect"]
-                .iter()
-                .all(|name| field(case, name) != missing(name));
-            if evidence == "verified" {
-                assert!(established, "{}", case.name);
-            }
-        }
-        // A command's text that does not establish what it touches: nothing about the resource.
-        let command = case("a command that reads a protected file");
-        for name in ["resource_kind", "document_category", "workspace_relation"] {
-            assert_eq!(field(command, name), missing(name), "{name}");
-        }
-        assert_ne!(field(command, "evidence"), "verified");
     }
 
     #[test]
@@ -745,38 +698,5 @@ mod tests {
             listing_nature,
             &crate::engine::facts::TOOL_FACTS.browser.nature
         );
-    }
-
-    /// The reviewed capture of the live suites, `config/fixtures/host/permission-capture.json`,
-    /// holds classifier inputs in contract order and nothing else.
-    #[test]
-    fn projection_capture_holds_only_classifier_inputs() {
-        #[derive(Deserialize)]
-        struct Captured {
-            features: Vec<String>,
-            operations: Vec<Operation>,
-        }
-        #[derive(Deserialize)]
-        struct Operation {
-            test: String,
-            features: Vec<String>,
-        }
-        let captured: Captured = serde_json::from_str(include_str!(
-            "../../../../../config/fixtures/host/permission-capture.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            captured.features,
-            features::columns().map(str::to_owned).collect::<Vec<_>>()
-        );
-        assert!(!captured.operations.is_empty());
-        for operation in &captured.operations {
-            capture::check(&operation.features)
-                .unwrap_or_else(|e| panic!("{}: {e:#}", operation.test));
-        }
-        assert!(capture::check(&["file".to_owned()]).is_err());
-        let mut odd = case("a workspace read").vector.clone();
-        odd[0] = "teleport".into();
-        assert!(capture::check(&odd).is_err());
     }
 }

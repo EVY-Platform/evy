@@ -75,8 +75,6 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
 
-      # Checked against that Node's types and the pinned Pi package, then tested with the wire
-      # cases it shares with the Hermes hook and the host, in a scratch folder.
       - name: Type-check and test the Pi hook
         run: scripts/pi-hook-check.sh "$RUNNER_TEMP/pi-hook"
 
@@ -90,8 +88,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The training scripts call the host's reference binary, which the test script builds:
-      # the same packages, toolchain and Linux build cache as EVY Rust Linux.
+      # The training scripts call the host's reference binary, which the test script builds.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
@@ -135,7 +132,7 @@ jobs:
           jq --version
           xcodebuild -version
 
-      # Linux packages, toolchain, build cache and the classifier library; the fetch needs jq.
+      # Its classifier fetch needs the jq installed above.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
@@ -172,31 +169,25 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --locked
 
-      # On Linux the tests and screenshots run instrumented for coverage: `cargo llvm-cov
-      # show-env` sets the compiler wrapper and where profiles go, and the build stays in
-      # target/, so the cached dependencies, the classifier library and the screenshots keep
-      # their paths. Only the workspace crates are instrumented, which Cargo does not track:
-      # `clean --workspace` rebuilds them, and every later cargo step on Linux needs the same
-      # environment. The assignment fails the step if show-env fails; `eval "$(...)"` would not.
+      # From here on, cargo on Linux builds instrumented for coverage. The build stays in target/,
+      # so the cached dependencies, the classifier library and the screenshots keep their paths.
+      # Only the workspace crates are instrumented, which Cargo does not track:
+      # `clean --workspace` rebuilds them. `tr` strips the shell quotes, which $GITHUB_ENV would keep.
+      - name: Instrument for coverage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo llvm-cov show-env | tr -d "'" >> "$GITHUB_ENV"
+          cargo llvm-cov clean --workspace
+
       - name: Test
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            coverage_env=$(cargo llvm-cov show-env --sh)
-            eval "$coverage_env"
-            cargo llvm-cov clean --workspace
-          fi
           cargo nextest run --workspace --locked --no-fail-fast
           cargo test --workspace --locked --doc
 
       - name: Render screenshots
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            coverage_env=$(cargo llvm-cov show-env --sh)
-            eval "$coverage_env"
-          fi
-          cargo test --workspace --locked --test screenshots
+        run: cargo test --workspace --locked --test screenshots
 
       # Merges the profiles of the tests and the screenshots into lcov.info for the next step.
       # Its paths are absolute; diff-cover maps them to the repository's.
@@ -206,19 +197,14 @@ jobs:
         shell: bash
         run: |
           . scripts/versions.env
-          coverage_env=$(cargo llvm-cov show-env --sh)
-          eval "$coverage_env"
           cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COVERAGE_IGNORE"
 
-      # Workspace line coverage must stay at or above the floor in scripts/versions.env.
       - name: Coverage floor
         if: runner.os == 'Linux'
         shell: bash
         run: |
           . scripts/versions.env
-          coverage_env=$(cargo llvm-cov show-env --sh)
-          eval "$coverage_env"
-          # No pipe here: a pipe would hide the gate's exit status.
+          # The summary is written even when the floor fails.
           status=0
           cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
             --ignore-filename-regex "$COVERAGE_IGNORE" > coverage.txt || status=$?
@@ -230,9 +216,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # A share of the measured lines a pull request adds or changes must run in a test
-      # (CHANGED_LINES_FLOOR in scripts/versions.env). Runs even when the floor fails, so both
-      # results show.
+      # Runs even when the floor fails, so both results show.
       - name: Coverage of changed lines
         if: ${{ !cancelled() && steps.coverage.outcome == 'success' && github.event_name == 'pull_request' }}
         shell: bash
@@ -250,12 +234,10 @@ jobs:
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
   # the installed Pi and Hermes, their tools and EVY's hooks. The real-model suites run only
-  # locally (README). live_browser is left out: its throwaway browser starts Chrome and Edge from
-  # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
+  # locally (README). live_browser is left out: its throwaway browser starts Chrome from its
+  # macOS path (config/fixtures/host/live_browser.json). The job always starts, so it can
   # become a required check; on a pull request that touches nothing it tests, it skips its steps.
-  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the three runtime installs
-  # under 2 more; a cold Linux build of the test binaries took a minute and a quarter on 10 cores.
-  # At three times slower on the runner that is about 25 minutes with nothing cached.
+  # The time limit: about 25 minutes estimated on the runner with nothing cached, and a margin.
   live-scripted:
     name: EVY Live (scripted model)
     runs-on: ubuntu-24.04
@@ -291,18 +273,14 @@ jobs:
             echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
       - name: Set up Rust
         if: steps.changes.outputs.run == 'true'
         uses: ./.github/actions/rust-setup
         with:
           shared-key: linux
 
-      # Every live test shares one install of Pi, Hermes and the browser server in Cargo's
-      # CARGO_TARGET_TMPDIR (target/tmp), in the folder config/fixtures/host/live.json names. A
-      # finished install is kept as an artifact named for the runtime pins, which every later run
-      # restores instead of downloading the runtimes again (.github/actions/runtime-installs says
-      # why and whose it trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
+      # .github/actions/runtime-installs says why and whose installs it trusts. Restored after
+      # "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         id: installs
         if: steps.changes.outputs.run == 'true'

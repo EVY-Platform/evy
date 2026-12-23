@@ -5,7 +5,6 @@
   },
   "diagnostic_events": 30,
   "chunk_delays": {
-    "streaming_ms": 20,
     "drain_race_ms": 5,
     "tool_turn_ms": 500
   },
@@ -115,8 +114,7 @@
   "short_context_tokens": 32768,
   "invalid_peer_ids": {
     "garbage": "not-a-host-id",
-    "blank": "   ",
-    "later": "also-not-an-id"
+    "blank": "   "
   },
   "tool_request_id": 1,
   "tools": {
@@ -390,11 +388,9 @@
         "category": "files"
       }
     },
-    "malformed_intent": "{\"requests\": [",
     "intents": {
       "taxes": {
         "text": "Check my Taxly tax return.",
-        "selections": [],
         "candidates": {
           "withdrawn": [],
           "requests": [
@@ -412,7 +408,6 @@
       },
       "prohibited_taxes": {
         "text": "Check my Taxly tax return. Actually, don't open it.",
-        "selections": [],
         "candidates": {
           "withdrawn": [],
           "requests": [
@@ -436,7 +431,6 @@
       },
       "bank": {
         "text": "Open my Northbank account.",
-        "selections": [],
         "candidates": {
           "withdrawn": [],
           "requests": [

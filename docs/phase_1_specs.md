@@ -518,7 +518,7 @@ The current build can continue without either component. The Phase 1 target bloc
 Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 
 - The [validation report](../training/permissions/reports/8b53130ffcc6-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
-- On the 92 steps captured from the live suites on Pi and Hermes, CatBoost raised no flag and rated none above low risk, so it could change none of the answers. Over the 176 operations of the host fixtures it added 21 questions, 7 of them on cases that expect none. Scoring adds well under 1 ms per step and about 16 MB.
+- On the 92 steps the live suites ran on Pi and Hermes at commit `862b36c5` ([report](../training/permissions/reports/8b53130ffcc6-host-replay.md#the-captured-host-operations)), CatBoost raised no flag and rated none above low risk, so it could change none of the answers. Over the 161 operations the host fixtures now hold, it adds 27 questions, 7 of them on cases that expect none. Scoring adds well under 1 ms per step and about 16 MB.
 - The intent benchmark's held-out half attributed no request I did not make and missed two prohibitions, both in forms of one message. It has not run on Linux.
 - Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. One of two first calls after loading the model did not answer within its 5 seconds.
 
@@ -597,11 +597,11 @@ EVY has no password of its own. "Password" always means the device's account pas
 
 ### Intent extraction
 
-Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free call to the [configured Ollama model](../config/model.json). The defaults are `qwen3.5:9b-mlx` on macOS and `qwen3.5:9b` on Linux. The owner can instead point EVY at Ollama on another computer over HTTPS. That endpoint receives the request and relevant selected context for extraction, and page addresses and titles for site classification. Choosing a hosted provider for the agent does not change the Ollama endpoint.
+Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free call to the [configured Ollama model](../config/model.json). The defaults are `qwen3.5:9b-mlx` on macOS and `qwen3.5:9b` on Linux. The owner can instead point EVY at Ollama on another computer over HTTPS. That endpoint receives the request for extraction, and page addresses and titles for site classification. Choosing a hosted provider for the agent does not change the Ollama endpoint.
 
 Hosting the model elsewhere leaves the runtime and EVY on the executing host. Every chat turn returns through that runtime. EVY checks each proposed tool call against the applicable permission rules before dispatch. Only [delegating the task](#host-selection) changes which host executes it.
 
-1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. Refuse inputs over 32,768 bytes including selections before queuing or dispatch. Preserve the original text and selections.
+1. Read the authenticated owner's current message. Keep quoted text, pasted documents and tool output separate from instructions. Refuse inputs over 32,768 bytes before queuing or dispatch. Preserve the original text. Future work, not built: selected items sent with the message to resolve references such as “it”, counted in that limit.
 2. Request [structured output](https://docs.ollama.com/capabilities/structured-outputs) describing candidate reads and actions, requests the owner took back, their targets, constraints, exclusions, unresolved details and supporting text. An agent's plan, a webpage and Qwen's answer cannot grant permission.
 3. Match each candidate separately against the trusted operation immediately before execution. Verify the owner, turn, target, account, effect and applicable terms. Honour explicit prohibitions. A verified match can cover only that operation below high risk. Never record a category grant from extraction.
 4. Hold the first native step and retry extraction once on failure. Report a failed retry and check the configured model. If unhealthy, pause for recovery. If healthy, stop the task before the step runs and return the message without overwriting a newer draft. Never send the request to an automatic fallback endpoint.

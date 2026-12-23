@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 # Type-check the training scripts and run their tests with the Python environment given
-# (training/permissions/requirements.lock and requirements-dev.lock installed in it).
-# The scripts ask the host for its classifier and decision logic, so the host's reference
-# binary is built first and named in EVY_PERMISSION_REF.
-# No tests found, a skipped test and any warning all fail. Then the Hermes hook's suite
-# (runtimes/hermes/evy_hook_test.py) against the wire cases it shares with the Pi hook and the
-# host (config/fixtures/hooks/wire.json).
+# (training/permissions/requirements.lock and requirements-dev.lock installed in it), then the
+# Hermes hook's tests. No tests found, a skipped test and any warning all fail.
 #
 #   scripts/python-tests.sh <environment folder>
 set -euo pipefail
@@ -27,6 +23,5 @@ result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
     raise SystemExit(1)
 PY
-cd runtimes/hermes
 EVY_HOOK_FIXTURES="$ROOT/config/fixtures/hooks" "$env_dir/bin/python" -B -W error -m unittest -v \
-    evy_hook_test
+    runtimes/hermes/evy_hook_test.py

@@ -11,13 +11,10 @@
 //!    | missing, `seen_hash` differs, or dirty | `import_history` under a fresh `evy-<uuid>`, then `session/load`; the mapping is saved only if the load succeeds, then the old session is discarded (best effort) |
 //!
 //!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
-//!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
-//!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
+//!    (it holds exactly `base`). The turn's id is allocated here too.
 //!
-//!    Each ACP open is one attempt ([`super::hooks`]): its session is prompted only once its
-//!    hook attached for that open, and an abandoned open leaves nothing. A hook that does not
-//!    attach within `approvals.attach_wait_ms` stops the runtime, and so does a Pi open that
-//!    died before its hook attached.
+//!    A hook ([`super::hooks`]) that does not attach within `approvals.attach_wait_ms` stops the
+//!    runtime, and so does a Pi open that died before its hook attached.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order.
@@ -36,7 +33,6 @@ use tokio::sync::mpsc;
 
 use super::approval::{Approvals, own_stops, runtime_stops};
 use super::hooks::{Launched, ToolCalls};
-use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
@@ -342,7 +338,6 @@ impl Core {
         &mut self,
         conversation_id: Option<String>,
         text: String,
-        selections: Vec<Selection>,
         scheduled: Option<ScheduledTurn>,
     ) {
         let conversation_id = conversation_id.unwrap_or_else(new_id);
@@ -427,7 +422,7 @@ impl Core {
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
-            self.defer_intent(text, selections);
+            self.defer_intent(text);
             let event = self
                 .turn
                 .as_ref()

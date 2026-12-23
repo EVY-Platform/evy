@@ -1,5 +1,4 @@
 {
-  "log_env": "EVY_SYNC_TEST_LOG",
   "bind": "127.0.0.1:0",
   "turn": {
     "model": "qwen3.5:2b-mlx",

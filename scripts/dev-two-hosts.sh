@@ -15,8 +15,8 @@ DEV_CONFIG=$EVY_ROOT/config/dev.json
 HOST_CONFIG=$EVY_ROOT/config/host.json
 
 # jq is on PATH (`/usr/bin/jq` here, a package on Linux). Nothing read here is evaluated.
-# Callers must `|| fail` outside the substitution: it runs in a subshell, and bash 3.2 does not
-# exit on a failing assignment even with `set -e`.
+# Callers must `|| fail` outside the substitution: `resolve_hosts` runs inside `$(…)`, where bash
+# turns `set -e` off, so a failing assignment would go unnoticed.
 require_jq() {
     command -v jq >/dev/null || fail "jq is required on PATH"
 }

@@ -1,6 +1,6 @@
-//! Linear palette, copied from the GPUI spike and extended, applied on top of gpui-kit's theme. The
-//! values live in the `theme` section of `config/desktop.json`; the views read them from the
-//! settings installed in their app through [`theme`].
+//! Linear palette, applied on top of gpui-kit's theme. The values live in the `theme` section of
+//! `config/desktop.json`; the views read them from the settings installed in their app through
+//! [`theme`].
 
 use gpui::App;
 use gpui_kit::component::Theme;

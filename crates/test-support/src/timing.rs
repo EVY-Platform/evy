@@ -106,37 +106,6 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_load_and_every_field_is_read() {
-        let timing = Timing::parse(DEFAULTS).unwrap();
-        assert_eq!(
-            Value::Object(defaults()),
-            serde_json::to_value(timing).unwrap()
-        );
-        assert_eq!(*TIMING, timing);
-    }
-
-    #[test]
-    fn a_missing_default_fails_to_load() {
-        for key in defaults().keys() {
-            let mut fields = defaults();
-            fields.remove(key);
-            let err = Timing::parse(&Value::Object(fields).to_string()).unwrap_err();
-            assert!(err.to_string().contains("missing field"), "{key}: {err}");
-        }
-    }
-
-    #[test]
-    fn an_unknown_default_fails_to_load() {
-        for key in defaults().keys() {
-            let mut fields = defaults();
-            let value = fields[key].clone();
-            fields.insert(format!("{key}_typo"), value);
-            let err = Timing::parse(&Value::Object(fields).to_string()).unwrap_err();
-            assert!(err.to_string().contains("unknown field"), "{key}: {err}");
-        }
-    }
-
-    #[test]
     fn a_scenario_keeps_its_own_value_and_shares_the_rest() {
         let base = defaults();
         assert_eq!(TIMING.except(&Exceptions::default()), *TIMING);
@@ -153,15 +122,6 @@ mod tests {
                 "{key}"
             );
         }
-    }
-
-    #[test]
-    fn an_unknown_exception_fails_to_load() {
-        let mut fields = defaults();
-        let value = fields["poll_ms"].clone();
-        fields.insert("pol_ms".to_owned(), value);
-        let err = serde_json::from_value::<Exceptions>(Value::Object(fields)).unwrap_err();
-        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
     #[test]

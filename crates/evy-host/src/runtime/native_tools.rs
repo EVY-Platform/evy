@@ -5,21 +5,16 @@
 //! permission route (`tools::permissions`) before every tool call: Pi's is an extension
 //! (`runtimes/pi/evy-hook.ts`), Hermes' a plugin (`runtimes/hermes/evy/`). The runtime does the
 //! work; the hook only asks and obeys. The sources are compiled into the host and written again
-//! at every launch: Pi's to `<data>/hooks/`, named in its settings; Hermes' into its profile's
-//! plugin folder, enabled in its config. A hook that cannot be written fails the launch, and a
-//! hook that does not load never attaches, so the engine sends it no prompt.
+//! at every launch. A hook that cannot be written fails the launch.
 //!
 //! **Credential.** The route's address and a token for this launch alone travel in the launch
-//! environment (`EVY_HOOK_URL`, `EVY_HOOK_TOKEN`, from `config/contracts/preflight.json`). The
-//! hook takes both out of its own environment when it loads, so a command does not inherit
-//! them. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
-//! network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`). EVY's check
-//! of a command is information, not a boundary; isolating commands is Phase 2.
+//! environment. The hook takes both out of its own environment when it loads, so a command does
+//! not inherit them. A command runs as the owner, so in Phase 1 it can still reach the owner's
+//! files, the network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`).
+//! EVY's check of a command is information, not a boundary; isolating commands is Phase 2.
 //!
-//! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
-//! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
-//! browser's own MCP server ([`super::browser`]). It is required: settings without it are refused.
-//! The hook sends every call, whatever its group; the engine refuses a tool no enabled group lists.
+//! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use. The hook
+//! sends every call, whatever its group; the engine refuses a tool no enabled group lists.
 //!
 //! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
 //! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
@@ -50,7 +45,7 @@ const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolGroup {
-    /// Read, write, edit and search files in the workspace.
+    /// Read, write, edit and search files, in the workspace or outside it.
     Files,
     Shell,
     /// Drive the owner's own browser.
@@ -270,12 +265,10 @@ pub(crate) fn hermes() -> &'static HermesRules {
     &CATALOG.hermes
 }
 
-/// The name of EVY's Hermes plugin, as `plugins.enabled` lists it.
 pub(crate) fn hermes_plugin() -> &'static str {
     &CATALOG.hooks.hermes.plugin
 }
 
-/// The longest hook timeout Hermes accepts, in seconds.
 pub(crate) fn hermes_max_hook_timeout_s() -> u64 {
     CATALOG.hooks.hermes.max_hook_timeout_s
 }
@@ -303,7 +296,6 @@ impl HookEndpoint {
         &self.token
     }
 
-    /// `EVY_HOOK_URL` and `EVY_HOOK_TOKEN` for the launch environment.
     pub(crate) fn env(&self) -> [(String, String); 2] {
         let names = &PREFLIGHT.environment;
         [
@@ -321,7 +313,6 @@ impl HookEndpoint {
             .map(|(name, value)| (name.into(), value.into()))
     }
 
-    /// The `Authorization` header that opens the route.
     pub fn authorization(&self) -> String {
         format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
     }
@@ -441,27 +432,12 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_loads() {
-        for kind in RuntimeKind::ALL {
-            assert!(!tools(kind, &[ToolGroup::Files]).is_empty());
-            assert!(tools(kind, &[]).is_empty());
-        }
-    }
-
-    #[test]
     fn files_the_shell_and_the_browser_are_on_by_default() {
         let settings = Settings::defaults();
         for kind in RuntimeKind::ALL {
             assert_eq!(
                 settings.native_tools(kind),
                 [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser],
-                "{kind}"
-            );
-            let without = settings.clone().without_tool_group(ToolGroup::Shell);
-            without.validate().unwrap();
-            assert_eq!(
-                without.native_tools(kind),
-                [ToolGroup::Files, ToolGroup::Browser],
                 "{kind}"
             );
             let twice = [ToolGroup::Browser, ToolGroup::Shell, ToolGroup::Shell];

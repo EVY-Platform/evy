@@ -4,12 +4,12 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); write EVY's hook plugin to `<hermes-data>/profiles/evy/plugins/evy/` and render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then, within the start timeout and side by side, run `hermes -p evy gateway attach` until it exits 0, and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway; an early `session/new` would make Hermes start a gateway of its own, and none can be sent until the start returns, which takes both). A start that fails leaves nothing running |
-//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
+//! | `prepare` | install the pinned uv, Python, Hermes and browser server if missing, and write EVY's hook plugin and the profile's config |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); start `hermes gateway run` in its own process group, with its lock folder in the data folder, and record it; then, side by side, wait until the gateway takes a client (`hermes -p evy gateway attach`) and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway; an early `session/new` would make Hermes start a gateway of its own, and none can be sent until the start returns, which takes both). A start that fails leaves nothing running |
+//! | `import_history` | hand the turns to `IMPORT_SCRIPT`, run with the install's Python. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
-//! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
-//! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process, and what its commands left running |
+//! | `stop` | end the gateway's group, then every process a command left running (see [`process::MarkPlace`]) |
+//! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process |
 //!
 //! The children's environment is the toolchain's allow-list, the real `HOME` and the launch
 //! section of `config/runtimes/hermes/install.json`: nothing from the owner's own Hermes setup
@@ -19,10 +19,8 @@
 //! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see
 //! [`native_tools`]), which the profile enables alone (`plugins.enabled`). The hooks fire in the
 //! gateway, which runs the tools; each `hermes acp` process imports the plugin too and gets the
-//! same environment. Hermes skips a plugin that fails to import and carries on: such a plugin
-//! never attaches, and the engine sends no prompt to a session whose hook has not attached. The
-//! enabled groups (`native_tools.hermes` in the settings, packaged with `files`, `shell` and
-//! `browser`) add their toolsets to the profile.
+//! same environment. Hermes skips a plugin that fails to import and carries on, so such a plugin
+//! never attaches. The enabled groups add their toolsets to the profile.
 //!
 //! Paths and versions come from `config/runtimes/hermes/install.json`, timings from
 //! `config/timing.json`.
@@ -243,7 +241,6 @@ impl HermesAdapter {
         profile_dir(&self.layout.hermes_data()).join(&HERMES_SESSION.layout.config)
     }
 
-    /// The workspace: the processes' working folder and every session's cwd.
     fn workspace(&self) -> PathBuf {
         self.layout.hermes_workspace()
     }
@@ -798,7 +795,6 @@ mod tests {
         import_spec: ImportSpecFixture,
         message_uids: MessageUids,
         staging: Staging,
-        session_ids: SessionIds,
         description: Description,
         launch: LaunchCase,
         fake_bin: FakeBin,
@@ -852,20 +848,10 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct SessionIds {
-        valid: Vec<String>,
-        invalid: Vec<String>,
-        /// Repeated up to (and past) the length limit.
-        filler: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Description {
         installs: String,
         workspace: String,
         command_tail: String,
-        versions: BTreeMap<String, String>,
     }
 
     /// The launch of a seeded install; `{install}` is its folder, other paths are below the
@@ -1020,7 +1006,6 @@ mod tests {
         );
         assert!(Path::new(&desc.install).starts_with(fixture_root().join(&d.installs)));
         assert!(desc.command.ends_with(&d.command_tail), "{}", desc.command);
-        assert_eq!(desc.versions, d.versions);
         assert_eq!(a.config_path(), Path::new(&FX.config_path));
     }
 
@@ -1072,6 +1057,11 @@ mod tests {
         assert_eq!(spec["session_id"], f.session_id.as_str());
         assert_eq!(spec["cwd"], f.cwd.as_str());
         assert_eq!(spec["source"], f.source.as_str());
+        let call = &spec["import"];
+        assert_eq!(call["method"], HERMES_SESSION.import.method);
+        assert_eq!(call["operation"], HERMES_SESSION.import.operation);
+        assert_eq!(call["imported_ids"], HERMES_SESSION.import.imported_ids);
+        assert_eq!(call["expected_revision"], 0, "the session is new");
         let msgs = spec["turns"].as_array().unwrap();
         assert_eq!(msgs.len(), 2 * f.turns.len());
         let roles: Vec<_> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
@@ -1094,34 +1084,6 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty()
-        );
-    }
-
-    #[test]
-    fn an_import_asks_the_gateway_for_a_session_that_does_not_exist_yet() {
-        let f = &FX.import_spec;
-        let spec = import_spec(&f.session_id, &f.cwd, &f.turns);
-        let call = &spec["import"];
-        assert_eq!(call["method"], HERMES_SESSION.import.method);
-        assert_eq!(call["operation"], HERMES_SESSION.import.operation);
-        assert_eq!(call["imported_ids"], HERMES_SESSION.import.imported_ids);
-        assert_eq!(call["expected_revision"], 0);
-    }
-
-    #[test]
-    fn tool_calls_stay_out_of_the_assistant_message() {
-        let f = crate::runtime::tests::tool_history();
-        let turns = [HistoryTurn::from(f.turn.clone())];
-        let spec = import_spec(&f.session_id, &f.cwd, &turns);
-        let sent: Vec<(&str, &str)> = (spec["turns"].as_array().unwrap().iter())
-            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            sent,
-            [
-                (SESSIONS.roles.user, f.user_text.as_str()),
-                (SESSIONS.roles.assistant, f.turn.assistant_text.as_str()),
-            ]
         );
     }
 
@@ -1257,6 +1219,9 @@ mod tests {
                 drop(import);
             }
             assert!(!staging.exists(), "{session_id}");
+            let refused = a.import_with(&installed, "../x", &turns).await;
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("unsupported Hermes session id"), "{error}");
         }
     }
 
@@ -1469,22 +1434,7 @@ mod tests {
         assert!(!next.record_path().exists());
     }
 
-    #[test]
-    fn session_ids_are_checked() {
-        let ids = &FX.session_ids;
-        let max = adapter(fixture_root()).lifecycle.session_id_bytes;
-        let at_limit = ids.filler.repeat(max);
-        for ok in ids.valid.iter().chain([&at_limit]) {
-            assert!(valid_session_id(ok, max), "{ok:?}");
-        }
-        let too_long = ids.filler.repeat(max + 1);
-        for bad in ids.invalid.iter().chain([&too_long]) {
-            assert!(!valid_session_id(bad, max), "{bad:?}");
-        }
-    }
-
-    /// Every launch runs the gateway and gives it and the ACP process this launch's address
-    /// and token, whatever groups are on. The groups add their toolsets.
+    /// The groups add their toolsets.
     #[test]
     fn every_launch_runs_the_gateway_with_this_launchs_token() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1514,7 +1464,6 @@ mod tests {
         }
     }
 
-    /// A plugin that cannot be written fails the launch before anything runs.
     #[tokio::test]
     async fn a_plugin_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();

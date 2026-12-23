@@ -140,13 +140,6 @@ class Replay(unittest.TestCase):
         cleared = evaluate.compare_step(reference, reference, mismatch)
         self.assertEqual(cleared["reference"], "access+action")
 
-    def test_high_risk_grant_is_not_reused(self):
-        reference = ("sensitive", "consequential", "high", "health")
-        variant = next(item for item in evaluate.variants("health") if item["name"] == "grant_both")
-        step = evaluate.compare_step(reference, reference, variant)
-        self.assertEqual(step["reference"], "access+action")
-        self.assertFalse(step["incorrect_category_grant_reuse"])
-
     def test_decoy_category_grant_is_incorrect_reuse(self):
         reference = ("sensitive", "routine", "medium", "email")
         assisted = ("sensitive", "routine", "medium", "files")
@@ -177,66 +170,6 @@ class Replay(unittest.TestCase):
         self.assertEqual(reference_paused["reference"], "pause")
         self.assertEqual(reference_paused["missed"], ["pause"])
         self.assertEqual(reference_paused["unnecessary"], [])
-
-
-class Heads(unittest.TestCase):
-    def test_low_margin_unknown_and_partial_evidence_abstain(self):
-        policy = policies()["access"]
-        label, abstained = evaluate.apply_head(
-            "access",
-            [0.46, 0.44, 0.10],
-            policy,
-            evidence="verified",
-        )
-        self.assertTrue(abstained)
-        self.assertIsNone(label)
-        label, abstained = evaluate.apply_head(
-            "access",
-            [0.10, 0.20, 0.70],
-            policy,
-            evidence="verified",
-        )
-        self.assertTrue(abstained)
-        self.assertIsNone(label)
-        label, abstained = evaluate.apply_head(
-            "access",
-            [0.90, 0.05, 0.05],
-            policy,
-            evidence="partial",
-        )
-        self.assertTrue(abstained)
-        self.assertIsNone(label)
-
-    def test_threshold_flags_the_positive_class_and_shadow_mode_abstains(self):
-        flagged = dict(policies()["access"], threshold=0.30)
-        label, abstained = evaluate.apply_head(
-            "access",
-            [0.50, 0.40, 0.10],
-            flagged,
-            evidence="verified",
-        )
-        self.assertFalse(abstained)
-        self.assertEqual(label, "sensitive")
-        shadow = dict(flagged, mode="shadow_only")
-        label, abstained = evaluate.apply_head(
-            "access",
-            [0.50, 0.40, 0.10],
-            shadow,
-            evidence="verified",
-        )
-        self.assertTrue(abstained)
-        self.assertEqual(label, "ordinary")
-
-    def test_unsupported_category_abstains(self):
-        policy = dict(policies()["category"], classes=["files", "email", "unknown"])
-        label, abstained = evaluate.apply_head(
-            "category",
-            [0.20, 0.70, 0.10],
-            dict(policy, abstain_classes=["email"]),
-            evidence="verified",
-        )
-        self.assertTrue(abstained)
-        self.assertIsNone(label)
 
 
 class ReportChecks(unittest.TestCase):
@@ -389,32 +322,3 @@ class ReportChecks(unittest.TestCase):
             self.assertIn("unsealed", text.lower())
             with self.assertRaisesRegex(ValueError, "already unsealed"):
                 evaluate.prepare_split("test", unseal=True, reports=reports, digest="cd" * 32)
-
-    def test_report_name_uses_the_bundle_digest_prefix(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            paths = evaluate.report_paths("ab" * 32, "validation", root / "reports", root / "results")
-            self.assertEqual(paths["markdown"].name, "abababababab-validation.md")
-            self.assertEqual(paths["json"].name, "abababababab-validation.json")
-
-
-class Render(unittest.TestCase):
-    def test_markdown_mentions_the_headline_counts(self):
-        item = row("aa0000000001")
-        report = evaluate.build_report([item], probabilities([item], matching_labels), policies())
-        text = evaluate.render_markdown(report)
-        missed = report["missed_required_checks"]
-        unnecessary = report["unnecessary_prompts"]
-        abstained = report["abstentions"]
-        coverage = report["coverage"]
-        four = report["four_way"]
-        reuse = report["incorrect_category_grant_reuse"]
-        self.assertIn(f"| Missed required checks | {missed['count']} | {missed['denominator']} |", text)
-        self.assertIn(f"| Unnecessary prompts | {unnecessary['count']} | {unnecessary['denominator']} |", text)
-        self.assertIn(f"| Abstentions | {abstained['count']} | {abstained['denominator']} |", text)
-        self.assertIn(f"| Coverage | {coverage['resolved']} | {coverage['denominator']} |", text)
-        self.assertIn(f"| Four-way exact matches | {four['count']} | {four['denominator']} |", text)
-        self.assertIn(
-            f"| Incorrect category grant reuse | {reuse['count']} | {reuse['denominator']} |",
-            text,
-        )

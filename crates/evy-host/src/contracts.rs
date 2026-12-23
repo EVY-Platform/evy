@@ -183,6 +183,11 @@ macro_rules! wire_enum {
 }
 pub(crate) use wire_enum;
 
+/// The longest start of `text` of at most `max` bytes, cut at a character boundary.
+pub(crate) fn head(text: &str, max: usize) -> &str {
+    text.split_at(text.floor_char_boundary(max)).0
+}
+
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
         .iter()
@@ -871,9 +876,7 @@ pub struct StorageContract {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsKeys {
-    /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
-    /// The host's name.
     pub name: String,
 }
 
@@ -987,7 +990,6 @@ pub struct RuntimesContract {
     pub labels: BTreeMap<RuntimeKind, String>,
     pub imported_session_prefix: String,
     pub tool_history: ToolHistory,
-    /// What each runtime's ACP stream and session open show.
     pub streams: BTreeMap<RuntimeKind, StreamFacts>,
 }
 
@@ -1038,7 +1040,6 @@ pub struct ToolHistory {
     pub input: String,
     /// Follows a call that recorded its `{output}` (JSON).
     pub output: String,
-    /// Between two calls.
     pub separator: String,
     pub untitled: String,
     pub no_status: String,
@@ -1312,8 +1313,8 @@ pub(crate) struct IntentRoles {
     pub user: String,
 }
 
-/// How the user turn is laid out: the owner's message, what the owner quoted, and the trusted
-/// selections, as sections joined by `separator`.
+/// How the user turn is laid out: the owner's message, what the owner quoted and a fixed closing
+/// section, joined by `separator`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IntentUser {
@@ -1321,11 +1322,8 @@ pub(crate) struct IntentUser {
     pub message: String,
     pub quoted: String,
     pub quoted_item: String,
-    pub selections: String,
-    pub selection: String,
-    /// A selected offer: its label and that its terms are settled, never the terms themselves.
-    /// Shown an amount, the model copies it into constraints as if the owner had set it.
-    pub selection_terms: String,
+    /// The prompt explains selected items, which EVY never sends: this says there are none.
+    pub no_selections: String,
     /// An empty list.
     pub none: String,
 }
@@ -1394,9 +1392,7 @@ impl IntentContract {
         placeholders(&u.message, &["text"])?;
         placeholders(&u.quoted_item, &["text"])?;
         placeholders(&u.quoted, &["items"])?;
-        placeholders(&u.selections, &["items"])?;
-        placeholders(&u.selection, &["label"])?;
-        placeholders(&u.selection_terms, &["label"])?;
+        placeholders(&u.no_selections, &[])?;
         let request = "/properties/requests/items/properties";
         let kinds = chat.schema_enum(&format!("{request}/kind/enum"))?;
         ensure!(
@@ -1431,10 +1427,8 @@ pub(crate) struct PageSubjectContract {
     #[serde(deserialize_with = "naming_options")]
     pub options: IntentOptions,
     pub roles: IntentRoles,
-    /// The system prompt, one line per entry.
     pub system: Vec<String>,
     pub user: PageSubjectUser,
-    /// The JSON schema of a reply, sent as Ollama's `format`.
     pub schema: serde_json::Value,
 }
 

@@ -1,7 +1,9 @@
-//! Timing: `config/timing.json`. Every duration EVY waits, polls, retries or expires with is
-//! named here once, in the group of the component that uses it. No setting feeds two behaviours,
-//! so tuning one never moves another. What each one means is documented on the component's own
-//! settings, which [`Operational::views`](super::operational::Operational) fills one for one.
+//! Timing: `config/timing.json`, one group per component. No setting feeds two behaviours, so
+//! tuning one never moves another.
+//!
+//! Each meaning is documented once: a duration's on the component settings that
+//! [`Operational::views`](super::operational::Operational) fills from this file, or here when no
+//! such settings repeat it, and a limit's in [`limits`](super::limits).
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -63,7 +65,6 @@ pub struct EngineTiming {
     #[serde(rename = "restart_delay_ms", with = "ms")]
     pub restart_delay: Duration,
     pub restart_multiplier: u32,
-    /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
     pub restart_attempts: u32,
 }
 
@@ -115,16 +116,11 @@ pub struct StoreTiming {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalTiming {
-    /// How long one approval question waits for the owner, from its receipt. A question asked
-    /// after part of the check wait has already passed expires with what remains, less the
-    /// reply margin.
     #[serde(rename = "timeout_ms", with = "ms")]
     pub timeout: Duration,
-    /// How much longer than [`Self::timeout`] a hook's `check` stays open, so the engine's own
-    /// expiry always answers first.
+    /// Goes to the tool server's `ToolSettings`, with the approval timeout.
     #[serde(rename = "reply_margin_ms", with = "ms")]
     pub reply_margin: Duration,
-    /// How long a prompt waits for its session's hook to attach once the session is ready.
     #[serde(rename = "attach_wait_ms", with = "ms")]
     pub attach_wait: Duration,
 }
@@ -161,12 +157,8 @@ pub struct PageSubjectTiming {
 pub struct ToolTiming {
     #[serde(rename = "body_wait_ms", with = "ms")]
     pub body_wait: Duration,
-    /// How long a call waits for the engine: an MCP tool call, and a hook's `attach` or
-    /// `report`.
     #[serde(rename = "tool_wait_ms", with = "ms")]
     pub tool_wait: Duration,
-    /// How long EVY may read a file for a hook's call: the first look at a check's target and the
-    /// second look before an allowed change commits.
     #[serde(rename = "observe_wait_ms", with = "ms")]
     pub observe_wait: Duration,
 }

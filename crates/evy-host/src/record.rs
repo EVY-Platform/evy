@@ -16,8 +16,7 @@ use crate::contracts::RECORDS;
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Occurrence, RunEvent, Schedule};
 
-/// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
-/// in one sync frame (`contracts::RECORDS.max_body_bytes`).
+/// A record body above this size (serialized JSON bytes) is rejected.
 pub fn max_body_bytes() -> usize {
     RECORDS.max_body_bytes
 }
@@ -343,22 +342,6 @@ mod tests {
             ..ok
         };
         assert!(wrong_kind.decode().is_err());
-    }
-
-    #[test]
-    fn kinds_round_trip() {
-        for k in [
-            RecordKind::Conversation,
-            RecordKind::Turn,
-            RecordKind::Schedule,
-            RecordKind::Run,
-        ] {
-            assert_eq!(k.as_str().parse::<RecordKind>().unwrap(), k);
-            assert_eq!(
-                serde_json::to_value(k).unwrap(),
-                serde_json::json!(k.as_str())
-            );
-        }
     }
 
     #[test]

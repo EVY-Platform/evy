@@ -1,14 +1,5 @@
-//! Chat: header (conversation title, `Pi | Hermes` switcher, status line), messages (mine as
-//! right-aligned bubbles, EVY's as markdown with a runtime tag and the origin host name when it
-//! came from another host), the streaming reply with a Stop button, and the composer (Enter sends,
-//! Shift+Enter adds a line; sending is disabled with a reason unless the runtime is `Ready`, and
-//! while a prompt I sent is still unanswered). While EVY replies in a chat that is not on screen
-//! (including a new chat that is not stored yet), the composer offers "Show reply" in place of Stop.
-//! Empty state: "Ask EVY anything."
-//!
-//! Permission questions sit between the messages and the composer, and the header's
-//! "Permissions" button opens the remembered permissions and the permission history (see
-//! the `approval` module).
+//! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
+//! messages and the composer, and the header opens the permissions panel (see the `approval` module).
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
@@ -155,6 +146,8 @@ pub struct ChatView {
     engine_gone: bool,
     debug_open: bool,
     rows: Vec<Row>,
+    /// How many of `rows`, from the start, show saved and pending turns; the active reply's follow.
+    saved_rows: usize,
     approvals: approval::Approvals,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
@@ -211,6 +204,7 @@ impl ChatView {
             engine_gone: false,
             debug_open: false,
             rows: Vec::new(),
+            saved_rows: 0,
             approvals: approval::Approvals::default(),
             scroller,
             composer,
@@ -829,20 +823,18 @@ impl ChatView {
         Some(name.into())
     }
 
-    fn compute_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::with_capacity(self.saved_rows_len() + 3);
+    /// Every row, and how many of them show saved and pending turns.
+    fn compute_rows(&self) -> (Vec<Row>, usize) {
+        let mut rows = Vec::new();
         for t in &self.turns {
             rows.extend(turn_rows(t, self.host_label(&t.origin)));
         }
         for p in &self.pending {
             rows.extend(turn_rows(p, None));
         }
+        let saved = rows.len();
         rows.extend(self.active_rows());
-        rows
-    }
-
-    fn saved_rows_len(&self) -> usize {
-        2 * (self.turns.len() + self.pending.len())
+        (rows, saved)
     }
 
     fn active_rows(&self) -> Vec<Row> {
@@ -877,18 +869,14 @@ impl ChatView {
     }
 
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let rows = self.compute_rows();
+        let (rows, saved) = self.compute_rows();
+        self.saved_rows = saved;
         self.replace_rows_from(0, rows, cx);
     }
 
     fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
-        let start = self.saved_rows_len();
-        if self.rows.len() < start {
-            // Out of step (should not happen): rebuild everything.
-            return self.rebuild_rows(cx);
-        }
         let tail = self.active_rows();
-        self.replace_rows_from(start, tail, cx);
+        self.replace_rows_from(self.saved_rows, tail, cx);
     }
 
     /// Replace the rows from `start` on with `tail` and splice only what changed into the
@@ -908,10 +896,13 @@ impl ChatView {
             return;
         }
         self.scroller.update(cx, |s, cx| {
-            // Out of step (should not happen) or a rejected splice: rebuild the list.
-            if s.item_count() != old_len || !s.splice(common..old_len, new_len - common, cx) {
-                s.reset(new_len, cx);
-            }
+            assert_eq!(
+                s.item_count(),
+                old_len,
+                "the scroller holds one item for each row"
+            );
+            let spliced = s.splice(common..old_len, new_len - common, cx);
+            assert!(spliced, "the scroller took the changed rows");
         });
         cx.notify();
     }

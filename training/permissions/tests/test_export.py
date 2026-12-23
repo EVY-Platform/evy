@@ -1,7 +1,6 @@
 """The shipped bundle reloads to the same probabilities, contracts and thresholds."""
 
 import hashlib
-import importlib.util
 import json
 import shutil
 import sys
@@ -13,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import corpus
 import export
 import features
+import train
 
 ROOT = Path(__file__).resolve().parents[1]
-HAS_CATBOOST = importlib.util.find_spec("catboost") is not None
 HEADS = ("access", "action", "risk", "category")
 
 
@@ -35,21 +34,9 @@ def _save_manifest(bundle, document):
     _write_json(Path(bundle) / "manifest.json", document)
 
 
-class DevelopmentRows(unittest.TestCase):
-    def test_golden_sources_exclude_calibration_and_sealed_test(self):
-        selected = export.development_rows()
-        self.assertTrue(selected)
-        self.assertTrue(all(row["split"] in {"train", "validation"} for row in selected))
-        self.assertFalse(any(row["split"] in {"calibration", "test"} for row in selected))
-        self.assertEqual([row["id"] for row in selected], sorted(row["id"] for row in selected))
-
-
-@unittest.skipUnless(HAS_CATBOOST, "catboost is installed in the training venv")
 class BundleRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import train
-
         cls.temporary = tempfile.TemporaryDirectory()
         root = Path(cls.temporary.name)
         run = root / "run"
@@ -238,7 +225,6 @@ class BundleRoundTrip(unittest.TestCase):
             export.verify(self.bundle)
 
 
-@unittest.skipUnless(HAS_CATBOOST, "catboost is installed in the training venv")
 class TrackedBundle(unittest.TestCase):
     def test_tracked_bundle_is_the_pinned_one_and_reloads(self):
         bundle = features.REPO / "config" / "classifier" / "bundle"

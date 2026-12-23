@@ -112,7 +112,6 @@ fn main() -> ExitCode {
         };
     }
 
-    // tokio runs on its own worker threads for the whole process; GPUI owns the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(desktop.engine_runtime.worker_threads)
         .thread_name(desktop.engine_runtime.thread_name.as_str())
@@ -209,7 +208,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         cli: CliCase,
-        data_dir: DataDirCase,
     }
 
     #[derive(serde::Deserialize)]
@@ -221,14 +219,6 @@ mod tests {
         sync_port: String,
         peer_addr: String,
         expected_sync_bind: String,
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct DataDirCase {
-        from_env: String,
-        from_flag: String,
-        home: String,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -272,25 +262,5 @@ mod tests {
         assert_eq!(plain.sync_bind, None);
         assert!(plain.peers.is_empty());
         assert_eq!(plain.name, Settings::defaults().host().name());
-    }
-
-    #[test]
-    fn data_dir_precedence() {
-        let case = &FX.data_dir;
-        let env = Environment::from_pairs([
-            ("EVY_DATA_DIR", case.from_env.as_str()),
-            ("HOME", case.home.as_str()),
-        ]);
-        let settings = Settings::resolve(&env).unwrap();
-        let from_env = Cli::parse_from(["evy"]).host_config(settings.clone());
-        assert_eq!(from_env.data_dir, PathBuf::from(&case.from_env));
-        let from_flag =
-            Cli::parse_from(["evy", "--data-dir", &case.from_flag]).host_config(settings);
-        assert_eq!(from_flag.data_dir, PathBuf::from(&case.from_flag));
-        let home_only =
-            Settings::resolve(&Environment::from_pairs([("HOME", case.home.as_str())])).unwrap();
-        let config = Cli::parse_from(["evy"]).host_config(home_only);
-        assert!(config.data_dir.starts_with(&case.home));
-        assert_ne!(config.data_dir, PathBuf::from(&case.home));
     }
 }

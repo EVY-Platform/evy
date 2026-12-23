@@ -5,7 +5,7 @@
 //! accepts; a mock bank account page; and a mock password manager. A browser step is proven by
 //! these counters, read from outside the browser.
 //!
-//! [`ThrowawayBrowser`] starts Chrome or Edge from `/Applications`, headless, on a new profile in
+//! [`ThrowawayBrowser`] starts Chrome from `/Applications`, headless, on a new profile in
 //! the test's temporary folder with remote debugging on, exactly as the owner's browser is after
 //! its first-time step: the browser server then attaches through the production flags. Never the
 //! owner's own browser or profile. Stopping it ends every process that names the profile (the
@@ -104,8 +104,8 @@ pub struct PasswordSite {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Throwaway {
-    /// Each browser's program in `/Applications`.
-    programs: BTreeMap<Browser, PathBuf>,
+    /// Chrome in `/Applications`.
+    program: PathBuf,
     /// `{profile}` is the throwaway profile.
     args: Vec<String>,
     /// The profile's folder name, beside the test's data folder.
@@ -259,21 +259,20 @@ async fn vault(State(seen): State<Seen>) -> Html<String> {
     Html(FX.sites.passwords.vault_page.clone())
 }
 
-/// A headless Chrome or Edge on a new profile beside `data` (inside the test's temporary
+/// A headless Chrome on a new profile beside `data` (inside the test's temporary
 /// folder), with remote debugging on.
 pub struct ThrowawayBrowser {
-    pub browser: Browser,
     pub profile: PathBuf,
     child: Option<std::process::Child>,
 }
 
 impl ThrowawayBrowser {
-    pub async fn start(browser: Browser, data: &Path) -> ThrowawayBrowser {
+    pub async fn start(data: &Path) -> ThrowawayBrowser {
         use std::os::unix::process::CommandExt as _;
         let throwaway = &FX.throwaway;
         let profile = data.with_file_name(&throwaway.profile);
         std::fs::create_dir_all(&profile).unwrap();
-        let program = &throwaway.programs[&browser];
+        let program = &throwaway.program;
         assert!(program.is_file(), "{} is not installed", program.display());
         let text = profile.to_str().unwrap();
         let child = std::process::Command::new(program)
@@ -286,7 +285,6 @@ impl ThrowawayBrowser {
             .spawn()
             .unwrap();
         let mut started = ThrowawayBrowser {
-            browser,
             profile,
             child: Some(child),
         };
@@ -294,11 +292,11 @@ impl ThrowawayBrowser {
         let deadline = tokio::time::Instant::now() + TIMING.live();
         while !port.is_file() {
             if let Some(status) = started.child.as_mut().unwrap().try_wait().unwrap() {
-                panic!("{browser:?} exited at start: {status}");
+                panic!("Chrome exited at start: {status}");
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "{browser:?} did not turn on remote debugging"
+                "Chrome did not turn on remote debugging"
             );
             tokio::time::sleep(TIMING.poll()).await;
         }
@@ -307,7 +305,7 @@ impl ThrowawayBrowser {
 
     pub fn target(&self) -> BrowserTarget {
         BrowserTarget::Profile(BrowserChoice {
-            browser: self.browser,
+            browser: Browser::Chrome,
             user_data_dir: self.profile.clone(),
         })
     }

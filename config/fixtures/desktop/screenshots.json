@@ -18,7 +18,6 @@
       "height": 560
     }
   },
-  "approvals_dir": "training/permissions/artifacts/approvals/screenshots",
   "min_colours": 100,
   "host_rank": {
     "rank": {
@@ -40,13 +39,6 @@
     "model_running": "ollama 0.40.21 already running at http://127.0.0.1:11434",
     "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
     "model_present": "qwen3.5:9b-mlx present (runner mlx, context 65536)"
-  },
-  "live": {
-    "loopback": "127.0.0.1",
-    "installs_dir": "runtime-installs",
-    "timing": {
-      "poll_ms": 20
-    }
   },
   "model": "qwen3.5:9b-mlx"
 }

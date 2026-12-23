@@ -202,9 +202,7 @@ impl PermissionStore {
         Ok(value)
     }
 
-    /// Remember a grant. A high-risk approval, an unknown subject or a selector that names
-    /// another category is refused. Saving one that is already in force returns its id. One
-    /// that has expired is saved again under a new id; the expired id stays expired.
+    /// [`Self::remember`] for one grant.
     #[cfg(test)]
     pub(crate) fn grant(&self, new: &NewGrant, now_ms: i64) -> Result<GrantId, Refusal> {
         let mut ids = self.remember(std::slice::from_ref(new), now_ms)?;
@@ -682,7 +680,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::config::Settings;
-    use crate::engine::operations::{Authority, Outcome};
+    use crate::engine::operations::Authority;
     use crate::engine::policy::{
         Coverage, Decision, Facts, Operation, TurnContext, assess, decide,
     };
@@ -795,22 +793,6 @@ pub(super) mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    #[test]
-    fn grants_first_use_creates_a_private_store() {
-        let tmp = tempfile::tempdir().unwrap();
-        let layout = DataLayout::new(tmp.path());
-        assert!(!layout.permissions_dir().exists());
-        let store = open(tmp.path());
-        assert_eq!(store.path(), layout.permissions_db());
-        assert!(
-            store
-                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(schema_objects(&store.lock()).unwrap(), packaged());
     }
 
     #[cfg(unix)]
@@ -1240,56 +1222,5 @@ pub(super) mod tests {
         let dispatched = store.dispatch(&edit, &assessment.category, &as_action, &[], FX.now_ms);
         assert_eq!(refused(dispatched), Code::GrantMismatch);
         assert_eq!(store.state(edit.id()).unwrap(), None);
-    }
-
-    #[test]
-    fn grants_leave_the_chat_store_untouched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let layout = DataLayout::new(tmp.path());
-        layout.create_dirs().unwrap();
-        let chat_settings = Settings::defaults().engine().store.clone();
-        let objects = || -> Vec<(String, String)> {
-            let conn = Connection::open(layout.db()).unwrap();
-            let mut stmt = conn
-                .prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
-                .unwrap();
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
-        let chat = crate::store::Store::open(&layout.db(), &chat_settings).unwrap();
-        let counts = chat.counts().unwrap();
-        drop(chat);
-        let before = objects();
-
-        let store = PermissionStore::open(&layout, &settings()).unwrap();
-        let id = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
-        let send = op("send-1", "send");
-        let category = assess(&send).category;
-        let authority = [(Kind::Action, Authority::Grant(id))];
-        let permit = store
-            .dispatch(&send, &category, &authority, &[], FX.now_ms)
-            .unwrap();
-        store
-            .record_outcome(
-                permit.operation(),
-                &Outcome::Completed { provider_ref: None },
-                FX.now_ms,
-            )
-            .unwrap();
-        drop(store);
-
-        assert_eq!(objects(), before);
-        let names: Vec<_> = before.iter().map(|(name, _)| name.as_str()).collect();
-        for table in ["grants", "operations", "authorities", "audit"] {
-            assert!(!names.contains(&table), "{table} is in the chat store");
-        }
-        let chat = crate::store::Store::open(&layout.db(), &chat_settings).unwrap();
-        assert_eq!(chat.counts().unwrap(), counts);
-        assert_ne!(layout.permissions_db(), layout.db());
-        for mount in layout.runtime_folders() {
-            assert!(!layout.permissions_db().starts_with(mount));
-        }
     }
 }

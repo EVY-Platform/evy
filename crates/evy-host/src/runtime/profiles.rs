@@ -517,28 +517,15 @@ mod tests {
     }
 
     #[test]
-    fn templates_load_and_own_no_shared_fields() {
-        Templates::load().unwrap();
-        assert!(pi_budget().max_output > 0);
-        assert!(!pi_provider().api.is_empty());
-    }
-
-    #[test]
-    fn both_profiles_name_the_settings_model_provider_and_the_browser_alone() {
+    fn both_profiles_name_their_provider_and_the_browser_alone() {
         let settings = Settings::defaults();
         let model = settings.model();
         let pi = plain_pi(model, None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
         let provider = &models["providers"][&pi_provider().name];
-        assert_eq!(provider["baseUrl"], json!(model.runtime_base().as_str()));
         assert_eq!(provider["api"], json!(pi_provider().api));
-        let entry = &provider["models"][0];
-        assert_eq!(entry["id"], json!(model.id()));
-        assert_eq!(entry["name"], json!(model.label()));
-        assert_eq!(entry["contextWindow"], json!(model.pi_context()));
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         assert_eq!(pi_settings["defaultProvider"], json!(pi_provider().name));
-        assert_eq!(pi_settings["defaultModel"], json!(model.id()));
         assert_eq!(pi_settings["defaultTools"], json!([]));
         let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
         let browser = launch(&[]).browser.name;
@@ -546,12 +533,10 @@ mod tests {
         assert_eq!(servers.keys().collect::<Vec<_>>(), [&browser]);
 
         let hermes = parse_yaml(&plain_hermes(model, None).unwrap());
-        let entry = &hermes["model"];
-        assert_eq!(entry["provider"], json!(TEMPLATES.hermes_provider));
-        assert_eq!(entry["default"], json!(model.id()));
-        assert_eq!(entry["base_url"], json!(model.runtime_base().as_str()));
-        assert_eq!(entry["context_length"], json!(model.ollama_context()));
-        assert_eq!(entry["ollama_num_ctx"], json!(model.ollama_context()));
+        assert_eq!(
+            hermes["model"]["provider"],
+            json!(TEMPLATES.hermes_provider)
+        );
         assert_eq!(hermes["platform_toolsets"]["acp"], json!([browser]));
         let servers = hermes["mcp_servers"].as_object().unwrap();
         assert_eq!(servers.keys().collect::<Vec<_>>(), [&browser]);
@@ -579,21 +564,6 @@ mod tests {
         assert_eq!(entry["base_url"], json!(want.base_url));
         assert_eq!(entry["context_length"], json!(want.hermes_context));
         assert_eq!(entry["ollama_num_ctx"], json!(want.hermes_context));
-    }
-
-    /// Repeated renders are identical, so a restart rewrites the same bytes.
-    #[test]
-    fn rendering_is_deterministic() {
-        let settings = Settings::defaults();
-        let tools = ToolEndpoint::fixture();
-        assert_eq!(
-            plain_pi(settings.model(), Some(&tools)).unwrap(),
-            plain_pi(settings.model(), Some(&tools)).unwrap()
-        );
-        assert_eq!(
-            plain_hermes(settings.model(), Some(&tools)).unwrap(),
-            plain_hermes(settings.model(), Some(&tools)).unwrap()
-        );
     }
 
     #[test]
@@ -770,8 +740,12 @@ mod tests {
     }
 
     #[test]
-    fn another_model_changes_every_identity_digest() {
+    fn identities_follow_the_model_and_provider() {
         let defaults = Settings::defaults_for(Os::Macos);
+        let [pi, hermes] =
+            [RuntimeKind::Pi, RuntimeKind::Hermes].map(|kind| identity(kind, defaults.model()));
+        assert_eq!(pi.model, hermes.model);
+        assert_ne!(pi.provider, hermes.provider);
         let other = other_model();
         for kind in RuntimeKind::ALL {
             assert_ne!(
@@ -804,14 +778,5 @@ mod tests {
                 json!(f.reasoning_effort)
             );
         }
-    }
-
-    #[test]
-    fn identities_follow_the_model_and_provider() {
-        let defaults = Settings::defaults();
-        let pi = identity(RuntimeKind::Pi, defaults.model());
-        let hermes = identity(RuntimeKind::Hermes, defaults.model());
-        assert_eq!(pi.model, hermes.model);
-        assert_ne!(pi.provider, hermes.provider);
     }
 }

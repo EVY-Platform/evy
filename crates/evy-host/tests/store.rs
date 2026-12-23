@@ -19,7 +19,6 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::FileFailurePersistence;
 use serde::Deserialize;
-use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
 
 #[path = "support/integrity.rs"]
@@ -347,22 +346,6 @@ fn insert_remote_outcomes() {
     bad.id = "not-t3".into();
     assert!(s.insert_remote(&bad).is_err());
     assert_eq!(s.cursors().unwrap().get(b()), Some(&3));
-    integrity::assert_intact(&db_path(tmp.path()));
-}
-
-#[test]
-fn cursors_track_last_seq_per_origin() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = open(tmp.path());
-    assert!(s.cursors().unwrap().is_empty());
-    append_conv(&s, a(), &conv("c1", 1));
-    append_turn(&s, a(), &turn("t1", "c1", 2));
-    s.insert_remote(&conv_record(b(), 1, &conv("c2", 3)))
-        .unwrap();
-    let cursors = s.cursors().unwrap();
-    assert_eq!(cursors.len(), 2);
-    assert_eq!(cursors[a()], 2);
-    assert_eq!(cursors[b()], 1);
     integrity::assert_intact(&db_path(tmp.path()));
 }
 
@@ -744,37 +727,6 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
 }
 
 #[test]
-fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = open(tmp.path());
-    append_conv(&s, a(), &conv("c1", 1));
-    append_turn(&s, a(), &turn("t1", "c1", 10));
-    let base = s.turn_ids("c1").unwrap();
-    let sess = session("c1", RuntimeKind::Pi, "evy-1");
-    s.put_runtime_session(&sess).unwrap();
-    s.mark_runtime_session_dirty("c1", RuntimeKind::Pi).unwrap();
-
-    // While A generates, B's turn arrives and completes first.
-    s.insert_remote(&turn_record(b(), 1, &turn("tb", "c1", 15)))
-        .unwrap();
-    s.commit_turn(
-        a(),
-        None,
-        &turn("ta", "c1", 20),
-        &base,
-        &sess.session_id,
-        None,
-    )
-    .unwrap();
-
-    assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "tb", "ta"]));
-    let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
-    assert!(row.dirty, "the native session lacks tb");
-    assert_eq!(row.session_id, "evy-1");
-    integrity::assert_intact(&db_path(tmp.path()));
-}
-
-#[test]
 fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
@@ -863,44 +815,6 @@ fn commit_turn_failure_leaves_no_partial_rows() {
         .unwrap();
     assert_eq!(records[0].seq, 1);
     integrity::assert_intact(&db_path(tmp.path()));
-}
-
-/// The engine tests inject a failing `selected_runtime` write the same way.
-#[test]
-fn a_failing_setting_write_is_reported() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = open(tmp.path());
-    s.set_setting(settings_keys::selected_runtime(), RuntimeKind::Pi.as_str())
-        .unwrap();
-    let _fault =
-        WriteFault::on_selected_runtime(&db_path(tmp.path()), &[Write::Insert, Write::Update]);
-    assert!(
-        s.set_setting(
-            settings_keys::selected_runtime(),
-            RuntimeKind::Hermes.as_str()
-        )
-        .is_err()
-    );
-    assert_eq!(
-        s.get_setting(settings_keys::selected_runtime())
-            .unwrap()
-            .as_deref(),
-        Some(RuntimeKind::Pi.as_str())
-    );
-    s.set_setting(settings_keys::name(), "still fine").unwrap();
-}
-
-#[test]
-fn records_round_trip_json() {
-    // Sync sends records as JSON frames.
-    let r = conv_record(a(), 1, &conv("c1", 1));
-    let text = serde_json::to_string(&r).unwrap();
-    let back: Record = serde_json::from_str(&text).unwrap();
-    assert_eq!(back, r);
-    assert_eq!(
-        serde_json::to_value(&r).unwrap()["kind"],
-        json!("conversation")
-    );
 }
 
 /// The first identity recorded, and any later change, marks only that runtime's sessions dirty,

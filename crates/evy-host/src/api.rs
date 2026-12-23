@@ -27,13 +27,6 @@ pub enum Command {
         conversation_id: Option<String>,
         text: String,
     },
-    /// Like `SendPrompt`, with what I selected in the app (an offer, an account, a document) as
-    /// the host verified it. A selection is how "buy this" is tied to exact terms.
-    SendPromptWithSelections {
-        conversation_id: Option<String>,
-        text: String,
-        selections: Vec<PromptSelection>,
-    },
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
     SwitchRuntime(RuntimeKind),
@@ -198,42 +191,6 @@ pub struct MissedSchedule {
 /// Names one pending question. Issued by the engine; the UI only echoes it back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApprovalKey(pub String);
-
-/// Something I selected when sending a prompt, with the facts the app verified for it. Shown
-/// in `Debug` by label only.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptSelection {
-    pub label: String,
-    /// Verified host of the service.
-    pub domain: Option<String>,
-    /// Canonical identity of the exact item, when the selection is that specific.
-    pub document: Option<String>,
-    pub account: Option<String>,
-    pub terms: Option<PromptTerms>,
-}
-
-impl fmt::Debug for PromptSelection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PromptSelection")
-            .field("label", &self.label)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Payment terms of a selected offer: a decimal amount, an ISO currency code and how often it
-/// is charged (`once`, `weekly`, `monthly` or `yearly`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptTerms {
-    pub amount: String,
-    pub currency: String,
-    pub recurrence: String,
-}
-
-impl fmt::Debug for PromptTerms {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PromptTerms").finish_non_exhaustive()
-    }
-}
 
 /// The two questions EVY can ask: may it see something, and may it change something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -403,8 +360,7 @@ crate::contracts::wire_enum! {
 pub struct LogLine {
     pub ts_ms: i64,
     pub level: LogLevel,
-    /// A [`Component`](crate::config::Component) name ("engine", "scheduler", "acp", "agent",
-    /// "model", "sync") or a runtime's ("pi", "hermes").
+    /// A [`Component`](crate::config::Component)'s name or a runtime's.
     pub source: String,
     pub message: String,
 }
@@ -599,18 +555,6 @@ impl HostSnapshot {
     }
 }
 
-impl Default for HostSnapshot {
-    fn default() -> Self {
-        let settings = Settings::defaults();
-        HostSnapshot::new(
-            "",
-            settings.host().name(),
-            PathBuf::new(),
-            settings.host().runtime_fallback(),
-        )
-    }
-}
-
 /// The current runtime (the selected one, or the switch target while a switch starts it).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RuntimeStatus {
@@ -646,12 +590,6 @@ impl RuntimeStatus {
             restart_count: 0,
             started_at_ms: None,
         }
-    }
-}
-
-impl Default for RuntimeStatus {
-    fn default() -> Self {
-        RuntimeStatus::new(Settings::defaults().host().runtime_fallback())
     }
 }
 
@@ -837,114 +775,18 @@ pub struct ActiveTurn {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
-
     use super::*;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
-        log: LogCases,
-        display: DisplayCase,
-        snapshot: SnapshotCase,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct LogCases {
-        info: Entry,
-        warn: Entry,
-        discarded: Entry,
-        unheard: Entry,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Entry {
-        source: String,
-        message: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct DisplayCase {
-        ts_ms: i64,
-        source: String,
-        message: String,
-        expect: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct SnapshotCase {
-        host_id: String,
-        name: String,
-        data_dir: String,
         remote_origin: String,
-    }
-
-    static FX: LazyLock<Fixture> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../config/fixtures/host/api.json")).unwrap()
-    });
-
-    #[test]
-    fn log_sink_channel_and_discard() {
-        let log = &FX.log;
-        let (sink, mut rx) = LogSink::channel();
-        sink.info(&log.info.source, &log.info.message);
-        #[expect(
-            clippy::redundant_clone,
-            reason = "a clone of the sink must feed the same channel"
-        )]
-        sink.clone().warn(&log.warn.source, &log.warn.message);
-        LogSink::discard().error(&log.discarded.source, &log.discarded.message);
-        let a = rx.try_recv().unwrap();
-        assert_eq!(
-            (a.level, a.source.as_str(), a.message.as_str()),
-            (
-                LogLevel::Info,
-                log.info.source.as_str(),
-                log.info.message.as_str()
-            )
-        );
-        assert_eq!(rx.try_recv().unwrap().level, LogLevel::Warn);
-        assert!(rx.try_recv().is_err());
-        drop(rx);
-        sink.info(&log.unheard.source, &log.unheard.message);
-    }
-
-    #[test]
-    fn log_line_display() {
-        let case = &FX.display;
-        let line = LogLine {
-            ts_ms: case.ts_ms,
-            level: LogLevel::Info,
-            source: case.source.clone(),
-            message: case.message.clone(),
-        };
-        assert_eq!(line.to_string(), case.expect);
-    }
-
-    #[test]
-    fn snapshot_defaults() {
-        let case = &FX.snapshot;
-        let s = HostSnapshot::new(
-            case.host_id.as_str(),
-            case.name.as_str(),
-            case.data_dir.as_str(),
-            RuntimeKind::Hermes,
-        );
-        assert_eq!(s.runtime.kind, RuntimeKind::Hermes);
-        assert_eq!(s.runtime.state, RuntimeState::Stopped);
-        assert_eq!(s.model.model, Settings::defaults().model().id());
-        assert_eq!(s.model.state, ModelState::Checking);
-        assert!(!s.can_send());
-        assert_eq!(s.app_version, crate::APP_VERSION);
-        serde_json::to_string(&s).unwrap();
     }
 
     #[test]
     fn model_status_reads_requests_only_when_ready_on_this_machine() {
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("../../../config/fixtures/host/api.json")).unwrap();
         let mut local = ModelStatus::default();
         assert!(local.local);
         assert!(!local.reads_requests(), "still checking");
@@ -954,11 +796,9 @@ mod tests {
             local.state = waiting;
             assert!(!local.reads_requests());
         }
-        let origin = crate::config::endpoints::parse_ollama_origin(
-            &FX.snapshot.name,
-            &FX.snapshot.remote_origin,
-        )
-        .unwrap();
+        let origin =
+            crate::config::endpoints::parse_ollama_origin("remote origin", &fixture.remote_origin)
+                .unwrap();
         let remote = ModelStatus {
             state: ModelState::Ready,
             ..ModelStatus::new(&origin, Settings::defaults().model().id())

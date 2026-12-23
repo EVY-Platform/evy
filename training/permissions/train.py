@@ -8,7 +8,7 @@ import math
 import platform
 import re
 import subprocess
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import corpus
@@ -65,11 +65,11 @@ def prefer(left, right):
     return left if left.simplicity < right.simplicity else right
 
 
-def _normalise(text, names):
+def _normalise(text: str, names: set[str]) -> str:
     folded = text.casefold()
     for name in sorted(names, key=len, reverse=True):
         if len(name) >= 3:
-            folded = folded.replace(name.casefold(), " ")  # ty: ignore[missing-attribute]  # sorted(key=len) types names as Sized
+            folded = folded.replace(name.casefold(), " ")
     return " ".join(re.sub(r"[^a-z0-9]+", " ", folded).split())
 
 
@@ -366,10 +366,10 @@ def save_head(model, directory):
 
 
 def _majority(train_rows, target):
-    totals = Counter()
+    totals: defaultdict[str, float] = defaultdict(float)
     counts = Counter(row["family"] for row in train_rows)
     for row in train_rows:
-        totals[row[target]] += 1.0 / counts[row["family"]]  # ty: ignore[invalid-assignment]  # typeshed types Counter values as int
+        totals[row[target]] += 1.0 / counts[row["family"]]
     classes = list(corpus.TARGETS[target])
     return max(classes, key=lambda label: (totals[label], -classes.index(label)))
 
@@ -384,8 +384,7 @@ def _lookup(train_rows, eval_rows, target, fallback):
     return [table.get(tuple(features.project(row["features"])), fallback) for row in eval_rows]
 
 
-def _candidate_from_model(kind, model, train_rows, val_rows, target, params, early_stopping):
-    del train_rows
+def _candidate_from_model(kind, model, val_rows, target, params):
     classes = [str(label) for label in model.classes_]
     probabilities = predict_proba(model, val_rows)
     predictions = _labels_from_probabilities(probabilities, classes)
@@ -444,11 +443,11 @@ def train_target(rows, manifest, config, target, out_dir, regression=None):
     if config["catboost"]["loss_function"] != "MultiClass":
         raise ValueError("expected MultiClass loss")
     fixed = fit_model(train_rows, val_rows, target, base, early_stopping=False)
-    candidates.append(_candidate_from_model("fixed", fixed, train_rows, val_rows, target, base, False))
+    candidates.append(_candidate_from_model("fixed", fixed, val_rows, target, base))
     for depth in config["depth_search"]:
         params = dict(base, depth=depth, early_stopping_rounds=EARLY_STOPPING_ROUNDS)
         model = fit_model(train_rows, val_rows, target, params, early_stopping=True)
-        candidates.append(_candidate_from_model("search", model, train_rows, val_rows, target, params, True))
+        candidates.append(_candidate_from_model("search", model, val_rows, target, params))
         print(f"{target} depth {depth} best_iteration {candidates[-1].best_iteration} score {candidates[-1].score}")
     reported = candidates[0]
     for candidate in candidates[1:]:

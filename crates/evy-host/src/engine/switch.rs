@@ -8,10 +8,8 @@
 //! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it in one stop task, then `start()` the target in a launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
 //!
-//! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`). A failed
-//! switch's error is published once it has ended (rollback included: until then the step is
-//! `RollBack` with no error, so the app keeps showing progress), and stays there until the next
-//! switch starts.
+//! Progress is published as `HostSnapshot::switch`. A failed switch's error is published once it
+//! has ended, rollback included, and stays there until the next switch starts.
 
 use anyhow::Result;
 

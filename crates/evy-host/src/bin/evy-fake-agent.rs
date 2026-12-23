@@ -3,27 +3,9 @@
 //! The agent uses the v1 types in `agent-client-protocol-schema` to parse requests and build
 //! responses. A client that sends a malformed request gets an "invalid params" error here.
 //!
-//! Every default, environment variable name, exit code, keyword and scripted reply below is test
-//! data in `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`); the values quoted
-//! here are the ones shipped there.
-//!
-//! # Flags (the variable in parentheses after a flag sets it too)
-//!
-//! - `--state-dir <dir>` (`EVY_FAKE_STATE_DIR`): sessions persist as `<dir>/<session_id>.json` in
-//!   the format documented in `evy_host::runtime::fake`
-//!   (`{"messages":[{"role":"user"|"assistant","text":"…"}]}`), written after every completed
-//!   turn (temp file + rename). `session/load` reads the file every time, so a file dropped into
-//!   the dir by the fake adapter is loadable (that is how it imports), also while the agent runs.
-//!   The agent also writes its pid to `<dir>/agent.pid`.
-//! - `--name <agentInfo name>` (`EVY_FAKE_NAME`), `--chunk-delay-ms <ms>`
-//!   (`EVY_FAKE_CHUNK_DELAY_MS`, default 5).
-//! - `--no-close` (`EVY_FAKE_NO_CLOSE`): do not advertise `sessionCapabilities.close` (and answer
-//!   `session/close` with "method not found").
-//! - `--ignore-eof` (`EVY_FAKE_IGNORE_EOF`): keep running after stdin closes (to test kill paths).
-//! - `--runtime <pi|hermes>`: the runtime whose hook the agent stands in for, with the hook's
-//!   route and token in `EVY_HOOK_URL` and `EVY_HOOK_TOKEN`. The agent then attaches every
-//!   session it creates or loads before answering, as the runtimes' hooks do, unless
-//!   `--no-attach`.
+//! Its defaults, environment variable names, exit codes and keywords are test data in
+//! `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`), and so are most scripted
+//! replies; the values quoted here are the ones shipped there. The flags are documented on `Args`.
 //!
 //! While `<state-dir>/sessions.hold` exists, `session/new` is left unanswered
 //! (`FakeAdapter::hold_sessions`).
@@ -50,24 +32,21 @@
 //!
 //! | Prompt | Reply |
 //! | --- | --- |
-//! | `recall <key>` | `Your <key> is <value>.` from the latest history message containing `<key> is <value>` (so "my code is ZX-4471" → "ZX-4471"), else `I don't know your <key>.` |
+//! | `recall <key>` | `Your <key> is <value>.` from the latest user message containing `<key> is <value>`, or the latest reply when no user message does (so "my code is ZX-4471" → "ZX-4471"), else `I don't know your <key>.` |
 //! | `slow` | streams `tick N ` chunks until cancelled |
 //! | `crash` | streams `about to crash`, then exits with code 3 without answering |
 //! | `fail` | answers the prompt with a JSON-RPC error ("scripted failure") |
 //! | `unknown-update` | echo, with a `sessionUpdate: "_evy_mystery"` update in the middle |
-//! | `unknown-stop` | echo chunks, then `stopReason: "_evy_mystery_stop"` |
 //! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id) for a command, waits, replies `permission outcome: <outcome>; responses: <n>`, where `<outcome>` is `cancelled` or `selected <option id>` and `<n>` counts every response that arrived for that request id; before the reply it sends a `completed` `tool_call_update` for the request's own tool call (the closing card) |
 //! | `permission-two` | two requests at once (two ids, two tool calls), waits for both, replies both reports joined by ` \| ` |
 //! | `permission-withdraw` | one request, then finishes the prompt without waiting for the answer |
 //! | `permission-empty-option` / `permission-duplicate-option` | a request whose first option has an empty id / whose options share one id |
-//! | `permission-replay` | the same request twice under one wire id, then waits |
-//! | `permission-disconnect` | one request, then exits with code 3 |
 //! | `permission-clarify` | a question whose options are all answers (none refuses), then waits and closes the card |
 //! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id and its progress, a `tool_call` for another tool that runs meanwhile; waits, then completes both |
 //! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
 //! | `checked-question-other` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing `permission.command` instead, then reports the call; replies with the question's outcome as `permission` does |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
-//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (check, start, fail, report, wait for cancel), then echoes |
+//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (`FakeSteps` says what each does); replies with the answers to the questions it asked, or echoes when it asked none |
 //! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |
 //! | `noise` | writes a non-JSON line to stdout, then echoes |
 //! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
@@ -122,7 +101,10 @@ use tokio::sync::oneshot;
     reason = "one flag per command-line switch"
 )]
 struct Args {
-    /// Directory holding `<session_id>.json` session files.
+    /// Directory holding `<session_id>.json` session files, in the format documented in
+    /// `evy_host::runtime::fake`. One is written after every completed turn, and `session/load`
+    /// reads it every time, so a file dropped in is loadable while the agent runs. The agent also
+    /// writes its pid to `agent.pid` there.
     #[arg(long, env = FAKE.agent.env.state_dir.as_str())]
     state_dir: PathBuf,
     /// `agentInfo.name` reported in `initialize`.
@@ -131,10 +113,11 @@ struct Args {
     /// Delay between streamed chunks.
     #[arg(long, env = FAKE.agent.env.chunk_delay_ms.as_str(), default_value_t = FAKE.agent.chunk_delay_ms)]
     chunk_delay_ms: u64,
-    /// Do not advertise `sessionCapabilities.close`.
+    /// Do not advertise `sessionCapabilities.close`, and answer `session/close` with "method not
+    /// found".
     #[arg(long, env = FAKE.agent.env.no_close.as_str())]
     no_close: bool,
-    /// Keep running after stdin closes.
+    /// Keep running after stdin closes (to test kill paths).
     #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
     /// After `session/cancel`, finish the prompt with `end_turn`. Tests only.
@@ -143,7 +126,8 @@ struct Args {
     /// A fixed reply whose normal end waits for the test.
     #[arg(long)]
     held_reply: Option<String>,
-    /// The runtime whose hook the agent stands in for.
+    /// The runtime whose hook the agent stands in for. The agent then attaches every session it
+    /// creates or loads before answering, as the runtimes' hooks do.
     #[arg(long)]
     runtime: Option<RuntimeKind>,
     /// Create and load sessions without attaching them.
@@ -253,13 +237,11 @@ fn notify_update(session_id: &str, update: SessionUpdate) {
     );
 }
 
-/// The tool call `call` starts.
 fn tool_started(session_id: &str, call: ToolCall) {
     let call = call.status(ToolCallStatus::InProgress);
     notify_update(session_id, SessionUpdate::ToolCall(call));
 }
 
-/// A status-only update of the tool call `id`.
 fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
     notify_update(
         session_id,
@@ -285,15 +267,6 @@ fn once_options(allow: &str, reject: &str) -> Vec<PermissionOption> {
             PermissionOptionKind::RejectOnce,
         ),
     ]
-}
-
-fn send_permission(id: &Value, request: &RequestPermissionRequest) {
-    send(&json!({
-        "jsonrpc": RPC.jsonrpc,
-        "id": id,
-        "method": ACP.methods.request_permission,
-        "params": to_value(request),
-    }));
 }
 
 fn text_chunk(text: &str) -> ContentChunk {
@@ -956,11 +929,7 @@ impl Agent {
             }
         }
 
-        let mut result = if keyword == keywords.unknown_stop {
-            json!({"stopReason": FAKE.unknown.stop})
-        } else {
-            to_value(&PromptResponse::new(StopReason::EndTurn))
-        };
+        let mut result = to_value(&PromptResponse::new(StopReason::EndTurn));
         // Extra field, as Hermes sends.
         result["usage"] = json!({"inputTokens": used, "outputTokens": tokens(&reply), "totalTokens": used + usage.total_extra});
         respond(&id, Ok(result));
@@ -1036,15 +1005,6 @@ impl Agent {
             let request = approval(&p.tool_call, &p.allow.id, &p.allow.id);
             self.settle(self.ask(self.permission_id(false), &request))
                 .await
-        } else if keyword == k.permission_replay {
-            let (id, request) = (self.permission_id(false), usual(&p.tool_call));
-            let ask = self.ask(id.clone(), &request);
-            send_permission(&id, &request);
-            self.settle(ask).await
-        } else if keyword == k.permission_disconnect {
-            self.ask(self.permission_id(false), &usual(&p.tool_call));
-            eprintln!("evy-fake-agent: exiting with a permission request open");
-            std::process::exit(FAKE.agent.exit_codes.crash);
         } else if keyword == k.permission_clarify {
             let choices = p
                 .clarify
@@ -1115,7 +1075,12 @@ impl Agent {
     fn ask(&self, id: Value, request: &RequestPermissionRequest) -> Ask {
         let (tx, answer) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.to_string(), tx);
-        send_permission(&id, request);
+        send(&json!({
+            "jsonrpc": RPC.jsonrpc,
+            "id": id,
+            "method": ACP.methods.request_permission,
+            "params": to_value(request),
+        }));
         Ask { id, answer }
     }
 
@@ -1147,7 +1112,6 @@ impl Agent {
         replies.permission(&outcome, responses)
     }
 
-    /// `Your <key> is <value>.` from the newest message containing `<key> is <value>`.
     fn recall(&self, session_id: &str, key: &str) -> String {
         let replies = &FAKE.replies;
         if key.is_empty() {

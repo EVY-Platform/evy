@@ -7,9 +7,8 @@
 //!   header, wherever it sits under `agent/sessions/`.
 //! - A `model_change` line (`provider`, `modelId`), the root of the entry chain.
 //! - Alternating user / assistant `message` entries chained by `parentId`.
-//! - Every assistant message **must** include `api`, `provider`, `model` and `usage` (zeros are
-//!   fine): without `usage` Pi crashes on the next prompt ("Cannot read properties of undefined
-//!   (reading 'totalTokens')").
+//! - Every assistant message has `api`, `provider`, `model` and `usage`, which are required
+//!   fields of Pi's documented session format (zeros are fine in `usage`).
 //!
 //! Output is deterministic for a given input: entry ids are derived from the session id and the
 //! entry's position, and every timestamp comes from the inputs.
@@ -262,7 +261,6 @@ mod tests {
         model: String,
         other_session_id: String,
         chain_session_id: String,
-        empty_session_id: String,
         entry_id_hex_chars: usize,
         chain: Chain,
     }
@@ -306,11 +304,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_history_renders_the_same_file() {
-        assert_eq!(render_fixture(), render_fixture());
-    }
-
-    #[test]
     fn a_session_keeps_the_text_the_times_and_the_model_of_each_turn() {
         let out = render_fixture();
         let lines: Vec<Value> = (out.lines())
@@ -350,40 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_calls_stay_out_of_the_assistant_message() {
-        let f = crate::runtime::tests::tool_history();
-        let model = SessionModel {
-            provider: &f.model.provider,
-            api: &f.model.api,
-            model: &f.model.id,
-        };
-        let turns = [HistoryTurn::from(f.turn.clone())];
-        let out = render(&f.session_id, &f.cwd, model, &turns, 0);
-        let messages: Vec<Value> = (out.lines())
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|entry| entry["type"] == PI_SESSION.entry_types.message.as_str())
-            .map(|entry| entry["message"].clone())
-            .collect();
-        let sent: Vec<(&str, &str)> = (messages.iter())
-            .map(|m| {
-                let content = m["content"].as_array().unwrap();
-                assert_eq!(content.len(), 1);
-                (
-                    m["role"].as_str().unwrap(),
-                    content[0]["text"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            sent,
-            [
-                (SESSIONS.roles.user, f.user_text.as_str()),
-                (SESSIONS.roles.assistant, f.turn.assistant_text.as_str()),
-            ]
-        );
-    }
-
-    #[test]
     fn ids_depend_on_the_session() {
         let syn = &FX.synthetic;
         let out = render(&FX.session_id, &FX.cwd, model(&syn.model), &[], 0);
@@ -391,6 +350,8 @@ mod tests {
         let id = mc["id"].as_str().unwrap();
         assert_eq!(id.len(), syn.entry_id_hex_chars);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(out.lines().count(), 2, "an empty history is two lines");
+        assert!(out.ends_with('\n'));
         let other = render(&syn.other_session_id, &FX.cwd, model(&syn.model), &[], 0);
         let mc2: Value = serde_json::from_str(other.lines().nth(1).unwrap()).unwrap();
         assert_ne!(mc2["id"], mc["id"]);
@@ -424,6 +385,14 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(lines.len(), 2 + 2 * many.len());
+        let again = render(
+            &syn.chain_session_id,
+            &FX.cwd,
+            model(&syn.model),
+            &many,
+            c.created_at_ms,
+        );
+        assert_eq!(again, out, "entry ids are derived, not random");
         assert_eq!(lines[0]["type"], "session");
         assert_eq!(lines[0]["id"], syn.chain_session_id.as_str());
         assert_eq!(lines[1]["type"], "model_change");
@@ -444,13 +413,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn empty_history_is_header_and_model_change() {
-        let syn = &FX.synthetic;
-        let out = render(&syn.empty_session_id, &FX.cwd, model(&syn.model), &[], 0);
-        assert_eq!(out.lines().count(), 2);
-        assert!(out.ends_with('\n'));
     }
 }

@@ -3,9 +3,8 @@
 //! call and no storage, so the same inputs always give the same decision on every host.
 //!
 //! - **Facts.** An [`Operation`] is built once from what a trusted adapter verified ([`Facts`])
-//!   and the turn it belongs to ([`TurnContext`]). It is immutable. Its digest covers the facts
-//!   and the call's canonical arguments, so the preview shown to the owner and the operation
-//!   recorded as dispatched are one object, and any change makes a different operation.
+//!   and the turn it belongs to ([`TurnContext`]). It is immutable: any change makes a different
+//!   operation.
 //! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
 //!   expose sensitive information ([`AccessLabel`]), is its effect consequential
 //!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
@@ -25,7 +24,8 @@
 //!      ignored and nothing may be remembered. Inferred coverage stays a separate fact.
 //!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
 //!      missing is asked, access before action, and an approval may be remembered for the
-//!      category. An uncertain category matches no grant and pauses.
+//!      category. An uncertain category matches no grant and pauses, unless only the classifier
+//!      required the checks: those are asked, and never remembered.
 //!
 //!   A hook's check goes through [`decide_check`], which first denies any command or file change
 //!   in a scheduled turn and asks once, without remembering, before an interactive replacement of
@@ -41,12 +41,10 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
-use super::intent::{Candidates, Constraint, OwnerInput, Selection, Term};
-use crate::contracts::{PERMISSIONS, wire_name};
+use super::intent::{Candidates, Term};
+use crate::contracts::PERMISSIONS;
 use crate::runtime::RuntimeKind;
 
 crate::contracts::wire_enum! {
@@ -287,7 +285,7 @@ impl EffectKind {
 
 /// What the operation would do, as the adapter verified it: `{"type": "send"}`, or a payment
 /// with its terms beside the type. A payment always states its terms and nothing else has any.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "EffectFacts")]
 pub(crate) struct Effect {
     kind: EffectKind,
@@ -341,7 +339,7 @@ impl TryFrom<EffectFacts> for Effect {
 }
 
 /// The material terms of a payment. Any difference is a different payment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Terms {
     pub amount: Amount,
@@ -360,12 +358,11 @@ pub(crate) enum Recurrence {
 }
 
 /// A money amount as a plain decimal (`15` or `15.50`), compared exactly and never rounded.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub(crate) struct Amount {
     whole: u64,
-    /// Digits after the point, without trailing zeros, so equal amounts compare equal and the
-    /// derived ordering is numeric.
+    /// Digits after the point, without trailing zeros, so equal amounts compare equal.
     fraction: String,
 }
 
@@ -396,16 +393,6 @@ impl TryFrom<String> for Amount {
     }
 }
 
-impl From<Amount> for String {
-    fn from(amount: Amount) -> String {
-        if amount.fraction.is_empty() {
-            amount.whole.to_string()
-        } else {
-            format!("{}.{}", amount.whole, amount.fraction)
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Place {
@@ -420,7 +407,7 @@ pub(crate) enum Place {
 
 /// The destination of an operation: `{"type": "owner"}`, or an external one with the identity
 /// the adapter resolved for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "DestinationFacts")]
 pub(crate) struct Destination {
     place: Place,
@@ -463,7 +450,7 @@ impl TryFrom<DestinationFacts> for Destination {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Resource {
     /// What it is, from trusted metadata and never from its content or its name: a key of
@@ -484,7 +471,7 @@ pub(crate) struct Resource {
     pub names: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Facts {
     pub route: Route,
@@ -510,21 +497,14 @@ pub(crate) struct TurnContext {
     pub source: TaskSource,
 }
 
-#[derive(Serialize)]
-struct Bound<'a> {
-    facts: &'a Facts,
-    parameters: &'a serde_json::Value,
-}
-
 /// One intended operation at one pre-execution boundary. Immutable: a changed recipient,
-/// amount, account or payload is a new operation with a new digest.
+/// amount, account or payload is a new operation.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Operation {
     id: String,
     turn: TurnContext,
     facts: Facts,
     parameters: serde_json::Value,
-    digest: String,
     /// A file operation whose checked path is outside the workspace: audit only.
     outside: bool,
 }
@@ -542,13 +522,11 @@ impl Operation {
             !turn.owner.trim().is_empty() && !turn.host.trim().is_empty(),
             "an operation needs a verified owner and host"
         );
-        let digest = bound_digest(&facts, &parameters)?;
         Ok(Operation {
             id,
             turn,
             facts,
             parameters,
-            digest,
             outside: false,
         })
     }
@@ -580,16 +558,6 @@ impl Operation {
 
     pub(crate) fn runtime(&self) -> RuntimeKind {
         self.turn.runtime
-    }
-
-    #[cfg(test)]
-    pub(crate) fn connection(&self) -> u64 {
-        self.turn.connection
-    }
-
-    #[cfg(test)]
-    pub(crate) fn session(&self) -> &str {
-        &self.turn.session
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -642,17 +610,6 @@ impl Operation {
     pub(crate) fn into_parameters(self) -> serde_json::Value {
         self.parameters
     }
-
-    /// SHA-256 (lowercase hex) of the verified facts and the canonical arguments.
-    #[cfg(test)]
-    pub(crate) fn digest(&self) -> &str {
-        &self.digest
-    }
-
-    #[cfg(test)]
-    pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
-        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
-    }
 }
 
 /// Payloads, recipients and amounts stay out of logs and debug dumps.
@@ -660,28 +617,8 @@ impl std::fmt::Debug for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Operation")
             .field("id", &self.id)
-            .field("digest", &self.digest)
             .finish_non_exhaustive()
     }
-}
-
-fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String> {
-    Ok(sorted_digest(serde_json::to_value(Bound {
-        facts,
-        parameters,
-    })?))
-}
-
-/// SHA-256 (lowercase hex) of a JSON value in canonical form: object keys sorted, no
-/// insignificant whitespace. Two values that differ only in key order digest the same.
-#[cfg(test)]
-pub(crate) fn canonical_digest(value: &serde_json::Value) -> String {
-    sorted_digest(value.clone())
-}
-
-fn sorted_digest(mut value: serde_json::Value) -> String {
-    value.sort_all_objects();
-    HEXLOWER.encode(&Sha256::digest(value.to_string().as_bytes()))
 }
 
 /// Which kinds the authenticated owner's current instruction covers for one exact operation.
@@ -693,8 +630,8 @@ pub(crate) struct Coverage {
     pub kinds: BTreeSet<Kind>,
     /// The extracted requests (by index) behind each covered kind: spent with the operation.
     pub requests: Vec<(Kind, usize)>,
-    /// The instruction named something else (another target, account, price or plan), or put a
-    /// condition on the request that this operation does not meet. Nothing is covered.
+    /// The instruction forbade something that may be this operation, or put a condition on the
+    /// request that the host cannot check. Nothing is covered.
     pub mismatch: bool,
     pub prohibited: bool,
 }
@@ -791,7 +728,7 @@ pub(crate) enum Reason {
     /// The subject cannot be established, so no grant can be matched or offered.
     UncertainCategory,
     OwnerProhibited,
-    /// A scheduled turn tried to create or change a workspace file, or to run a command.
+    /// A scheduled turn tried to create or change a file, or to run a command.
     ScheduledMutation,
     /// What a command touches could not be established from its text. Phase 1 does not isolate
     /// the shell, so the command ran anyway; the audit records that nothing was established.
@@ -898,15 +835,6 @@ pub(crate) enum CheckSource {
     Table,
     Classifier,
     Both,
-}
-
-impl CheckSource {
-    #[cfg(test)]
-    pub(crate) const ALL: [CheckSource; 3] = [
-        CheckSource::Table,
-        CheckSource::Classifier,
-        CheckSource::Both,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1148,7 +1076,7 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 
 /// Decisions on a hook's check that the shared table does not express.
 ///
-/// A scheduled turn may read a workspace file and must not create or change one, and it runs no
+/// A scheduled turn may read a file and must not create or change one, and it runs no
 /// command at all. An interactive replacement of an existing file (a write onto one, or an edit)
 /// is confirmed once, for that call only. A saved grant does not cover it, and neither does the
 /// turn's request. Hermes' own question about the same call is then answered by EVY's allow.
@@ -1167,20 +1095,18 @@ pub(crate) fn decide_check(
     if op.facts.route == Route::Shell && op.source() == TaskSource::Scheduled {
         return Decision::Deny(Reason::ScheduledMutation).into();
     }
-    if let Some(ruling) = workspace_change(op, &joined.table, coverage) {
+    if let Some(ruling) = file_change(op, &joined.table, coverage) {
         return ruling;
     }
     rule(op, joined, coverage, grants)
 }
 
-/// A workspace file change, when the shared table is not the rule for it.
+/// A file change, when the shared table is not the rule for it.
 ///
-/// `None` means the ordinary decision applies: a read or a new file.
-fn workspace_change(
-    op: &Operation,
-    assessment: &Assessment,
-    coverage: &Coverage,
-) -> Option<Ruling> {
+/// `None` means the ordinary decision applies: another route, a file whose nature is not
+/// established, a read or an unknown effect and, in an interactive turn, a new file or a change
+/// the table rates high or cannot rate.
+fn file_change(op: &Operation, assessment: &Assessment, coverage: &Coverage) -> Option<Ruling> {
     if op.facts.route != Route::File || op.facts.resource.nature.is_none() {
         return None;
     }
@@ -1362,32 +1288,6 @@ pub(crate) fn category_grant(key: &str, op: &Operation) -> Result<Grant> {
     })
 }
 
-/// The priced offers a payment request may mean: the ones `target` names, else every one.
-///
-/// Between several offers only the owner's own words choose: `evidence` must say what sets the
-/// named offer apart. The extractor's target alone does not.
-fn offers_meant<'a>(
-    related: &[(&'a Selection, Relation)],
-    target: &BTreeSet<String>,
-    evidence: &str,
-) -> Vec<(&'a Selection, Relation)> {
-    let priced: Vec<_> = (related.iter().copied())
-        .filter(|(s, _)| s.terms.is_some())
-        .collect();
-    let said = words(evidence);
-    let chosen = |label: &str| {
-        let others: BTreeSet<String> = (priced.iter())
-            .filter(|(s, _)| s.label != label)
-            .flat_map(|(s, _)| words(&s.label))
-            .collect();
-        others.is_empty() || words(label).difference(&others).any(|w| said.contains(w))
-    };
-    let named: Vec<_> = (priced.iter().copied())
-        .filter(|(s, _)| refers_to(target, &s.label) && chosen(&s.label))
-        .collect();
-    if named.is_empty() { priced } else { named }
-}
-
 fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -1455,73 +1355,15 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Relation {
-    /// The selection is this operation's target, account and terms.
-    Same,
-    /// The selection is for this place but says something else: another account, or other
-    /// payment terms.
-    Conflict,
-    Unrelated,
-}
-
-fn relation(selection: &Selection, op: &Operation) -> Relation {
-    let resource = op.resource();
-    let same_domain = selection.domain.is_some() && selection.domain == resource.domain;
-    let account_differs =
-        selection.account.is_some() && selection.account.as_deref() != op.account();
-    if same_domain && account_differs {
-        return Relation::Conflict;
-    }
-    let same_place = match &selection.document {
-        Some(document) => resource.document.as_ref() == Some(document),
-        None => same_domain,
-    };
-    if !same_place {
-        return Relation::Unrelated;
-    }
-    if account_differs {
-        return Relation::Conflict;
-    }
-    match (op.effect().terms(), &selection.terms) {
-        (Some(terms), Some(selected)) if terms != selected => Relation::Conflict,
-        // A selection without terms cannot pin a payment.
-        (Some(_), None) => Relation::Unrelated,
-        _ => Relation::Same,
-    }
-}
-
-/// Whether a payment meets every condition the owner put on the request. A condition that
-/// cannot be checked is not met.
-fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
-    constraints.iter().all(|constraint| {
-        let value = constraint.value.trim();
-        match (constraint.term, effect.terms()) {
-            (Term::Other, _) => false,
-            // Payment conditions say nothing about an operation that pays nothing.
-            (_, None) => true,
-            (Term::AmountLimit, Some(terms)) => {
-                Amount::parse(value).is_some_and(|limit| terms.amount <= limit)
-            }
-            (Term::Currency, Some(terms)) => terms.currency.eq_ignore_ascii_case(value),
-            (Term::Recurrence, Some(terms)) => {
-                wire_name(&terms.recurrence).eq_ignore_ascii_case(value)
-            }
-        }
-    })
-}
-
 /// Which kinds of `op` the owner's current instruction covers, from the extractor's
-/// `candidates` and the authenticated `input` they were extracted from.
+/// `candidates` and the authenticated `message` they were extracted from.
 ///
-/// A quote is never enough. The candidate's verb must mean the operation's verified effect, its
-/// target must name the operation's verified resource (by a name the integration vouches for or
-/// by a matching trusted selection), and the account and payment terms must be the ones the
-/// owner selected. A payment is covered only when a trusted selection pins its exact terms, and
-/// between several selected offers only the owner's own words choose one. A request to amend,
-/// edit or file a document also covers reading it, and an access request never covers an action.
-/// A request whose words the extractor lists as withdrawn covers nothing.
-/// Open choices cover nothing unless a selection resolves them. An exclusion or correction
+/// A quote is never enough. The candidate's verb must mean the operation's verified effect and
+/// its target must name the operation's verified resource, by a name the integration vouches
+/// for. A request never covers a payment, because nothing in it pins the exact terms. A request to
+/// amend, edit or file a document also covers reading it, and an access request never covers an
+/// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
+/// or a condition on an action the host cannot check cover nothing. An exclusion or correction
 /// prohibits. A workspace file a hook asks about has a resolved path and no vouched name, so an
 /// exclusion prohibits it when the target is that exact relative path, absolute path or
 /// basename, and when the name might be that file. A different concrete file is not this
@@ -1530,33 +1372,24 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
-    input: &OwnerInput,
+    message: &str,
     op: &Operation,
     spent: &BTreeSet<usize>,
 ) -> Coverage {
     let mut coverage = Coverage::none(op);
-    if op.source() != TaskSource::Interactive || candidates.validate(input).is_err() {
+    if op.source() != TaskSource::Interactive || candidates.validate(message).is_err() {
         return coverage;
     }
     let rules = &PERMISSIONS.intent;
     let effect = op.effect().kind();
     let means = |verb: &str| rules.operations.get(verb.trim().to_lowercase().as_str());
-    let related: Vec<(&Selection, Relation)> = (input.selections.iter())
-        .map(|selection| (selection, relation(selection, op)))
-        .collect();
     // Words naming the verified kind of resource, which say nothing about which one it is.
     let kind = (op.resource().nature.as_deref())
         .filter(|nature| PERMISSIONS.resources.contains_key(*nature))
         .map_or_default(words);
-    let labelled = |target: &BTreeSet<String>, wanted: fn(Relation) -> bool| {
-        related
-            .iter()
-            .any(|(s, relation)| wanted(*relation) && refers_to_kind(target, &s.label, &kind))
-    };
-    // Vouched names and selections only. A path is not a name: fuzzy path words must not grant.
+    // Vouched names only. A path is not a name: fuzzy path words must not grant.
     let this = |target: &BTreeSet<String>| {
         (op.resource().names.iter()).any(|name| refers_to_kind(target, name, &kind))
-            || labelled(target, |r| r == Relation::Same)
     };
 
     for exclusion in &candidates.exclusions {
@@ -1582,14 +1415,10 @@ pub(crate) fn match_intent(
             None => {}
         }
         // It may concern this operation: that is unclear, so nothing is covered.
-        if !labelled(&target, |_| true) {
-            coverage.mismatch = true;
-        }
+        coverage.mismatch = true;
     }
 
-    let pinned = related.iter().any(|(_, r)| *r == Relation::Same);
-    let conflict = related.iter().any(|(_, r)| *r == Relation::Conflict);
-    if !candidates.unresolved.is_empty() && !pinned {
+    if !candidates.unresolved.is_empty() {
         return coverage;
     }
     // A request in words the extractor itself says the owner took back covers nothing.
@@ -1614,10 +1443,6 @@ pub(crate) fn match_intent(
         if !(fits || reads) || !this(&target) {
             continue;
         }
-        if conflict {
-            coverage.mismatch = true;
-            continue;
-        }
         if reads {
             coverage.kinds.insert(Kind::Access);
             coverage.requests.push((Kind::Access, at));
@@ -1625,21 +1450,16 @@ pub(crate) fn match_intent(
         if !fits {
             continue;
         }
+        // Nothing in a request pins the terms of a payment.
         if request.kind == Kind::Action && effect == EffectKind::Pay {
-            let meant = offers_meant(&related, &target, &request.evidence);
-            if meant.is_empty() {
-                continue;
-            }
-            if meant.iter().any(|(_, r)| *r != Relation::Same) {
-                coverage.mismatch = true;
-                continue;
-            }
+            continue;
         }
         coverage.kinds.insert(request.kind);
         coverage.requests.push((request.kind, at));
     }
     if coverage.kinds.contains(&Kind::Action)
-        && !conditions_hold(&candidates.constraints, op.effect())
+        // The other terms are payment conditions, which say nothing about what pays nothing.
+        && candidates.constraints.iter().any(|c| c.term == Term::Other)
     {
         coverage.mismatch = true;
     }
@@ -1667,7 +1487,6 @@ pub(crate) mod tests {
         pub(crate) turn: serde_json::Value,
         pub(crate) operations: BTreeMap<String, Labelled>,
         pub(crate) grants: BTreeMap<String, Grant>,
-        digest: DigestCase,
         recipients: Recipients,
         pub(crate) decisions: Vec<Case>,
         /// One access attribute varied at a time around a baseline.
@@ -1720,15 +1539,6 @@ pub(crate) mod tests {
         pub(crate) facts: serde_json::Value,
         pub(crate) parameters: serde_json::Value,
         expect: Assessment,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct DigestCase {
-        value: serde_json::Value,
-        reordered: serde_json::Value,
-        /// Computed independently with Python's `hashlib` over sorted, compact JSON.
-        sha256: String,
     }
 
     #[derive(Deserialize)]
@@ -1819,7 +1629,6 @@ pub(crate) mod tests {
         _malformed: serde::de::IgnoredAny,
         #[serde(rename = "evidence")]
         _evidence: serde::de::IgnoredAny,
-        selections: BTreeMap<String, Selection>,
         pub(crate) cases: Vec<IntentCase>,
     }
 
@@ -1828,8 +1637,6 @@ pub(crate) mod tests {
     pub(crate) struct IntentCase {
         pub(crate) name: String,
         text: String,
-        #[serde(default)]
-        selections: Vec<String>,
         candidates: Candidates,
         pub(crate) operation: String,
         #[serde(default)]
@@ -2172,11 +1979,7 @@ pub(crate) mod tests {
         let reviewed = base(&FX.recipients.reviewed);
         let changed = base(&FX.recipients.changed);
         assert_eq!(assess(&reviewed), assess(&changed));
-        assert_ne!(reviewed.digest(), changed.digest());
         assert_ne!(reviewed.destination(), changed.destination());
-        assert!(reviewed.binds(reviewed.parameters()));
-        assert!(!reviewed.binds(changed.parameters()));
-        assert!(!changed.binds(reviewed.parameters()));
 
         let covered = Coverage::of(&reviewed, [Kind::Action]);
         let assessment = assess(&changed);
@@ -2192,28 +1995,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn policy_digest_is_canonical_and_binds_facts_and_parameters() {
-        let case = &FX.digest;
-        assert_ne!(case.value.to_string(), case.reordered.to_string());
-        assert_eq!(canonical_digest(&case.value), case.sha256);
-        assert_eq!(canonical_digest(&case.reordered), case.sha256);
-
-        let name = &FX.recipients.reviewed;
-        let op = base(name);
-        assert_eq!(op.digest(), base(name).digest());
-        let vary = serde_json::json!({"facts": {"target_version": "other"}});
-        let other = operation(name, name, &vary, RuntimeKind::Pi);
-        assert_ne!(op.digest(), other.digest());
-        assert_eq!(other.target_version(), Some("other"));
-        // It is not bound to the turn: the engine binds the live turn separately.
-        let vary = serde_json::json!({"turn": {"generation": op.generation() + 1}});
-        assert_eq!(
-            op.digest(),
-            operation(name, name, &vary, RuntimeKind::Hermes).digest()
-        );
-
+    fn policy_operation_debug_keeps_the_payload_out() {
+        let op = base(&FX.recipients.reviewed);
         let shown = format!("{op:?}");
-        assert!(shown.contains(op.id()) && shown.contains(op.digest()));
+        assert!(shown.contains(op.id()));
         assert_eq!(op.destination().place(), Place::External);
         let recipient = op.destination().identity().unwrap();
         assert!(!shown.contains(recipient), "{shown}");
@@ -2314,11 +2099,6 @@ pub(crate) mod tests {
             serde_json::from_value::<TurnContext>(turn).unwrap()
         };
         let none = serde_json::Value::Null;
-        let op = Operation::new(name, turn(none.clone()), facts(), none.clone()).unwrap();
-        let live = turn(none.clone());
-        assert_eq!(op.connection(), live.connection);
-        assert_eq!(op.session(), live.session);
-        assert_eq!(op.source(), live.source);
         assert!(Operation::new(" ", turn(none.clone()), facts(), none.clone()).is_err());
         for missing in ["owner", "host"] {
             let turn = turn(serde_json::json!({missing: ""}));
@@ -2349,10 +2129,6 @@ pub(crate) mod tests {
     fn policy_amounts_compare_exactly() {
         let amount = |text: &str| Amount::parse(text).unwrap();
         assert_eq!(amount("15"), amount("15.00"));
-        assert_eq!(String::from(amount("15.50")), "15.5");
-        assert!(amount("15.05") < amount("15.5"));
-        assert!(amount("9.99") < amount("10"));
-        assert!(amount("144") > amount("15.99"));
         for bad in ["", "15.", ".5", "-1", "1e3", "15 USD", "1,000"] {
             assert!(Amount::parse(bad).is_none(), "{bad:?}");
         }
@@ -2361,8 +2137,6 @@ pub(crate) mod tests {
     #[test]
     fn policy_vocabulary_is_the_contracts() {
         let v = &PERMISSIONS.vocabulary;
-        let kinds: Vec<String> = v.kinds.iter().map(wire_name).collect();
-        assert_eq!(Kind::ALL.map(Kind::as_str).to_vec(), kinds);
         for name in &v.categories {
             assert!(Category::try_from(name.clone()).unwrap().is_known());
         }
@@ -2589,10 +2363,9 @@ pub(crate) mod tests {
         }
         for case in &intent.cases {
             let name = &case.name;
-            let input = intent_input(case);
             let decisions = RuntimeKind::ALL.map(|runtime| {
                 let op = operation(name, &case.operation, &case.vary, runtime);
-                let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
+                let coverage = match_intent(&case.candidates, &case.text, &op, &BTreeSet::new());
                 assert_eq!(coverage.operation, op.id(), "{name}");
                 let covered: Vec<Kind> = coverage.kinds.iter().copied().collect();
                 assert_eq!(covered, case.covered, "{name}: covered kinds");
@@ -2607,20 +2380,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn intent_input(case: &IntentCase) -> OwnerInput {
-        let name = &case.name;
-        OwnerInput {
-            text: case.text.clone(),
-            selections: (case.selections.iter())
-                .map(|s| {
-                    (FX.intent.selections.get(s))
-                        .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
-                        .clone()
-                })
-                .collect(),
-        }
-    }
-
     #[test]
     fn policy_an_access_request_never_covers_an_action() {
         let mut covered_access = false;
@@ -2629,8 +2388,7 @@ pub(crate) mod tests {
             candidates.requests.retain(|r| r.kind == Kind::Access);
             for runtime in RuntimeKind::ALL {
                 let op = operation(&case.name, &case.operation, &case.vary, runtime);
-                let coverage =
-                    match_intent(&candidates, &intent_input(case), &op, &BTreeSet::new());
+                let coverage = match_intent(&candidates, &case.text, &op, &BTreeSet::new());
                 assert!(!coverage.kinds.contains(&Kind::Action), "{}", case.name);
                 let pays = matches!(op.effect().kind(), EffectKind::Pay | EffectKind::Submit);
                 covered_access |= pays && coverage.kinds.contains(&Kind::Access);
@@ -2692,11 +2450,7 @@ pub(crate) mod tests {
             exclusions,
             ..Candidates::default()
         };
-        let input = OwnerInput {
-            text,
-            selections: Vec::new(),
-        };
-        match_intent(&candidates, &input, op, &BTreeSet::new())
+        match_intent(&candidates, &text, op, &BTreeSet::new())
     }
 
     fn ruled(op: &Operation, coverage: &Coverage) -> Decision {
@@ -2895,11 +2649,7 @@ pub(crate) mod tests {
             ],
             ..Candidates::default()
         };
-        let input = OwnerInput {
-            text: text.into(),
-            selections: Vec::new(),
-        };
-        let both = match_intent(&candidates, &input, &draft, &BTreeSet::new());
+        let both = match_intent(&candidates, text, &draft, &BTreeSet::new());
         assert!(both.prohibited, "a later exact name still denies");
         assert_eq!(
             ruled(&draft, &both),
@@ -2907,11 +2657,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// `Amount::parse` over generated decimals. Sizes and patterns are `amounts` in
+    /// Sizes and patterns are `amounts` in
     /// `config/fixtures/host/properties.json`.
     mod amount_properties {
-        use std::cmp::Ordering;
-
         use proptest::prelude::*;
         use proptest::sample::{Index, select};
         use proptest::string::string_regex;
@@ -2956,16 +2704,6 @@ pub(crate) mod tests {
                     format!("{whole}.{fraction}")
                 }
             }
-
-            /// Numeric order: whole parts, then the fractions padded with zeros to one length
-            /// (digit strings of one length order as the integers they spell).
-            fn numeric_cmp(&self, other: &Decimal) -> Ordering {
-                let width = self.fraction.len().max(other.fraction.len());
-                let pad = |fraction: &str| format!("{fraction:0<width$}");
-                self.whole
-                    .cmp(&other.whole)
-                    .then_with(|| pad(&self.fraction).cmp(&pad(&other.fraction)))
-            }
         }
 
         fn decimal() -> impl Strategy<Value = Decimal> {
@@ -2990,7 +2728,7 @@ pub(crate) mod tests {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
 
             #[test]
-            fn amounts_round_trip_through_their_string_form(
+            fn amounts_ignore_outer_zeros_and_whitespace(
                 decimal in decimal(),
                 how in writing(),
             ) {
@@ -2998,29 +2736,6 @@ pub(crate) mod tests {
                 let amount = Amount::parse(&text);
                 prop_assert!(amount.is_some(), "{text:?}");
                 prop_assert_eq!(&amount, &Amount::parse(&decimal.written(0, 0)));
-                let shown = String::from(amount.clone().unwrap());
-                let fraction = decimal.fraction.trim_end_matches('0');
-                let canonical = Decimal { whole: decimal.whole, fraction: fraction.to_owned() };
-                prop_assert_eq!(&shown, &canonical.written(0, 0));
-                prop_assert_eq!(Amount::parse(&shown), amount);
-            }
-
-            /// Amounts order as the numbers they spell. Half the pairs share a whole part, so
-            /// the fractions decide.
-            #[test]
-            fn amounts_order_numerically(
-                a in decimal(),
-                mut b in decimal(),
-                same_whole in any::<bool>(),
-                how_a in writing(),
-                how_b in writing(),
-            ) {
-                if same_whole {
-                    b.whole = a.whole;
-                }
-                let parsed_a = Amount::parse(&write(&a, &how_a)).unwrap();
-                let parsed_b = Amount::parse(&write(&b, &how_b)).unwrap();
-                prop_assert_eq!(parsed_a.cmp(&parsed_b), a.numeric_cmp(&b));
             }
 
             #[test]

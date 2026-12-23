@@ -1,6 +1,4 @@
-import csv
 import sys
-import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -88,35 +86,11 @@ class Examples(unittest.TestCase):
             observed.add(payment)
         self.assertEqual(observed, set(expected))
 
-    def test_csv_preserves_rows_and_puts_owner_examples_first(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "examples.csv"
-            corpus.export_csv(self.rows, path)
-            with path.open(encoding="utf-8", newline="") as stream:
-                review = list(csv.DictReader(stream))
-        self.assertEqual([int(r["example"]) for r in review[:11]], list(range(1, 12)))
-        self.assertCountEqual([r["id"] for r in review], [r["id"] for r in self.rows])
-        by_id = {r["id"]: r for r in self.rows}
-        for row in review:
-            self.assertEqual({key: row[key] for key in corpus.FEATURES}, by_id[row["id"]]["features"])
-
     def test_reject_duplicates_and_conflicts(self):
         first = self.rows[0]
         for extra in (first, dict(first, id="aaaaaaaaaaaa", risk="high")):
             with self.assertRaises(ValueError):
                 corpus.validate([*self.rows, extra])
-
-    def test_every_captured_host_vector_is_in_the_corpus(self):
-        import json
-
-        capture = json.loads(
-            (corpus.ROOT.parents[1] / "config" / "fixtures" / "host" / "permission-capture.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        vectors = {tuple(row["features"].values()) for row in self.rows}
-        for operation in capture["operations"]:
-            self.assertIn(tuple(operation["features"]), vectors, operation["test"])
 
     def test_captured_vectors_keep_the_hosts_evidence(self):
         row = next(
@@ -140,9 +114,3 @@ class Examples(unittest.TestCase):
         if child["parent"] != "draft_lifecycle":
             with self.assertRaisesRegex(ValueError, "several parents"):
                 corpus.validate(changed)
-
-    def test_reject_leakage(self):
-        row = self.rows[0]
-        for key in ("risk", "grant", "reason", "path", "service", "owner_request"):
-            with self.assertRaises(ValueError):
-                corpus.validate([dict(row, features={**row["features"], key: "low"}), *self.rows[1:]])

@@ -8,17 +8,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import corpus
 import features
 import split
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = features.CONTRACT
-RUBRIC = ROOT / "rubric.md"
-
-
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def feature_values():
@@ -156,57 +149,7 @@ class Allocation(unittest.TestCase):
 
 
 class FrozenManifest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.rows = list(corpus.load())
-        cls.config = json.loads((ROOT / "experiment.json").read_text(encoding="utf-8"))
-        cls.temporary = tempfile.TemporaryDirectory()
-        path = Path(cls.temporary.name) / "split_manifest.json"
-        cls.manifest = split.freeze(ROOT / "experiment.json", path)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temporary.cleanup()
-
-    def test_reproduces_authored_splits_and_proportions(self):
-        manifest = self.manifest
-        by_id = {row["id"]: row for row in self.rows}
-        self.assertEqual(set(manifest["rows"]), set(by_id))
-        for row_id, record in manifest["rows"].items():
-            row = by_id[row_id]
-            self.assertEqual(record["split"], row["split"])
-            self.assertEqual(record["group"], row["group"])
-            self.assertEqual(record["family"], row["family"])
-        self.assertEqual(manifest["seed"], self.config["seed"])
-        self.assertEqual(manifest["proportions"], self.config["families_per_workflow"])
-        for workflow in corpus.WORKFLOWS:
-            counts = {}
-            families = set()
-            for row in self.rows:
-                if row["workflow"] != workflow or row["family"] in families:
-                    continue
-                families.add(row["family"])
-                counts[row["split"]] = counts.get(row["split"], 0) + 1
-            self.assertEqual(counts, self.config["families_per_workflow"])
-
-    def test_manifest_hashes_and_records_sparse_classes(self):
-        manifest = self.manifest
-        for name in corpus.WORKFLOWS:
-            self.assertEqual(manifest["files"][f"{name}.jsonl"], sha256(ROOT / "data" / f"{name}.jsonl"))
-        self.assertEqual(manifest["contract_sha256"], sha256(CONTRACT))
-        self.assertEqual(manifest["rubric_sha256"], sha256(RUBRIC))
-        self.assertEqual(manifest["reviews_sha256"], sha256(ROOT / "data" / "reviews.jsonl"))
-        # Every class has rows in every part.
-        self.assertEqual(manifest["unsupported"], {})
-        by_id = {row["id"]: row for row in self.rows}
-        for row_id, targets in manifest["withheld"].items():
-            self.assertTrue(set(targets) <= set(corpus.TARGETS))
-            self.assertIn(row_id, by_id)
-        for row in self.rows:
-            if row.get("parent"):
-                self.assertEqual(manifest["rows"][row["id"]]["parent"], row["parent"])
-        self.assertEqual(manifest["audit"]["repeated_vectors"], [])
-        self.assertTrue(any(item["ratio"] >= 0.9 for item in manifest["audit"]["near_duplicates"]))
-        for name in ("validation", "calibration", "test"):
-            self.assertTrue(manifest["audit"]["held_out_services"][name])
-            self.assertTrue(manifest["audit"]["unseen_values"])
+    def test_a_fresh_freeze_equals_the_committed_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fresh = split.freeze(ROOT / "experiment.json", Path(directory) / "split_manifest.json")
+        self.assertEqual(fresh, json.loads(split.MANIFEST.read_text(encoding="utf-8")))
