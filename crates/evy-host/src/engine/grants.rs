@@ -31,6 +31,7 @@ use super::policy::{Category, EffectKind, Grant, Kind, Risk, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
 use crate::config::{DataLayout, PermissionSettings, create_private_dir};
 use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS_SQL, fill, wire_name};
+use crate::store::set_pragma;
 
 /// The store could not read or commit what protected work depends on. Pause that work; keep
 /// verifiably ordinary tasks available.
@@ -157,7 +158,8 @@ impl PermissionStore {
         // First, because setting the journal mode writes to the file.
         ensure_schema(&mut conn).with_context(|| format!("opening {}", path.display()))?;
         for (pragma, value) in &PERMISSION_STORE.pragmas {
-            conn.pragma_update(None, pragma, value)?;
+            set_pragma(&mut conn, pragma, value, settings.busy_timeout)
+                .with_context(|| format!("setting {pragma} on {}", path.display()))?;
         }
         tighten(path)?;
         Ok(PermissionStore {

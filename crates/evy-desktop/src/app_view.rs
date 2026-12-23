@@ -9,7 +9,8 @@
 //! Quitting (Cmd-Q, Cmd-W, closing the window; the binary maps SIGINT/SIGTERM to
 //! [`AppView::begin_shutdown`]) sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard
 //! cap: the settings' shutdown cap), then calls `cx.quit()`. The window refuses to close until then. GPUI's
-//! `on_app_quit` only allows 200 ms, so it only sends `Shutdown` for a quit that bypasses the window.
+//! `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that bypasses the window
+//! sends `Shutdown` and waits for `done` that long at most; the next start cleans up what is left.
 
 use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
@@ -101,14 +102,20 @@ impl AppView {
         ];
 
         let mut subscriptions = subscriptions;
-        // A quit that bypasses the window (Dock menu, an Apple Event) still tells the engine, but
-        // GPUI gives it only 200 ms; Cmd-Q and closing the window take the graceful path below.
+        // A quit that bypasses the window (Dock menu, an Apple Event) still stops the engine, in
+        // the time GPUI gives it; Cmd-Q and closing the window take the graceful path below.
         subscriptions.push(cx.on_app_quit(|this, _| {
+            let mut stopping = None;
             if this.shutdown == ShutdownState::Running {
                 this.shutdown = ShutdownState::Closing;
                 let _ = this.commands.send(Command::Shutdown);
+                stopping = this.done.take();
             }
-            async {}
+            async move {
+                if let Some(done) = stopping {
+                    let _ = done.await;
+                }
+            }
         }));
 
         // Closing the window starts a graceful shutdown and is refused until it has finished.

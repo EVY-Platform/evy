@@ -363,10 +363,10 @@ fn each_rule_catches_its_examples_and_nothing_else() {
 }
 
 fn sources(dir: &Path, skipped: &[String], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot scan {}: {e}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("cannot scan {}: {e}", dir.display()));
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
@@ -377,6 +377,13 @@ fn sources(dir: &Path, skipped: &[String], out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "cannot scan")]
+fn a_folder_that_cannot_be_read_fails_the_scan() {
+    let gone = tempfile::tempdir().unwrap().path().join("renamed");
+    sources(&gone, &[], &mut Vec::new());
 }
 
 /// Every handwritten source in the workspace: Rust in the crates, shell scripts and Python

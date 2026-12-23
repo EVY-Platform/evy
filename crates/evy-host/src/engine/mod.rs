@@ -162,7 +162,7 @@ pub struct EngineParts {
 }
 
 enum ClassifierSource {
-    /// None: the decision table alone decides.
+    /// No classifier was given: steps are decided without one.
     Absent,
     /// The packaged bundle and the pinned native library, loaded off the loop at startup.
     Packaged,
@@ -523,30 +523,23 @@ fn start_inner<T>(
     let mut snap = HostSnapshot::new(&host_id, &config.name, &config.data_dir, selected);
     snap.model = crate::api::ModelStatus::for_settings(&config.settings);
     snap.runtime.description = Some(parts.adapters[&selected].describe());
-    snap.counts = store.counts().unwrap_or_default();
-    snap.cursors = store.cursors().unwrap_or_default();
+    snap.counts = store.counts().context("counting the saved chats")?;
+    snap.cursors = store.cursors().context("reading the sync cursors")?;
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
-    let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms());
-    // Serves saved chats from now on, while startup below runs.
-    let (history_tx, history_rx) = mpsc::unbounded_channel();
-    let gate = parts.hooks.history_gate.clone();
-    let history = HistoryWorker::start(
-        store.clone(),
-        permissions.as_ref(),
-        gate,
-        history_rx,
-        log.clone(),
-    );
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(layout.host_log())
-        .ok();
-
+        .with_context(|| format!("opening {}", layout.host_log().display()))?;
+    let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms())?;
+    // Serves saved chats from now on, while startup below runs.
+    let (history_tx, history_rx) = mpsc::unbounded_channel();
+    let gate = parts.hooks.history_gate.clone();
+    let history = HistoryWorker::start(store.clone(), &permissions, gate, history_rx, log.clone());
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
     let mut tasks = JoinSet::new();
     let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
@@ -584,6 +577,7 @@ fn start_inner<T>(
         snapshot_tx,
         snap,
         host_log,
+        host_log_failed: false,
         sync: None,
         tasks,
         last_op: 0,
@@ -804,7 +798,9 @@ pub(crate) struct Core {
     snapshot_tx: watch::Sender<HostSnapshot>,
     /// Working copy; derived fields are recomputed by [`Core::publish`].
     snap: HostSnapshot,
-    host_log: Option<File>,
+    host_log: File,
+    /// Writing `host_log` failed and the owner was told; cleared by the next line written.
+    host_log_failed: bool,
 
     sync: Option<SyncService>,
     /// Spawned work; dropping the set aborts it.
@@ -832,17 +828,16 @@ pub(crate) struct Core {
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
-    /// Grants, operations and audit history. `None` when it could not open: ordinary work
-    /// continues and every protected step pauses.
-    permissions: Option<PermissionStore>,
+    /// Grants, operations and audit history.
+    permissions: PermissionStore,
     intent: Arc<dyn IntentExtractor>,
     /// The hook of the launch that is running or starting.
     launched: Option<hooks::Launched>,
     page_namer: Arc<dyn PageNamer>,
     /// Taken by startup.
     classifier_source: Option<ClassifierSource>,
-    /// The local classifier once it is ready. `None` before that and when it is unavailable:
-    /// the decision table alone decides.
+    /// The local classifier once it is ready. `None` before that and when it could not load. Today
+    /// steps are then decided without it, although it is a required part.
     classifier: Option<Arc<dyn classifier::Score>>,
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
@@ -1632,11 +1627,20 @@ impl Core {
         if std::mem::take(&mut self.store_changed) {
             self.emit(Event::StoreChanged);
         }
-        if let Ok(counts) = self.store.counts() {
-            self.snap.counts = counts;
+        // The last values stay shown when the store cannot be read.
+        match self.store.counts() {
+            Ok(counts) => self.snap.counts = counts,
+            Err(e) => (self.log).warn(
+                Component::Engine,
+                format!("counting the saved chats: {e:#}"),
+            ),
         }
-        if let Ok(cursors) = self.store.cursors() {
-            self.snap.cursors = cursors;
+        match self.store.cursors() {
+            Ok(cursors) => self.snap.cursors = cursors,
+            Err(e) => (self.log).warn(
+                Component::Engine,
+                format!("reading the sync cursors: {e:#}"),
+            ),
         }
         if let Some(rx) = &mut self.peers_rx {
             self.snap.peers.clone_from(&rx.borrow_and_update());
@@ -1648,10 +1652,21 @@ impl Core {
     }
 
     fn on_log(&mut self, line: LogLine) {
-        if let Some(file) = &mut self.host_log {
-            let _ = writeln!(file, "{line}");
-        }
+        let written = writeln!(self.host_log, "{line}");
         self.emit(Event::Log(line));
+        // Told once per run of failures, as an event only: the log is what cannot be written.
+        let failed = written.is_err();
+        if let Err(e) = written
+            && !self.host_log_failed
+        {
+            let path = self.config.layout().host_log();
+            self.emit(Event::Log(LogLine::new(
+                crate::api::LogLevel::Error,
+                Component::Engine,
+                format!("writing {}: {e}", path.display()),
+            )));
+        }
+        self.host_log_failed = failed;
     }
 
     fn drain_logs(&mut self) {

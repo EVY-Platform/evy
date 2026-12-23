@@ -4816,10 +4816,9 @@ fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
 }
 
 /// A commit that fails partway records nothing and its call does not run. A host that dies while
-/// an allowed call runs does not run it again. While recovery fails, protected work waits and
-/// routine work runs in memory only.
+/// an allowed call runs does not run it again. While recovery fails, the host does not start.
 #[tokio::test]
-async fn approval_failed_recovery_pauses_protected_work_until_restart() {
+async fn approval_a_failed_recovery_fails_the_start_until_it_succeeds() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (_, hook) = host.streaming(&FX.approvals.prompt).await;
     let write = call("workspace_write");
@@ -4869,20 +4868,10 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
             .unwrap()
     };
     set_kind("");
-    let mut host = fixture.ready().await;
-    host.wait_logged("recovering permissions failed").await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let protected = hook.check("page", call("mail_page")).await;
-    assert!(
-        denied(&protected, reason("store_unavailable")),
-        "{protected}"
-    );
-    let routine = hook.check("routine", write).await;
-    assert!(allowed(&routine), "{routine}");
-    assert!(hook.report(&routine).await.is_some());
-    assert!(hook.report(&routine).await.is_none());
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
+    let starts = fixture.fakes.pi.starts();
+    let error = start_error(&fixture);
+    assert!(error.contains("recovering the permission store"), "{error}");
+    assert_eq!(fixture.fakes.pi.starts(), starts, "no runtime was started");
 
     set_kind(&kind);
     let records = permission_records(&fixture.dir);
@@ -4894,6 +4883,50 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
         assert_eq!(recovered_rows(&records), 1);
         host.shutdown().await;
     }
+}
+
+/// Why the host in `fixture` does not start.
+fn start_error(fixture: &HostFixture) -> String {
+    let started = Host::try_start(&fixture.dir, &fixture.fakes, Opts::default());
+    format!("{:#}", started.err().expect("the start fails"))
+}
+
+/// Each file the host needs from its start on: one it cannot open or read fails the start, and
+/// the host starts once the file is right.
+#[tokio::test]
+async fn a_required_file_that_cannot_be_used_fails_the_start() {
+    let fixture = HostFixture::new();
+    fixture.ready().await.shutdown().await;
+    let layout = DataLayout::new(&fixture.dir);
+    let starts = fixture.fakes.pi.starts();
+    for (path, why) in [
+        (layout.permissions_db(), "opening the permission store"),
+        (layout.host_log(), "host.log"),
+    ] {
+        let aside = path.with_extension("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let error = start_error(&fixture);
+        assert!(error.contains(why), "{error}");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+    }
+
+    // A record whose origin is not text: the store opens, but its cursors cannot be read.
+    let db = rusqlite::Connection::open(layout.db()).unwrap();
+    db.execute(
+        "INSERT INTO records(id, origin, seq, kind, body)
+         VALUES ('unreadable', CAST(x'80' AS TEXT), 1, 'turn', '{}')",
+        [],
+    )
+    .unwrap();
+    let error = start_error(&fixture);
+    assert!(error.contains("reading the sync cursors"), "{error}");
+    db.execute("DELETE FROM records WHERE id = 'unreadable'", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(fixture.fakes.pi.starts(), starts, "no runtime was started");
+    fixture.ready().await.shutdown().await;
 }
 
 /// EVY waits for a bounded number of reports at once. Past the limit the

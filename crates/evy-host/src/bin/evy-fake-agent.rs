@@ -56,14 +56,14 @@
 //! | `fail` | answers the prompt with a JSON-RPC error ("scripted failure") |
 //! | `unknown-update` | echo, with a `sessionUpdate: "_evy_mystery"` update in the middle |
 //! | `unknown-stop` | echo chunks, then `stopReason: "_evy_mystery_stop"` |
-//! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id) for a command, waits, replies `permission outcome: <outcome>; responses: <n>`, where `<outcome>` is `cancelled` or `selected <option id>` and `<n>` counts every response that arrived for that request id |
+//! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id) for a command, waits, replies `permission outcome: <outcome>; responses: <n>`, where `<outcome>` is `cancelled` or `selected <option id>` and `<n>` counts every response that arrived for that request id; before the reply it sends a `completed` `tool_call_update` for the request's own tool call (the closing card) |
 //! | `permission-two` | two requests at once (two ids, two tool calls), waits for both, replies both reports joined by ` \| ` |
 //! | `permission-withdraw` | one request, then finishes the prompt without waiting for the answer |
 //! | `permission-empty-option` / `permission-duplicate-option` | a request whose first option has an empty id / whose options share one id |
 //! | `permission-replay` | the same request twice under one wire id, then waits |
 //! | `permission-disconnect` | one request, then exits with code 3 |
-//! | `permission-clarify` | a question whose options are all answers (none refuses), then waits |
-//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id, a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
+//! | `permission-clarify` | a question whose options are all answers (none refuses), then waits and closes the card |
+//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id, a `tool_call` for another tool that runs meanwhile; waits, then completes both |
 //! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
 //! | `checked-question-other` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing `permission.command` instead, then reports the call; replies with the question's outcome as `permission` does |
 //! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
@@ -1005,10 +1005,19 @@ impl Agent {
                 once_options(allow, reject),
             )
         };
+        let status = |name: &str| -> ToolCallStatus {
+            serde_json::from_value(json!(name)).expect("fixture names a tool call status")
+        };
+        // As Hermes does once a question has its answer.
+        let close_card = |tool_call: &str| {
+            tool_status(session_id, tool_call, status(&p.card.finished));
+        };
         let usual = |tool_call: &str| approval(tool_call, &p.allow.id, &p.reject.id);
         let reply = if keyword == k.permission || keyword == k.permission_string_id {
             let id = self.permission_id(keyword == k.permission_string_id);
-            self.settle(self.ask(id, &usual(&p.tool_call))).await
+            let reply = self.settle(self.ask(id, &usual(&p.tool_call))).await;
+            close_card(&p.tool_call);
+            reply
         } else if keyword == k.permission_two {
             let first = self.ask(self.permission_id(false), &usual(&p.tool_call));
             let second = self.ask(self.permission_id(false), &usual(&p.second_tool_call));
@@ -1057,12 +1066,12 @@ impl Agent {
                 ),
                 choices,
             );
-            self.settle(self.ask(self.permission_id(false), &request))
-                .await
+            let reply = self
+                .settle(self.ask(self.permission_id(false), &request))
+                .await;
+            close_card(&p.clarify.tool_call);
+            reply
         } else if keyword == k.permission_card {
-            let status = |name: &str| -> ToolCallStatus {
-                serde_json::from_value(json!(name)).expect("fixture names a tool call status")
-            };
             let ask = self.ask(self.permission_id(false), &usual(&p.tool_call));
             notify_update(
                 session_id,
@@ -1083,7 +1092,8 @@ impl Agent {
                 ),
             );
             let reply = self.settle(ask).await;
-            tool_status(session_id, &p.card.tool_call, status(&p.card.finished));
+            close_card(&p.tool_call);
+            close_card(&p.card.tool_call);
             reply
         } else {
             return None;

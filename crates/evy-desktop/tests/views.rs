@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -17,13 +18,14 @@ use evy_desktop::settings::{AppAction, DesktopSettings, LayoutSettings, desktop}
 use evy_host::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     AuditOutcome, AuditView, ChunkKind, ClassifierStatus, Command, Event, GrantView, HostSnapshot,
-    LogLevel, LogLine, ModelState, OwnerDecision, PeerState, PeerStatus, RevokeOutcome,
-    RuntimeState, SwitchStatus, SwitchStep,
+    LogLevel, LogLine, MissedSchedule, ModelState, OwnerDecision, PeerState, PeerStatus,
+    RevokeOutcome, RuntimeState, SwitchStatus, SwitchStep,
 };
 use evy_host::config::{Os, PerOs};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
+use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -673,6 +675,29 @@ fn closing_the_window_starts_shutdown_and_quits_after_the_hard_cap(cx: &mut Test
     drop(fx.done.take());
 }
 
+/// A Dock quit goes straight to GPUI's shutdown, past the window.
+#[gpui::test]
+fn a_quit_past_the_window_waits_for_the_engine_to_stop(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (done, engine_stopped) = (fx.done.take().unwrap(), stopped.clone());
+    let executor = cx.executor();
+    let stopping = executor.timer(gpui::SHUTDOWN_TIMEOUT / 2);
+    executor
+        .spawn(async move {
+            stopping.await;
+            engine_stopped.store(true, Ordering::SeqCst);
+            let _ = done.send(());
+        })
+        .detach();
+    TestAppContext::update(cx, gpui::App::shutdown);
+    assert_eq!(fx.commands(), vec![Command::Shutdown]);
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the app quit before the engine stopped"
+    );
+}
+
 #[gpui::test]
 fn enter_sends_the_prompt_and_clears_the_composer(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
@@ -1069,6 +1094,35 @@ fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut Test
     fx.set_snapshot(|s| s.classifier = ClassifierStatus::Ready);
     cx.run_until_parked();
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
+}
+
+#[gpui::test]
+fn the_missed_run_card_sends_the_owners_choice_and_goes_with_its_schedule(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    assert!(!has(cx, "missed-run") && !has(cx, "missed-skip"));
+    let missed = |runs: i64| MissedSchedule {
+        conversation_id: "quiz".into(),
+        prompt: "Ask me a geography question".into(),
+        version: format!("missed-{runs}"),
+        occurrences: (0..runs)
+            .map(|run| Occurrence::due("geography-quiz", run))
+            .collect(),
+        capped: false,
+    };
+    for (runs, run_label, skip_label) in [(1, "Run", "Skip"), (3, "Run once", "Skip all")] {
+        fx.set_snapshot(|s| s.missed_schedules = vec![missed(runs)]);
+        cx.run_until_parked();
+        assert_eq!(label(cx, "missed-run").as_deref(), Some(run_label));
+        assert_eq!(label(cx, "missed-skip").as_deref(), Some(skip_label));
+        for (button, run) in [("missed-run", true), ("missed-skip", false)] {
+            click(cx, button);
+            let version = missed(runs).version;
+            assert_eq!(fx.commands(), vec![Command::ResolveMissed { version, run }]);
+        }
+    }
+    fx.set_snapshot(|s| s.missed_schedules.clear());
+    cx.run_until_parked();
+    assert!(!has(cx, "missed-run") && !has(cx, "missed-skip"));
 }
 
 #[gpui::test]

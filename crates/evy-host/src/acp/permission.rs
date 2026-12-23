@@ -24,11 +24,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use agent_client_protocol_schema::v1::{
-    ContentBlock, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, ToolCallContent, ToolCallUpdateFields,
-};
 pub use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
+use agent_client_protocol_schema::v1::{
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::limits::AcpLimits;
@@ -240,6 +241,38 @@ impl fmt::Display for Rejection {
     }
 }
 
+/// The parts of the tool call the owner decides on. The schema types replace an optional field
+/// they cannot read with nothing: an unreadable `oldText` would show an edit as a new file. Here
+/// anything that cannot be read or shown is an error, so the ask is refused.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShownCall {
+    title: Option<String>,
+    kind: Option<ToolKind>,
+    content: Option<Vec<ShownContent>>,
+    raw_input: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ShownContent {
+    Content {
+        content: ShownBlock,
+    },
+    #[serde(rename_all = "camelCase")]
+    Diff {
+        path: String,
+        old_text: Option<String>,
+        new_text: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ShownBlock {
+    Text { text: String },
+}
+
 /// Turns the `params` of a `session/request_permission` (`wire_bytes` long on the wire) into
 /// what is shown and answered, or says why it cannot be. The caller has already matched the
 /// session to a live prompt.
@@ -254,25 +287,8 @@ pub(super) fn validate(
     }
     let request: RequestPermissionRequest = serde_json::from_value(params.clone())
         .map_err(|_invalid| Rejection::Invalid("it is not a valid permission request"))?;
-    let raw_input = (request.tool_call.fields.raw_input.clone()).filter(|input| !input.is_null());
-    let fields = &request.tool_call.fields;
-
-    // The schema types drop a field they cannot read. A dropped part of the action would leave
-    // a preview that looks complete, so those asks are refused instead.
-    let sent = |name: &str| {
-        params["toolCall"]
-            .get(name)
-            .filter(|value| !value.is_null())
-    };
-    if sent("title").is_some() && fields.title.is_none() {
-        return Err(Rejection::Invalid("its title cannot be read"));
-    }
-    let content = fields.content.as_deref().unwrap_or_default();
-    if let Some(raw) = sent("content")
-        && raw.as_array().map(Vec::len) != Some(content.len())
-    {
-        return Err(Rejection::Invalid("part of its content cannot be read"));
-    }
+    let shown = ShownCall::deserialize(&params["toolCall"])
+        .map_err(|_invalid| Rejection::Invalid("part of what it asks cannot be read or shown"))?;
 
     let tool_call_id = request.tool_call.tool_call_id.0.to_string();
     if tool_call_id.trim().is_empty() {
@@ -306,11 +322,8 @@ pub(super) fn validate(
         return Err(Rejection::Clarification);
     }
 
-    let title = fields
-        .title
-        .clone()
-        .filter(|title| !title.trim().is_empty());
-    let preview = preview(fields)?;
+    let preview = preview(&shown);
+    let title = shown.title.filter(|title| !title.trim().is_empty());
     if title.is_none() && preview.is_empty() {
         return Err(Rejection::Invalid("it does not say what would run"));
     }
@@ -320,7 +333,7 @@ pub(super) fn validate(
         session_id: request.session_id.0.to_string(),
         tool_call_id,
         title,
-        kind: fields.kind,
+        kind: shown.kind,
         preview: if preview_clipped {
             super::clip(&preview, limits.permission_preview_bytes)
         } else {
@@ -328,14 +341,11 @@ pub(super) fn validate(
         },
         preview_clipped,
         options,
-        raw_input,
-        diffs: (content.iter())
+        raw_input: shown.raw_input,
+        diffs: (shown.content.into_iter().flatten())
             .filter_map(|item| match item {
-                ToolCallContent::Diff(diff) => Some(NativeDiff {
-                    path: diff.path.display().to_string(),
-                    old_text: diff.old_text.clone(),
-                }),
-                _ => None,
+                ShownContent::Diff { path, old_text, .. } => Some(NativeDiff { path, old_text }),
+                ShownContent::Content { .. } => None,
             })
             .collect(),
     })
@@ -357,31 +367,32 @@ fn refuses(kind: PermissionOptionKind) -> bool {
 
 /// The action as text, parts separated by a blank line: each changed file (its path, removed
 /// lines marked `-`, added lines marked `+`), each text block, then the tool's raw input (the
-/// command alone when that is all it holds, otherwise the whole input as JSON). Content that is
-/// not text cannot be shown, so an ask carrying any is refused.
-fn preview(fields: &ToolCallUpdateFields) -> Result<String, Rejection> {
+/// command alone when that is all it holds, otherwise the whole input as JSON).
+fn preview(call: &ShownCall) -> String {
     let mut parts = Vec::new();
-    for item in fields.content.as_deref().unwrap_or_default() {
+    for item in call.content.iter().flatten() {
         match item {
-            ToolCallContent::Diff(diff) => {
-                let mut lines = vec![diff.path.display().to_string()];
+            ShownContent::Diff {
+                path,
+                old_text,
+                new_text,
+            } => {
+                let mut lines = vec![path.clone()];
                 let marked = |text: &str, mark: char| {
                     text.lines()
                         .map(|line| format!("{mark}{line}"))
                         .collect::<Vec<_>>()
                 };
-                lines.extend(marked(diff.old_text.as_deref().unwrap_or_default(), '-'));
-                lines.extend(marked(&diff.new_text, '+'));
+                lines.extend(marked(old_text.as_deref().unwrap_or_default(), '-'));
+                lines.extend(marked(new_text, '+'));
                 parts.push(lines.join("\n"));
             }
-            ToolCallContent::Content(content) => match &content.content {
-                ContentBlock::Text(text) => parts.push(text.text.clone()),
-                _ => return Err(Rejection::Invalid("part of its content cannot be shown")),
-            },
-            _ => return Err(Rejection::Invalid("part of its content cannot be shown")),
+            ShownContent::Content {
+                content: ShownBlock::Text { text },
+            } => parts.push(text.clone()),
         }
     }
-    match fields.raw_input.as_ref().filter(|input| !input.is_null()) {
+    match call.raw_input.as_ref() {
         None => {}
         Some(Value::String(text)) => parts.push(text.clone()),
         Some(input) => {
@@ -397,7 +408,7 @@ fn preview(fields: &ToolCallUpdateFields) -> Result<String, Rejection> {
         }
     }
     parts.retain(|part| !part.is_empty());
-    Ok(parts.join("\n\n"))
+    parts.join("\n\n")
 }
 
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {

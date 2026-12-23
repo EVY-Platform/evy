@@ -1,5 +1,6 @@
 //! The `CatBoost` 1.2.8 model library (`catboost/libs/model_interface/c_api.h`), bound by hand and
-//! loaded at runtime from a configured path, so the binary links and starts without it.
+//! loaded at runtime from a configured path. The binary links without it, so a missing library shows
+//! only when the classifier starts.
 //!
 //! The file's digest must be one the classifier contract pins before it is opened. Only the
 //! handful of calls the classifier needs are resolved. Every handle is created, used and deleted

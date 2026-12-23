@@ -1,10 +1,10 @@
 # cargo-deny: licences, bans and sources on every pull request; advisories daily and on dev.
-# See "Dependencies" in README.md. Written for cargo-deny 0.22.3, as pinned in deps.yml.
+# See "Dependencies" in README.md. Written for cargo-deny 0.22.3, as pinned in scripts/versions.env.
 
 [graph]
 # The platforms EVY ships on.
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-# The workspace crates declare no features today; this covers any added later.
+# Covers the features the workspace crates declare (`test-support` in evy-host).
 all-features = true
 
 [advisories]
@@ -29,12 +29,12 @@ allow = [
 ignore = true
 
 [bans]
-# Allowed: 105 crates resolve to more than one version, 100 of them only inside the GPUI, iroh,
+# Allowed: nearly every crate that resolves to more than one version does so inside the GPUI, iroh,
 # oo7 and windows trees, which this workspace cannot unify. A warning nobody can act on hides
 # the ones that matter.
 multiple-versions = "allow"
 wildcards = "deny"
-# The workspace's own path dependency (evy-host) has no version.
+# The workspace's own path dependencies (evy-host, evy-test-support) have no version.
 allow-wildcard-paths = true
 deny = [
     { crate = "openssl-sys", reason = "EVY uses rustls only" },

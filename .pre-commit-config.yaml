@@ -42,6 +42,7 @@ repos:
       # The hook repo's tag is the Biome version it installs (2.6.11, as in biome.json's schema).
       # biome.json scopes Biome to runtimes/pi; passing only those files keeps the run short.
       - id: biome-check
+        args: [--error-on-warnings]
         files: ^runtimes/pi/
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1

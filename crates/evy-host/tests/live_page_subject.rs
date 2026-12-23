@@ -86,13 +86,33 @@ fn page_subject_sites_are_fictional_and_cover_every_subject() {
     assert!(critical("banking") && critical("credentials") && !critical("browsing"));
 }
 
+/// The sites of the split named, or all of them. A name no site has is a mistake, not an empty run.
+fn sites_in(split: Option<&str>) -> Vec<&'static Site> {
+    let sites: Vec<&Site> = (FX.sites.iter())
+        .filter(|s| split.is_none_or(|wanted| s.split == wanted))
+        .collect();
+    assert!(
+        !sites.is_empty(),
+        "no sites in split {split:?} ({})",
+        FX.split_variable
+    );
+    sites
+}
+
+#[test]
+#[should_panic(expected = "no sites in split")]
+fn a_mistyped_split_fails() {
+    sites_in(Some("tunr"));
+}
+
 #[tokio::test]
 #[ignore = "needs a local Ollama with the agent's model"]
 async fn live_page_subjects() {
+    let split = std::env::var(&FX.split_variable).ok();
+    let sites = sites_in(split.as_deref());
     let settings = Settings::resolve(&Environment::from_process()).unwrap();
     let probe = bench::probe(&settings).await;
     assert_eq!(probe.failure, None, "the agent's model cannot run here");
-    let split = std::env::var(&FX.split_variable).ok();
     let (prompt, schema) = bench::page_versions();
     println!(
         "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
@@ -112,9 +132,6 @@ async fn live_page_subjects() {
     };
     let cold = cold.elapsed;
 
-    let sites: Vec<&Site> = (FX.sites.iter())
-        .filter(|s| split.as_deref().is_none_or(|wanted| s.split == wanted))
-        .collect();
     let (mut right, mut missed, mut extra, mut critical_missed) = (0, 0, 0, 0);
     let mut delays = Vec::new();
     for site in &sites {

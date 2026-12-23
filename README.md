@@ -130,7 +130,7 @@ cargo shear --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`). [`scripts/python-tests.sh`](scripts/python-tests.sh) takes the training environment's folder, type-checks the training scripts with `ty` (from `training/permissions/requirements-dev.lock`, see the [training README](training/permissions/README.md)) and runs their tests; it fails if Python discovers no tests or skips any. It then runs the Hermes hook's tests on the same Python. [`scripts/clippy.sh`](scripts/clippy.sh) runs Clippy on every target, the screenshots target included.
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version [`scripts/versions.env`](scripts/versions.env) pins (`cargo install cargo-shear --locked --version <version>`). [`scripts/python-tests.sh`](scripts/python-tests.sh) takes the training environment's folder, type-checks the training scripts with `ty` (from `training/permissions/requirements-dev.lock`, see the [training README](training/permissions/README.md)) and runs their tests; it fails if Python discovers no tests or skips any. It then runs the Hermes hook's tests on the same Python. [`scripts/clippy.sh`](scripts/clippy.sh) runs Clippy on every target, the screenshots target included.
 
 **EVY Lint** also type-checks the Pi hook (`runtimes/pi/evy-hook.ts`) with `tsc --strict` against the Pi package pinned in [`config/runtimes/pi/install.json`](config/runtimes/pi/install.json) and the types of the Node EVY installs. [`scripts/pi-hook-check.sh`](scripts/pi-hook-check.sh) holds the compiler options, and [`scripts/versions.env`](scripts/versions.env) the TypeScript and `@types/node` pins. The script then runs the hook's tests on the `node` on your `PATH`, which must run TypeScript files as Node 24 does. To run it locally, pass it a scratch folder (`scripts/pi-hook-check.sh "$(mktemp -d)"`); it installs into that folder, never into `runtimes/pi`.
 
@@ -138,7 +138,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi hook and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks, then type-checks and tests the Pi hook.
 
-**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, cargo-deny, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
+**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, cargo-deny, the audit of the npm and Python pins, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
@@ -192,12 +192,23 @@ which EVY cannot unify. Pushes to
 known vulnerability, a yanked version or an unmaintained direct dependency fails the run, and
 GitHub emails the failure. Pull requests skip the advisories, so a newly published advisory
 cannot turn an unrelated pull request red. To run every check locally, install cargo-deny at the
-version `deps.yml` pins (`cargo install cargo-deny --locked --version <version>`) and run the
-command below. Add a licence to `allow` only if it is compatible with GPL-3.0-only; ignore an
+version [`scripts/versions.env`](scripts/versions.env) pins
+(`cargo install cargo-deny --locked --version <version>`) and run the command below. Add a licence to `allow` only if it is compatible with GPL-3.0-only; ignore an
 advisory only with an `ignore` entry whose reason says why it cannot affect EVY.
 
 ```sh
 cargo deny --locked check
+```
+
+The same runs, and `scripts/check.sh`, audit the packages EVY pins outside `Cargo.lock`:
+[`scripts/audit-pins.sh`](scripts/audit-pins.sh) runs `npm audit` on Pi and the browser server and
+`pip-audit` on the two training locks. Any known vulnerability fails, unless
+[`scripts/advisory-exceptions.json`](scripts/advisory-exceptions.json) lists it with its date and
+the reason EVY can live with it; an entry that no longer matches a finding fails too. The audit
+does not cover pi-acp and Hermes, which are installed from GitHub source archives. To run it alone:
+
+```sh
+scripts/audit-pins.sh "$(mktemp -d)"
 ```
 
 [Dependabot](.github/dependabot.yml) opens update pull requests every Monday, for releases at
@@ -205,18 +216,17 @@ least seven days old. [`dependabot-auto-merge.yml`](.github/workflows/dependabot
 turns on auto-merge for each one, so it is squash-merged once the required checks pass and stays
 open if one fails. It updates the Cargo dependencies (minor and
 patch updates in one pull request, at most three open), the actions in the workflows and in
-`.github/actions/rust-setup`, the toolchain in `rust-toolchain.toml` and the hook revisions in
-`.pre-commit-config.yaml` (by hand, `prek update --freeze --cooldown-days 7` does the same).
+the composite actions in `.github/actions/`, the toolchain in `rust-toolchain.toml` and the hook
+revisions in `.pre-commit-config.yaml` (by hand, `prek update --freeze --cooldown-days 7` does the same).
 `rust-version` in `Cargo.toml` is the pinned toolchain's minor
 release (`1.100` for `1.100.1`): when a toolchain pull request moves to a new minor release,
 raise it by hand in a follow-up pull request. A Biome hook update also needs the version in
 `biome.json`'s `$schema` raised by hand, in a follow-up pull request. Dependabot never updates
-`gpui-pre` on its own: each `gpui-kit` release requires one exact `gpui-pre`, so a `gpui-kit`
+`gpui` on its own: each `gpui-kit` release requires one exact `gpui`, so a `gpui-kit`
 update brings it along in `Cargo.lock` (see `Cargo.toml`). Everything else stays manual: the
 hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
 `.txt` requirement files), recompiled as the
-[training README](training/permissions/README.md) shows; the npm, pipx and `install-action`
-tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
+[training README](training/permissions/README.md) shows; the tool versions in `scripts/versions.env`; and the pins in `config/runtimes/*/install.json`,
 `config/runtimes/toolchain.json` and `config/contracts/permission-classifier.json`.
 
 The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.

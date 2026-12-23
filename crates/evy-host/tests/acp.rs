@@ -45,6 +45,7 @@ struct Fixture {
     recall: Recall,
     commands: Commands,
     late_reply: LateReply,
+    deaf: Deaf,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +159,23 @@ struct LateReply {
     within: Duration,
     #[serde(rename = "after_ms", deserialize_with = "millis")]
     after: Duration,
+}
+
+/// A shell agent (run by [`LateReply::shell`]) that answers `initialize`, reads one prompt of
+/// `{session}`, closes its input, streams `{reply}` and goes on with `{then}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deaf {
+    script: String,
+    session: String,
+    reply: String,
+    /// `{then}` for an agent that keeps running with its output open.
+    stays: String,
+    /// `{then}` for an agent that exits shortly after, and the reason that gives.
+    exits: String,
+    exit_reason: String,
+    #[serde(rename = "drain_ms", deserialize_with = "millis")]
+    drain: Duration,
 }
 
 /// The file also holds the `src/acp.rs` unit-test data under `unit`.
@@ -605,6 +623,18 @@ fn requests(events: &[TurnEvent]) -> Vec<&PermissionRequest> {
         .collect()
 }
 
+fn tool_updates(events: &[TurnEvent]) -> Vec<(&str, Option<&str>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::ToolActivity(activity) => {
+                Some((activity.id.as_str(), activity.status.as_deref()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn withdrawn(events: &[TurnEvent]) -> Vec<&RequestKey> {
     events
         .iter()
@@ -701,6 +731,8 @@ async fn permission_replies_reach_the_agent_exactly_once() {
         let (events, outcome) = collect(rx).await;
         assert_eq!(outcome, TurnOutcome::EndTurn);
         assert_eq!(message_text(&events), answered_once(&expected));
+        // The agent closed the question's card after the answer.
+        assert!(tool_updates(&events).is_empty(), "{events:?}");
         assert!(withdrawn(&events).is_empty(), "{events:?}");
     }
     assert_logs_are_sanitized(&drain(&mut agent.logs));
@@ -769,6 +801,7 @@ async fn permission_unsupported_requests_are_answered_cancelled() {
         let (events, outcome) = collect(a.conn.prompt(&sid, keyword)).await;
         assert_eq!(outcome, TurnOutcome::EndTurn, "{keyword}");
         assert!(requests(&events).is_empty(), "{keyword}: {events:?}");
+        assert!(tool_updates(&events).is_empty(), "{keyword}: {events:?}");
         assert!(withdrawn(&events).is_empty(), "{keyword}: {events:?}");
         assert_eq!(
             message_text(&events),
@@ -1032,6 +1065,7 @@ async fn permission_withdrawn_on_shutdown() {
 
 /// While a request waits, an update for its own tool call is only the agent's card for the
 /// question and is dropped; a start with that id, and another tool's progress, still arrive.
+/// Once started, that id is a real tool call: its end arrives after the answer, untitled as it is.
 #[tokio::test]
 async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
     let dir = tempfile::tempdir().unwrap();
@@ -1062,16 +1096,13 @@ async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
         .unwrap();
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    let activity: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            TurnEvent::ToolActivity(activity) => Some((activity.id.as_str(), &activity.status)),
-            _ => None,
-        })
-        .collect();
+    let finished = Some(card.finished.as_str());
     assert_eq!(
-        activity,
-        [(card.tool_call.as_str(), &Some(card.finished.clone()))],
+        tool_updates(&events),
+        [
+            (p.tool_call.as_str(), finished),
+            (card.tool_call.as_str(), finished)
+        ],
         "{events:?}"
     );
     a.conn.shutdown(t()).await;
@@ -1337,4 +1368,65 @@ async fn output_after_exit_is_read_only_within_the_drain_window() {
     assert_eq!(late_session(late.within, acp).await.unwrap(), late.session);
     let err = late_session(late.after, acp).await.unwrap_err();
     assert!(format!("{err:#}").contains("exited"), "{err:#}");
+}
+
+/// A prompt the agent read is waiting when a later write to the agent fails. Both requests fail
+/// with one reason, which this returns with the connection.
+async fn write_to_a_deaf_agent(then: &str) -> (AcpConnection, String) {
+    let deaf = &FX.deaf;
+    let settings =
+        evy_host::config::Settings::defaults_with(|o| o.timing.acp.drain_after_exit = deaf.drain)
+            .unwrap();
+    let script = fill(
+        &deaf.script,
+        &[
+            ("session", &deaf.session),
+            ("reply", &deaf.reply),
+            ("then", then),
+        ],
+    );
+    let (program, args) = FX.late_reply.shell.split_first().unwrap();
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).arg(script);
+    let conn = spawn_command(cmd, &settings.engine().acp).await.conn;
+
+    let mut rx = conn.prompt(&deaf.session, &FX.prompts.hi);
+    // Sent once the input is closed, so the next write cannot succeed.
+    let first = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(first, TurnEvent::MessageChunk(deaf.reply.clone()));
+    let err = timeout(t(), conn.new_session(&FX.cwd))
+        .await
+        .expect("the request that could not be written stalled")
+        .unwrap_err();
+    let (_, outcome) = collect(rx).await;
+    let reason = timeout(t(), conn.closed()).await.unwrap();
+    assert!(format!("{err:#}").contains(&reason), "{err:#}");
+    assert!(
+        matches!(&outcome, TurnOutcome::Failed(why) if why.contains(&reason)),
+        "{outcome:?}"
+    );
+    (conn, reason)
+}
+
+#[tokio::test]
+async fn failed_write_closes_the_connection_of_an_agent_that_runs_on() {
+    let (conn, reason) = write_to_a_deaf_agent(&FX.deaf.stays).await;
+    let pid = i32::try_from(conn.pid().unwrap()).unwrap();
+    assert!(process_exists(pid), "the agent was meant to stay alive");
+    assert!(reason.contains("writing to the agent failed"), "{reason}");
+    assert!(conn.new_session(&FX.cwd).await.is_err());
+    drop(conn);
+    timeout(FX.timeouts.exit_bound, async {
+        while process_exists(pid) {
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("child {pid} outlived its connection"));
+}
+
+#[tokio::test]
+async fn failed_write_does_not_hide_the_exit_code() {
+    let (_conn, reason) = write_to_a_deaf_agent(&FX.deaf.exits).await;
+    assert_eq!(reason, FX.deaf.exit_reason);
 }

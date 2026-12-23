@@ -413,20 +413,24 @@ impl RuntimeAdapter for PiAdapter {
         let (conn, info) = AcpConnection::spawn(launch.spec.command(), log.clone(), &self.acp)
             .await
             .context("starting Pi")?;
-        if let Some(pid) = conn.pid() {
-            *self
-                .group
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pid);
-            let marker = path_text(installed.dir())?;
-            if let Err(e) =
-                ProcessRecord::new(pid, marker).and_then(|r| r.write(&self.record_path()))
-            {
-                log.warn(
+        let pid = conn.pid().context("pi-acp exited at once")?;
+        *self
+            .group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pid);
+        // Without its record, a host that starts after a crash could not end it.
+        let recorded = path_text(installed.dir())
+            .and_then(|marker| ProcessRecord::new(pid, marker))
+            .and_then(|record| record.write(&self.record_path()))
+            .context("recording pi-acp");
+        if let Err(error) = recorded {
+            if let Err(e) = self.stop().await {
+                log.error(
                     RuntimeKind::Pi.as_str(),
-                    format!("recording pi-acp failed: {e:#}"),
+                    format!("stopping Pi after a failed start: {e:#}"),
                 );
             }
+            return Err(error);
         }
         Ok(StartedRuntime {
             conn,
@@ -559,6 +563,9 @@ mod tests {
     struct LaunchCase {
         installs: String,
         program: String,
+        /// In place of `program`: writes its pid to the workspace's `pid` and answers every ACP
+        /// request.
+        fake_program: String,
         args: Vec<String>,
         path_first: Vec<String>,
         home: String,
@@ -954,6 +961,37 @@ mod tests {
         let missing = a.native.for_start(&a.installer).await.unwrap_err();
         assert_eq!(format!("{error:#}"), format!("{missing:#}"));
         assert!(a.group.lock().unwrap().is_none());
+    }
+
+    /// Without its record a crashed host's pi-acp could not be ended, so the start fails and
+    /// ends it.
+    #[tokio::test]
+    async fn a_pi_that_cannot_be_recorded_fails_the_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, installed) = launching(tmp.path());
+        a.installer
+            .seed(install::packaged(RuntimeKind::Pi).unwrap());
+        crate::runtime::browser::seed_server(&a.installer);
+        let program = PathBuf::from(fill(
+            &FX.launch.program,
+            &[("install", installed.dir().to_str().unwrap())],
+        ));
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, &FX.launch.fake_program).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Where the record is written first: only writing it fails.
+        let mut blocked = a.record_path().into_os_string();
+        blocked.push(".tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+
+        let result = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+        let error = format!("{:#}", result.expect_err("the start fails"));
+        assert!(error.contains("recording pi-acp"), "{error}");
+        let pid = std::fs::read_to_string(a.workspace().join("pid")).unwrap();
+        assert!(!process::group_alive(pid.trim().parse().unwrap()));
+        assert!(a.group.lock().unwrap().is_none());
+        assert!(!a.record_path().exists());
     }
 
     /// A hook that cannot be written fails the launch: nothing is started without it.

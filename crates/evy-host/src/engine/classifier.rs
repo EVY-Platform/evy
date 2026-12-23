@@ -14,8 +14,12 @@
 //! and the worker skips queued jobs whose callers have gone away.
 //!
 //! Each prediction is turned into the decision table's terms ([`policy::Prediction`]) and
-//! joined with the table's answer by [`policy::join`]: it can add a check, never remove one. A
-//! classifier that cannot start, or a prediction that fails, leaves the table's answer.
+//! joined with the table's answer by [`policy::join`]: it can add a check, never remove one.
+//!
+//! The classifier is a required part, but nothing enforces that yet: today, when it cannot start,
+//! the engine only reports it and decides every step without it
+//! (`docs/plans/2026-12-16-mandatory-permission-checks.md` changes that). A prediction that fails
+//! leaves that one step to the table's answer.
 
 mod bundle;
 mod features;
@@ -608,7 +612,8 @@ impl Classifier {
 
 /// Verify the packaged bundle, load the pinned library for this platform from `library_dir` and
 /// check parity with the golden vectors. Blocking: the engine calls it on a blocking thread at
-/// every start. An error leaves the decision table alone in charge.
+/// every start. On an error the engine today reports the classifier unavailable and carries on
+/// without a required part (see the module documentation).
 pub(crate) fn start(
     settings: &ClassifierSettings,
     library_dir: &Path,

@@ -14,10 +14,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use data_encoding::HEXLOWER;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -126,6 +129,33 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// Set `pragma`, waiting up to `busy_timeout` for another connection that is writing.
+///
+/// Switching to WAL upgrades a read transaction to a write one, and SQLite reports that as busy
+/// at once instead of applying the connection's busy timeout. It cannot run inside a transaction
+/// either, so wait for the other writer with an immediate one, which does honour the timeout, and
+/// try again.
+pub(crate) fn set_pragma(
+    conn: &mut Connection,
+    pragma: &str,
+    value: &str,
+    busy_timeout: Duration,
+) -> rusqlite::Result<()> {
+    let started = Instant::now();
+    loop {
+        match conn.pragma_update(None, pragma, value) {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && started.elapsed() < busy_timeout =>
+            {
+                conn.transaction_with_behavior(TransactionBehavior::Immediate)?
+                    .rollback()?;
+            }
+            done => return done,
+        }
+    }
+}
+
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
@@ -140,10 +170,12 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut conn =
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(settings.busy_timeout)?;
         for (pragma, value) in &STORAGE.pragmas {
-            conn.pragma_update(None, pragma, value)?;
+            set_pragma(&mut conn, pragma, value, settings.busy_timeout)
+                .with_context(|| format!("setting {pragma} on {}", path.display()))?;
         }
         conn.execute_batch(STORE_SQL)
             .context("creating the store schema")?;

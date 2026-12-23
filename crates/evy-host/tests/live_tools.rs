@@ -1,8 +1,9 @@
 //! Packaged Pi/Hermes MCP check, and Pi's context window with a prompt longer than 32,768 tokens,
 //! with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port,
 //! injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides are ignored).
-//! Installs the runtimes on first use; no model, accounts or free port needed.
-//! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
+//! Installs the runtimes on first use; no model or accounts needed. The default Ollama port must be
+//! free, as the tests check that nothing goes there: quit Ollama first. Run with
+//! `cargo test -p evy-host --test live_tools -- --ignored --nocapture --test-threads=1`.
 //!
 //! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; the
 //! fixture model server itself is [`support::scripted_model`]. Waits are the shared test

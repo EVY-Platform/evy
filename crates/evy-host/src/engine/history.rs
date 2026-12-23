@@ -58,17 +58,17 @@ pub(super) struct HistoryWorker {
 impl HistoryWorker {
     pub fn start(
         store: Arc<Store>,
-        permissions: Option<&PermissionStore>,
+        permissions: &PermissionStore,
         gate: Option<Gate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
         log: LogSink,
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let permissions = permissions.map(|store| PermissionHistory {
-            path: store.path().to_owned(),
-            timeout: store.settings().busy_timeout,
-            limit: store.settings().limits.history_rows,
-        });
+        let permissions = PermissionHistory {
+            path: permissions.path().to_owned(),
+            timeout: permissions.settings().busy_timeout,
+            limit: permissions.settings().limits.history_rows,
+        };
         let task = tokio::spawn(run(
             store,
             gate,
@@ -111,7 +111,7 @@ async fn run(
     mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
     mut stop: oneshot::Receiver<()>,
     log: LogSink,
-    permissions: Option<PermissionHistory>,
+    permissions: PermissionHistory,
 ) {
     loop {
         let request = tokio::select! {
@@ -125,7 +125,7 @@ async fn run(
         let (store, gate) = (store.clone(), gate.clone());
         match request {
             HistoryRequest::Permissions { reply } => {
-                let permissions = permissions.clone();
+                let reader = permissions.clone();
                 answer(
                     reply,
                     &log,
@@ -133,8 +133,6 @@ async fn run(
                     "permission history".to_owned(),
                     "EVY couldn't load what it has done.",
                     move || {
-                        let reader = permissions
-                            .ok_or_else(|| anyhow::anyhow!("permission store unavailable"))?;
                         let conn = Connection::open_with_flags(
                             &reader.path,
                             OpenFlags::SQLITE_OPEN_READ_ONLY,

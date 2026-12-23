@@ -165,6 +165,46 @@ class WireCases(unittest.TestCase):
         self.assertEqual(detail, step["expect"]["arguments" if outcome == "pass" else "message"])
 
 
+class HermesOutcomes(unittest.TestCase):
+    """Outcomes only Hermes has, so the wire cases shared with Pi do not carry them."""
+
+    def setUp(self):
+        environment = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(environment)))
+        self.hooks = load([])
+        ROUTE.answer = {"status": 200, "body": {"decision": "allow", "operation": "op-a", "result": 0}}
+        self.assertIsNone(
+            self.hooks["pre_tool_call"](tool_name="read", args={}, session_id="ses-1", tool_call_id="call-1", **IDS)
+        )
+        ROUTE.answer = {"status": 200, "body": {}}
+
+    def result(self, status, error_type):
+        """What the hook sends for a result of the allowed call's id."""
+        ROUTE.seen = []
+        self.hooks["post_tool_call"](
+            tool_name="read",
+            args={},
+            result="",
+            session_id="ses-1",
+            tool_call_id="call-1",
+            duration_ms=1,
+            status=status,
+            error_type=error_type,
+            error_message=None,
+            **IDS,
+        )
+        return [sent["body"] for sent in ROUTE.seen]
+
+    def test_a_call_that_timed_out_is_reported_as_failed(self):
+        failed = {"verb": "report", "operation": "op-a", "outcome": "failed"}
+        self.assertEqual(self.result("timeout", "tool_timeout"), [failed])
+
+    def test_unreadable_arguments_leave_the_running_calls_operation_in_place(self):
+        self.assertEqual(self.result("error", "invalid_tool_arguments"), [])
+        completed = {"verb": "report", "operation": "op-a", "outcome": "completed"}
+        self.assertEqual(self.result("ok", None), [completed])
+
+
 def case_test(case):
     def test(self):
         self.assertLessEqual(set(case), KNOWN["case"])
