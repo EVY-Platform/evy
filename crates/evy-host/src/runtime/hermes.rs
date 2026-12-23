@@ -1,40 +1,16 @@
-//! Hermes adapter: Hermes installed in EVY's data folder (see [`install`]), a long-lived
-//! `hermes gateway run` child plus a disposable `hermes -p evy acp` process per ACP connection,
-//! all in one process group.
-//!
-//! | | |
-//! | --- | --- |
-//! | `prepare` | install the pinned uv, Python, Hermes and browser server if missing, and write EVY's hook plugin and the profile's config |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); start `hermes gateway run` in its own process group, with its lock folder in the data folder, and record it; then, side by side, wait until the gateway takes a client (`hermes -p evy gateway attach`) and start `hermes -p evy acp` once, in the gateway's group (ACP's `initialize` and `session/list` do not contact the gateway; an early `session/new` would make Hermes start a gateway of its own, and none can be sent until the start returns, which takes both). A start that fails leaves nothing running |
-//! | `import_history` | hand the turns to the import script (`import`), run with the install's Python. No rename call: titles stay in EVY |
-//! | `discard_session` | nothing (old sessions stay in the profile) |
-//! | `stop` | end the gateway's group, then every process a command left running (see [`crate::runtime::marks::MarkPlace`]) |
-//! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process |
-//!
-//! The children's environment is the toolchain's allow-list, the real `HOME` and the launch
-//! section of `config/runtimes/hermes/install.json`: nothing from the owner's own Hermes setup
-//! (`~/.hermes`, `HERMES_*`, `PYTHONPATH`) reaches it, and the gateway never takes the per-user
-//! lock in `~/.local/state/hermes`.
-//!
-//! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see
-//! [`native_tools`]), which the profile enables alone (`plugins.enabled`). The hooks fire in the
-//! gateway, which runs the tools; each `hermes acp` process imports the plugin too and gets the
-//! same environment. Hermes skips a plugin that fails to import and carries on, so such a plugin
-//! never attaches. The enabled groups add their toolsets to the profile.
-//!
-//! Paths and versions come from `config/runtimes/hermes/install.json`, timings from
+//! Hermes adapter: Hermes installed in EVY's data folder (see [`install`]), a long-lived `hermes
+//! gateway run` child plus a disposable `hermes -p evy acp` process per ACP connection, all in one
+//! process group. Paths and versions come from `config/runtimes/hermes/install.json`, timings from
 //! `config/timing.json`.
 //!
-//! Facts: the gateway (not `hermes acp`) owns `state.db` and runs turns, so closing the ACP
-//! process's stdin does **not** cancel a turn. Re-importing an existing session id fails with
-//! `revision_conflict` (the engine always passes a fresh id). Never write `state.db` directly.
-//! Never hard-kill mid-turn (the session blocks for minutes behind a stale lock): `session/cancel`
-//! and wait, close stdin, then stop the group. On SIGTERM the gateway exits after about two
-//! seconds with status 1, by design. It opens no TCP port; its control socket is
-//! `$HERMES_HOME/gateway.sock`, or, when that path is too long for a socket,
-//! `hermes-gw-<hash>/control.sock` in a temporary folder. It reuses that folder and leaves it
-//! behind when it stops.
-//! Capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
+//! The gateway (not `hermes acp`) owns `state.db` and runs turns, so closing the ACP process's
+//! stdin does **not** cancel a turn. Never write `state.db` directly, and never hard-kill mid-turn
+//! (the session blocks for minutes behind a stale lock): `session/cancel` and wait, close stdin,
+//! then stop the group.
+//!
+//! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see [`native_tools`]).
+//! Its hooks fire in the gateway, which runs the tools; each `hermes acp` process imports the
+//! plugin too and gets the same environment.
 
 mod import;
 
@@ -126,6 +102,7 @@ struct Gateway {
     group: u32,
 }
 
+/// ACP capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -220,6 +197,10 @@ impl HermesAdapter {
         })
     }
 
+    /// The children's environment: the toolchain's allow-list, the real `HOME` and the launch
+    /// section of the recipe. Nothing from the owner's own Hermes setup (`~/.hermes`, `HERMES_*`,
+    /// `PYTHONPATH`) reaches it, and the gateway never takes the per-user lock in
+    /// `~/.local/state/hermes`.
     fn environment(
         &self,
         installed: &Installed,
@@ -267,6 +248,10 @@ impl HermesAdapter {
     /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
     /// Overwrites both every time, so EVY's copy and settings always win. The groups are
     /// `launch`'s.
+    ///
+    /// The profile enables EVY's plugin alone (`plugins.enabled`) and adds the toolsets of the
+    /// enabled groups. Hermes skips a plugin that fails to import, so such a plugin never attaches
+    /// a session.
     fn write_files(&self, launch: &LaunchGroups) -> Result<()> {
         for dir in [self.workspace(), self.locks_dir()] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -324,6 +309,10 @@ impl HermesAdapter {
         }
     }
 
+    /// Starts the gateway in its own process group. It opens no TCP port; its control socket is
+    /// `$HERMES_HOME/gateway.sock`, or, when that path is too long for a socket,
+    /// `hermes-gw-<hash>/control.sock` in a temporary folder, which it reuses and leaves behind
+    /// when it stops.
     fn run_gateway(&self, spec: &LaunchSpec) -> Result<Gateway> {
         let log_path = self.gateway_log();
         std::fs::create_dir_all(self.layout.logs_dir())
@@ -364,6 +353,10 @@ impl HermesAdapter {
 
     /// Waits until the gateway `group` takes clients and, meanwhile, starts ACP once; both have
     /// until the ready timeout. The first failure drops the other.
+    ///
+    /// They may run side by side because ACP's `initialize` and `session/list` do not contact the
+    /// gateway. An early `session/new` would make Hermes start a gateway of its own, and none can
+    /// be sent until the start returns, which takes both.
     async fn bring_up(
         &self,
         specs: &HermesLaunchSpecs,
@@ -404,8 +397,9 @@ impl HermesAdapter {
     }
 
     /// Stops the gateway this adapter started (SIGTERM to its group, the stop timeout, then
-    /// SIGKILL), then one a crashed host recorded. A gateway stopped this way exits with status
-    /// 1; that is normal.
+    /// SIGKILL), then one a crashed host recorded, if it is still that process, then what their
+    /// commands left running. On SIGTERM the gateway exits after about two seconds with status 1,
+    /// by design.
     async fn stop_gateway(&self) -> Result<process::LeftRunning> {
         let gateway = self.gateway.lock().await.take();
         let poll = self.lifecycle.ready_retry;
@@ -417,6 +411,10 @@ impl HermesAdapter {
             tokio::select! {
                 biased;
                 _ = &mut stop => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "this only reaps the leader: end_recorded below ends what is left"
+                    )]
                     let _ = tokio::time::timeout(stop_timeout, gateway.child.wait()).await;
                 }
                 _ = gateway.child.wait() => {
@@ -503,6 +501,10 @@ where
             RuntimeKind::Hermes.as_str(),
             format!("Hermes gateway not ready yet (attempt {attempts}): {error:#}"),
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the pause between two readiness probes of a gateway that announces nothing"
+        )]
         tokio::time::sleep(retry).await;
     }
 }
@@ -596,6 +598,8 @@ impl RuntimeAdapter for HermesAdapter {
         })
     }
 
+    /// Hands the turns to the import script (`import`), run with the install's Python. Importing an
+    /// existing session id again fails with `revision_conflict`. Titles stay in EVY.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         self.import_with(&self.installed()?, session_id, turns)
             .await
@@ -632,9 +636,13 @@ impl HermesAdapter {
             "unsupported Hermes session id {session_id:?}"
         );
         let file = self.import_file(session_id);
-        let _staged = import::stage(&file, session_id, path_text(&self.workspace())?, turns)?;
+        let staged = import::stage(&file, session_id, path_text(&self.workspace())?, turns)?;
         let launch = self.import_launch(installed, &file)?;
-        import::run(&launch, session_id, self.lifecycle.import_timeout).await
+        let ran = import::run(&launch, session_id, self.lifecycle.import_timeout).await;
+        match (ran, staged.remove()) {
+            (Err(failed), Err(left)) => Err(failed.context(format!("{left:#}"))),
+            (ran, removed) => ran.and(removed),
+        }
     }
 
     /// `<python> - <import file>` with the profile's `HERMES_HOME` and the Hermes source on

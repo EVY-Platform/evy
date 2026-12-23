@@ -1,39 +1,10 @@
-//! From a native tool call to policy facts: what a runtime's hook sent (its own tool name and
-//! the arguments as the model wrote them), with what the host observed on disk for a file tool
+//! From a native tool call to policy facts: what a runtime's hook sent (its own tool name and the
+//! arguments as the model wrote them), with what the host observed on disk for a file tool
 //! ([`observe`]), becomes the [`Facts`] the decision table assesses.
 //!
 //! The mapping is a resource, `config/contracts/tool-facts.json`, so both runtimes are described
-//! the same way and an equivalent effect through another route builds the same facts:
-//!
-//! | Route | Facts |
-//! | --- | --- |
-//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, a Hermes argument no checked path binds, a Hermes path that is not absolute, or a Pi path whose `..` could mean another file is refused. |
-//! | Shell (`bash`, `terminal`) | The workspace, or nothing established (below). |
-//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `fill`, ...) | The page, or nothing established (below). |
-//! | Any other tool | Nothing is established: the operation pauses. |
-//!
-//! **Shell.** The folder the command runs in and every other word of its text are each resolved as
-//! a path, lexically (`.` and `..`). With all of them inside the runtime's workspace and no shell
-//! syntax, the resource is the workspace. A command that names a path outside it, or uses shell
-//! syntax that can hide what it touches, has a resource that is not established (the contract's
-//! `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not
-//! isolate the shell. A program from the contract's read-only list with no shell syntax reads; any
-//! other command runs.
-//!
-//! **Browser.** Each tool is a step: one that opens an address (the address is its argument), one
-//! that reads or acts on a page (the page is its argument, else the selected page), or one that
-//! only lists or closes pages, which is routine. A page is the address the server's latest
-//! structured list of open pages gives it ([`Pages`]).
-//!
-//! - With an `http`/`https` address the resource is that page, private to the owner (the browser
-//!   is theirs and signed in). What the page is comes from its site's subject: the local model
-//!   names it once per site from the address and the title ([`Subjects`], filled by the engine),
-//!   and the contract's `subjects` map each subject to a resource of the decision table.
-//! - Until a site's subject is known, and when the model cannot name it, nothing is established and
-//!   the step still runs. So it is with no known address: Phase 1 does not look inside the browser
-//!   (redirects, pop-ups and what a script does are not seen).
-//! - The site (host and port) is the operation's account, so a grant given on a page holds for that
-//!   site only. The site and the page's title are its names, which the owner's request can name.
+//! the same way and an equivalent effect through another route builds the same facts. A tool it
+//! does not list establishes nothing, and the operation pauses.
 //!
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
@@ -114,6 +85,8 @@ pub(crate) enum ToolRule {
     },
 }
 
+/// What a browser tool does: opens an address, reads or acts on a page, or only lists or closes
+/// pages, which is routine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BrowserStep {
@@ -414,6 +387,10 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
     }
 }
 
+/// A file tool's call on the path the host resolved and judged after links. Inside the workspace or
+/// outside it, it is an ordinary file of the owner's, named by its absolute path. A change records
+/// the version the host read: the digest of an existing file, which makes a write an edit, or that
+/// the file is new. A path the host cannot establish establishes nothing, so the operation pauses.
 fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Derived {
     let target = match observed {
         Observation::File(target) => target,
@@ -459,6 +436,11 @@ fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Der
     }
 }
 
+/// A command. The folder it runs in and every other word of its text are each resolved as a path.
+/// With all of them inside the workspace and no shell syntax, the resource is the workspace.
+/// Otherwise the resource is not established, with nothing sensitive claimed, and the command still
+/// runs: Phase 1 does not isolate the shell. A program from the read-only list with no shell syntax
+/// reads; any other command runs.
 fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
     let rules = &TOOL_FACTS.shell;
     let folder = folder
@@ -504,6 +486,10 @@ fn listed(effect: EffectKind) -> Derived {
 /// `http`/`https` address nothing is established. With one, the page's site decides what it is:
 /// the resource its subject maps to, or, while `subjects` has no answer for the site, nothing
 /// established and a question for the local model.
+///
+/// A step with nothing established still runs: Phase 1 does not look inside the browser (redirects,
+/// pop-ups and what a script does are not seen). A page is private to the owner, because the
+/// browser is theirs and signed in. Its site and title are the names the owner's request can use.
 fn page_facts(
     effect: EffectKind,
     target: Option<(&str, Option<&str>)>,

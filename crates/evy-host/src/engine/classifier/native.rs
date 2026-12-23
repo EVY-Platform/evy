@@ -326,11 +326,11 @@ impl Scorer for Models {
 mod tests {
     use serde_json::Value;
 
-    use super::super::bundle::tests::{edit_manifest, synthetic};
-    use super::super::bundle::{self, Files, model_file};
-    use super::super::tests::{read_bundle, real_bundle, real_library, settings};
-    use super::super::*;
     use crate::digest::sha256_hex;
+    use crate::engine::classifier::bundle::tests::{edit_manifest, synthetic};
+    use crate::engine::classifier::bundle::{self, Files, model_file};
+    use crate::engine::classifier::tests::{read_bundle, real_bundle, real_library, settings};
+    use crate::engine::classifier::*;
 
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
     fn swap_models(files: &mut Files<Vec<u8>>, a: Head, b: Head) {

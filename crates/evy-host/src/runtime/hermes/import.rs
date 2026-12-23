@@ -9,17 +9,30 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 
 use crate::contracts::{HERMES_SESSION, SESSIONS};
+use crate::disk::remove_if_present;
 use crate::runtime::HistoryTurn;
 use crate::runtime::files::write_atomic;
 use crate::runtime::process::LaunchSpec;
 
 const IMPORT_SCRIPT: &str = include_str!("../../../../../runtimes/hermes/import_session.py");
 
-/// The staging file, a full copy of the chat. It is removed when this is dropped.
+/// The staging file, a full copy of the chat. [`Staged::remove`] ends it; a drop, when the import
+/// is cancelled, removes it too.
 pub(super) struct Staged(PathBuf);
+
+impl Staged {
+    /// Removes the file. An error leaves the copy on disk, so the owner must hear of it.
+    pub(super) fn remove(self) -> Result<()> {
+        remove_if_present(&self.0).context("a copy of the chat is left on disk")
+    }
+}
 
 impl Drop for Staged {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a drop cannot report it: after `remove` the file is gone or the error is known, and a cancelled import has nobody to tell"
+        )]
         let _ = std::fs::remove_file(&self.0);
     }
 }
@@ -52,7 +65,10 @@ pub(super) async fn run(launch: &LaunchSpec, session_id: &str, timeout: Duration
         .take()
         .context("the import's stdin is missing")?;
     let run = async {
-        // A script that stops reading early still reports through its exit status.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a script that stops reading early still reports through its exit status"
+        )]
         let _ = stdin.write_all(IMPORT_SCRIPT.as_bytes()).await;
         drop(stdin);
         child.wait_with_output().await

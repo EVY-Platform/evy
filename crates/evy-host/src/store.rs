@@ -212,6 +212,10 @@ impl Store {
         let (value, records) = f(&tx)?;
         tx.commit().context("committing")?;
         for r in &records {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "without a subscriber there is nobody to tell: a later one reads the store"
+            )]
             let _ = self.feed.send(r.clone());
         }
         drop(conn);

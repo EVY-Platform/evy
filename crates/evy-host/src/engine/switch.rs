@@ -1,12 +1,9 @@
 //! Runtime hot-swap. One switch at a time; a second request during a switch is refused with a log
 //! line; a request for the already selected runtime is a no-op.
 //!
-//! | Step | What happens |
-//! | --- | --- |
-//! | Prepare | Target `check_settings()` and `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
-//! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded: [`Core::finish_turn`] has run). The user can still cancel it. |
-//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it in one stop task, then `start()` the target in a launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
-//! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
+//! The steps are `SwitchStep`: Prepare (`request_switch`), Drain (`on_switch_prepared`), Start
+//! (`continue_switch`), Commit (`on_switch_started`) and, if one of the last two fails, `RollBack`
+//! (`roll_back`).
 //!
 //! Progress is published as `HostSnapshot::switch`. A failed switch's error is published once it
 //! has ended, rollback included, and stays there until the next switch starts.
@@ -15,6 +12,7 @@ use anyhow::Result;
 
 use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
+use crate::channel;
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
 use crate::runtime::install::ProgressSink;
@@ -34,7 +32,7 @@ pub(super) struct Switch {
 impl Switch {
     /// While the switch runs: never an error, since the app reads an error as "the switch is
     /// over" and unlocks the switcher.
-    pub fn status(&self) -> SwitchStatus {
+    pub(super) fn status(&self) -> SwitchStatus {
         SwitchStatus {
             from: self.from,
             to: self.to,
@@ -45,7 +43,7 @@ impl Switch {
     }
 
     /// Once the switch has ended (failed, rollback done): with its error.
-    pub fn ended(self) -> SwitchStatus {
+    pub(super) fn ended(self) -> SwitchStatus {
         let status = self.status();
         SwitchStatus {
             error: self.error,
@@ -54,16 +52,18 @@ impl Switch {
     }
 
     /// Prompts are refused from Drain on.
-    pub fn admission_closed(&self) -> bool {
+    pub(super) fn admission_closed(&self) -> bool {
         self.step != SwitchStep::Prepare
     }
 
-    pub fn draining(&self) -> bool {
+    pub(super) fn draining(&self) -> bool {
         self.step == SwitchStep::Drain
     }
 }
 
 impl Core {
+    /// Prepare: checks the target's settings and prepares it in a task, while the current runtime
+    /// keeps answering. A failure changes nothing.
     pub(super) fn request_switch(&mut self, to: RuntimeKind) {
         if self.closing.is_some() {
             self.log.info(
@@ -117,7 +117,7 @@ impl Core {
         let tx = self.tasks_tx.clone();
         let work = async move {
             let progress = ProgressSink::new(move |step| {
-                let _ = tx.send(TaskMsg::Progress { op, step });
+                channel::tell(&tx, TaskMsg::Progress { op, step });
             });
             // Before the current runtime is stopped for one that would refuse to start.
             let result = match adapter.check_settings() {
@@ -132,6 +132,8 @@ impl Core {
         });
     }
 
+    /// Drain: new prompts are refused with a clear message, and the active turn runs to its end. The
+    /// user can still cancel it.
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -160,8 +162,12 @@ impl Core {
         }
     }
 
-    /// Leaves Drain once the active turn is durably finalized and no launch is in flight.
-    /// Called after every input, so it is the one place Drain ends.
+    /// Leaves Drain once the active turn is durably finalized ([`Core::finish_turn`] has run, so its
+    /// commit is done or its failure recorded) and no launch is in flight. Called after every
+    /// input, so it is the one place Drain ends.
+    ///
+    /// Start: takes the current connection out of `Running`, so its exit is never supervised, and
+    /// stops that runtime. The target starts after a stop that succeeded, and only then.
     pub(super) fn continue_switch(&mut self) {
         let Some(s) = &self.switch else {
             return;
@@ -193,6 +199,8 @@ impl Core {
         self.stop(conn, from, start);
     }
 
+    /// Commit: saves the selection. The runtime is then `Ready` and takes prompts again. A failed
+    /// start or a failed save rolls back.
     pub(super) fn on_switch_started(&mut self, result: Result<StartedRuntime>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -231,6 +239,7 @@ impl Core {
         self.check_model_context();
     }
 
+    /// `RollBack`: stops the target and starts the previous runtime, which stays selected.
     fn roll_back(
         &mut self,
         target_conn: Option<std::sync::Arc<crate::acp::AcpConnection>>,

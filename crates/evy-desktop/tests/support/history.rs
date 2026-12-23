@@ -14,13 +14,13 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use evy_host::api::{AuditView, HistoryRequest};
+use evy_host::api::{AuditView, HistoryRequest, Reply};
 use evy_host::store::Store;
 use gpui::{ForegroundExecutor, Task};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Asked {
+pub(crate) enum Asked {
     Permissions,
     List,
     Open(String),
@@ -35,13 +35,13 @@ struct State {
     asked: Vec<Asked>,
 }
 
-pub struct FakeHistory {
+pub(crate) struct FakeHistory {
     state: Rc<RefCell<State>>,
     _task: Task<()>,
 }
 
 impl FakeHistory {
-    pub fn start(
+    pub(crate) fn start(
         store: Arc<Store>,
         executor: &ForegroundExecutor,
     ) -> (mpsc::UnboundedSender<HistoryRequest>, FakeHistory) {
@@ -68,15 +68,15 @@ impl FakeHistory {
         (tx, FakeHistory { state, _task: task })
     }
 
-    pub fn set_permissions(&self, rows: Vec<AuditView>) {
+    pub(crate) fn set_permissions(&self, rows: Vec<AuditView>) {
         self.state.borrow_mut().permissions = rows;
     }
 
-    pub fn hold(&self) {
+    pub(crate) fn hold(&self) {
         self.state.borrow_mut().holding = true;
     }
 
-    pub fn resume(&self) {
+    pub(crate) fn resume(&self) {
         let mut state = self.state.borrow_mut();
         state.holding = false;
         while let Some(request) = state.held.pop_front() {
@@ -84,12 +84,12 @@ impl FakeHistory {
         }
     }
 
-    pub fn held(&self) -> Vec<Asked> {
+    pub(crate) fn held(&self) -> Vec<Asked> {
         self.state.borrow().held.iter().map(asked).collect()
     }
 
     /// Answer the oldest queued request from the store as it is now. Panics if none is queued.
-    pub fn release(&self) -> Asked {
+    pub(crate) fn release(&self) -> Asked {
         let mut state = self.state.borrow_mut();
         let request = pop(&mut state.held, None);
         let what = asked(&request);
@@ -98,25 +98,25 @@ impl FakeHistory {
     }
 
     /// Fail the oldest queued request with `message`. Panics if none is queued.
-    pub fn fail(&self, message: &str) {
+    pub(crate) fn fail(&self, message: &str) {
         let request = pop(&mut self.state.borrow_mut().held, None);
         reject(request, message);
     }
 
     /// Answer the oldest queued request for `what` (skipping older ones for something else) from
     /// the store as it is now. Panics if none is queued.
-    pub fn release_first(&self, what: &Asked) {
+    pub(crate) fn release_first(&self, what: &Asked) {
         let mut state = self.state.borrow_mut();
         let request = pop(&mut state.held, Some(what));
         answer(&state, request);
     }
 
     /// Fail the oldest queued request for `what` with `message`. Panics if none is queued.
-    pub fn fail_first(&self, what: &Asked, message: &str) {
+    pub(crate) fn fail_first(&self, what: &Asked, message: &str) {
         reject(pop(&mut self.state.borrow_mut().held, Some(what)), message);
     }
 
-    pub fn take_asked(&self) -> Vec<Asked> {
+    pub(crate) fn take_asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.state.borrow_mut().asked)
     }
 }
@@ -143,25 +143,17 @@ fn asked(request: &HistoryRequest) -> Asked {
 /// [`FakeHistory::set_permissions`], never from the permission database.
 fn answer(state: &State, request: HistoryRequest) {
     match request {
-        HistoryRequest::Permissions { reply } => drop(reply.send(Ok(state.permissions.clone()))),
+        HistoryRequest::Permissions { reply } => send(reply, Ok(state.permissions.clone())),
         HistoryRequest::List { reply } => {
-            let _ = reply.send(
-                state
-                    .store
-                    .history_summaries()
-                    .map_err(|e| format!("{e:#}")),
-            );
+            let list = state.store.history_summaries();
+            send(reply, list.map_err(|e| format!("{e:#}")));
         }
         HistoryRequest::Open {
             conversation_id,
             reply,
         } => {
-            let _ = reply.send(
-                state
-                    .store
-                    .history(&conversation_id)
-                    .map_err(|e| format!("{e:#}")),
-            );
+            let chat = state.store.history(&conversation_id);
+            send(reply, chat.map_err(|e| format!("{e:#}")));
         }
     }
 }
@@ -169,8 +161,16 @@ fn answer(state: &State, request: HistoryRequest) {
 fn reject(request: HistoryRequest, message: &str) {
     let message = message.to_owned();
     match request {
-        HistoryRequest::Permissions { reply } => drop(reply.send(Err(message))),
-        HistoryRequest::List { reply } => drop(reply.send(Err(message))),
-        HistoryRequest::Open { reply, .. } => drop(reply.send(Err(message))),
+        HistoryRequest::Permissions { reply } => send(reply, Err(message)),
+        HistoryRequest::List { reply } => send(reply, Err(message)),
+        HistoryRequest::Open { reply, .. } => send(reply, Err(message)),
     }
+}
+
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a view may drop a read it no longer wants, as with the engine"
+)]
+fn send<T>(reply: Reply<T>, result: Result<T, String>) {
+    let _ = reply.send(result);
 }

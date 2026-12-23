@@ -25,7 +25,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use evy_test_support::processes::alive;
+use evy_test_support::processes::{alive, assert_exits, read_pid_file};
 use evy_test_support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -260,11 +260,7 @@ async fn wait_log(
 }
 
 fn drain(logs: &mut mpsc::UnboundedReceiver<LogLine>) -> Vec<LogLine> {
-    let mut out = Vec::new();
-    while let Ok(l) = logs.try_recv() {
-        out.push(l);
-    }
-    out
+    std::iter::from_fn(|| logs.try_recv().ok()).collect()
 }
 
 fn write_session(state_dir: &Path, id: &str, messages: &[(&str, &str)]) {
@@ -426,8 +422,13 @@ async fn replay_isolation_with_paused_consumer() {
         "{lines:?}"
     );
     let rx = a.conn.prompt(&h.session, &h.fresh);
-    // Consumer deliberately paused: let everything arrive before reading.
-    tokio::time::sleep(TIMING.settle()).await;
+    // Consumer deliberately paused: another load is refused until the whole reply arrived.
+    let again = async {
+        while a.conn.load_session(&h.session, &FX.cwd).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(t(), again).await.unwrap();
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_eq!(message_text(&events), FAKE.replies.echo(&h.fresh));
@@ -902,27 +903,8 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     a.conn.shutdown(t()).await;
 }
 
-/// Waits for the child to be gone and reaped; `what` names the end it must not outlive.
-async fn assert_exits(pid: u32, what: &str) {
-    timeout(FX.timeouts.exit_bound, async {
-        while alive(pid) {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("child {pid} outlived {what}"));
-}
-
 fn read_pid(state_dir: &Path) -> u32 {
     read_pid_file(&state_dir.join(&FAKE.session_files.pid_file))
-}
-
-fn read_pid_file(file: &Path) -> u32 {
-    std::fs::read_to_string(file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
 }
 
 #[tokio::test]
@@ -988,7 +970,7 @@ async fn shutdown_kills_a_child_that_closed_its_output_but_runs_on() {
     let pid = read_pid_file(&pid_file);
     let _held = conn.clone();
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
-    assert_exits(pid, "the stop").await;
+    assert_exits(pid, FX.timeouts.exit_bound, "the stop").await;
 }
 
 #[tokio::test]
@@ -1012,6 +994,17 @@ async fn spawn_fails_cleanly() {
         started.elapsed() < FX.timeouts.spawn_failure_bound,
         "{err:#}"
     );
+}
+
+/// The tests find the fake by its pid file, so it does not run without one.
+#[tokio::test]
+async fn a_fake_agent_that_cannot_write_its_pid_does_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(&FAKE.session_files.pid_file)).unwrap();
+    let mut agent = command(dir.path(), &[]);
+    agent.stdin(std::process::Stdio::null());
+    let status = timeout(t(), agent.status()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(FAKE.agent.exit_codes.state_dir));
 }
 
 #[tokio::test]
@@ -1120,7 +1113,7 @@ async fn failed_write_closes_the_connection_of_an_agent_that_runs_on() {
     assert!(reason.contains("writing to the agent failed"), "{reason}");
     assert!(conn.new_session(&FX.cwd).await.is_err());
     drop(conn);
-    assert_exits(pid, "its connection").await;
+    assert_exits(pid, FX.timeouts.exit_bound, "its connection").await;
 }
 
 #[tokio::test]

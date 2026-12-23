@@ -1,14 +1,9 @@
 //! The owner's own browser, for the `browser` tool group: which browser the tools drive, and the
 //! browser's own MCP server that the runtime starts to reach it.
 //!
-//! Everything browser-specific is `config/runtimes/browser.json`:
-//!
-//! | what | how |
-//! | --- | --- |
-//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference`; only one that is installed. None: EVY installs one where `app_install` says how (macOS, see `runtime::install::app`), then looks again; elsewhere the runtime does not start, and says so (`none_installed`) |
-//! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
-//! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). It attaches to the running browser: `--autoConnect` reads the profile's `DevToolsActivePort` |
-//! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The engine shows it to the owner once in a turn when a browser step's reported failure carries one of the server's `unreachable` texts (`FirstStep`) |
+//! Everything browser-specific is `config/runtimes/browser.json` (`Catalog`). `choose` picks the
+//! browser, `BrowserServer` is the server that attaches to it, and `FirstStep` is what the owner
+//! does once to let it. EVY never starts a browser.
 //!
 //! The browser tools are a required part: a browser or a server that cannot be had fails the
 //! runtime's `prepare` or `start`.
@@ -83,7 +78,8 @@ struct Entry {
     ids: HashMap<Os, Vec<String>>,
     /// Any of these existing means it is installed; `{home}` is the owner's home.
     installed: HashMap<Os, Vec<String>>,
-    /// Its user data folder; `{home}` is the owner's home.
+    /// Its own user data folder, which the owner already uses and is signed in to; `{home}` is the
+    /// owner's home.
     user_data_dir: HashMap<Os, String>,
     /// What the owner does once so the server can attach.
     first_step: String,
@@ -355,7 +351,8 @@ fn none_installed(os: Os) -> &'static str {
     &CATALOG.none_installed[&os]
 }
 
-/// `install` is `None` where EVY has no browser to install.
+/// The browser `find` names, or the one EVY installs when it names none. `install` is `None` where
+/// EVY has no browser to install: the runtime then does not start, and says so (`none_installed`).
 async fn find_or_install<F: Future<Output = Result<Option<BrowserChoice>>>>(
     os: Os,
     find: impl Fn() -> F,
@@ -391,6 +388,9 @@ async fn owners(installer: &Installer, progress: &ProgressSink) -> Result<Browse
     find_or_install(os, find, Some(install)).await
 }
 
+/// The pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs, so
+/// neither runtime's install changes with it (`config/runtimes/browser/install.json`). It attaches to
+/// the running browser: `--autoConnect` reads the profile's `DevToolsActivePort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
@@ -404,7 +404,8 @@ pub(crate) struct BrowserServer {
 }
 
 /// What the owner does once when the browser server cannot attach, and the texts of the
-/// server's replies that mean it could not.
+/// server's replies that mean it could not. The engine shows the step once in a turn, when a browser
+/// step's reported failure carries one of those texts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FirstStep {
     pub text: String,

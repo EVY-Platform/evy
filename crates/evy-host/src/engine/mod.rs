@@ -1,30 +1,13 @@
 //! The engine: one `select!` loop that owns all host state (`Core`).
 //!
-//! - **Startup:** validate the configuration → take the lock → open the store → load or create
-//!   the secret key → start sync → `cleanup()` both adapters → start the model manager, unless
-//!   the saved runtime refuses its settings → `prepare` + `start` the saved runtime. A model
-//!   identity change marks each runtime's cached sessions dirty before any can be reused.
-//! - **One turn at a time per host** (`turn.rs`). A prompt sent while `Busy` is rejected.
-//! - **The loop never waits.** Long work (prepare, start, stop, import, load) runs in spawned
-//!   tasks that report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always
-//!   handled promptly and a late answer for an abandoned operation is recognised and dropped.
-//! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
-//!   cursors, peers and `Event::StoreChanged` are refreshed at most every
-//!   [`EngineSettings::refresh_interval`], so a sync backlog of thousands of records does not
-//!   rebuild the snapshot per record.
-//! - **Elsewhere:** starting, stopping and restarting the runtime in `supervise.rs`, runtime
-//!   switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
-//!   `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
-//! - **Shutdown:** cancel the active turn and wait up to [`EngineSettings::shutdown_turn_wait`] →
-//!   shut down the ACP connection → `stop()` both adapters → close sync → stop the history worker
-//!   → release the lock → resolve `done`. Ollama keeps running.
-//! - **Host death:** dropping every `commands` sender before `Shutdown` stops the engine
-//!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
-//!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
-//!   resolves. After `Shutdown` the graceful stop carries on with no sender left.
+//! The loop never waits. Long work (prepare, start, stop, import, load) runs in spawned tasks that
+//! report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled
+//! promptly and a late answer for an abandoned operation is recognised and dropped.
 //!
-//! [`EngineSettings::refresh_interval`]: crate::config::EngineSettings::refresh_interval
-//! [`EngineSettings::shutdown_turn_wait`]: crate::config::EngineSettings::shutdown_turn_wait
+//! One turn runs at a time per host (`turn.rs`); a prompt sent while `Busy` is rejected. Starting,
+//! stopping and restarting the runtime is in `supervise.rs`, runtime switches in `switch.rs`, peers
+//! in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
+//! `approval.rs` and `hooks.rs`.
 
 mod approval;
 mod classifier;
@@ -64,7 +47,6 @@ pub use records::{AuditRecord, PermissionRecords};
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
@@ -81,6 +63,7 @@ use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, PromptStream, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
+use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of, short_id};
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
@@ -244,6 +227,10 @@ fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Re
 }
 
 /// Starts the engine on the parts `make_parts` builds, and returns what else it built.
+///
+/// In order: validate the configuration, take the lock, open the store, load or create the secret
+/// key. A model identity change marks each runtime's cached sessions dirty before any can be
+/// reused. The rest of the start is [`Core::startup`], on the loop's task.
 fn start_inner<T>(
     mut config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> (EngineParts, T),
@@ -450,8 +437,9 @@ enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
     Task(TaskMsg),
-    Tool(ToolRequest),
-    Permission(HookRequest),
+    /// `None`, for both queues: the tool server is gone.
+    Tool(Option<ToolRequest>),
+    Permission(Option<HookRequest>),
     CheckLeft,
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
@@ -563,9 +551,10 @@ impl Core {
             Exit::Shutdown => self.shutdown().await,
             Exit::Abort(why) => self.abort(why).await,
         }
-        let _ = done.send(());
+        channel::answer(done, ());
     }
 
+    /// Starts sync, cleans up after both adapters, then prepares and starts the saved runtime.
     async fn startup(&mut self, key: SecretKey, sync: SyncConfig, classifier: ClassifierSource) {
         let dir = self.config.data_dir.display().to_string();
         self.log.info(
@@ -585,7 +574,7 @@ impl Core {
                 if !addrs.is_empty() {
                     let mut text = String::new();
                     for a in &addrs {
-                        let _ = writeln!(text, "{a}");
+                        text.extend([a.to_string().as_str(), "\n"]);
                     }
                     let path = self.config.layout().sync_addr();
                     if let Err(e) = std::fs::write(&path, text) {
@@ -664,8 +653,8 @@ impl Core {
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
             () = check_left(waiting) => Input::CheckLeft,
-            Some(request) = self.tool_requests.recv() => Input::Tool(request),
-            Some(request) = self.permission_requests.recv() => Input::Permission(request),
+            request = self.tool_requests.recv() => Input::Tool(request),
+            request = self.permission_requests.recv() => Input::Permission(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
@@ -682,8 +671,11 @@ impl Core {
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
             Input::Turn(event) => return self.on_turn_event(event),
-            Input::Tool(request) => self.on_tool_request(request),
-            Input::Permission(request) => self.on_permission(request),
+            Input::Tool(Some(request)) => self.on_tool_request(request),
+            Input::Permission(Some(request)) => self.on_permission(request),
+            Input::Tool(None) | Input::Permission(None) => {
+                return Some(Exit::Abort("the tool server stopped"));
+            }
             Input::CheckLeft => self.on_check_left(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
@@ -892,7 +884,7 @@ impl Core {
                 Ok(msg) => msg,
                 Err(panic) => on_panic(panic_message(panic.as_ref())),
             };
-            let _ = tx.send(msg);
+            channel::tell(&tx, msg);
         })
     }
 
@@ -918,6 +910,7 @@ impl Core {
         )
     }
 
+    /// Recomputes the snapshot, after every input, and publishes it only when it changed.
     fn publish(&mut self) {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
@@ -946,6 +939,9 @@ impl Core {
         });
     }
 
+    /// Store counts, cursors, peers and `Event::StoreChanged` are refreshed at most every
+    /// `refresh_interval`, so a sync backlog of thousands of records does not rebuild the snapshot
+    /// per record.
     fn schedule_refresh(&mut self) {
         if self.refresh_at.is_none() {
             self.refresh_at =
@@ -978,7 +974,7 @@ impl Core {
     }
 
     fn emit(&self, event: Event) {
-        let _ = self.events.send(event);
+        channel::tell(&self.events, event);
     }
 
     fn on_log(&mut self, line: LogLine) {
@@ -1006,6 +1002,8 @@ impl Core {
         }
     }
 
+    /// Logs a warning when the model serves less context than the selected runtime plans for: the
+    /// model manager does not know which runtime is selected.
     fn check_model_context(&mut self) {
         let expected = self.adapter(self.selected).context_window();
         if let Some(len) = self.snap.model.context_length
@@ -1050,7 +1048,9 @@ impl Core {
         self.schedule_refresh();
     }
 
-    /// Graceful: the active turn has finished or was given up on.
+    /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
+    /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
+    /// release the lock. Ollama keeps running.
     async fn shutdown(&mut self) {
         if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
@@ -1086,8 +1086,8 @@ impl Core {
         self.publish();
     }
 
-    /// Host death: drop everything at once (children are killed, nothing more is committed). A
-    /// history read already running is still awaited: the lock must outlive it.
+    /// Drops everything at once, as if the process died: children are killed, nothing more is
+    /// committed. A history read already running is still awaited: the lock must outlive it.
     async fn abort(&mut self, why: &str) {
         self.log
             .warn(Component::Engine, format!("stopping abruptly: {why}"));

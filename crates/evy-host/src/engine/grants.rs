@@ -1,22 +1,11 @@
-//! The permission store: the grants the owner asked EVY to remember, the operations EVY
-//! dispatches on their authority (see [`super::operations`]) and the audit history of both.
+//! The permission store: the grants the owner asked EVY to remember, the operations EVY dispatches
+//! on their authority (see [`super::operations`]) and the audit history of both.
 //!
-//! - **Separate and private.** One SQLite database at [`DataLayout::permissions_db`], apart
-//!   from the chat store, sync, exports and every runtime mount. Its directory is owner-only and
-//!   the database and SQLite's side files are tightened to owner-only on every open.
-//! - **One schema.** `config/contracts/permissions.sql` is applied to an empty database in one
-//!   transaction. A database that holds anything else than exactly that schema, or fails SQLite's
-//!   integrity check, is refused and left exactly as it was: dispatch history is never silently
-//!   reset.
-//! - **Fail closed.** Every failure to read or commit is a [`StoreUnavailable`]: the caller
-//!   pauses protected work and keeps ordinary tasks running. Nothing here is ever a reason to
-//!   proceed.
-//! - **Grants.** A grant is a category-level permission for one owner on one host, optionally
-//!   narrowed to an account, a document, folder or site, and one effect. A high-risk approval is
-//!   never stored as a grant. It counts for the configured lifetime from `issued_at_ms`; saving
-//!   it again after that records a new grant and leaves the old id expired. Revoking a grant, or
-//!   disconnecting its account, counts for every operation not yet dispatched: the dispatch
-//!   checks each grant again in its own transaction.
+//! It is one SQLite database at [`DataLayout::permissions_db`], readable by the owner only and
+//! apart from the chat store, sync, exports and every folder a runtime writes.
+//!
+//! Every failure to read or commit is a [`StoreUnavailable`]. Nothing here is ever a reason to
+//! proceed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +64,8 @@ impl From<String> for GrantId {
     }
 }
 
+/// A category-level permission for one owner on one host, optionally narrowed to an account, a
+/// document, folder or site, and one effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NewGrant {
     pub owner: String,
@@ -138,7 +129,9 @@ impl PermissionStore {
         PermissionStore::open_at(&layout.permissions_db(), settings)
     }
 
-    /// Open, or create, the permission store at `path`. Its directory is made owner-only.
+    /// Open, or create, the permission store at `path`. Its directory, the database and SQLite's
+    /// side files are made owner-only on every open. A database that fails SQLite's integrity check
+    /// is refused.
     pub(crate) fn open_at(
         path: &Path,
         settings: &PermissionSettings,
@@ -397,6 +390,8 @@ impl Ended<'_> {
 }
 
 /// Insert `new`, or return the id of the same grant already in force. `new` is valid.
+/// A grant counts for `lifetime_ms` from `now_ms`; saving it again after that records a new one and
+/// leaves the old id expired.
 fn insert_grant(
     tx: &Transaction<'_>,
     new: &NewGrant,
@@ -614,8 +609,9 @@ fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         .collect()
 }
 
-/// Create the packaged schema in an empty database; refuse any other that does not hold exactly
-/// that schema.
+/// Create the packaged schema (`config/contracts/permissions.sql`) in an empty database, in one
+/// transaction. A database that holds anything else than exactly that schema is refused and left as
+/// it is: dispatch history is never silently reset.
 fn ensure_schema(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = schema_objects(&tx)?;

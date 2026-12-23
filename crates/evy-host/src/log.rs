@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::channel;
 use crate::record::now_ms;
 
 crate::contracts::wire_enum! {
@@ -94,7 +95,7 @@ impl LogSink {
         match &self.target {
             LogTarget::Discard => {}
             LogTarget::Channel(tx) => {
-                let _ = tx.send(line);
+                channel::tell(tx, line);
             }
             LogTarget::Stderr => eprintln!("{line}"),
         }

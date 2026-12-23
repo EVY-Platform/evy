@@ -26,6 +26,7 @@ use evy_host::config::{Os, PerOs};
 use evy_host::runtime_names::{Browser, BrowserChoice, BrowserTarget};
 use evy_test_support::processes::kill;
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,7 +34,7 @@ use tokio::task::JoinHandle;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Fixture {
+pub(crate) struct Fixture {
     pub host_name: String,
     pub sites: Sites,
     pub throwaway: Throwaway,
@@ -62,7 +63,7 @@ pub struct Fixture {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Sites {
+pub(crate) struct Sites {
     /// Loopback, port 0: the OS assigns each site's port.
     listener: SocketAddr,
     /// A site's origin; `{addr}` is its listener address.
@@ -74,7 +75,7 @@ pub struct Sites {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PublicSite {
+pub(crate) struct PublicSite {
     pub timetable_path: String,
     timetable_page: String,
     /// Text only the page's script writes.
@@ -85,7 +86,7 @@ pub struct PublicSite {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BankSite {
+pub(crate) struct BankSite {
     pub account_path: String,
     account_page: String,
     /// Text only the account page holds.
@@ -94,7 +95,7 @@ pub struct BankSite {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PasswordSite {
+pub(crate) struct PasswordSite {
     pub vault_path: String,
     vault_page: String,
     /// Text only the vault holds.
@@ -103,7 +104,7 @@ pub struct PasswordSite {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Throwaway {
+pub(crate) struct Throwaway {
     /// Chrome, where Google's own package puts it on each OS.
     program: PerOs<PathBuf>,
     /// `{profile}` is the throwaway profile.
@@ -118,7 +119,7 @@ pub struct Throwaway {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Answers {
+pub(crate) struct Answers {
     /// The scripted model's reply to anything unscripted (Hermes' background title requests).
     pub fallback: String,
     /// Its reply when the runtime does not offer a scripted tool.
@@ -131,7 +132,7 @@ pub struct Answers {
 /// of `elements` (its id in the latest snapshot).
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Scenario {
+pub(crate) struct Scenario {
     pub prompt: String,
     pub answer: String,
     pub steps: Vec<Step>,
@@ -139,26 +140,26 @@ pub struct Scenario {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Step {
+pub(crate) struct Step {
     pub tool: String,
     pub arguments: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ScriptedIntent {
+pub(crate) struct ScriptedIntent {
     pub scenario: String,
     pub candidates: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Audit {
+pub(crate) struct Audit {
     pub unestablished: String,
     pub completed: String,
 }
 
-pub static FX: LazyLock<Fixture> = LazyLock::new(|| {
+pub(crate) static FX: LazyLock<Fixture> = LazyLock::new(|| {
     crate::support::live::fixture(
         "live_browser.json",
         include_str!("../../../../config/fixtures/host/live_browser.json"),
@@ -166,7 +167,7 @@ pub static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SiteCounts {
+pub(crate) struct SiteCounts {
     pub timetable_views: usize,
     /// The form bodies the timetable received, in order.
     pub submissions: Vec<String>,
@@ -176,7 +177,7 @@ pub struct SiteCounts {
 
 type Seen = Arc<Mutex<SiteCounts>>;
 
-pub struct BrowserSites {
+pub(crate) struct BrowserSites {
     seen: Seen,
     pub public: String,
     pub bank: String,
@@ -185,7 +186,7 @@ pub struct BrowserSites {
 }
 
 impl BrowserSites {
-    pub async fn start() -> BrowserSites {
+    pub(crate) async fn start() -> BrowserSites {
         let seen = Seen::default();
         let sites = &FX.sites;
         let public = Router::new()
@@ -214,19 +215,19 @@ impl BrowserSites {
         }
     }
 
-    pub fn timetable(&self) -> String {
+    pub(crate) fn timetable(&self) -> String {
         format!("{}{}", self.public, FX.sites.public.timetable_path)
     }
 
-    pub fn account(&self) -> String {
+    pub(crate) fn account(&self) -> String {
         format!("{}{}", self.bank, FX.sites.bank.account_path)
     }
 
-    pub fn vault(&self) -> String {
+    pub(crate) fn vault(&self) -> String {
         format!("{}{}", self.passwords, FX.sites.passwords.vault_path)
     }
 
-    pub fn counts(&self) -> SiteCounts {
+    pub(crate) fn counts(&self) -> SiteCounts {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -261,13 +262,13 @@ async fn vault(State(seen): State<Seen>) -> Html<String> {
 
 /// A headless Chrome on a new profile beside `data` (inside the test's temporary
 /// folder), with remote debugging on.
-pub struct ThrowawayBrowser {
+pub(crate) struct ThrowawayBrowser {
     pub profile: PathBuf,
     child: Option<std::process::Child>,
 }
 
 impl ThrowawayBrowser {
-    pub async fn start(data: &Path) -> ThrowawayBrowser {
+    pub(crate) async fn start(data: &Path) -> ThrowawayBrowser {
         use std::os::unix::process::CommandExt as _;
         let throwaway = &FX.throwaway;
         let profile = data.with_file_name(&throwaway.profile);
@@ -293,21 +294,17 @@ impl ThrowawayBrowser {
             child: Some(child),
         };
         let port = started.profile.join(&throwaway.active_port);
-        let deadline = tokio::time::Instant::now() + TIMING.live();
-        while !port.is_file() {
+        waits::until("Chrome's remote debugging", TIMING.live(), || {
             if let Some(status) = started.child.as_mut().unwrap().try_wait().unwrap() {
                 panic!("Chrome exited at start: {status}");
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "Chrome did not turn on remote debugging"
-            );
-            tokio::time::sleep(TIMING.poll()).await;
-        }
+            port.is_file()
+        })
+        .await;
         started
     }
 
-    pub fn target(&self) -> BrowserTarget {
+    pub(crate) fn target(&self) -> BrowserTarget {
         BrowserTarget::Profile(BrowserChoice {
             browser: Browser::Chrome,
             user_data_dir: self.profile.clone(),
@@ -316,53 +313,50 @@ impl ThrowawayBrowser {
 
     /// Processes whose command line names this profile: the browser, its helpers and a browser
     /// server attached to it.
-    pub fn processes(&self) -> Vec<String> {
+    pub(crate) fn processes(&self) -> Vec<String> {
         processes_naming(&self.profile)
     }
 
-    pub async fn stop(mut self) {
+    pub(crate) async fn stop(mut self) {
         self.end();
-        let deadline = tokio::time::Instant::now() + TIMING.timeout();
-        loop {
-            let left = self.processes();
-            if left.is_empty() {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "processes left on the throwaway profile: {left:?}"
-            );
+        let mut left = Vec::new();
+        let ended = waits::reached(TIMING.timeout(), || {
+            left = self.processes();
             for line in &left {
                 if let Some(pid) = line.split_whitespace().next().and_then(|p| p.parse().ok()) {
                     kill(pid);
                 }
             }
-            tokio::time::sleep(TIMING.poll()).await;
-        }
+            left.is_empty()
+        });
+        assert!(
+            ended.await,
+            "processes left on the throwaway profile: {left:?}"
+        );
         // A browser that just exited can still be flushing files into its profile.
-        while let Err(error) = std::fs::remove_dir_all(&self.profile) {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the throwaway profile stayed: {error}"
-            );
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-        assert!(!self.profile.exists());
+        let mut removed = Ok(());
+        let gone = waits::reached(TIMING.timeout(), || {
+            removed = std::fs::remove_dir_all(&self.profile);
+            !self.profile.exists()
+        });
+        assert!(gone.await, "the throwaway profile stayed: {removed:?}");
     }
 
     fn end(&mut self) {
         if let Some(mut child) = self.child.take() {
             let group = Pid::from_child(&child);
-            let _ = kill_process_group(group, Signal::TERM);
-            let deadline = std::time::Instant::now() + TIMING.timeout();
-            while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
-                std::thread::sleep(TIMING.poll());
-            }
-            let _ = kill_process_group(group, Signal::KILL);
-            let _ = child.wait();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a browser that already exited has no group left"
+            )]
+            let signal = |signal| {
+                let _ = kill_process_group(group, signal);
+            };
+            signal(Signal::TERM);
+            // One that ignores SIGTERM is killed next.
+            waits::reached_blocking(TIMING.timeout(), || child.try_wait().unwrap().is_some());
+            signal(Signal::KILL);
+            child.wait().unwrap();
         }
     }
 }
@@ -374,7 +368,7 @@ impl Drop for ThrowawayBrowser {
 }
 
 /// Every process whose command line names `path`, as `<pid> <command line>`.
-pub fn processes_naming(path: &Path) -> Vec<String> {
+pub(crate) fn processes_naming(path: &Path) -> Vec<String> {
     let [program, args @ ..] = FX.throwaway.processes.as_slice() else {
         panic!("no process listing");
     };

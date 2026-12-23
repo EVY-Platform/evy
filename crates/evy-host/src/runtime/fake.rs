@@ -1,22 +1,9 @@
 //! Fake adapter for tests: spawns `evy-fake-agent` as the ACP child.
 //!
-//! # Import file format (shared with `src/bin/evy-fake-agent/main.rs`)
-//!
-//! A session lives in `<state-dir>/<session_id>.json`:
-//!
-//! ```json
-//! {"messages": [{"role": "user", "text": "my code is ZX-4471"},
-//!               {"role": "assistant", "text": "Noted."}]}
-//! ```
-//!
-//! `role` is `"user"` or `"assistant"`; messages alternate in canonical order. The fake agent
-//! persists its own sessions in the same format (so `session/load` works across restarts) and
-//! `session/load` of any id whose file exists in the state dir works, which is how
-//! [`RuntimeAdapter::import_history`] imports: write the file (temp + rename), nothing else.
-//!
 //! The names, timings and most scripted replies of the adapter and the agent are test data in
-//! `config/fixtures/host/fake.json` ([`FAKE`]); tests read their expectations from it too. The
-//! prompt keywords are documented in the agent's own header.
+//! `config/fixtures/host/fake.json` ([`FAKE`]); tests read their expectations from it too. What a
+//! prompt makes the agent do is on [`FakeKeywords`], and the session files the two share are on
+//! [`FakeSessionFiles`].
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -31,6 +18,7 @@ use tokio::sync::Notify;
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
+use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::install::ProgressSink;
@@ -112,6 +100,17 @@ pub struct FakeUnchecked {
     pub title: String,
 }
 
+/// Where a session lives: `<state-dir>/<session_id>.json`, in this format:
+///
+/// ```json
+/// {"messages": [{"role": "user", "text": "my code is ZX-4471"},
+///               {"role": "assistant", "text": "Noted."}]}
+/// ```
+///
+/// `role` is `"user"` or `"assistant"`; messages alternate in canonical order. The agent saves its
+/// own sessions this way, so `session/load` works across restarts, and it loads any id whose file
+/// exists. [`RuntimeAdapter::import_history`] therefore writes the file (temp + rename) and nothing
+/// else.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FakeSessionFiles {
@@ -186,28 +185,59 @@ pub struct FakeUsage {
     pub total_extra: u64,
 }
 
+/// The first word of a prompt selects what the agent does; any other prompt is echoed (`echo:
+/// <prompt>`). The names below are the fields', whose spelling is in the fixture.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FakeKeywords {
+    /// Streams `tick N ` chunks until cancelled.
     pub slow: String,
+    /// Streams `about to crash`, then exits with code 3 without answering.
     pub crash: String,
+    /// Answers the prompt with a JSON-RPC error ("scripted failure").
     pub fail: String,
+    /// Writes a line that is not JSON to stdout, then echoes.
     pub noise: String,
+    /// Sends `session/request_permission` with a numeric id for a command, waits, closes the card
+    /// (a `completed` `tool_call_update` for the request's own tool call) and replies with the
+    /// outcome and how many responses arrived for that id ([`FakeReplies::permission`]).
     pub permission: String,
+    /// `permission` with a string id.
     pub permission_string_id: String,
+    /// Two requests at once (two ids, two tool calls); waits for both and replies both reports.
     pub permission_two: String,
+    /// One request, then finishes the prompt without waiting for the answer.
     pub permission_withdraw: String,
+    /// A request whose first option has an empty id.
     pub permission_empty_option: String,
+    /// A request whose options share one id.
     pub permission_duplicate_option: String,
+    /// A question whose options are all answers (none refuses); waits, then closes the card.
     pub permission_clarify: String,
+    /// One request, a `tool_call_update` for its own tool call (the card), a `tool_call` start with
+    /// that same id and its progress, and a `tool_call` for another tool that runs meanwhile;
+    /// waits, then completes both.
     pub permission_card: String,
+    /// Checks the runtime's call of `hook.calls`; an allowed call starts, completes and is
+    /// reported. Replies `checked: <decision>`.
     pub checked_call: String,
+    /// A tool call that starts and completes with no check, then echoes.
     pub unchecked_call: String,
+    /// A tool call with an empty id that starts and never ends, with no check, then echoes.
     pub unchecked_open: String,
+    /// Checks the runtime's command of `hook.commands`; once allowed, asks its own permission
+    /// question showing `permission.command` instead, then reports the call. Replies as
+    /// `permission` does.
     pub checked_question_other: String,
+    /// Runs the [`FakeSteps`] named by the other words, for the runtime's call, in order. Replies
+    /// with the answers to the questions it asked, or echoes when it asked none.
     pub hook_steps: String,
+    /// Replies `Your <key> is <value>.` from the latest user message containing `<key> is <value>`,
+    /// or the latest reply when no user message does, else `I don't know your <key>.`
     pub recall: String,
+    /// Echoes, with a `sessionUpdate` of an unknown kind in the middle ([`FakeUnknown`]).
     pub unknown_update: String,
+    /// Echoes, then sends one more `agent_message_chunk` ("late") after the response.
     pub trailing: String,
 }
 
@@ -780,8 +810,12 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.knobs().discarded.push(session_id.to_owned());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the agent may have exited; the session file below is what must go"
+        )]
         let _ = conn.close_session(session_id).await;
-        let _ = std::fs::remove_file(self.session_file(session_id));
+        remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
     }
 
     async fn stop(&self) -> Result<crate::runtime::process::LeftRunning> {

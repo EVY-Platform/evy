@@ -1,25 +1,13 @@
-//! The hooks of one launch: which sessions attached, the record of each call it allowed, and
-//! the tool calls the ACP stream shows that no check allowed.
+//! The hooks of one launch: which sessions attached, the record of each call it allowed, and the
+//! tool calls the ACP stream shows that no check allowed.
 //!
-//! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]) and
-//!   pins what its file tools resolve paths against. A call is acted on only when it carries
-//!   this launch ([`Core::launched_for`]).
-//! - **Attach.** A session is loaded in this connection, and prompted, only once its hook
-//!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
-//!   counts for the open in flight when the route stamped it after that open started. An open
-//!   that is abandoned or fails admits nothing.
-//! - **Calls.** Each allowed call has one record ([`Call`]) until its report: it is all that
-//!   accepts the report and lets a runtime question of its own session and turn use the allow. A
-//!   check of a call id whose record in the same session still waits for its report is refused,
-//!   whatever the turn.
-//! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
-//!   is recorded before anything is learned from it: the grants the owner asked to remember,
-//!   whether the browser server could not reach the browser (the owner is then shown the one
-//!   step that fixes it, once in a turn) and the open pages from the session's latest listing.
-//! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
-//!   stops the runtime. What each stream shows of a call is in [`StreamFacts`]. EVY revokes the
-//!   token, cancels the turn, stops the connection and the adapter, and tells the owner how the
-//!   stop went.
+//! Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]), and a call is acted
+//! on only when it carries this launch ([`Core::launched_for`]). A session is loaded in this
+//! connection, and prompted, only once its hook attached for the ACP open that admitted it
+//! ([`Opening`]).
+//!
+//! A tool call the stream shows in a live turn with no allowed check stops the runtime
+//! ([`Core::stop_runtime_itself`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -33,6 +21,7 @@ use super::grants::NewGrant;
 use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::acp::Stopped;
+use crate::channel;
 use crate::config::Component;
 use crate::config::limits::ToolLimits;
 use crate::contracts::{Outcome, fill, wire_name};
@@ -167,6 +156,9 @@ impl Launched {
 
 /// One ACP open: the attempt the route's requests are compared with, and the sessions whose
 /// hook attached for it (bounded by `tools.max_attached_sessions`).
+///
+/// Each open is an attempt of its own: an attach counts for the open in flight when the route
+/// stamped it after that open started. An open that is abandoned or fails admits nothing.
 struct Opening {
     attempt: u64,
     attached: HashSet<String>,
@@ -187,7 +179,9 @@ enum OpenPages {
     },
 }
 
-/// One call this launch allowed, until its report.
+/// One call this launch allowed, until its report. This record is all that accepts the report and
+/// lets a runtime question of its own session and turn use the allow. While it waits, a check of
+/// the same call id in the same session is refused, whatever the turn.
 pub(super) struct Call {
     pub key: String,
     pub generation: u64,
@@ -421,10 +415,10 @@ impl Core {
                     self.clip_id(session_id)
                 ),
             );
-            let _ = reply.send(AttachReply::Refused);
+            channel::answer(reply, AttachReply::Refused);
             return;
         }
-        let _ = reply.send(AttachReply::Attached);
+        channel::answer(reply, AttachReply::Attached);
         self.on_session_attached(session_id);
     }
 
@@ -451,6 +445,10 @@ impl Core {
         }
     }
 
+    /// A report counts once, and only from the launch that was given the key; it may come after the
+    /// turn ended. Its outcome is recorded before anything is learned from it: the grants the owner
+    /// asked to remember, the session's open pages, and whether the browser server could not reach
+    /// the browser.
     pub(super) fn on_report(
         &mut self,
         stamp: Stamp,
@@ -462,18 +460,18 @@ impl Core {
             Some((launched.stream, launched.calls.remove(at)))
         });
         let Some((stream, call)) = found else {
-            let _ = reply.send(ReportReply::NotRecorded);
+            channel::answer(reply, ReportReply::NotRecorded);
             return;
         };
         let Some(allowed) = call.allowed else {
-            let _ = reply.send(ReportReply::Recorded);
+            channel::answer(reply, ReportReply::Recorded);
             return;
         };
         let completed = request.outcome == Outcome::Completed;
         if let Some(operation) = &allowed.recorded
             && !self.record_outcome(operation, completed)
         {
-            let _ = reply.send(ReportReply::NotRecorded);
+            channel::answer(reply, ReportReply::NotRecorded);
             return;
         }
         self.save_staged(&allowed.staged);
@@ -493,7 +491,7 @@ impl Core {
                 self.show_first_step(call.generation, text.as_deref());
             }
         }
-        let _ = reply.send(ReportReply::Recorded);
+        channel::answer(reply, ReportReply::Recorded);
     }
 
     /// Shows the owner the browser's first-time step, once in the turn `generation`, when a
@@ -571,6 +569,7 @@ impl Core {
         true
     }
 
+    /// What each runtime's stream shows of a call is in [`StreamFacts`].
     fn stop_unchecked(&mut self, id: &str) {
         let what = format!(
             "{} ran tool call {:?}, which EVY did not check",

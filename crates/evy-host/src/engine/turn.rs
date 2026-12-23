@@ -1,29 +1,14 @@
 //! One turn: ensure-session + prompt + record.
 //!
-//! 1. **Admit** ([`Core::admit_prompt`]): capture `base` = the conversation's ordered canonical
-//!    turn IDs and choose a [`SessionPlan`] for (conversation, runtime):
+//! [`Core::admit_prompt`] captures `base`, the conversation's ordered canonical turn ids, allocates
+//! the turn's id and chooses a [`SessionPlan`], which a spawned [`SessionJob`] runs.
+//! [`Core::prompt_session`] marks the session row dirty and only then sends the prompt,
+//! [`Core::on_turn_event`] forwards the stream to the UI in order, and [`Core::commit`] records a
+//! turn that ended normally.
 //!
-//!    | Native session row | Action before prompting |
-//!    | --- | --- |
-//!    | none (or not clean), conversation has no turns | `session/new` |
-//!    | `seen_hash == history_hash(base)`, not dirty, loaded in this ACP connection | none |
-//!    | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `session/load`, then import if that fails |
-//!    | missing, `seen_hash` differs, or dirty | `import_history` under a fresh `evy-<uuid>`, then `session/load`; the mapping is saved only if the load succeeds, then the old session is discarded (best effort) |
-//!
-//!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
-//!    (it holds exactly `base`). The turn's id is allocated here too.
-//!
-//!    A hook ([`super::hooks`]) that does not attach within `approvals.attach_wait_ms` stops the
-//!    runtime, and so does a Pi open that died before its hook attached.
-//! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
-//!    prompt. If that write fails the prompt is not sent.
-//! 3. Send the prompt; forward chunks to the UI in order.
-//! 4. On `Done(EndTurn)`: `Store::commit_turn` (conversation record if this is its first turn,
-//!    turn record, projections, session row clean only if nothing else arrived since admission).
-//!    Only then publish `TurnFinished`.
-//! 5. A cancelled or failed turn commits no chat reply; the row stays dirty. So does a turn
-//!    whose permission questions were cancelled or expired, even if the runtime still ends it
-//!    normally ([`super::approval`]).
+//! The session row is clean only while the native session holds exactly the recorded turns. A
+//! cancelled or failed turn commits no chat reply and leaves it dirty, so the next prompt imports
+//! the chat again.
 
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -75,6 +60,7 @@ pub(super) enum TurnPhase {
         op: u64,
     },
     /// The session is ready; its hook has not attached on this launch yet.
+    /// A hook that does not attach by the deadline (`approvals.attach_wait_ms`) stops the runtime.
     Attaching {
         session_id: String,
         deadline: Instant,
@@ -106,7 +92,7 @@ impl Turn {
     }
 
     /// The chat this turn belongs to, as it is saved if this turn is the first to write there.
-    pub fn conversation_body(&self) -> ConversationBody {
+    pub(super) fn conversation_body(&self) -> ConversationBody {
         ConversationBody {
             id: self.conversation_id.clone(),
             title: self.title.clone(),
@@ -114,7 +100,7 @@ impl Turn {
         }
     }
 
-    pub fn watch(
+    pub(super) fn watch(
         &mut self,
     ) -> (
         Option<&mut PromptStream>,
@@ -133,7 +119,14 @@ pub(super) enum TurnEnd {
     Failed { error: String, cancelled: bool },
 }
 
-/// What to do before prompting (see the table in the module docs).
+/// What to do before prompting, by the native session row of (conversation, runtime):
+///
+/// | Row | Plan |
+/// | --- | --- |
+/// | none, or not clean, and the conversation has no turns | `New`: `session/new` |
+/// | `seen_hash == history_hash(base)`, not dirty, loaded in this ACP connection | `Reuse`: nothing |
+/// | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `Load`: `session/load`, then import if that fails |
+/// | missing, `seen_hash` differs, or dirty | `Import`: `import_history` under a fresh `evy-<uuid>`, then `session/load` |
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SessionPlan {
     New { old: Option<String> },
@@ -226,7 +219,7 @@ pub(super) struct SessionJob {
 
 impl SessionJob {
     /// One ACP open at most. A load that fails returns the import to try instead.
-    pub async fn run(mut self) -> Result<SessionReady, OpenFailed> {
+    pub(super) async fn run(mut self) -> Result<SessionReady, OpenFailed> {
         match self.plan.clone() {
             SessionPlan::Reuse(session_id) => Ok(SessionReady {
                 session_id,
@@ -374,7 +367,7 @@ impl Core {
         let op = self.open_session(job);
         let is_scheduled = scheduled.is_some();
         let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
-        let _ = self.turn.insert(Turn {
+        self.turn = Some(Turn {
             conversation_id,
             turn_id: new_id(),
             title,
@@ -529,6 +522,7 @@ impl Core {
         self.stop_runtime_itself(what, &TEXT.own_stops.not_attached);
     }
 
+    /// Marks the session dirty, then sends the prompt. If that write fails the prompt is not sent.
     fn prompt_session(&mut self, session_id: String) {
         let Some(conn) = self.conn().cloned() else {
             self.fail_turn("EVY stopped before answering.".to_owned());
@@ -676,6 +670,10 @@ impl Core {
     }
 
     /// Atomic commit of the finished turn; `TurnFinished` only after it.
+    ///
+    /// One store transaction writes the conversation record (if this is its first turn), the turn
+    /// record, the projections and the session row, which is clean only if nothing else arrived
+    /// since admission.
     fn commit(&mut self) {
         let Some(turn) = self.turn.as_ref() else {
             return;

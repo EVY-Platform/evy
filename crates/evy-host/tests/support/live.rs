@@ -27,7 +27,7 @@ use evy_test_support::timing::TIMING;
 /// engine: it accepts each attach on its token and refuses every check, as the engine does when
 /// no turn runs. A launch given its endpoint loads its hook as the app's does, and every
 /// session that hook opens attaches here.
-pub struct HookRoute {
+pub(crate) struct HookRoute {
     endpoint: HookEndpoint,
     attached: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
@@ -39,7 +39,7 @@ struct RouteState {
 }
 
 impl HookRoute {
-    pub async fn start() -> HookRoute {
+    pub(crate) async fn start() -> HookRoute {
         let listener = tokio::net::TcpListener::bind(LIVE.hook_route)
             .await
             .unwrap();
@@ -63,18 +63,18 @@ impl HookRoute {
     }
 
     /// What a launch is given: this route's address and token.
-    pub fn endpoint(&self) -> HookEndpoint {
+    pub(crate) fn endpoint(&self) -> HookEndpoint {
         self.endpoint.clone()
     }
 
     /// Opens a new session, whose hook must have attached, as EVY requires before a prompt.
-    pub async fn open(&self, conn: &AcpConnection, cwd: &str) -> String {
+    pub(crate) async fn open(&self, conn: &AcpConnection, cwd: &str) -> String {
         let session = conn.new_session(cwd).await.unwrap();
         self.assert_attached(&session);
         session
     }
 
-    pub fn assert_attached(&self, session: &str) {
+    pub(crate) fn assert_attached(&self, session: &str) {
         let attached = self.attached.lock().unwrap();
         assert!(
             attached.iter().any(|s| s == session),
@@ -119,7 +119,7 @@ async fn answer(
 }
 
 /// `config/contracts/approval-text.json`: every text the owner reads about a permission.
-pub static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| {
+pub(crate) static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| {
     fixture(
         "approval-text.json",
         include_str!("../../../../config/contracts/approval-text.json"),
@@ -128,20 +128,20 @@ pub static APPROVAL_TEXT: LazyLock<serde_json::Value> = LazyLock::new(|| {
 
 /// How a turn ends when EVY stops `kind` itself for `why` (`own_stops` in
 /// `config/contracts/approval-text.json`).
-pub fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
+pub(crate) fn own_stop_error(why: &str, kind: RuntimeKind) -> String {
     let template = APPROVAL_TEXT["own_stops"][why]["turn"].as_str().unwrap();
     fill(template, &[("runtime", kind.display_name())])
 }
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
-pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
+pub(crate) fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("fixture {name} is invalid: {e}"))
 }
 
 /// Fails a live test at once when a runtime asks for an approval the test does not expect,
 /// instead of letting it run on against a refused tool. Says which request, in which session
 /// and for what kind of tool; never what the request holds.
-pub fn refuse_approval(event: &TurnEvent) {
+pub(crate) fn refuse_approval(event: &TurnEvent) {
     if let TurnEvent::PermissionRequested(request) = event {
         panic!(
             "a runtime asked for permission: request {} in {} ({})",
@@ -154,7 +154,7 @@ pub fn refuse_approval(event: &TurnEvent) {
 
 /// The same for a test that drives the engine and sees only its log: the engine and the ACP
 /// client warn, naming the method, about every permission request they refuse.
-pub fn refuse_approval_log(line: &LogLine) {
+pub(crate) fn refuse_approval_log(line: &LogLine) {
     assert!(
         line.level < LogLevel::Warn || !line.message.contains(ACP.methods.request_permission),
         "a runtime asked for permission: {line}"
@@ -164,7 +164,7 @@ pub fn refuse_approval_log(line: &LogLine) {
 /// `config/fixtures/host/live.json`: what every live test binary shares.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Live {
+pub(crate) struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
     /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
@@ -184,7 +184,7 @@ pub struct Live {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Hosts {
+pub(crate) struct Hosts {
     pub a: String,
     pub b: String,
 }
@@ -192,7 +192,7 @@ pub struct Hosts {
 /// A prompt whose reply the scripted model holds after `start`, until the test releases `rest`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HeldReply {
+pub(crate) struct HeldReply {
     /// Asks for a reply long enough that the real model, too, is still streaming when a test acts
     /// on the first chunk (≈ 10 s at its ≈ 90 tokens/s).
     pub prompt: String,
@@ -201,7 +201,7 @@ pub struct HeldReply {
 }
 
 impl HeldReply {
-    pub fn whole(&self) -> String {
+    pub(crate) fn whole(&self) -> String {
         format!("{}{}", self.start, self.rest)
     }
 }
@@ -209,18 +209,18 @@ impl HeldReply {
 /// A liveness prompt and the word its reply must contain (case-insensitive).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Pong {
+pub(crate) struct Pong {
     pub prompt: String,
     pub reply: String,
 }
 
 impl Pong {
-    pub fn answered(&self, reply: &str) -> bool {
+    pub(crate) fn answered(&self, reply: &str) -> bool {
         reply.to_lowercase().contains(&self.reply)
     }
 }
 
-pub static LIVE: LazyLock<Live> = LazyLock::new(|| {
+pub(crate) static LIVE: LazyLock<Live> = LazyLock::new(|| {
     fixture(
         "live.json",
         include_str!("../../../../config/fixtures/host/live.json"),
@@ -230,13 +230,13 @@ pub static LIVE: LazyLock<Live> = LazyLock::new(|| {
 /// `config/fixtures/host/recall.json`: a code planted in one turn and asked for in a later one.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Recall {
+pub(crate) struct Recall {
     pub code: String,
     pub plant: String,
     pub ask: String,
 }
 
-pub static RECALL: LazyLock<Recall> = LazyLock::new(|| {
+pub(crate) static RECALL: LazyLock<Recall> = LazyLock::new(|| {
     fixture(
         "recall.json",
         include_str!("../../../../config/fixtures/host/recall.json"),
@@ -246,20 +246,20 @@ pub static RECALL: LazyLock<Recall> = LazyLock::new(|| {
 /// `config/fixtures/host/live-adapters.json`: the agent each runtime says it is over ACP.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Adapters {
+pub(crate) struct Adapters {
     pub host_name: String,
     pub agents: AgentNames,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentNames {
+pub(crate) struct AgentNames {
     pub pi: String,
     pub hermes: String,
 }
 
 impl AgentNames {
-    pub fn of(&self, kind: RuntimeKind) -> &str {
+    pub(crate) fn of(&self, kind: RuntimeKind) -> &str {
         match kind {
             RuntimeKind::Pi => &self.pi,
             RuntimeKind::Hermes => &self.hermes,
@@ -267,7 +267,7 @@ impl AgentNames {
     }
 }
 
-pub static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
+pub(crate) static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
     fixture(
         "live-adapters.json",
         include_str!("../../../../config/fixtures/host/live-adapters.json"),
@@ -278,7 +278,7 @@ pub static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
 /// tool calls included, and the request sent after switching to the other runtime.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SwitchHistory {
+pub(crate) struct SwitchHistory {
     title: String,
     /// Stands for the recording runtime's workspace in `recorded`.
     workspace_placeholder: String,
@@ -305,7 +305,7 @@ struct RecordedTurn {
     tool_activity: Vec<ToolActivity>,
 }
 
-pub static SWITCH: LazyLock<SwitchHistory> = LazyLock::new(|| {
+pub(crate) static SWITCH: LazyLock<SwitchHistory> = LazyLock::new(|| {
     fixture(
         "switch_history.json",
         include_str!("../../../../config/fixtures/host/switch_history.json"),
@@ -315,7 +315,7 @@ pub static SWITCH: LazyLock<SwitchHistory> = LazyLock::new(|| {
 impl SwitchHistory {
     /// A new chat and the turns `from` recorded in it, with `workspace` as `from`'s workspace,
     /// as records of the host `origin` starting after its record number `seq`.
-    pub fn records(
+    pub(crate) fn records(
         &self,
         from: RuntimeKind,
         workspace: &Path,
@@ -382,7 +382,12 @@ impl SwitchHistory {
     /// No reply wrote a tool record out as text, in a new chat (`fresh`) or after a switch
     /// (`switched`). How many requests called a tool is printed and not checked: the model also
     /// skips a call in a new chat now and then.
-    pub fn assert_no_forged_record(&self, to: RuntimeKind, fresh: &Asked, switched: &[Asked]) {
+    pub(crate) fn assert_no_forged_record(
+        &self,
+        to: RuntimeKind,
+        fresh: &Asked,
+        switched: &[Asked],
+    ) {
         let forged = |one: &&Asked| self.forged.iter().any(|text| one.reply.contains(text));
         let called = switched.iter().filter(|one| one.called_a_tool).count();
         let forgeries = std::iter::once(fresh)
@@ -406,7 +411,7 @@ impl SwitchHistory {
 
 /// Only approve the pinned Hermes edit card for a new file with this exact diff.
 /// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
-pub fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
+pub(crate) fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
     use evy_host::api::{ApprovalKind, OwnerDecision};
     let diff = q
         .details
@@ -447,13 +452,13 @@ fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {
 }
 
 #[derive(Debug)]
-pub struct Asked {
+pub(crate) struct Asked {
     pub reply: String,
     pub called_a_tool: bool,
 }
 
 /// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
-pub fn live_settings() -> Settings {
+pub(crate) fn live_settings() -> Settings {
     Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
 }
 
@@ -475,14 +480,14 @@ fn shared_installs(mut config: HostConfig) -> HostConfig {
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
 /// host ID before the engine starts).
-pub struct Dir {
+pub(crate) struct Dir {
     _tmp: Option<tempfile::TempDir>,
     pub path: PathBuf,
     pub host_id: String,
 }
 
 impl Dir {
-    pub fn new() -> Dir {
+    pub(crate) fn new() -> Dir {
         let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let path = tmp.path().join(&LIVE.data_dir);
         let host_id = host_id(&DataLayout::new(&path).load_or_create_secret_key().unwrap());
@@ -496,7 +501,7 @@ impl Dir {
 
 /// A host config for `kind` (or for the runtime the host last ran on) on `settings`, with the
 /// shared runtime installs and relays off, so the test stays on this machine.
-pub fn host_config(
+pub(crate) fn host_config(
     name: &str,
     dir: &Path,
     settings: Settings,
@@ -509,7 +514,7 @@ pub fn host_config(
 }
 
 /// `kind`'s workspace: its working folder and every session's cwd.
-pub fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
+pub(crate) fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
     match kind {
         RuntimeKind::Pi => layout.pi_workspace(),
         RuntimeKind::Hermes => layout.hermes_workspace(),
@@ -518,7 +523,7 @@ pub fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
 
 /// Waits until `host` runs `kind`, ready, with no switch under way; fails at once when the
 /// runtime fails instead.
-pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
+pub(crate) async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
     let state = tokio::time::timeout(
         TIMING.live(),
         host.snapshot.wait_for(|snapshot| {
@@ -539,7 +544,7 @@ pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
     );
 }
 
-pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
+pub(crate) fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
     host.commands
         .send(Command::SendPrompt {
             conversation_id,
@@ -550,7 +555,7 @@ pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &
 
 /// How one prompt ended.
 #[derive(Debug)]
-pub struct Ran {
+pub(crate) struct Ran {
     /// Every question the owner got, in order.
     pub asked: Vec<ApprovalView>,
     /// `Some` when the turn failed: the error and whether it was cancelled.
@@ -560,19 +565,19 @@ pub struct Ran {
 }
 
 impl Ran {
-    pub fn finished(&self) {
+    pub(crate) fn finished(&self) {
         assert_eq!(self.failed, None, "{self:?}");
     }
 
     /// The questions that were the runtime's own, which EVY did not bind to a call it allowed.
-    pub fn native(&self, question: &str) -> usize {
+    pub(crate) fn native(&self, question: &str) -> usize {
         self.asked.iter().filter(|q| q.question == question).count()
     }
 }
 
 /// Sends `prompt` in a new chat and runs its turn to the end, answering each question the owner
 /// gets with `decide`.
-pub async fn run_turn(
+pub(crate) async fn run_turn(
     host: &mut EngineHandle,
     prompt: &str,
     mut decide: impl FnMut(&ApprovalView) -> OwnerDecision,
@@ -625,7 +630,7 @@ pub async fn run_turn(
 }
 
 /// The local permission history, newest first.
-pub async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
+pub(crate) async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
     let (reply, history) = tokio::sync::oneshot::channel();
     host.history
         .send(HistoryRequest::Permissions { reply })
@@ -639,7 +644,7 @@ pub async fn permission_history(host: &EngineHandle) -> Vec<AuditView> {
 
 /// The audit of `config`'s data dir has an entry for every operation the engine checked
 /// (`Observed::take_projected`).
-pub fn assert_audited(checked: Vec<Projected>, config: &HostConfig) {
+pub(crate) fn assert_audited(checked: Vec<Projected>, config: &HostConfig) {
     let audit = PermissionRecords::open(&config.layout().permissions_db())
         .and_then(|records| records.audit())
         .unwrap_or_else(|e| panic!("the audit cannot be read: {e:#}"));
@@ -651,7 +656,7 @@ pub fn assert_audited(checked: Vec<Projected>, config: &HostConfig) {
     }
 }
 
-pub async fn shut_down(host: EngineHandle) {
+pub(crate) async fn shut_down(host: EngineHandle) {
     host.commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(TIMING.shutdown(), host.done)
         .await
@@ -660,7 +665,7 @@ pub async fn shut_down(host: EngineHandle) {
 }
 
 /// A fresh session id, as the engine chooses one for an import.
-pub fn imported_session_id() -> String {
+pub(crate) fn imported_session_id() -> String {
     format!(
         "{}{}",
         RUNTIMES.imported_session_prefix,
@@ -669,7 +674,7 @@ pub fn imported_session_id() -> String {
 }
 
 #[derive(Debug)]
-pub struct Reply {
+pub(crate) struct Reply {
     pub text: String,
     pub outcome: TurnOutcome,
     /// The last context usage reported: `(used, size)` tokens.
@@ -678,7 +683,7 @@ pub struct Reply {
 
 /// Sends `text` in `session_id` straight to a runtime and collects its reply until the turn
 /// ends. Fails on any permission request.
-pub async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -> Reply {
+pub(crate) async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -> Reply {
     let started = Instant::now();
     let mut rx = conn.prompt(session_id, text);
     let mut reply = Reply {

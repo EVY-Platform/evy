@@ -246,7 +246,7 @@ mod tests {
         let mut child = command.spawn().unwrap();
         let pid = child.id().unwrap();
         tokio::spawn(async move {
-            let _ = child.wait().await;
+            child.wait().await.unwrap();
         });
         pid
     }

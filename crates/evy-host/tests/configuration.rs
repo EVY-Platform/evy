@@ -295,7 +295,7 @@ fn env_example_matches_the_mapping() {
 }
 
 #[test]
-#[ignore = "writes .env.example"]
+#[ignore = "manual: writes .env.example"]
 fn write_env_example() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env.example");
     std::fs::write(path, evy_host::config::env_example()).unwrap();

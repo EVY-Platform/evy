@@ -1,27 +1,14 @@
-//! The runtimes' native tool groups, EVY's hooks as the host packages them, and the environment
-//! a command runs with.
+//! The runtimes' native tool groups, EVY's hooks as the host packages them, and the environment a
+//! command runs with.
 //!
-//! **Hooks.** A hook is a small piece of code that runs *inside* a runtime and asks the host's
-//! permission route (`tools::permissions`) before every tool call: Pi's is an extension
-//! (`runtimes/pi/evy-hook.ts`), Hermes' a plugin (`runtimes/hermes/evy/`). The runtime does the
-//! work; the hook only asks and obeys. The sources are compiled into the host and written again
-//! at every launch. A hook that cannot be written fails the launch.
+//! A hook is a small piece of code that runs *inside* a runtime and asks the host's permission
+//! route (`tools::permissions`) before every tool call. The runtime does the work; the hook only
+//! asks and obeys. It sends every call, whatever its group, and the engine refuses a tool no
+//! enabled group of `native_tools` in `config/host.json` lists.
 //!
-//! **Credential.** The route's address and a token for this launch alone travel in the launch
-//! environment. The hook takes both out of its own environment when it loads, so a command does
-//! not inherit them. A command runs as the owner, so in Phase 1 it can still reach the owner's
-//! files, the network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`).
-//! EVY's check of a command is information, not a boundary; isolating commands is Phase 2.
-//!
-//! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use. The hook
-//! sends every call, whatever its group; the engine refuses a tool no enabled group lists.
-//!
-//! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
-//! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
-//! running ([`marks::MarkPlace`]). Both runtimes run with the owner's `HOME` and the mark, which their
-//! commands inherit: Pi gets them from EVY's launcher (`runtimes/pi/start-pi.sh`), and its
-//! `shellCommandPrefix` setting (`runtime::commands`) does the rest. Hermes' commands also see
-//! `HERMES_*` and the runtime's `PATH`.
+//! A command runs as the owner, on the text the model wrote, so in Phase 1 it can still reach the
+//! owner's files, the network, the runtime's profile and, on macOS, the runtime's environment (`ps
+//! -E`). EVY's check of a command is information, not a boundary; isolating commands is Phase 2.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +63,10 @@ struct BrowserRules {
     tools: Vec<String>,
 }
 
+/// What a command's environment holds. Both runtimes run with the owner's `HOME` and this launch's
+/// mark, which their commands inherit: Pi gets them from EVY's launcher
+/// (`runtimes/pi/start-pi.sh`), and its `shellCommandPrefix` setting (`runtime::commands`) does the
+/// rest. Hermes' commands also see `HERMES_*` and the runtime's `PATH`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CommandRules {
@@ -100,6 +91,10 @@ struct MarkRules {
 }
 
 /// Where each hook is written.
+/// The sources are compiled into the host and written again at every launch; a hook that cannot be
+/// written fails the launch. The route's address and a token for this launch alone travel in the
+/// launch environment, and the hook takes both out of its own environment when it loads, so a
+/// command does not inherit them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HookFiles {

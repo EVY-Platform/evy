@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::{AbortOnDrop, Intent, OpState};
 use crate::api::ClassifierStatus;
+use crate::channel;
 use crate::config::Component;
 use crate::contracts::wire_name;
 use crate::engine::facts::{self, PageQuery};
@@ -321,10 +322,13 @@ impl Core {
             }
         };
         if let Some(projected) = &self.hooks.projected {
-            let _ = projected.send(Projected {
-                operation: op.id().to_owned(),
-                tool: tool.to_owned(),
-            });
+            channel::tell(
+                projected,
+                Projected {
+                    operation: op.id().to_owned(),
+                    tool: tool.to_owned(),
+                },
+            );
         }
         let scorer = self.approvals.classifier.clone()?;
         let timeout = self.config.settings.classifier().timeout;

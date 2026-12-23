@@ -1,22 +1,10 @@
-//! What commands leave running. A command EVY allows may leave processes behind (a
-//! server started with `&`, Hermes' background option). They keep running while the runtime
-//! runs, and end when it stops: on a switch, when EVY quits, and at cleanup after a crash. Each
-//! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]). A
-//! command gets the first of two signs of it from the runtime's launch environment, and on Pi the
-//! second from Pi's `shellCommandPrefix` setting (`runtime::commands`). Every process the command
-//! starts inherits them, whatever group or parent it ends up with:
+//! What commands leave running. A command EVY allows may leave processes behind (a server started
+//! with `&`, Hermes' background option). They keep running while the runtime runs, and end when it
+//! stops: on a switch, when EVY quits, and at cleanup after a crash.
 //!
-//! - an environment variable holding the mark's value. macOS does not show the environment of
-//!   its own system programs (`sleep`, `sh`) to other processes, so one of those that a Hermes
-//!   command orphaned may survive a stop;
-//! - the mark file held open on a fixed descriptor (the command's shell opens it first). Open
-//!   files are visible for every process of the same user, on macOS through `proc_pidinfo`, on
-//!   Linux through `/proc/<pid>/fd`. A file that is still open keeps its inode, so the file of an
-//!   earlier launch can never be mistaken for this one's.
-//!
-//! A stop ends the processes of this user that carry either sign, and no other. A process whose
-//! parent carries a sign but that carries none itself (it closed the file and dropped the
-//! variable, or EVY cannot inspect it) is left running and logged once, without its command line.
+//! Each launch writes a fresh mark file ([`MarkPlace`]), and every process a command starts carries
+//! a sign of it, whatever group or parent it ends up with. A stop ends the processes of this user
+//! that carry a sign, and no other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -28,10 +16,21 @@ use anyhow::Result;
 use rustix::process::{Signal, getuid, kill_process};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::files::{path_text, write_atomic};
-use crate::runtime::process::{LeftRunning, raw_pid, remove_record};
+use crate::runtime::process::{LeftRunning, raw_pid};
 
+/// Where a runtime's mark is. A command gets the first of its two signs from the runtime's launch
+/// environment, and on Pi the second from Pi's `shellCommandPrefix` setting (`runtime::commands`):
+///
+/// - an environment variable holding the mark's value. macOS does not show the environment of its
+///   own system programs (`sleep`, `sh`) to other processes, so one of those that a Hermes command
+///   orphaned may survive a stop;
+/// - the mark file held open on a fixed descriptor (the command's shell opens it first). Open files
+///   are visible for every process of the same user, on macOS through `proc_pidinfo`, on Linux
+///   through `/proc/<pid>/fd`. A file that is still open keeps its inode, so the file of an earlier
+///   launch can never be mistaken for this one's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkPlace {
     /// The mark file, next to the runtime's process record.
@@ -88,6 +87,7 @@ pub(crate) struct Ending {
     pub ended: usize,
     /// Processes started from a marked one that carry no sign of the mark (or cannot be
     /// inspected): left running.
+    /// Such a process closed the file and dropped the variable.
     pub left: Vec<u32>,
 }
 
@@ -137,7 +137,7 @@ impl MarkPlace {
     /// go (one started meanwhile gets it too), then SIGKILL. Removes the mark file afterwards.
     pub(crate) async fn end(&self, grace: Duration, poll: Duration) -> Result<Ending> {
         let Some(mark) = self.recorded() else {
-            return remove_record(&self.path).map(|()| Ending::default());
+            return remove_if_present(&self.path).map(|()| Ending::default());
         };
         let mut now = scan(&mark);
         let mut left: BTreeSet<u32> = now.unmarked_children.clone();
@@ -154,6 +154,10 @@ impl MarkPlace {
                         signal_process(pid, signal);
                     }
                 }
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a marked process can start another at any time, so no exit says that none is left: they are scanned again"
+                )]
                 tokio::time::sleep(poll).await;
                 now = scan(&mark);
                 left.extend(&now.unmarked_children);
@@ -164,7 +168,7 @@ impl MarkPlace {
             .into_iter()
             .filter(|(pid, _)| !left.contains(pid))
             .count();
-        remove_record(&self.path)?;
+        remove_if_present(&self.path)?;
         Ok(Ending {
             ended,
             left: left.into_iter().collect(),
@@ -204,7 +208,10 @@ impl MarkPlace {
 
 fn signal_process(pid: u32, signal: Signal) {
     if let Some(pid) = raw_pid(pid) {
-        // One that ended meanwhile needs no signal; the next scan shows what is left.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "one that ended meanwhile needs no signal, and the next scan shows what is left"
+        )]
         let _ = kill_process(pid, signal);
     }
 }
@@ -353,6 +360,8 @@ mod tests {
     use std::sync::LazyLock;
 
     use evy_test_support::processes::alive;
+    use evy_test_support::timing::TIMING;
+    use evy_test_support::waits;
     use serde::Deserialize;
 
     use super::*;
@@ -434,24 +443,12 @@ mod tests {
         }
         let shell = start_child(command);
         let file = dir.join(&F.pid);
-        loop {
-            if let Some(pid) = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-            {
-                std::fs::remove_file(&file).unwrap();
-                return (shell, pid);
-            }
-            tokio::time::sleep(poll()).await;
-        }
-    }
-
-    async fn wait_until(mut done: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + grace();
-        while !done() {
-            assert!(tokio::time::Instant::now() < deadline, "timed out");
-            tokio::time::sleep(poll()).await;
-        }
+        let pid = waits::until_some("the pid file", TIMING.timeout(), || {
+            std::fs::read_to_string(&file).ok()?.trim().parse().ok()
+        })
+        .await;
+        std::fs::remove_file(&file).unwrap();
+        (shell, pid)
     }
 
     /// A process a command left running outlives the command's shell and is no longer in its
@@ -466,7 +463,10 @@ mod tests {
         let (_, alike) = run_command(dir.path(), &F.background, None).await;
         let _kills = KillsProcesses(vec![left, alike]);
         // The shell exited: what it left is someone else's child now.
-        wait_until(|| !alive(shell) && parent_of(left) != Some(shell)).await;
+        waits::until("the shell to exit", grace(), || {
+            !alive(shell) && parent_of(left) != Some(shell)
+        })
+        .await;
         assert!(alive(left));
 
         let ending = place.end(grace(), poll()).await.unwrap();
@@ -478,7 +478,7 @@ mod tests {
             }
         );
         // Ended, though its parent may not have collected it yet.
-        wait_until(|| !alive(left)).await;
+        waits::until("its end", grace(), || !alive(left)).await;
         assert!(alive(alike), "the unmarked look-alike still runs");
         assert!(!place.path.exists());
         assert_eq!(place.end(grace(), poll()).await.unwrap(), Ending::default());
@@ -509,7 +509,7 @@ mod tests {
             .unwrap();
         assert_eq!(left, LeftRunning(vec![dropped]));
         // Ended, though this test may not have collected it yet.
-        wait_until(|| !alive(shell)).await;
+        waits::until("the shell to end", grace(), || !alive(shell)).await;
         assert!(alive(dropped));
     }
 
@@ -517,10 +517,10 @@ mod tests {
     /// This test binary, unlike the system's own programs, lets other processes read its
     /// environment on macOS.
     #[test]
-    #[ignore = "a child of the_variable_alone_marks_a_process"]
+    #[ignore = "not a check: the_variable_alone_marks_a_process, in EVY Rust, runs it as a child process"]
     fn marked_child() {
         if std::env::var_os(&F.mark.variable).is_some() {
-            std::thread::sleep(Duration::from_millis(F.child_sleep_ms));
+            waits::elapse_blocking(Duration::from_millis(F.child_sleep_ms));
         }
     }
 
@@ -547,7 +547,7 @@ mod tests {
                 left: vec![]
             }
         );
-        wait_until(|| !alive(child)).await;
+        waits::until("the child to end", grace(), || !alive(child)).await;
     }
 
     #[test]

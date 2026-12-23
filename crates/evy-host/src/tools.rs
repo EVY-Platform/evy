@@ -17,10 +17,11 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::permissions::{PermissionReceiver, PermissionState, Stamp};
 use crate::config::endpoints::{mcp_url, permission_url};
-use crate::config::{Settings, ToolSettings};
+use crate::config::{Component, Settings, ToolSettings};
 use crate::contracts::{APP_VERSION, MCP, McpTool, PREFLIGHT, RPC, ToolAction};
 use crate::log::LogSink;
 use crate::record::secret;
@@ -61,7 +62,8 @@ pub(crate) struct ToolServer {
     /// only.
     tokens: Tokens,
     ingress: IngressSlot,
-    _shutdown: oneshot::Sender<()>,
+    /// Dropping the server closes both routes.
+    _stop: DropGuard,
 }
 
 /// What both routes stamp a request with when it arrives, as the engine published it.
@@ -171,22 +173,28 @@ impl ToolServer {
                 tools,
                 ingress: ingress.clone(),
                 requests: permission_requests,
-                log,
+                log: log.clone(),
             }));
-        let (shutdown, closed) = oneshot::channel();
+        let stop = CancellationToken::new();
+        let stopped = stop.clone().cancelled_owned();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async {
-                    let _ = closed.await;
-                })
+            let served = axum::serve(listener, router)
+                .with_graceful_shutdown(stopped)
                 .await;
+            // However this task ends, both request queues close with it, which ends the engine.
+            if let Err(e) = served {
+                log.error(
+                    Component::Engine,
+                    format!("the EVY tool server failed: {e}"),
+                );
+            }
         });
         Ok((
             Self {
                 local,
                 tokens,
                 ingress,
-                _shutdown: shutdown,
+                _stop: stop.drop_guard(),
             },
             receiver,
             permission_receiver,
@@ -493,6 +501,17 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let tools = &listed.unwrap()["result"]["tools"];
         assert_eq!(tools.as_array().unwrap().len(), MCP.tools.len());
+    }
+
+    /// The engine stops when its queues close, so a server that is gone must close them.
+    #[tokio::test]
+    async fn a_server_that_stops_closes_both_request_queues() {
+        let settings = Settings::defaults();
+        let (server, mut requests, mut permissions) =
+            ToolServer::start(&settings, LogSink::discard()).unwrap();
+        drop(server);
+        assert!(requests.recv().await.is_none());
+        assert!(permissions.recv().await.is_none());
     }
 
     /// What the MCP route answers to `body`: the status, and the reply when there is one.

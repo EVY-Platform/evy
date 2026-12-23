@@ -18,6 +18,7 @@ use rustix::process::{
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::files::{path_text, write_atomic};
 use crate::runtime_names::RuntimeKind;
@@ -99,6 +100,10 @@ async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a process can join the group at any time, so no exit says that it is empty: it is looked at again"
+        )]
         tokio::time::sleep(poll).await;
     }
 }
@@ -154,7 +159,7 @@ fn leads_group(pid: u32) -> bool {
 }
 
 impl ProcessRecord {
-    pub fn new(pid: u32, marker: impl Into<String>) -> Result<ProcessRecord> {
+    pub(crate) fn new(pid: u32, marker: impl Into<String>) -> Result<ProcessRecord> {
         let (start_time, _) =
             inspect(pid).with_context(|| format!("process {pid} is not running"))?;
         Ok(ProcessRecord {
@@ -164,12 +169,12 @@ impl ProcessRecord {
         })
     }
 
-    pub fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn write(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec(self).context("encoding a process record")?;
         write_atomic(path, &bytes)
     }
 
-    pub fn read(path: &Path) -> Option<ProcessRecord> {
+    pub(crate) fn read(path: &Path) -> Option<ProcessRecord> {
         let text = std::fs::read_to_string(path).ok()?;
         serde_json::from_str(&text).ok()
     }
@@ -211,6 +216,10 @@ impl ProcessRecord {
                     if left.is_zero() {
                         return false;
                     }
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "nothing announces that a process finished replacing itself: it is read again"
+                    )]
                     tokio::time::sleep(poll.min(left)).await;
                 }
             }
@@ -286,7 +295,7 @@ async fn end_recorded_by(
     inspect: impl FnMut(u32) -> Inspected,
 ) -> Result<bool> {
     let Some(record) = ProcessRecord::read(path) else {
-        return remove_record(path).map(|()| false);
+        return remove_if_present(path).map(|()| false);
     };
     let ended = if record.is_running_by(settle, poll, inspect).await {
         stop_group(record.pid, grace, poll).await;
@@ -294,16 +303,8 @@ async fn end_recorded_by(
     } else {
         false
     };
-    remove_record(path)?;
+    remove_if_present(path)?;
     Ok(ended)
-}
-
-pub(super) fn remove_record(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
-    }
 }
 
 /// What a stop left running: processes a command started that no longer carry EVY's mark, or
@@ -316,7 +317,11 @@ pub struct LeftRunning(pub Vec<u32>);
 mod tests {
     use std::sync::LazyLock;
 
+    use evy_test_support::timing::TIMING;
+    use evy_test_support::waits;
+
     use super::*;
+    use crate::contracts::fill;
     use crate::runtime::tests::{KillsGroup, grace, poll, start_child};
 
     #[derive(Deserialize)]
@@ -324,6 +329,7 @@ mod tests {
     struct Fixture {
         shell: String,
         stops_on_term: String,
+        /// Creates `{ready}` once it ignores the signal.
         ignores_term: String,
         unrelated: String,
         short_grace_ms: u64,
@@ -354,12 +360,11 @@ mod tests {
 
     /// The record of `pid`, recognised by its script, once `sh` runs it.
     async fn recorded(pid: u32, script: &str) -> ProcessRecord {
-        loop {
-            if inspect(pid).is_some_and(|(_, command)| command.iter().any(|arg| arg == script)) {
-                return ProcessRecord::new(pid, script).unwrap();
-            }
-            tokio::time::sleep(poll()).await;
-        }
+        waits::until("the shell to run its script", TIMING.timeout(), || {
+            inspect(pid).is_some_and(|(_, command)| command.iter().any(|arg| arg == script))
+        })
+        .await;
+        ProcessRecord::new(pid, script).unwrap()
     }
 
     #[tokio::test]
@@ -369,9 +374,13 @@ mod tests {
         assert!(stop_group(gentle, grace(), poll()).await);
         assert!(!group_alive(gentle));
 
-        let stubborn = start(&F.ignores_term);
-        // Let the shell install its trap first.
-        tokio::time::sleep(Duration::from_millis(F.short_grace_ms)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let stubborn = start(&fill(
+            &F.ignores_term,
+            &[("ready", ready.to_str().unwrap())],
+        ));
+        waits::until("the shell's trap", TIMING.timeout(), || ready.exists()).await;
         assert!(!stop_group(stubborn, Duration::from_millis(F.short_grace_ms), poll()).await);
         assert!(!group_alive(stubborn));
     }

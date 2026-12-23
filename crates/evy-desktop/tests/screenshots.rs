@@ -385,7 +385,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
     );
     s.runtime.state = RuntimeState::Ready;
     s.model.state = ModelState::Ready;
-    s.counts = store.counts().unwrap_or_default();
+    s.counts = store.counts().unwrap();
     s
 }
 
@@ -442,8 +442,8 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     peer.records_sent = 9;
     peer.records_received = 3;
     s.peers = vec![peer];
-    s.cursors = store.cursors().unwrap_or_default();
-    s.counts = store.counts().unwrap_or_default();
+    s.cursors = store.cursors().unwrap();
+    s.counts = store.counts().unwrap();
     s.counts.runtime_sessions = 2;
     s
 }

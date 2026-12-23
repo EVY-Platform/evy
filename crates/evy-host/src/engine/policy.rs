@@ -2,40 +2,11 @@
 //! classifier prediction that can add checks and never removes one ([`join`]). No I/O, no model
 //! call and no storage, so the same inputs always give the same decision on every host.
 //!
-//! - **Facts.** An [`Operation`] is built once from what a trusted adapter verified ([`Facts`])
-//!   and the turn it belongs to ([`TurnContext`]). It is immutable: any change makes a different
-//!   operation ([`operation`]).
-//! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
-//!   expose sensitive information ([`AccessLabel`]), is its effect consequential
-//!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
-//!   ([`Category`]). It reads the table in `config/contracts/permissions.json` and
-//!   never the route or the runtime, so the same effect through a browser, an API, a file or a
-//!   command is assessed the same. Evidence that is missing gives an unknown label and no risk.
-//! - **Authority.** [`Coverage`] says which kinds the owner's current instruction covers for
-//!   this exact operation ([`match_intent`] derives it from extracted candidates), and
-//!   [`Grant`]s are the permissions the owner asked EVY to remember.
-//! - **Decision.** [`decide`] combines them, in this order:
-//!   1. An explicit prohibition denies. Unresolved facts pause.
-//!   2. Sensitive access needs an access check and a consequential effect an action check,
-//!      independently. Medium or high risk with neither adds an action check.
-//!   3. Below high risk, the current instruction removes the kinds it covers, once. It never
-//!      creates a grant, and a scheduled run never has one.
-//!   4. At high risk every check is asked even when the instruction covers it. Grants are
-//!      ignored and nothing may be remembered. Inferred coverage stays a separate fact.
-//!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
-//!      missing is asked, access before action, and an approval may be remembered for the
-//!      category. An uncertain category matches no grant and pauses, unless only the classifier
-//!      required the checks: those are asked, and never remembered.
-//!
-//!   A hook's check goes through [`decide_check`], which first denies any command or file change
-//!   in a scheduled turn and asks once, without remembering, before an interactive replacement of
-//!   an existing file below high risk; everything else falls through to the order above on the
-//!   joined answer. A pause refuses the call, like a deny, with its own reason.
-//!
-//! A grant matches only with every one of its constraints: owner, host, account, category,
-//! kind, permitted operation and, when it has one, its document, folder, domain or category
-//! selector. Permission to read never implies permission to edit, and permission to edit never
-//! covers deleting, sharing, sending or paying.
+//! An [`Operation`] is built once from what a trusted adapter verified ([`Facts`]) and the turn it
+//! belongs to ([`TurnContext`]). [`assess`] labels it before any consent is considered,
+//! [`Coverage`] says what the owner's current instruction covers and [`Grant`]s what the owner
+//! asked EVY to remember, and [`decide`] combines them. A hook's check goes through
+//! [`decide_check`], which adds what the shared table does not express.
 
 mod operation;
 pub(crate) mod table;
@@ -167,6 +138,9 @@ impl Selector {
     }
 }
 
+/// A permission the owner asked EVY to remember. It matches only with every one of its constraints.
+/// Permission to read never implies permission to edit, and permission to edit never covers
+/// deleting, sharing, sending or paying.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Grant {
@@ -452,6 +426,11 @@ fn category_and_sensitivity(resource: &Resource) -> (Category, Option<Sensitivit
     (category, sensitivity)
 }
 
+/// Labels an operation: does it expose sensitive information ([`AccessLabel`]), is its effect
+/// consequential ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it
+/// concern ([`Category`]). It reads the table in `config/contracts/permissions.json` and never the
+/// route or the runtime, so the same effect through a browser, an API, a file or a command is
+/// assessed the same. Evidence that is missing gives an unknown label and no risk.
 pub(crate) fn assess(op: &Operation) -> Assessment {
     let table = &*PERMISSIONS;
     let resource = op.resource();
@@ -579,8 +558,21 @@ fn file_change(op: &Operation, assessment: &Assessment, coverage: &Coverage) -> 
 }
 
 /// Decide what the host does with `op`, given its labels, what the owner's current instruction
-/// covers and the grants the owner has saved, and what each kind not asked about relies on. See
-/// the module documentation for the order.
+/// covers and the grants the owner has saved, and what each kind not asked about relies on. In this
+/// order:
+///
+/// 1. An explicit prohibition denies. Unresolved facts pause, which refuses the step like a deny,
+///    with its own reason.
+/// 2. Sensitive access needs an access check and a consequential effect an action check,
+///    independently. Medium or high risk with neither adds an action check.
+/// 3. Below high risk, the current instruction removes the kinds it covers, once. It never creates
+///    a grant, and a scheduled run never has one.
+/// 4. At high risk every check is asked even when the instruction covers it. Grants are ignored and
+///    nothing may be remembered.
+/// 5. Otherwise each remaining kind is looked up in the grants on its own. What is still missing is
+///    asked, access before action, and an approval may be remembered for the category. An uncertain
+///    category matches no grant and pauses, unless only the classifier required the checks: those
+///    are asked, and never remembered.
 pub(crate) fn decide(
     op: &Operation,
     assessment: &Assessment,

@@ -11,6 +11,7 @@ use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{KillsGroup, in_install, started};
 use crate::runtime_names::{BrowserTarget, ToolGroup};
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 
 impl HermesAdapter {
     fn launch_now(&self) -> LaunchGroups {
@@ -81,6 +82,9 @@ struct Staging {
     fail_session_id: String,
     fail_script: String,
     fail_stderr: String,
+    /// Replaces the staging file with a folder, which deleting a file cannot remove.
+    kept_session_id: String,
+    kept_script: String,
     slow_session_id: String,
     slow_script: String,
 }
@@ -448,13 +452,10 @@ async fn the_staging_file_never_outlives_the_import() {
             tokio::select! {
                 _ = &mut import => panic!("the stalled import finished"),
                 () = async {
-                    while !staging.exists() {
-                        tokio::time::sleep(TIMING.poll()).await;
-                    }
+                    waits::until("the staged chat", TIMING.timeout(), || staging.exists()).await;
+                    waits::never("the staged chat goes", || !staging.exists()).await;
                 } => {}
             }
-            tokio::time::sleep(TIMING.settle()).await;
-            assert!(staging.exists(), "staged while the import runs");
             drop(import);
         }
         assert!(!staging.exists(), "{session_id}");
@@ -462,6 +463,23 @@ async fn the_staging_file_never_outlives_the_import() {
         let error = refused.unwrap_err().to_string();
         assert!(error.contains("unsupported Hermes session id"), "{error}");
     }
+}
+
+/// What stands where the staging file was cannot be deleted, so a copy of the chat may be left.
+#[tokio::test]
+async fn a_staging_file_that_cannot_be_removed_is_an_error() {
+    let f = &FX.staging;
+    let tmp = tempfile::tempdir().unwrap();
+    let a = hosted(tmp.path(), crate::config::Settings::defaults());
+    let installed = seeded(&a, "", &f.kept_script);
+    a.write_files(&a.launch_now()).unwrap();
+    let import = a.import_with(
+        &installed,
+        &f.kept_session_id,
+        std::slice::from_ref(&f.turn),
+    );
+    let error = format!("{:#}", import.await.unwrap_err());
+    assert!(error.contains("a copy of the chat is left"), "{error}");
 }
 
 /// `start`'s readiness loop, on tokio's paused clock: probes run one at a time, each a poll
@@ -485,7 +503,7 @@ async fn readiness_probes_are_sequential_and_a_poll_apart() {
             &log,
             move || async move {
                 starts_ref.borrow_mut().push(started.elapsed());
-                tokio::time::sleep(case.probe).await;
+                waits::elapse(case.probe).await;
                 ends_ref.borrow_mut().push(started.elapsed());
                 Err(failed())
             },
@@ -662,7 +680,7 @@ async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
         .unwrap();
     let _gateway = KillsGroup(group);
     tokio::spawn(async move {
-        let _ = gateway.child.wait().await;
+        gateway.child.wait().await.unwrap();
     });
     drop(crashed);
 

@@ -28,6 +28,7 @@ use serde::Deserialize;
 #[path = "support/integrity.rs"]
 mod integrity;
 use evy_test_support::timing::{Exceptions, TIMING, Timing};
+use evy_test_support::waits;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,7 +305,7 @@ async fn start_pair(a: &mut Host, b: &mut Host) -> Duration {
     b.start(&[&aid]).await;
     let t0 = Instant::now();
     introduce(a, b);
-    wait_until("A and B connect", T.timeout(), || {
+    waits::until("A and B connect", T.timeout(), || {
         a.connected_to(&bid) && b.connected_to(&aid)
     })
     .await;
@@ -320,31 +321,8 @@ fn all_records(store: &Store) -> Vec<Record> {
     out
 }
 
-async fn wait_until(what: &str, timeout: Duration, done: impl FnMut() -> bool) {
-    wait_until_every(what, timeout, T.poll(), done).await;
-}
-
-async fn wait_until_every(
-    what: &str,
-    timeout: Duration,
-    poll: Duration,
-    mut done: impl FnMut() -> bool,
-) {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if done() {
-            return;
-        }
-        assert!(
-            Instant::now() <= deadline,
-            "timed out after {timeout:?} waiting for: {what}"
-        );
-        tokio::time::sleep(poll).await;
-    }
-}
-
 async fn converge(a: &Host, b: &Host, expected: u64, timeout: Duration) {
-    wait_until(
+    waits::until(
         &format!("both stores hold {expected} records"),
         timeout,
         || a.count() == expected && b.count() == expected,
@@ -399,7 +377,7 @@ async fn records_from_a_reach_b_backlog_then_live() {
     assert_eq!(b.store.conversation(&c.id).unwrap().unwrap().title, "hello");
 
     let aid = a.id.clone();
-    wait_until("B reports a path to A", T.short_timeout(), || {
+    waits::until("B reports a path to A", T.short_timeout(), || {
         b.peer(&aid).is_some_and(|p| p.path.is_some())
     })
     .await;
@@ -441,7 +419,7 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
         };
         restarts.stop().await;
         let rid = restarts.id.clone();
-        wait_until("the survivor sees the peer go", T.timeout(), || {
+        waits::until("the survivor sees the peer go", T.timeout(), || {
             !stays.connected_to(&rid)
         })
         .await;
@@ -534,7 +512,7 @@ async fn a_host_not_on_the_allowlist_is_refused() {
     introduce(&a, &stranger);
 
     let aid = a.id.clone();
-    wait_until("the stranger's dial is refused", T.timeout(), || {
+    waits::until("the stranger's dial is refused", T.timeout(), || {
         stranger
             .peer(&aid)
             .and_then(|p| p.last_error)
@@ -542,13 +520,14 @@ async fn a_host_not_on_the_allowlist_is_refused() {
     })
     .await;
     // Give it a few more attempts; nothing may ever flow either way.
-    tokio::time::sleep(T.settle()).await;
-    let p = stranger.peer(&a.id).unwrap();
-    assert_ne!(p.state, PeerState::Connected);
-    assert_eq!((p.records_sent, p.records_received), (0, 0));
-    assert_eq!(a.count(), 2);
-    assert_eq!(stranger.count(), 2);
-    assert!(a.sync().peers().borrow().is_empty());
+    waits::never_within("a stranger syncs", T.settle(), || {
+        let p = stranger.peer(&a.id).unwrap();
+        p.state == PeerState::Connected
+            || (p.records_sent, p.records_received) != (0, 0)
+            || (a.count(), stranger.count()) != (2, 2)
+            || !a.sync().peers().borrow().is_empty()
+    })
+    .await;
 
     a.stop().await;
     stranger.stop().await;
@@ -574,7 +553,7 @@ async fn remove_peer_closes_the_session() {
         assert!(remover.peer(&other.id).is_none());
         assert!(remover.sync().peers().borrow().is_empty());
         let rid = remover.id.clone();
-        wait_until(
+        waits::until(
             "the other side sees the connection close",
             T.short_timeout(),
             || !other.connected_to(&rid),
@@ -584,9 +563,10 @@ async fn remove_peer_closes_the_session() {
         // Nothing flows any more, in either direction.
         remover.append_turn(&c.id, FX.bodies.small);
         other.append_turn(&c.id, FX.bodies.small);
-        tokio::time::sleep(T.settle()).await;
-        assert!(!other.connected_to(&rid));
-        assert_eq!((remover.count(), other.count()), (2, 2));
+        waits::never_within("removed peers sync", T.settle(), || {
+            other.connected_to(&rid) || (remover.count(), other.count()) != (2, 2)
+        })
+        .await;
 
         // Allowlisting again resumes from the cursors.
         remover.sync().add_peer(&other.id).unwrap();
@@ -613,7 +593,7 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
             for i in 0..per_host {
                 append_turn(&store, &origin, &conv, scenario.base_body + i);
                 if i % scenario.pause_every == 0 {
-                    std::thread::sleep(scenario.pause);
+                    waits::elapse_blocking(scenario.pause);
                 }
             }
         })
@@ -670,17 +650,17 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
         .unwrap();
 
         start_pair(&mut sender, &mut receiver).await;
-        wait_until_every(
+        waits::until_every(
+            T.except(&scenario.timing).poll(),
             "part of the backlog arrives",
             T.sync(),
-            T.except(&scenario.timing).poll(),
             || receiver.count() >= scenario.partial,
         )
         .await;
 
         receiver.sync().remove_peer(&sender.id);
         let rid = receiver.id.clone();
-        wait_until("the sender's session ends", T.short_timeout(), || {
+        waits::until("the sender's session ends", T.short_timeout(), || {
             !sender.connected_to(&rid)
         })
         .await;
@@ -779,7 +759,7 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
         let written = a.origin_count(&aid);
         let generation = offer_generation(round);
         a.sync().advertise_scheduler(offer(generation.clone(), &[]));
-        wait_until("B sees A's offer", T.timeout(), || {
+        waits::until("B sees A's offer", T.timeout(), || {
             generation_seen(&b).as_ref() == Some(&generation)
         })
         .await;
@@ -793,20 +773,20 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
     let last = offer_generation(scenario.rounds - 1);
     let echo = offer(scenario.echo_generation.clone(), &[(&aid, &last)]);
     b.sync().advertise_scheduler(echo.clone());
-    wait_until("A sees B's echo", T.timeout(), || {
+    waits::until("A sees B's echo", T.timeout(), || {
         a.sync().scheduler_peers() == [(bid.clone(), Some(echo.clone()))]
     })
     .await;
 
     // A peer that goes away takes its vote with it, and a returning one must offer again.
     b.stop().await;
-    wait_until("A drops B's offer", T.timeout(), || {
+    waits::until("A drops B's offer", T.timeout(), || {
         a.sync().scheduler_peers().is_empty()
     })
     .await;
     b.start(&[&aid]).await;
     introduce(&a, &b);
-    wait_until("A and B reconnect", T.timeout(), || {
+    waits::until("A and B reconnect", T.timeout(), || {
         a.connected_to(&bid) && b.connected_to(&aid)
     })
     .await;

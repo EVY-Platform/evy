@@ -1,32 +1,16 @@
 //! The private permission route: how the EVY hook inside a runtime (a Pi extension, a Hermes
 //! plugin) asks the host before each tool call, and tells it what happened after.
 //!
-//! - **Private.** The route shares the MCP listener and is no part of MCP: it is not in the tool
-//!   list, it answers none of MCP's methods and the MCP credential does not open it. Only the
-//!   current launch's token does ([`super::ToolServer::issue_hook`]). A request with an `Origin`
-//!   header, a wrong token, an oversized or slow body, an unknown verb or an unknown field is
-//!   refused with an HTTP error and reaches nothing.
-//! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming its verb
-//!   beside its own fields:
-//!   1. `attach` when a session opens, with its id.
-//!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
-//!      model wrote them. The answer is allow (with the operation's key and how much of the
-//!      result text to report) or deny with a sentence for the model. The owner may be
-//!      answering a question meanwhile, so the call stays open for up to
-//!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
-//!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
-//!      not recorded, never with silence.
-//! - **Stamped.** The route only authenticates, parses and queues. Every call carries the
-//!   [`Stamp`] the engine had published when its token was checked: the launch, the streaming
-//!   turn and the latest session open. The engine compares it with what it holds when it acts:
-//!   a call authenticated under an older launch reaches nothing, and neither does a check from
-//!   outside the turn or an attach from before the open. A report needs only its launch, so one
-//!   that arrives after its turn still counts.
-//! - **Fail closed.** A stopped engine or no answer in time is a denial (`check`), a refusal
-//!   (`attach`) or "not recorded" (`report`). Nothing here ever allows by default.
+//! The route shares the MCP listener and is no part of MCP: it is not in the tool list, it answers
+//! none of MCP's methods and the MCP credential does not open it. Only the current launch's token
+//! does ([`super::ToolServer::issue_hook`]). It only authenticates, parses, stamps ([`Stamp`]) and
+//! queues; the engine decides.
 //!
-//! The requests and replies keep their payloads out of `Debug`: arguments and results never
-//! reach a log through them.
+//! Nothing here ever allows by default: a stopped engine or no answer in time is a denial
+//! (`check`), a refusal (`attach`) or "not recorded" (`report`).
+//!
+//! The requests and replies keep their payloads out of `Debug`: arguments and results never reach a
+//! log through them.
 
 use std::fmt;
 use std::time::Duration;
@@ -48,6 +32,10 @@ use crate::log::LogSink;
 pub(crate) type PermissionReceiver = mpsc::Receiver<HookRequest>;
 
 /// What the engine had published when a request's token was checked, before its body was read.
+///
+/// The engine compares it with what it holds when it acts: a call authenticated under an older
+/// launch reaches nothing, and neither does a check from outside the turn or an attach from before
+/// the open. A report needs only its launch, so one that arrives after its turn still counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stamp {
     /// The launch the token was issued for.
@@ -60,12 +48,15 @@ pub(crate) struct Stamp {
 
 /// One call from a runtime's hook. The engine owns the decision and every effect of it.
 pub(crate) enum HookRequest {
+    /// When a session opens.
     Attach {
         stamp: Stamp,
         session_id: String,
         reply: oneshot::Sender<AttachReply>,
     },
-    /// Before a tool runs. `reply.is_closed()` turns true when the hook stops waiting.
+    /// Before a tool runs. The owner may be answering a question meanwhile, so the call stays open
+    /// for up to [`ToolSettings::check_wait`]. `reply.is_closed()` turns true when the hook stops
+    /// waiting.
     Check {
         stamp: Stamp,
         request: CheckRequest,
@@ -176,6 +167,7 @@ impl fmt::Debug for CheckReply {
     }
 }
 
+/// The answer to `report`: always one of these, never silence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportReply {
     Recorded,
@@ -196,6 +188,8 @@ pub(super) fn router(state: PermissionState) -> Router {
         .with_state(state)
 }
 
+/// One call as the hook sends it (`config/contracts/preflight.json`): a JSON object naming its verb
+/// beside its own fields.
 enum Body {
     Attach(AttachRequest),
     Check(CheckRequest),
@@ -215,6 +209,8 @@ impl Body {
     }
 }
 
+/// A request with an `Origin` header, a wrong token, an oversized or slow body, an unknown verb or
+/// an unknown field is refused with an HTTP error and reaches nothing.
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
     let stamp = match super::hook_caller(&state.ingress, request.headers()) {
         Ok(stamp) => stamp,

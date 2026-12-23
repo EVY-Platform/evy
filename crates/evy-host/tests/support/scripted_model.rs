@@ -99,7 +99,7 @@ fn env_name(target: &str) -> String {
 }
 
 /// One completion request as a script sees it.
-pub struct Turn<'a> {
+pub(crate) struct Turn<'a> {
     pub request: &'a Value,
     /// The last user message's content, as JSON text.
     pub prompt: String,
@@ -109,13 +109,13 @@ pub struct Turn<'a> {
 
 impl Turn<'_> {
     /// Whether the runtime offers the model a tool whose name ends with `tool`.
-    pub fn offers(&self, tool: &str) -> bool {
+    pub(crate) fn offers(&self, tool: &str) -> bool {
         (offered(self.request).iter()).any(|name| name.ends_with(tool))
     }
 }
 
 /// The names of the tools `request` offers the model.
-pub fn offered(request: &Value) -> Vec<&str> {
+pub(crate) fn offered(request: &Value) -> Vec<&str> {
     (request["tools"].as_array().into_iter().flatten())
         .filter_map(|definition| definition["function"]["name"].as_str())
         .collect()
@@ -124,7 +124,7 @@ pub fn offered(request: &Value) -> Vec<&str> {
 /// One scripted tool call. `tool` is matched against the end of an advertised tool name, so a
 /// script names `schedule_create` whatever prefix the runtime's MCP bridge adds.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ToolCall {
+pub(crate) struct ToolCall {
     pub tool: String,
     pub arguments: Value,
     /// The call's id; `None` derives it from the tool name (`completion.tool_call_id`).
@@ -132,7 +132,7 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    pub fn new(tool: &str, arguments: Value) -> ToolCall {
+    pub(crate) fn new(tool: &str, arguments: Value) -> ToolCall {
         ToolCall {
             tool: tool.to_owned(),
             arguments,
@@ -141,7 +141,7 @@ impl ToolCall {
     }
 }
 
-pub enum Reply {
+pub(crate) enum Reply {
     Say(String),
     /// One assistant message with these tool calls (several: simultaneous calls).
     Call(Vec<ToolCall>),
@@ -154,9 +154,10 @@ pub enum Reply {
     },
 }
 
-/// The test's hand on every [`Reply::Held`] made with it. Clones share it.
+/// The test's hand on every [`Reply::Held`] made with it: a test that acts once it saw the start
+/// acts mid-reply. Clones share it.
 #[derive(Clone)]
-pub struct Hold {
+pub(crate) struct Hold {
     released: watch::Sender<bool>,
     /// How many held streams a runtime is still reading.
     open: watch::Sender<usize>,
@@ -180,17 +181,17 @@ impl Hold {
     }
 
     /// Lets every held reply, and any later one, run to its end.
-    pub fn release(&self) {
+    pub(crate) fn release(&self) {
         self.released.send_replace(true);
     }
 
-    pub fn open(&self) -> usize {
+    pub(crate) fn open(&self) -> usize {
         *self.open.borrow()
     }
 
     /// Waits until no runtime reads a held reply any more: a stopped turn must also stop the
     /// model.
-    pub async fn wait_closed(&self) {
+    pub(crate) async fn wait_closed(&self) {
         let mut open = self.open.subscribe();
         tokio::time::timeout(TIMING.shutdown(), open.wait_for(|open| *open == 0))
             .await
@@ -217,7 +218,7 @@ impl Hold {
 }
 
 /// Decides every completion. Implementations hold their own scenario state.
-pub trait Script: Send + Sync + 'static {
+pub(crate) trait Script: Send + Sync + 'static {
     fn reply(&self, turn: &Turn<'_>) -> Reply;
 
     /// The content of EVY's own `/api/chat` call (the whole request body in), or `None` to
@@ -229,13 +230,13 @@ pub trait Script: Send + Sync + 'static {
 
 /// A model that knows only what the runtime sends it. It answers [`RECALL`]'s question with the
 /// code if an earlier message of the owner in that request holds it, `pong` ([`LIVE`]) with pong,
-/// and the long prompt with a held reply.
-pub struct Remembers {
+/// and the long prompt with a held reply. So a right answer shows that the chat survived.
+pub(crate) struct Remembers {
     hold: Hold,
 }
 
 impl Remembers {
-    pub fn new() -> (Arc<Remembers>, Hold) {
+    pub(crate) fn new() -> (Arc<Remembers>, Hold) {
         let hold = Hold::new();
         (Arc::new(Remembers { hold: hold.clone() }), hold)
     }
@@ -273,7 +274,7 @@ impl Script for Remembers {
 
 /// What the fixture answers with (the model and context of the settings under test) and what it
 /// saw.
-pub struct FixtureState {
+pub(crate) struct FixtureState {
     pub model: String,
     pub context: u64,
     pub completions: AtomicUsize,
@@ -285,7 +286,7 @@ pub struct FixtureState {
     script: Arc<dyn Script>,
 }
 
-pub struct ModelFixture {
+pub(crate) struct ModelFixture {
     pub state: Arc<FixtureState>,
     /// The host settings, pointing at this fixture.
     pub settings: Settings,
@@ -295,7 +296,7 @@ pub struct ModelFixture {
 }
 
 impl ModelFixture {
-    pub async fn start(script: Arc<dyn Script>) -> Self {
+    pub(crate) async fn start(script: Arc<dyn Script>) -> Self {
         let listener = tokio::net::TcpListener::bind(SERVER.listener)
             .await
             .unwrap();
@@ -357,7 +358,7 @@ impl ModelFixture {
         Ok((hits, task))
     }
 
-    pub fn assert_default_port_untouched(&self) {
+    pub(crate) fn assert_default_port_untouched(&self) {
         match &self.sentinel {
             Ok((hits, _)) => assert_eq!(
                 hits.load(Ordering::SeqCst),
@@ -371,19 +372,19 @@ impl ModelFixture {
         }
     }
 
-    pub fn completions(&self) -> usize {
+    pub(crate) fn completions(&self) -> usize {
         self.state.completions.load(Ordering::SeqCst)
     }
 
     /// How many completion requests carried `needle`: whether the runtime handed those bytes to
     /// the model (in a tool result or anywhere else).
-    pub fn saw(&self, needle: &str) -> usize {
+    pub(crate) fn saw(&self, needle: &str) -> usize {
         let bodies = self.state.bodies.lock().unwrap();
         bodies.iter().filter(|body| body.contains(needle)).count()
     }
 
     /// The message lists for completions whose latest user message is this prompt.
-    pub fn messages_for(&self, prompt: &str) -> Vec<Vec<Value>> {
+    pub(crate) fn messages_for(&self, prompt: &str) -> Vec<Vec<Value>> {
         self.state
             .bodies
             .lock()
@@ -401,7 +402,7 @@ impl ModelFixture {
             .collect()
     }
 
-    pub fn advertised(&self) -> Vec<String> {
+    pub(crate) fn advertised(&self) -> Vec<String> {
         let mut names = self.state.advertised.lock().unwrap().clone();
         names.sort();
         names

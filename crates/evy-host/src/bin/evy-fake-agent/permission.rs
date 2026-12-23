@@ -15,9 +15,10 @@ use evy_host::runtime::fake::FAKE;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+use crate::pause;
 use crate::wire::{notify_update, send, to_value, tool_status};
 
-pub struct Questions {
+pub(crate) struct Questions {
     /// Our requests to the client, by id as JSON text.
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     /// Responses received per request id (as JSON text), also after the first one.
@@ -48,7 +49,7 @@ fn once_options(allow: &str, reject: &str) -> Vec<PermissionOption> {
 }
 
 impl Questions {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Questions {
             waiting: Mutex::new(HashMap::new()),
             responses: Mutex::new(HashMap::new()),
@@ -57,7 +58,7 @@ impl Questions {
     }
 
     /// A response to one of our requests; counted even if nobody waits for it.
-    pub fn answered(&self, id: &Value, message: Value) {
+    pub(crate) fn answered(&self, id: &Value, message: Value) {
         let key = id.to_string();
         *self
             .responses
@@ -66,13 +67,17 @@ impl Questions {
             .entry(key.clone())
             .or_default() += 1;
         if let Some(tx) = self.waiting.lock().unwrap().remove(&key) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the scenario that asked may have ended"
+            )]
             let _ = tx.send(message);
         }
     }
 
     /// Runs the permission scenario `keyword` selects and returns the reply text, or `None` if
     /// the keyword is not one of them.
-    pub async fn scenario(&self, keyword: &str, session_id: &str) -> Option<String> {
+    pub(crate) async fn scenario(&self, keyword: &str, session_id: &str) -> Option<String> {
         let (k, p, replies) = (&FAKE.keywords, &FAKE.permission, &FAKE.replies);
         let approval = |tool_call: &str, allow: &str, reject: &str| {
             RequestPermissionRequest::new(
@@ -176,7 +181,7 @@ impl Questions {
     }
 
     /// Asks the question Hermes asks about a command it finds dangerous, showing `shown`.
-    pub async fn command_question(
+    pub(crate) async fn command_question(
         &self,
         session_id: &str,
         tool_call_id: &str,
@@ -240,7 +245,7 @@ impl Questions {
             }
             Err(_) => replies.permission_unanswered.clone(),
         };
-        tokio::time::sleep(Duration::from_millis(FAKE.permission.count_window_ms)).await;
+        pause(Duration::from_millis(FAKE.permission.count_window_ms)).await;
         let key = ask.id.to_string();
         let responses = self
             .responses

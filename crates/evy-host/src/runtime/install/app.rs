@@ -128,6 +128,10 @@ impl Machine for Installer {
         let group = child.id();
         let (ended, end) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "past the limit nobody waits, and the group is killed"
+            )]
             let _ = ended.send(child.wait());
         });
         let limit = self.settings.cleanup_timeout;
@@ -254,6 +258,10 @@ impl<M: Machine> Workspace<M> {
 
 impl<M: Machine> Drop for Workspace<M> {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a drop cannot fail, and the next install clears the leftovers or fails"
+        )]
         let _ = self.clear();
     }
 }

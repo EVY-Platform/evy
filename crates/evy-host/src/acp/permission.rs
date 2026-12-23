@@ -1,26 +1,14 @@
 //! `session/request_permission`: what the agent asks, and the one answer it gets.
 //!
-//! # Design
-//!
-//! An agent asks before a sensitive tool call and waits for one JSON-RPC response. The
-//! dispatcher validates the ask ([`validate`]), keeps the reply handle in the connection
-//! ([`Inbound`], apart from the client's own outbound requests) and puts a data-only
-//! [`PermissionRequest`] on the prompt's ordered stream. Whoever decides later answers through
+//! An agent asks before a sensitive tool call and waits for one JSON-RPC response. The dispatcher
+//! validates the ask ([`validate`]), keeps the reply handle in the connection ([`Inbound`], apart
+//! from the client's own outbound requests) and puts a data-only [`PermissionRequest`] on the
+//! prompt's ordered stream. Whoever decides later answers through
 //! `AcpConnection::resolve_permission` with the request's [`RequestKey`].
 //!
-//! - **One answer.** An entry leaves [`Inbound`] exactly once, under the connection's state lock:
-//!   by a reply, or by being retired (the prompt ended, was cancelled or lost its reader, or
-//!   the connection closed). A retired request is answered with the ACP `cancelled` outcome,
-//!   which grants nothing.
-//! - **One request per key.** A key names the connection, the order of arrival on it and the
-//!   original JSON-RPC id with its type (`7` and `"7"` are different requests). An id the agent
-//!   uses again later gets a new key, so an old decision can never answer a newer request.
-//! - **Nothing is granted by default.** A malformed, ambiguous or oversized ask, one without
-//!   anything to show, and a question that is not an approval (no choice between allowing and
-//!   refusing) are answered `cancelled` and never reach the stream.
-//! - **Nothing private is logged or printed.** `Debug` on these types shows keys, sessions, tool
-//!   and option kinds and a diff's path; titles, previews, raw inputs and what an option says
-//!   stay out of logs.
+//! Nothing private is logged or printed: `Debug` on these types shows keys, sessions, tool and
+//! option kinds and a diff's path. Titles, previews, raw inputs and what an option says stay out of
+//! logs.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -34,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::config::limits::AcpLimits;
 
+/// A JSON-RPC id with its type: `7` and `"7"` name different requests.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WireId {
     Number(serde_json::Number),
@@ -66,7 +55,9 @@ impl fmt::Display for WireId {
     }
 }
 
-/// One permission request on one connection. Safe to log.
+/// One permission request on one connection: the order of its arrival and its JSON-RPC id. An id
+/// the agent uses again gets a new key, so an old decision can never answer a newer request. Safe
+/// to log.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RequestKey {
     connection: u64,
@@ -213,6 +204,13 @@ pub enum ResolveError {
     PromptEnded,
 }
 
+impl ResolveError {
+    /// The request stopped waiting before the reply came, as happens when its prompt ends.
+    pub(crate) fn is_over(self) -> bool {
+        matches!(self, Self::AlreadyAnswered | Self::PromptEnded)
+    }
+}
+
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -226,7 +224,9 @@ impl fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
-/// Why an ask never reaches the stream. The text is safe to log.
+/// Why an ask is answered `cancelled` and never reaches the stream: it is malformed, ambiguous or
+/// oversized, shows nothing, or is a question that is no approval (no choice between allowing and
+/// refusing). The text is safe to log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rejection {
     Clarification,
@@ -410,7 +410,7 @@ fn preview(call: &ShownCall) -> String {
                 .and_then(Value::as_str);
             parts.push(match only_command {
                 Some(command) => command.to_owned(),
-                None => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
+                None => format!("{input:#}"),
             });
         }
     }
@@ -429,6 +429,10 @@ pub(super) fn cancelled(id: &Value) -> Value {
 
 /// The permission requests of one connection that still wait for an answer, by wire id. Lives in
 /// the connection's locked state; every method runs with that lock held.
+///
+/// An entry leaves exactly once: by a reply, or by being retired (the prompt ended, was cancelled
+/// or lost its reader, or the connection closed). A retired request is answered with the ACP
+/// `cancelled` outcome, which grants nothing.
 #[derive(Default)]
 pub(super) struct Inbound {
     serials: u64,

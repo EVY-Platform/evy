@@ -5,11 +5,12 @@
 //! test.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
 
 use crate::timing::TIMING;
+use crate::waits;
 
 /// Ends every runtime process working inside its data folders on drop (also on panic).
 #[derive(Debug)]
@@ -34,18 +35,12 @@ impl RuntimeGuard {
 
     pub async fn assert_none_left(&self) {
         // A stopped runtime's last children may still be exiting for a moment.
-        let deadline = Instant::now() + TIMING.timeout();
-        loop {
-            let left = self.left();
-            if left.is_empty() {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "runtime processes left: {left:?}"
-            );
-            tokio::time::sleep(TIMING.poll()).await;
-        }
+        let mut left = Vec::new();
+        let none = waits::reached(TIMING.timeout(), || {
+            left = self.left();
+            left.is_empty()
+        });
+        assert!(none.await, "runtime processes left: {left:?}");
     }
 }
 
@@ -58,14 +53,18 @@ impl Drop for RuntimeGuard {
 /// Kills every process working inside `roots` and its process group (the runtimes lead their own
 /// groups).
 fn kill_under(roots: &[PathBuf]) {
-    for (pid, _) in processes_under(roots) {
-        let Some(pid) = raw_pid(pid) else {
+    for (id, _) in processes_under(roots) {
+        let Some(pid) = raw_pid(id) else {
             continue;
         };
         if let Ok(group) = getpgid(Some(pid)) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a group that ended meanwhile is what this wants"
+            )]
             let _ = kill_process_group(group, Signal::KILL);
         }
-        let _ = kill_process(pid, Signal::KILL);
+        kill(id);
     }
 }
 
@@ -79,9 +78,26 @@ pub fn alive(pid: u32) -> bool {
     raw_pid(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
 }
 
+/// Waits up to `limit` for process `pid` to be gone and reaped; `what` names the end it must not
+/// outlive.
+pub async fn assert_exits(pid: u32, limit: Duration, what: &str) {
+    let exited = waits::reached(limit, || !alive(pid)).await;
+    assert!(exited, "process {pid} outlived {what}");
+}
+
+/// The process id a process wrote to `file`.
+pub fn read_pid_file(file: &Path) -> u32 {
+    let text = std::fs::read_to_string(file).expect("the pid file is readable");
+    text.trim().parse().expect("the pid file holds a number")
+}
+
 /// Kills process `pid`, if it still runs.
 pub fn kill(pid: u32) {
     if let Some(pid) = raw_pid(pid) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a process that ended meanwhile is what this wants"
+        )]
         let _ = kill_process(pid, Signal::KILL);
     }
 }

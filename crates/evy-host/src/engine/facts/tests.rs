@@ -469,8 +469,8 @@ fn tool_facts_paths_resolve_lexically_inside_the_workspace_only() {
 mod properties {
     use proptest::prelude::*;
 
-    use super::super::{inside, normalize, resolve};
     use super::{Deserialize, LazyLock};
+    use crate::engine::facts::{inside, normalize, resolve};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

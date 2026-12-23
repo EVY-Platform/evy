@@ -15,7 +15,6 @@ pub mod os;
 pub mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -553,7 +552,7 @@ pub fn env_example() -> String {
     );
     for v in &ENV.variables {
         out.push('\n');
-        let _ = writeln!(out, "# {}", v.summary);
+        out.extend(["# ", v.summary.as_str(), "\n"]);
         let values: Vec<_> = resolved
             .iter()
             .map(|(os, settings)| (*os, settings.example_default(v.target)))
@@ -566,9 +565,15 @@ pub fn env_example() -> String {
         };
         for (os, value) in rows {
             if !same {
-                let _ = writeln!(out, "# {}:", ENV.os_labels.get(*os));
+                out.extend(["# ", ENV.os_labels.get(*os).as_str(), ":\n"]);
             }
-            let _ = writeln!(out, "# {}={}", v.name, value.as_deref().unwrap_or(""));
+            out.extend([
+                "# ",
+                v.name.as_str(),
+                "=",
+                value.as_deref().unwrap_or(""),
+                "\n",
+            ]);
         }
     }
     out

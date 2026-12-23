@@ -1,39 +1,13 @@
 //! Pi adapter: `@earendil-works/pi-coding-agent` + `pi-acp`, installed in EVY's data folder (see
 //! [`install`]) and started as a child process, one per ACP connection.
 //!
-//! | | |
-//! | --- | --- |
-//! | `prepare` | install the pinned Node, Pi, pi-acp and browser server if missing, and write EVY's hook and Pi's profile (EVY-managed, overwritten each start) |
-//! | `start` | run pi-acp from the install in its own process group, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`), and put it on record before it is asked anything. A start that fails leaves nothing running |
-//! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::files`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
-//! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | end the process group (pi-acp and the Pi it started), then every process a command left running (see [`MarkPlace`]) |
-//! | `cleanup` | the same for a group a crashed host recorded, if it is still the one EVY started |
-//!
-//! The child's environment is the toolchain's allow-list plus the launch section of
-//! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
-//! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
-//!
 //! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
 //! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
 //! while `PI_CODING_AGENT_DIR` keeps Pi's settings, sessions and sign-ins in EVY's data folder.
-//! `!skills/**` in `settings.json` keeps the owner's `~/.agents/skills` out.
+//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]).
 //!
-//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]),
-//! which `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading
-//! anything else from `agent/extensions/`.
-//!
-//! Facts: `NPM_CONFIG_OFFLINE` and `NODE_ENV` are set for pi-acp only: the launcher takes them out
-//! before Pi starts; `defaultTools` turns on the built-in tools of
-//! the enabled groups and no other; the managed `mcp.json` supplies EVY's tools and the browser's
-//! server.
-//! Pi inherits the hook's address and token from pi-acp; the hook takes them out as it loads.
-//! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
-//! `apiKey`. Capabilities: `loadSession`,
-//! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
-//! `*.jsonl` under `agent/sessions/` by the id in its header and replays history as message chunks.
-//! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing
-//! stdin mid-turn leaves an unanswered user message in Pi's file).
+//! To stop a turn, send `session/cancel` and wait for `stopReason: "cancelled"` before closing
+//! stdin: closing it mid-turn leaves an unanswered user message in Pi's file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -91,6 +65,9 @@ static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
         .expect("packaged Pi launch section is valid")
 });
 
+/// ACP capabilities: `loadSession`, `sessionCapabilities: {list, close, delete}`, no
+/// `session/resume`. `session/load` finds any `*.jsonl` under `agent/sessions/` by the id in its
+/// header and replays history as message chunks.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -168,6 +145,13 @@ impl PiAdapter {
     }
 
     /// pi-acp's command and environment; `launch` is `None` only to describe it.
+    ///
+    /// The environment is the toolchain's allow-list plus the launch section of
+    /// `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
+    /// `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it. `HOME` is `<pi-home>`, where pi-acp keeps its
+    /// session map (`$HOME/.pi/pi-acp/`). `NPM_CONFIG_OFFLINE` and `NODE_ENV` are for pi-acp only:
+    /// the launcher takes them out before Pi starts. Pi inherits the hook's address and token,
+    /// which the hook takes out as it loads.
     fn spec(
         &self,
         installed: &Installed,
@@ -286,6 +270,12 @@ impl PiAdapter {
             .clone()
     }
 
+    /// Writes EVY's hook and Pi's profile, over whatever is there. In `settings.json`, `!skills/**`
+    /// keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from loading anything
+    /// but EVY's hook, and `defaultTools` turns on the built-in tools of the enabled groups and no
+    /// other. `mcp.json` supplies EVY's tools and the browser's server.
+    /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
+    /// placeholder `apiKey`.
     fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
@@ -472,6 +462,8 @@ impl RuntimeAdapter for PiAdapter {
         })
     }
 
+    /// Writes `<pi-home>/agent/sessions/evy/<session_id>.jsonl`. Always a new file: Pi's
+    /// `session/close` does not wait for its child, so an open session's file is never rewritten.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         ensure!(
             valid_session_id(session_id, self.lifecycle.session_id_bytes),

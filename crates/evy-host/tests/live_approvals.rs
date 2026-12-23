@@ -129,13 +129,13 @@ async fn decisions_are_followed(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Hermes).await;
 }
@@ -173,13 +173,13 @@ async fn the_data_folder_is_out_of_reach_of_file_tools(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_the_data_folder_is_out_of_reach_of_file_tools() {
     the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
     the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Hermes).await;
 }
@@ -205,31 +205,31 @@ async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_a_missing_hook_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::NoHookFile).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_a_broken_hook_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::BrokenHookFile).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_a_hook_with_a_wrong_token_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::WrongToken).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_a_hook_with_a_wrong_token_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::WrongToken).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_a_hook_that_fails_to_import_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::NoToken).await;
 }
@@ -264,13 +264,13 @@ async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_an_unreachable_host_mid_turn_writes_nothing() {
     an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_an_unreachable_host_mid_turn_writes_nothing() {
     an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Hermes).await;
 }
@@ -288,13 +288,13 @@ async fn an_unchecked_call_stops_the_runtime(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_an_unchecked_call_stops_the_runtime() {
     an_unchecked_call_stops_the_runtime(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_an_unchecked_call_stops_the_runtime() {
     an_unchecked_call_stops_the_runtime(RuntimeKind::Hermes).await;
 }
@@ -319,13 +319,13 @@ async fn identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(kind: 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Hermes).await;
 }
@@ -355,13 +355,13 @@ async fn two_calls_in_one_step_each_run_once(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_two_calls_in_one_step_each_run_once() {
     two_calls_in_one_step_each_run_once(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_two_calls_in_one_step_each_run_once() {
     two_calls_in_one_step_each_run_once(RuntimeKind::Hermes).await;
 }
@@ -471,13 +471,13 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_commands_run_as_the_owner_without_the_hook_token() {
     commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
     commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Hermes).await;
 }
@@ -487,7 +487,7 @@ async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
 /// Hermes shows a display copy instead (here with a value it stars as a secret), EVY cannot bind
 /// it, so the question reaches the owner, who declines: nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes"]
+#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
 async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
@@ -526,7 +526,7 @@ async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
 /// allow answers Hermes' own question about the same call. The owner approves the first and
 /// declines the second, which leaves that file as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes"]
+#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
 async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
     let kind = RuntimeKind::Hermes;
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
@@ -591,7 +591,7 @@ async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
 
 /// Hermes reads a relative path against the folder the model last moved its terminal to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes"]
+#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
 async fn hermes_relative_and_home_paths_are_refused() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
@@ -622,7 +622,7 @@ async fn hermes_relative_and_home_paths_are_refused() {
 /// by relative path reach the workspace, each decided, done and audited once. The owner approves
 /// every question. Hermes' own is `workspace_writes`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_files_under_a_linked_data_folder() {
     let kind = RuntimeKind::Pi;
     let mut dir = Dir::new();
@@ -674,6 +674,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::engine::{Engine, EngineHandle};
     use evy_test_support::processes::{RuntimeGuard, alive};
     use evy_test_support::timing::TIMING;
+    use evy_test_support::waits;
     use support::live::{
         Dir, assert_audited, host_config, send_prompt, shut_down, wait_until_ready, workspace,
     };
@@ -725,27 +726,17 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let prompt = |host: &EngineHandle, name: &str| {
         send_prompt(host, None, &scenarios(kind)[name].prompt);
     };
-    let gone = |pid: u32| async move {
-        let deadline = std::time::Instant::now() + TIMING.timeout();
-        while alive(pid) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-        !alive(pid)
-    };
+    let gone = |pid: u32| waits::reached(TIMING.timeout(), move || !alive(pid));
 
     // What every engine this test starts checked.
     let mut checked = Vec::new();
     let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let mut host = ready(host).await;
     prompt(&host, "command_background");
-    let deadline = std::time::Instant::now() + TIMING.live();
-    while pid(&FX.commands.pid).is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the long command never started"
-        );
-        tokio::time::sleep(TIMING.poll()).await;
-    }
+    waits::until("the long command to start", TIMING.live(), || {
+        pid(&FX.commands.pid).is_some()
+    })
+    .await;
     host.commands.send(Command::CancelTurn).unwrap();
     assert!(turn_end(&mut host).await, "the turn was stopped");
     let left = pid(&background.pid).expect("the background command's process");
@@ -781,7 +772,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     tokio::time::timeout(TIMING.shutdown(), done)
         .await
         .expect("the engine stopped")
-        .ok();
+        .unwrap();
     assert!(alive(left), "the crash left {left} running");
     checked.extend(observed.take_projected());
     let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
@@ -794,13 +785,13 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
 }

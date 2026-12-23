@@ -8,47 +8,50 @@
 
 use std::future::Future;
 
-use evy_host::api::{AuditView, ConversationHistory, ConversationSummary, HistoryRequest};
+use evy_host::api::{AuditView, ConversationHistory, ConversationSummary, HistoryRequest, Reply};
 use gpui::{Context, Task};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
-pub fn engine_gone() -> String {
+pub(crate) fn engine_gone() -> String {
     "EVY closed.".to_owned()
 }
 
-pub fn permissions(
+pub(crate) fn permissions(
     history: &UnboundedSender<HistoryRequest>,
 ) -> impl Future<Output = Result<Vec<AuditView>, String>> + use<> {
-    let (reply, rx) = oneshot::channel();
-    let _ = history.send(HistoryRequest::Permissions { reply });
-    answer(rx)
+    ask(history, |reply| HistoryRequest::Permissions { reply })
 }
 
-pub fn list(
+pub(crate) fn list(
     history: &UnboundedSender<HistoryRequest>,
 ) -> impl Future<Output = Result<Vec<ConversationSummary>, String>> + use<> {
-    let (reply, rx) = oneshot::channel();
-    let _ = history.send(HistoryRequest::List { reply });
-    answer(rx)
+    ask(history, |reply| HistoryRequest::List { reply })
 }
 
-pub fn open(
+pub(crate) fn open(
     history: &UnboundedSender<HistoryRequest>,
     conversation_id: String,
 ) -> impl Future<Output = Result<ConversationHistory, String>> + use<> {
-    let (reply, rx) = oneshot::channel();
-    let _ = history.send(HistoryRequest::Open {
+    ask(history, |reply| HistoryRequest::Open {
         conversation_id,
         reply,
-    });
-    answer(rx)
+    })
 }
 
-async fn answer<T>(rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String> {
-    rx.await.unwrap_or_else(|_| Err(engine_gone()))
+/// Sends the request at once; the future is its answer.
+fn ask<T, R: FnOnce(Reply<T>) -> HistoryRequest>(
+    history: &UnboundedSender<HistoryRequest>,
+    request: R,
+) -> impl Future<Output = Result<T, String>> + use<T, R> {
+    let (reply, rx) = oneshot::channel();
+    let sent = history.send(request(reply));
+    async move {
+        sent.map_err(|_stopped| engine_gone())?;
+        rx.await.unwrap_or_else(|_| Err(engine_gone()))
+    }
 }
 
-pub fn spawn_reads<V, R, T, F>(
+pub(crate) fn spawn_reads<V, R, T, F>(
     cx: &mut Context<V>,
     first: R,
     send: impl Fn(&R) -> F + 'static,
@@ -81,7 +84,7 @@ enum Reading {
 }
 
 #[derive(Debug)]
-pub struct Requests {
+pub(crate) struct Requests {
     generation: u64,
     reading: Reading,
     /// The current target has something to read (a new chat has nothing).
@@ -91,7 +94,7 @@ pub struct Requests {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Completion {
+pub(crate) struct Completion {
     /// The reply belongs to the current generation and may be applied.
     pub current: bool,
     /// Dispatch a read for this generation now (the slot is taken again).
@@ -99,7 +102,7 @@ pub struct Completion {
 }
 
 impl Requests {
-    pub fn new(target: bool) -> Self {
+    pub(crate) fn new(target: bool) -> Self {
         Requests {
             generation: 0,
             reading: Reading::Idle,
@@ -110,7 +113,7 @@ impl Requests {
 
     /// The target changed: replies to earlier requests are stale from now on. `fetch` says
     /// whether the new target needs a read. Returns the generation to dispatch now, if any.
-    pub fn retarget(&mut self, fetch: bool) -> Option<u64> {
+    pub(crate) fn retarget(&mut self, fetch: bool) -> Option<u64> {
         self.generation += 1;
         self.forget_queued();
         self.target = fetch;
@@ -119,7 +122,7 @@ impl Requests {
 
     /// Ask for a read of the current target. `Some` means dispatch it now; `None` means one
     /// more will follow the read in flight, or there is nothing to read.
-    pub fn request(&mut self) -> Option<u64> {
+    pub(crate) fn request(&mut self) -> Option<u64> {
         if self.closed || !self.target {
             None
         } else if self.reading != Reading::Idle {
@@ -132,7 +135,7 @@ impl Requests {
     }
 
     /// The request asked for `generation` has answered (or its reply channel closed).
-    pub fn complete(&mut self, generation: u64) -> Completion {
+    pub(crate) fn complete(&mut self, generation: u64) -> Completion {
         let follow_up = (std::mem::replace(&mut self.reading, Reading::Idle) == Reading::ThenAgain)
             .then(|| self.request())
             .flatten();
@@ -149,7 +152,7 @@ impl Requests {
     }
 
     /// The window is closing: replies still to come are stale and nothing more is read.
-    pub fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.closed = true;
         self.forget_queued();
     }

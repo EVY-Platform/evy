@@ -5,55 +5,9 @@
 //!
 //! Its defaults, environment variable names, exit codes and keywords are test data in
 //! `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`), and so are most scripted
-//! replies; the values quoted here are the ones shipped there. The flags are documented on `Args`.
-//!
-//! While `<state-dir>/sessions.hold` exists, `session/new` is left unanswered
-//! (`FakeAdapter::hold_sessions`).
-//!
-//! While `<state-dir>/turns.hold` exists, every prompt streams its reply and then stays open
-//! until the file is removed or the prompt is cancelled (`FakeAdapter::hold_turns`).
-//!
-//! Capabilities: `loadSession: true`, `sessionCapabilities: {list, close}`.
-//!
-//! # Behaviour
-//!
-//! - `session/new` creates `<id>.json` (no messages) and returns a fresh `fake-<uuid>` id.
-//! - `session/load` replays the history as `user_message_chunk` / `agent_message_chunk` updates
-//!   (assistant text word by word) before it answers; an unknown id is error -32002.
-//! - `session/prompt` needs the session to be created or loaded in this process (like a real
-//!   agent). Every successful turn streams `agent_thought_chunk`, the reply as several
-//!   `agent_message_chunk`s, then a `usage_update`, and answers with an extra `usage` field next
-//!   to `stopReason` (as Hermes does). A `session/cancel` between chunks ends the turn with
-//!   `cancelled`; cancelled and failed turns are not persisted.
-//! - `session/list` lists every `*.json` session file; `session/close` forgets the session until
-//!   it is loaded again.
-//!
-//! # Prompt keywords (the first word of the prompt)
-//!
-//! | Prompt | Reply |
-//! | --- | --- |
-//! | `recall <key>` | `Your <key> is <value>.` from the latest user message containing `<key> is <value>`, or the latest reply when no user message does (so "my code is ZX-4471" → "ZX-4471"), else `I don't know your <key>.` |
-//! | `slow` | streams `tick N ` chunks until cancelled |
-//! | `crash` | streams `about to crash`, then exits with code 3 without answering |
-//! | `fail` | answers the prompt with a JSON-RPC error ("scripted failure") |
-//! | `unknown-update` | echo, with a `sessionUpdate: "_evy_mystery"` update in the middle |
-//! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id) for a command, waits, replies `permission outcome: <outcome>; responses: <n>`, where `<outcome>` is `cancelled` or `selected <option id>` and `<n>` counts every response that arrived for that request id; before the reply it sends a `completed` `tool_call_update` for the request's own tool call (the closing card) |
-//! | `permission-two` | two requests at once (two ids, two tool calls), waits for both, replies both reports joined by ` \| ` |
-//! | `permission-withdraw` | one request, then finishes the prompt without waiting for the answer |
-//! | `permission-empty-option` / `permission-duplicate-option` | a request whose first option has an empty id / whose options share one id |
-//! | `permission-clarify` | a question whose options are all answers (none refuses), then waits and closes the card |
-//! | `permission-card` | one request, a `tool_call_update` for the request's own tool call (the card), a `tool_call` start with that same id and its progress, a `tool_call` for another tool that runs meanwhile; waits, then completes both |
-//! | `checked-call` | checks the runtime's call of `hook.calls`; an allowed call starts, completes and is reported; replies `checked: <decision>` |
-//! | `checked-question-other` | checks the runtime's command of `hook.commands`; once allowed, asks its own permission question showing `permission.command` instead, then reports the call; replies with the question's outcome as `permission` does |
-//! | `unchecked-call` | a tool call that starts and completes with no check, then echoes |
-//! | `hook-steps <step>…` | the hook steps of `hook.steps` for the runtime's call, in order (`FakeSteps` says what each does); replies with the answers to the questions it asked, or echoes when it asked none |
-//! | `unchecked-open` | a tool call with an empty id that starts and never ends, with no check, then echoes |
-//! | `noise` | writes a non-JSON line to stdout, then echoes |
-//! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
-//! | anything else | `echo: <prompt>` |
-//!
-//! Every answered permission request is also reported on stderr (`permission_report`), so a
-//! test can read the outcome and the response count of a prompt that was cancelled meanwhile.
+//! replies. The flags are documented on `Args`, and what the first word of a prompt makes it do on
+//! `evy_host::runtime::fake::FakeKeywords`. Files in the state directory hold a running agent:
+//! `FakeAdapter::hold_sessions` and `FakeAdapter::hold_turns` write them.
 
 #![expect(
     clippy::unwrap_used,
@@ -65,7 +19,6 @@ mod permission;
 mod wire;
 
 use std::collections::HashMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,7 +46,7 @@ use tokio::io::AsyncBufReadExt;
 
 use crate::hook::Hook;
 use crate::permission::Questions;
-use crate::wire::{RpcResult, notify_update, respond, send, text_chunk, to_value};
+use crate::wire::{RpcResult, notify_update, respond, send, text_chunk, to_value, write_line};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -194,14 +147,13 @@ impl Turn {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    if let Err(e) = std::fs::create_dir_all(&args.state_dir) {
-        eprintln!("evy-fake-agent: cannot create state dir: {e}");
+    let pid_file = args.state_dir.join(&FAKE.session_files.pid_file);
+    let recorded = std::fs::create_dir_all(&args.state_dir)
+        .and_then(|()| std::fs::write(pid_file, std::process::id().to_string()));
+    if let Err(e) = recorded {
+        eprintln!("evy-fake-agent: cannot write the state dir: {e}");
         std::process::exit(FAKE.agent.exit_codes.state_dir);
     }
-    let _ = std::fs::write(
-        args.state_dir.join(&FAKE.session_files.pid_file),
-        std::process::id().to_string(),
-    );
     eprintln!("evy-fake-agent ready (name {})", args.name);
     let ignore_eof = args.ignore_eof;
     let agent = Arc::new(Agent {
@@ -224,9 +176,18 @@ async fn main() {
     eprintln!("evy-fake-agent: stdin closed");
     if ignore_eof {
         loop {
-            tokio::time::sleep(Duration::from_millis(FAKE.agent.idle_after_eof_ms)).await;
+            pause(Duration::from_millis(FAKE.agent.idle_after_eof_ms)).await;
         }
     }
+}
+
+/// Lets `span` pass, as a slow agent does or between two looks at a file a test holds it with.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the delays are the fake's scripted behaviour, and a test's file announces nothing"
+)]
+async fn pause(span: Duration) {
+    tokio::time::sleep(span).await;
 }
 
 fn parse<T: DeserializeOwned>(message: &Value) -> Result<T, (i64, String)> {
@@ -306,7 +267,7 @@ impl Agent {
             // Held by the test (`FakeAdapter::hold_sessions`).
             let hold = session_hold_path(&self.args.state_dir);
             while hold.exists() {
-                tokio::time::sleep(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
+                pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
             }
             let scripted = self.next_open();
             if let Some(refusal) = self.refused(scripted) {
@@ -352,7 +313,8 @@ impl Agent {
         let path = opens_path(&self.args.state_dir);
         let mut opens: Vec<FakeOpen> = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
         let next = (!opens.is_empty()).then(|| opens.remove(0));
-        if let Err(e) = std::fs::write(&path, serde_json::to_vec(&opens).unwrap_or_default()) {
+        let left = serde_json::to_vec(&opens).expect("an open script is plain data");
+        if let Err(e) = std::fs::write(&path, left) {
             eprintln!("evy-fake-agent: updating the open script: {e}");
         }
         next
@@ -429,6 +391,8 @@ impl Agent {
         Ok(to_value(&NewSessionResponse::new(id)))
     }
 
+    /// Replays the history as `user_message_chunk` and `agent_message_chunk` updates (assistant
+    /// text word by word) before it answers.
     async fn load_session(&self, message: &Value) -> RpcResult {
         let request: LoadSessionRequest = parse(message)?;
         let id = request.session_id.0.to_string();
@@ -446,7 +410,7 @@ impl Agent {
                     notify_update(&id, SessionUpdate::AgentMessageChunk(text_chunk(chunk)));
                 }
             }
-            tokio::time::sleep(self.delay()).await;
+            pause(self.delay()).await;
         }
         self.sessions.lock().unwrap().insert(
             id,
@@ -485,12 +449,14 @@ impl Agent {
         Ok(to_value(&ListSessionsResponse::new(sessions)))
     }
 
+    /// Forgets the session until it is loaded again.
     fn close_session(&self, message: &Value) -> RpcResult {
         let request: CloseSessionRequest = parse(message)?;
         self.sessions.lock().unwrap().remove(&*request.session_id.0);
         Ok(to_value(&CloseSessionResponse::new()))
     }
 
+    /// The session must have been created or loaded in this process, as with a real agent.
     fn begin_prompt(&self, id: &Value, message: &Value) -> Result<Turn, (i64, String)> {
         let request: PromptRequest = parse(message)?;
         let session_id = request.session_id.0.to_string();
@@ -518,6 +484,9 @@ impl Agent {
         })
     }
 
+    /// Streams a reply and ends the turn: `agent_thought_chunk`, the reply as several
+    /// `agent_message_chunk`s, a `usage_update`, then the response. A `session/cancel` between
+    /// chunks ends it with `cancelled`. Cancelled and failed turns are not saved.
     async fn run_prompt(self: Arc<Self>, turn: Turn) {
         if self.args.end_turn_after_cancel {
             self.end_turn_after_cancel(&turn).await;
@@ -565,7 +534,7 @@ impl Agent {
             reply.clone()
         } else if keyword == keywords.slow {
             let mut i = 1u64;
-            let pause = self
+            let interval = self
                 .delay()
                 .max(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms));
             while !turn.cancelled() {
@@ -575,7 +544,7 @@ impl Agent {
                     SessionUpdate::AgentMessageChunk(text_chunk(&tick)),
                 );
                 i += 1;
-                tokio::time::sleep(pause).await;
+                pause(interval).await;
             }
             turn.answer_cancelled();
             return None;
@@ -590,9 +559,7 @@ impl Agent {
             turn.answer(Err((RPC.codes.internal_error, replies.failure.clone())));
             return None;
         } else if keyword == keywords.noise {
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{}", replies.noise);
-            let _ = out.flush();
+            write_line(&replies.noise);
             replies.echo(trimmed)
         } else if let Some(reply) = self.questions.scenario(keyword, session_id).await {
             reply
@@ -645,12 +612,12 @@ impl Agent {
                 session_id,
                 SessionUpdate::AgentMessageChunk(text_chunk(chunk)),
             );
-            tokio::time::sleep(self.delay()).await;
+            pause(self.delay()).await;
         }
         // Held by the test (`FakeAdapter::hold_turns`): the reply has streamed, its end waits.
         let hold = turn_hold_path(&self.args.state_dir);
         while !turn.cancelled() && hold.exists() {
-            tokio::time::sleep(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
+            pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
         }
         !turn.cancelled()
     }
@@ -689,7 +656,7 @@ impl Agent {
             if std::fs::remove_file(&release).is_ok() {
                 return true;
             }
-            tokio::time::sleep(delay).await;
+            pause(delay).await;
         }
     }
 
@@ -699,11 +666,11 @@ impl Agent {
             &turn.session_id,
             SessionUpdate::AgentMessageChunk(text_chunk(&FAKE.replies.thought)),
         );
-        let pause = self
+        let interval = self
             .delay()
             .max(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms));
         while !turn.cancelled() {
-            tokio::time::sleep(pause).await;
+            pause(interval).await;
         }
         turn.answer(Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
     }

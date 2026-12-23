@@ -150,10 +150,18 @@ pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option
     // The system probe's first sample is early; start it now so the route can arrive before the
     // CPU baseline is done. A route-table probe reads the file when the sample is taken.
     if matches!(&settings.connectivity_probe, ConnectivityProbe::System {}) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "called to start the sampling: this first sample is not used"
+        )]
         let _ = Network::current();
     }
     let mut cpu = System::new().ok();
     let mut compute = cpu.as_mut().map_or_default(Compute::baseline);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "CPU use is measured between two samples this far apart"
+    )]
     tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
     let mut was_enough = false;
     loop {
@@ -169,7 +177,10 @@ pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option
         if tx.send(Some(sample)).is_err() {
             return;
         }
-        tokio::time::sleep(settings.rank_refresh).await;
+        let stopped = tokio::time::timeout(settings.rank_refresh, tx.closed());
+        if stopped.await.is_ok() {
+            return;
+        }
     }
 }
 
@@ -415,6 +426,7 @@ fn default_interface(table: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evy_test_support::timing::TIMING;
     use std::sync::LazyLock;
 
     #[derive(Deserialize)]
@@ -636,6 +648,23 @@ mod tests {
             assert_eq!(connectivity, case.connectivity, "{}", case.name);
             assert_eq!(interface, case.interface, "{}", case.name);
         }
+    }
+
+    #[tokio::test]
+    async fn the_sampler_ends_with_its_reader_not_at_the_next_sample() {
+        let settings = crate::config::Settings::defaults()
+            .engine()
+            .host_rank
+            .clone();
+        assert!(settings.rank_refresh > TIMING.timeout());
+        let (tx, mut samples) = watch::channel(None);
+        let sampler = tokio::spawn(monitor(settings, tx));
+        samples.changed().await.unwrap();
+        drop(samples);
+        tokio::time::timeout(TIMING.timeout(), sampler)
+            .await
+            .expect("the sampler ended")
+            .unwrap();
     }
 
     #[test]

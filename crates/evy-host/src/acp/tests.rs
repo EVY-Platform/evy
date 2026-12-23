@@ -232,7 +232,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             shared: shared.clone(),
             out: out.clone(),
             closed_rx,
-            kill: Mutex::new(None),
+            kill: CancellationToken::new(),
             pid: None,
             capabilities: Value::Null,
             log: log.clone(),
@@ -796,4 +796,10 @@ fn initialize_names_this_build_and_offers_no_files_or_terminal() {
     assert_eq!(offered["fs"]["readTextFile"], false);
     assert_eq!(offered["fs"]["writeTextFile"], false);
     assert_eq!(offered["terminal"], false);
+}
+
+#[test]
+fn a_reply_that_came_too_late_is_no_error_but_a_wrong_one_is() {
+    assert!(ResolveError::PromptEnded.is_over() && ResolveError::AlreadyAnswered.is_over());
+    assert!(!ResolveError::Unknown.is_over() && !ResolveError::NotOffered.is_over());
 }

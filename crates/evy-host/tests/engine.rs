@@ -52,8 +52,9 @@ use tokio::time::timeout;
 #[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use evy_test_support::faults::{self, Write, WriteFault};
-use evy_test_support::processes::alive;
+use evy_test_support::processes::{alive, assert_exits};
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::integrity;
 use support::live::APPROVAL_TEXT;
@@ -1043,14 +1044,7 @@ async fn lock_released(dir: &Path, what: &str) {
 }
 
 async fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + TIMING.timeout();
-    while !f() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(TIMING.poll()).await;
-    }
+    waits::until(what, TIMING.timeout(), f).await;
 }
 
 fn remote_turn(

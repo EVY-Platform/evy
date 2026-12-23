@@ -40,6 +40,7 @@ pub use approval::{ApprovalPrompt, ApprovalQuestion, choice_id};
 pub use transcript::Row;
 
 use crate::chrome::WindowChrome as _;
+use crate::gone;
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, DesktopSettings, current};
 
@@ -579,7 +580,7 @@ impl ChatView {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        let _ = self.commands.send(Command::CancelTurn);
+        gone::command(&self.commands, Command::CancelTurn);
         cx.notify();
     }
 
@@ -693,10 +694,13 @@ impl ChatView {
                 .small()
                 .label(label)
                 .on_click(move |_, _, _| {
-                    let _ = commands.send(Command::ResolveMissed {
-                        version: version.clone(),
-                        run,
-                    });
+                    gone::command(
+                        &commands,
+                        Command::ResolveMissed {
+                            version: version.clone(),
+                            run,
+                        },
+                    );
                 })
         };
         Some(

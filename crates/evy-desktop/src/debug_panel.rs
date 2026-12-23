@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
+use crate::gone;
 use crate::settings::{AppAction, DesktopSettings, current};
 
 #[derive(Debug)]
@@ -40,6 +41,8 @@ pub struct DebugPanel {
     scroll: ScrollHandle,
     peer_input: Entity<InputState>,
     peer_error: Option<SharedString>,
+    /// The last command found no engine.
+    engine_gone: bool,
     copied: bool,
     copied_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -71,6 +74,7 @@ impl DebugPanel {
             scroll: ScrollHandle::new(),
             peer_input,
             peer_error: None,
+            engine_gone: false,
             copied: false,
             copied_reset: None,
             _subscriptions: subscriptions,
@@ -107,6 +111,13 @@ impl DebugPanel {
         cx.notify();
     }
 
+    /// Sends `command` and says whether the engine took it. The panel shows it when it did not.
+    fn send(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        self.engine_gone = self.commands.send(command).is_err();
+        cx.notify();
+        !self.engine_gone
+    }
+
     fn add_peer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.peer_input.read(cx).value().trim().to_ascii_lowercase();
         if id.is_empty() {
@@ -116,8 +127,7 @@ impl DebugPanel {
             self.peer_error = Some("A host ID is 64 hex characters.".into());
         } else if id == self.snapshot.host_id {
             self.peer_error = Some("That's this host's own ID.".into());
-        } else {
-            let _ = self.commands.send(Command::AddPeer(id));
+        } else if self.send(Command::AddPeer(id), cx) {
             self.peer_input
                 .update(cx, |state, cx| state.set_value("", window, cx));
             self.peer_error = None;
@@ -131,7 +141,7 @@ impl DebugPanel {
         let feedback = self.settings.debug_panel.copy_feedback;
         self.copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(feedback).await;
-            let _ = this.update(cx, |this, cx| {
+            gone::update(&this, cx, |this, cx| {
                 this.copied = false;
                 cx.notify();
             });
@@ -323,8 +333,7 @@ impl DebugPanel {
                         .small()
                         .label("Restart runtime")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = this.commands.send(Command::RestartRuntime);
-                            cx.notify();
+                            this.send(Command::RestartRuntime, cx);
                         })),
                 ),
             )
@@ -442,8 +451,7 @@ impl DebugPanel {
                                 .xsmall()
                                 .label("Remove")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.commands.send(Command::RemovePeer(id.clone()));
-                                    cx.notify();
+                                    this.send(Command::RemovePeer(id.clone()), cx);
                                 })),
                         ),
                 )
@@ -676,6 +684,17 @@ impl Render for DebugPanel {
                             .children(ui.shortcut_hint(AppAction::ToggleDebugPanel)),
                     ),
             )
+            .when(self.engine_gone, |el| {
+                el.child(
+                    div()
+                        .id("debug-engine-gone")
+                        .test_support()
+                        .px(t.spacing.xl)
+                        .py(t.spacing.xs)
+                        .text_color(t.palette.red)
+                        .child("EVY is not running."),
+                )
+            })
             .child(
                 v_flex()
                     .id("debug-sections")

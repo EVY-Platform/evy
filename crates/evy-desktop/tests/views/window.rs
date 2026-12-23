@@ -19,7 +19,7 @@ use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 
 use crate::fixture::{FX, at, me, peer};
 use crate::harness::{
-    add_conversation, add_turn, binding, click, element_bounds, open_app, open_app_with,
+    add_conversation, add_turn, binding, click, element_bounds, has, open_app, open_app_with,
     open_app_with_fit_probe, open_conversation, ready_snapshot, settings_with,
 };
 
@@ -111,7 +111,7 @@ fn a_quit_past_the_window_waits_for_the_engine_to_stop(cx: &mut TestAppContext) 
         .spawn(async move {
             stopping.await;
             engine_stopped.store(true, Ordering::SeqCst);
-            let _ = done.send(());
+            done.send(()).unwrap();
         })
         .detach();
     TestAppContext::update(cx, gpui::App::shutdown);
@@ -184,6 +184,24 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
         assert_eq!(lines.front().unwrap().message, "line 120");
         assert_eq!(lines.back().unwrap().message, "line 619");
     });
+}
+
+#[gpui::test]
+fn the_debug_panel_says_when_no_engine_takes_its_command(cx: &mut TestAppContext) {
+    for button in [
+        "add-peer",
+        "restart-runtime",
+        &format!("remove-peer-{}", peer()),
+    ] {
+        let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+        cx.simulate_keystrokes(binding(desktop(), AppAction::ToggleDebugPanel));
+        fx.commands = tokio::sync::mpsc::unbounded_channel().1;
+        click(cx, "add-peer-input");
+        cx.simulate_input(&"c3".repeat(32));
+        assert!(!has(cx, "debug-engine-gone"));
+        click(cx, button);
+        assert!(has(cx, "debug-engine-gone"), "{button}");
+    }
 }
 
 fn double_click_at(cx: &mut VisualTestContext, id: &str, offset: gpui::Point<gpui::Pixels>) {

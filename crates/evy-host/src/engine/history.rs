@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::{HistoryRequest, Reply};
+use crate::channel;
 use crate::config::Component;
 use crate::log::LogSink;
 use crate::store::Store;
@@ -35,7 +37,11 @@ pub struct Gate {
 impl Gate {
     /// Says it arrived, then blocks until let through.
     pub(super) fn pass(&self) {
-        let _ = self.arrived.send(());
+        channel::tell(&self.arrived, ());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped sender lets the read through too, as `release` says"
+        )]
         let _ = (self.release.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .recv();
@@ -51,20 +57,21 @@ struct PermissionHistory {
 }
 
 pub(super) struct HistoryWorker {
-    stop: Option<oneshot::Sender<()>>,
+    /// Dropping it stops the worker.
+    stop: Option<DropGuard>,
     task: Option<JoinHandle<()>>,
     log: LogSink,
 }
 
 impl HistoryWorker {
-    pub fn start(
+    pub(super) fn start(
         store: Arc<Store>,
         permissions: &PermissionStore,
         gate: Option<Gate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
         log: LogSink,
     ) -> Self {
-        let (stop, stopped) = oneshot::channel();
+        let stop = CancellationToken::new();
         let permissions = PermissionHistory {
             path: permissions.path().to_owned(),
             timeout: permissions.settings().busy_timeout,
@@ -74,26 +81,24 @@ impl HistoryWorker {
             store,
             gate,
             requests,
-            stopped,
+            stop.clone(),
             log.clone(),
             permissions,
         ));
         HistoryWorker {
-            stop: Some(stop),
+            stop: Some(stop.drop_guard()),
             task: Some(task),
             log,
         }
     }
 
     /// Stop taking requests. Queued ones are dropped; a read already running finishes.
-    pub fn signal_stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+    pub(super) fn signal_stop(&mut self) {
+        self.stop = None;
     }
 
     /// [`Self::signal_stop`], then wait for the worker (and any read it is running) to end.
-    pub async fn join(&mut self) {
+    pub(super) async fn join(&mut self) {
         self.signal_stop();
         if let Some(task) = self.task.take()
             && let Err(e) = task.await
@@ -110,14 +115,14 @@ async fn run(
     store: Arc<Store>,
     gate: Option<Gate>,
     mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
-    mut stop: oneshot::Receiver<()>,
+    stop: CancellationToken,
     log: LogSink,
     permissions: PermissionHistory,
 ) {
     loop {
         let request = tokio::select! {
             biased;
-            _ = &mut stop => return,
+            () = stop.cancelled() => return,
             request = requests.recv() => match request {
                 Some(request) => request,
                 None => return,
@@ -201,5 +206,5 @@ async fn answer<T: Send + 'static>(
             Err(failed.to_owned())
         }
     };
-    let _ = reply.send(result);
+    channel::answer(reply, result);
 }

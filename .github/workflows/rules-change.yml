@@ -1,0 +1,73 @@
+name: Rules change
+
+# A pull request that changes the rules or their checks needs the `rules-change`
+# label, which only the owner applies. This is its own workflow because it runs again whenever a
+# label changes: ci.yml would repeat every build.
+#
+# pull_request_target takes this file and scripts/rules-change.sh from the base branch, so a pull
+# request cannot edit the check it has to pass. For the same reason the job does not run on the pull
+# request that introduces it. The event trusts what it runs, so nothing of the pull request is
+# checked out or run here: its commits are fetched and read as data, its values reach the shell
+# through `env`, and the token can only read.
+#
+# `edited` covers a pull request that moves to another base branch: its earlier result came from the
+# old base's copy of the check.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules-change:
+    name: EVY Rules change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # pull-requests: read lists the pull request's commits.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # The base branch, never the pull request. Full history: the check needs the merge base.
+      - name: Checkout the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Dependabot's weekly pull requests move the pinned commits of actions and hooks and the
+      # toolchain's version, and merge by themselves. They need no label when Dependabot opened the
+      # pull request and GitHub verified the signature of every commit on it as Dependabot's, up to
+      # the commit checked here. A commit someone else pushes to its branch fails that, and so does
+      # one that only claims its name.
+      - name: Check for a rules change # CI only: it reads the pull request's label
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'rules-change') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$NUMBER/head"
+          if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD" ]; then
+            echo "The pull request has newer commits than this run: the newer run checks them." >&2
+            exit 1
+          fi
+          pins=()
+          if [ "$AUTHOR" = 'dependabot[bot]' ]; then
+            commits=$(gh api --paginate --slurp "repos/$REPOSITORY/pulls/$NUMBER/commits")
+            if jq -e --arg head "$HEAD" '
+              add | length > 0 and .[-1].sha == $head and
+              all(.[]; .author.login == "dependabot[bot]" and .commit.verification.verified)
+            ' <<<"$commits" >/dev/null; then
+              pins=(--allow-pin-bumps)
+            fi
+          fi
+          scripts/rules-change.sh --base HEAD --head "$HEAD" "${pins[@]}"

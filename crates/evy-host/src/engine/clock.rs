@@ -56,24 +56,25 @@ impl Clock {
         self.now_ms() + deadline.saturating_duration_since(self.now()).as_millis() as i64
     }
 
-    /// Resolves once `deadline` has passed on this clock (`None`: never), or as soon as the
-    /// clock is moved: the caller reads its deadlines again.
+    /// Resolves once `deadline` has passed on this clock (`None`: never), however it was moved
+    /// meanwhile.
     pub(super) async fn wait(&mut self, deadline: Option<Instant>) {
-        let due = deadline.map(|at| at.checked_sub(self.ahead()).unwrap_or_else(Instant::now));
-        let moved = async {
-            if self.ahead.changed().await.is_err() {
-                // Nobody can move the system's clock.
-                std::future::pending::<()>().await;
-            }
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
         };
-        tokio::select! {
-            () = moved => {}
-            () = async {
-                match due {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
+        loop {
+            let due = (deadline.checked_sub(self.ahead())).unwrap_or_else(Instant::now);
+            let moved = async {
+                if self.ahead.changed().await.is_err() {
+                    // Nobody can move the system's clock.
+                    std::future::pending::<()>().await;
                 }
-            } => {}
+            };
+            match tokio::time::timeout_at(due, moved).await {
+                // The deadline is nearer than it was.
+                Ok(()) => {}
+                Err(_due) => return,
+            }
         }
     }
 }
@@ -87,5 +88,26 @@ pub struct ClockHand(watch::Sender<Duration>);
 impl ClockHand {
     pub fn advance(&self, by: Duration) {
         self.0.send_modify(|ahead| *ahead += by);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use evy_test_support::timing::TIMING;
+    use futures::FutureExt as _;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_ends_at_its_deadline_however_the_clock_moves() {
+        let wait = TIMING.timeout();
+        let (mut clock, hand) = Clock::manual();
+        let deadline = clock.now() + wait;
+        let mut waiting = Box::pin(clock.wait(Some(deadline)));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        hand.advance(wait / 2);
+        assert!(waiting.as_mut().now_or_never().is_none(), "moved, not due");
+        hand.advance(wait / 2);
+        assert!(waiting.now_or_never().is_some(), "due");
     }
 }

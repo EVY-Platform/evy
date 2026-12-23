@@ -1,28 +1,13 @@
-//! The approval state: every native tool call of the active turn is decided before it runs, and
-//! the owner answers the questions that needs from the desktop.
+//! The approval state: every native tool call of the active turn is decided before it runs, and a
+//! decision that needs the owner is a question on the desktop. A runtime's hook sends a `check` with
+//! the call as the model wrote it. The path of one check is `on_check`, `checked`,
+//! `decide_operation`, the owner's answers if it asks, `begin_operation` and `dispatch`; the hook's
+//! `report` closes it ([`super::hooks`]). An allow never changes the call.
 //!
-//! - **Checks.** A runtime's hook sends `check` with the call as the model wrote it before the
-//!   tool runs. The engine derives the facts from what it reads on disk ([`super::facts`]), builds
-//!   one immutable [`Operation`], joins the decision table's answer with the classifier's
-//!   ([`policy::join`]), matches what the owner asked for in this turn and the saved grants, and
-//!   decides. Each (session, call id) is checked once per turn. Before an allow is answered, one
-//!   store transaction checks its saved grants again and records it as dispatched, and the path of
-//!   a file call is resolved once more. An allow never changes the call. The hook's `report`
-//!   records the outcome once, even after the turn ended.
-//! - **Questions.** One question per check, access before action. Approve counts once for this
-//!   operation; Remember also saves a grant, once every check is approved and the hook reported the
-//!   call. Questions are display data ([`ApprovalView`]); the reply handles stay here.
-//! - **Native challenges.** A runtime may still ask through ACP about a call its hook was
-//!   allowed. When the request names exactly that call, the allow answers it. Any other native
-//!   request needs its own decision, and approval selects only the allow-once option.
-//! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
-//!   (questions stay answerable until the turn ends) and shutdown retire it: waiting checks are
-//!   denied, native requests are answered `cancelled`, in-flight intent extraction and scoring
-//!   are cancelled, and a reply that still ends normally afterwards is not committed. An
-//!   accepted Stop wins over that late normal end even when nothing was waiting. Expiry and
-//!   overflow end the turn with a message in its chat, scheduled turns included.
-//! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
-//!   `Debug` shows ids and states only.
+//! All of it belongs to the turn and ends with it (`retire_approvals`).
+//!
+//! Arguments, previews, recipients and amounts are never logged or serialized; `Debug` shows ids
+//! and states only.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
@@ -44,16 +29,20 @@ use super::policy::{
 };
 use super::texts::TEXT;
 use super::turn::Turn;
-use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
+use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision};
+use crate::channel;
 use crate::config::Component;
 use crate::contracts::{Denial, wire_name};
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
+use crate::log::LogSink;
 use crate::record::new_id;
 use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest, Stamp};
 
 mod models;
+mod native;
 mod view;
+use native::{allow_once, answer_native, refusal};
 use view::{Asked, check_view, native_view};
 
 #[derive(Default)]
@@ -255,6 +244,7 @@ enum Asks {
         check: Check,
     },
     /// An independent ACP request. Its option IDs never confer a check's authority.
+    /// Approval selects only its allow-once option.
     Native {
         key: RequestKey,
         allow: Option<String>,
@@ -262,6 +252,8 @@ enum Asks {
     },
 }
 
+/// One question per check, access before action. The view is display data; the reply handles stay
+/// in `asks` and the operation.
 struct Question {
     view: ApprovalView,
     deadline: Instant,
@@ -287,23 +279,6 @@ fn edit_asked_about(
         _ => false,
     };
     call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
-}
-
-/// The narrowest option that allows: allow once. A request offering only broader ones gets
-/// none.
-fn allow_once(request: &PermissionRequest) -> Option<String> {
-    (request.options.iter())
-        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
-        .map(|o| o.id.clone())
-}
-
-/// Refuse once where offered, else answer `cancelled` (which grants nothing either).
-fn refusal(request: &PermissionRequest) -> PermissionReply {
-    (request.options.iter())
-        .find(|o| o.kind == PermissionOptionKind::RejectOnce)
-        .map_or(PermissionReply::Cancelled, |o| {
-            PermissionReply::Selected(o.id.clone())
-        })
 }
 
 impl Audit {
@@ -344,7 +319,7 @@ impl Audit {
 /// failure of either fails the start.
 pub(super) fn open_permissions(
     config: &crate::config::HostConfig,
-    log: &crate::log::LogSink,
+    log: &LogSink,
     now_ms: i64,
 ) -> anyhow::Result<PermissionStore> {
     let settings = &config.settings.engine().permissions;
@@ -363,7 +338,7 @@ pub(super) fn open_permissions(
 }
 
 fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
-    let _ = reply.send(CheckReply::denied(&why.into().word()));
+    channel::answer(reply, CheckReply::denied(&why.into().word()));
 }
 
 impl Core {
@@ -543,7 +518,8 @@ impl Core {
         self.checked(looked.check, &observed);
     }
 
-    /// Decides a counted check once what it names on disk is known.
+    /// Decides a counted check once what it names on disk is known: derives the facts and builds
+    /// the one immutable [`Operation`] everything after this judges.
     fn checked(&mut self, check: PendingCheck, observed: &Observation) {
         let PendingCheck {
             generation,
@@ -655,6 +631,8 @@ impl Core {
         true
     }
 
+    /// Joins the decision table's answer with the classifier's ([`policy::join`]), matches what the
+    /// owner asked for in this turn and the saved grants, and decides.
     fn decide_operation(&mut self, id: &str) {
         if !self.check_waiting(id) {
             return;
@@ -787,8 +765,9 @@ impl Core {
         self.drop_questions_of(id);
     }
 
-    /// The call is recorded as dispatched before the last look at its file, because the store can
-    /// block: nothing EVY waits for may come between that look and the allow.
+    /// Records the call as dispatched, in one store transaction that checks its saved grants again,
+    /// then looks at its file once more, and only then answers the allow. In this order because the
+    /// store can block: nothing EVY waits for may come between that look and the allow.
     ///
     /// Without an `authority` to record, it is routine work the store cannot record.
     fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
@@ -942,7 +921,7 @@ impl Core {
         self.remember_call(call);
         // A hook that left after the dispatch was recorded may still run the call, so it stays
         // dispatched and ends unknown if no report comes.
-        let _ = entry.reply.send(allow);
+        channel::answer(entry.reply, allow);
     }
 
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
@@ -961,10 +940,13 @@ impl Core {
             allowed: None,
         };
         self.remember_call(call);
-        let _ = reply.send(CheckReply::Allow {
-            operation: key,
-            result: 0,
-        });
+        channel::answer(
+            reply,
+            CheckReply::Allow {
+                operation: key,
+                result: 0,
+            },
+        );
     }
 
     /// A report proves the runtime received the allow for this exact operation.
@@ -1079,11 +1061,8 @@ impl Core {
         let max = self.config.settings.engine().approvals.limits.max_pending;
         let conn = self.conn().cloned();
         let key = request.key.clone();
-        let answer = |reply: PermissionReply| {
-            if let Some(conn) = &conn {
-                let _ = conn.resolve_permission(&key, reply);
-            }
-        };
+        let log = self.log.clone();
+        let answer = |reply| answer_native(conn.as_deref(), &log, &key, reply);
         let Some(turn) = self.turn.as_ref() else {
             return answer(PermissionReply::Cancelled);
         };
@@ -1227,6 +1206,8 @@ impl Core {
         }
     }
 
+    /// Approve counts once, for this operation. Remember also saves a grant, once every check is
+    /// approved and the hook reported the call.
     fn answer_check(&mut self, id: &str, check: &Check, decision: OwnerDecision, expires: i64) {
         if !self.check_waiting(id) {
             return;
@@ -1351,6 +1332,8 @@ impl Core {
         );
     }
 
+    /// Ends the turn with `error` in its chat, scheduled turns included: a question expired, or too
+    /// many wait.
     fn stop_over_questions(&mut self, error: &str, reason: Denial, code: Code) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
@@ -1403,6 +1386,10 @@ impl Core {
         self.retire_approvals(Denial::Cancelled, Code::Cancelled);
     }
 
+    /// Ends everything the turn waits for: checks are denied, native requests answered `cancelled`,
+    /// and intent extraction and scoring cancelled. Stop, expiry, overflow, the end of the turn and
+    /// shutdown come here; a switch's drain does not, so its questions stay answerable until the
+    /// turn ends.
     fn retire_approvals(&mut self, reason: Denial, code: Code) {
         let conn = self.conn().cloned();
         let Some(turn) = self.turn.as_mut() else {
@@ -1416,10 +1403,8 @@ impl Core {
             approvals.interrupted = true;
         }
         for question in approvals.questions.drain(..) {
-            if let Asks::Native { key, .. } = question.asks
-                && let Some(conn) = &conn
-            {
-                let _ = conn.resolve_permission(&key, PermissionReply::Cancelled);
+            if let Asks::Native { key, .. } = question.asks {
+                answer_native(conn.as_deref(), &self.log, &key, PermissionReply::Cancelled);
             }
         }
         for looked in approvals.looking.drain(..) {

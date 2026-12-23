@@ -1,24 +1,12 @@
 //! Local model manager: the shared Ollama service.
 //!
-//! - Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it.
-//! - A **local** Ollama (loopback, http) that is not running is started, and a missing model is
-//!   pulled into it. If two hosts race to start it, the loser's `serve` fails to bind and exits;
-//!   both then find the winner through the retried version check.
-//! - Any other origin is **externally managed**: probed only. EVY never spawns, pulls into or
-//!   follows a redirect away from it; an unreachable service or a missing model is reported.
-//! - If Ollama stops answering, the status leaves `Ready` and the manager goes back to the start
-//!   (spawning `ollama serve` again if it can) after one poll interval.
-//! - The engine, which knows the selected runtime, logs the warning when the served context is
-//!   below the configured one while Hermes is selected.
+//! Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it. A
+//! **local** Ollama (loopback, http) that is not running is started, and a missing model is pulled
+//! into it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into
+//! or follows a redirect away from it; an unreachable service or a missing model is reported.
 //!
-//! The answers of `/api/version`, `/api/tags` and `/api/ps` are the structs below (checked against
-//! Ollama 0.40.21). `POST /api/pull` answers 200 and streams NDJSON, errors included:
-//!
-//! ```text
-//! {"status":"pulling manifest"}
-//! {"status":"pulling <digest>","digest":"sha256:…","total":N,"completed":M}
-//! {"status":"success"}           or, still with HTTP 200:   {"error":"…"}
-//! ```
+//! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
+//! (checked against Ollama 0.40.21).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -154,6 +142,10 @@ impl ModelManager for OllamaManager {
             .take();
         if let Some(task) = task {
             task.abort();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "it was just aborted, which is the error; a panic was reported when it happened"
+            )]
             let _ = task.await;
         }
     }
@@ -208,6 +200,8 @@ struct Worker {
 }
 
 impl Worker {
+    /// When Ollama stops answering, the status leaves `Ready` and this starts over after one poll
+    /// interval, spawning `ollama serve` again if it can.
     async fn run(mut self) {
         let mut first = true;
         loop {
@@ -230,6 +224,10 @@ impl Worker {
                 }
             }
             first = false;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Ollama announces nothing: its state is read once per interval"
+            )]
             tokio::time::sleep(self.config.timing.poll_interval).await;
         }
     }
@@ -370,6 +368,7 @@ impl Worker {
 
     /// Poll `/api/version` until it answers or `start_timeout` passes. Our own `serve` exiting is
     /// not an error: another host may have won the start race and is about to answer.
+    /// The loser's own `serve` fails to bind and exits, and both hosts then find the winner here.
     async fn wait_for_version(&self, child: &mut Child) -> Result<String, String> {
         let deadline = Instant::now() + self.config.timing.start_timeout;
         let mut exit_logged = false;
@@ -393,6 +392,10 @@ impl Worker {
                     self.config.log_path.display()
                 ));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the pause between two readiness probes: whichever host starts Ollama, it only shows by answering"
+            )]
             tokio::time::sleep(self.config.timing.start_poll).await;
         }
     }
@@ -683,6 +686,13 @@ impl PsResponse {
     }
 }
 
+/// One line of `POST /api/pull`, which answers 200 and streams NDJSON, errors included:
+///
+/// ```text
+/// {"status":"pulling manifest"}
+/// {"status":"pulling <digest>","digest":"sha256:…","total":N,"completed":M}
+/// {"status":"success"}           or, still with HTTP 200:   {"error":"…"}
+/// ```
 #[derive(Deserialize)]
 struct PullProgress {
     #[serde(default)]

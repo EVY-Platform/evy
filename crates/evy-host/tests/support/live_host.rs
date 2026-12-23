@@ -25,7 +25,7 @@ use tokio::time::timeout;
 use super::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use super::live::{Dir, LIVE, host_config, refuse_approval_log};
 
-pub enum Build {
+pub(crate) enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
     /// `Engine::start_with` the real adapters and Ollama manager, this sync config, and the
@@ -34,12 +34,17 @@ pub enum Build {
 }
 
 impl Build {
-    pub fn parts(sync: SyncConfig) -> Build {
+    pub(crate) fn parts(sync: SyncConfig) -> Build {
         Build::Parts(Box::new(sync), None)
     }
 
     /// Sync bound to `bind`, with one peer pinned at `peer_addr`.
-    pub fn peered(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr) -> Build {
+    pub(crate) fn peered(
+        name: &str,
+        bind: SocketAddr,
+        peer_id: &str,
+        peer_addr: SocketAddr,
+    ) -> Build {
         let mut sync = SyncConfig::local_test(name);
         sync.bind_addr = Some(bind);
         Build::Parts(Box::new(sync), Some((peer_id.to_owned(), peer_addr)))
@@ -47,7 +52,7 @@ impl Build {
 }
 
 #[derive(Debug)]
-pub struct Reply {
+pub(crate) struct Reply {
     pub turn: TurnReply,
     pub elapsed: Duration,
 }
@@ -59,7 +64,7 @@ impl std::ops::Deref for Reply {
     }
 }
 
-pub struct Host {
+pub(crate) struct Host {
     pub name: &'static str,
     commands: Option<mpsc::UnboundedSender<Command>>,
     events: mpsc::UnboundedReceiver<Event>,
@@ -76,7 +81,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn start(
+    pub(crate) fn start(
         name: &'static str,
         dir: &Dir,
         runtime: Option<RuntimeKind>,
@@ -118,7 +123,7 @@ impl Host {
         }
     }
 
-    pub fn send(&self, cmd: Command) {
+    pub(crate) fn send(&self, cmd: Command) {
         self.commands
             .as_ref()
             .expect("engine stopped")
@@ -140,7 +145,7 @@ impl Host {
         self.seen.push(event);
     }
 
-    pub async fn wait_event(
+    pub(crate) async fn wait_event(
         &mut self,
         what: &str,
         limit: Duration,
@@ -189,7 +194,7 @@ impl Host {
             .collect()
     }
 
-    pub async fn wait_snap(
+    pub(crate) async fn wait_snap(
         &mut self,
         what: &str,
         limit: Duration,
@@ -231,7 +236,7 @@ impl Host {
         }
     }
 
-    pub async fn wait_ready(&mut self, kind: RuntimeKind) {
+    pub(crate) async fn wait_ready(&mut self, kind: RuntimeKind) {
         let started = Instant::now();
         self.wait_snap(&format!("{kind} ready"), TIMING.live(), |s| {
             s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
@@ -240,7 +245,7 @@ impl Host {
         eprintln!("[{}] {kind} ready in {:?}", self.name, started.elapsed());
     }
 
-    pub fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
+    pub(crate) fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
         self.send(Command::SendPrompt {
             conversation_id: conversation_id.map(str::to_owned),
             text: text.to_owned(),
@@ -248,7 +253,7 @@ impl Host {
     }
 
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).
-    pub async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
+    pub(crate) async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
         match self
             .wait_event("TurnStarted", TIMING.timeout(), is_admission)
             .await
@@ -262,14 +267,19 @@ impl Host {
         }
     }
 
-    pub async fn wait_chunk(&mut self, conversation_id: &str) {
+    pub(crate) async fn wait_chunk(&mut self, conversation_id: &str) {
         self.wait_event("first chunk", TIMING.live(), |e| {
             is_message_chunk(e, conversation_id)
         })
         .await;
     }
 
-    pub async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
+    pub(crate) async fn finish(
+        &mut self,
+        conversation_id: &str,
+        start: usize,
+        began: Instant,
+    ) -> Reply {
         self.wait_event("turn end", TIMING.live(), |e| {
             is_turn_end(e, conversation_id)
         })
@@ -292,7 +302,7 @@ impl Host {
         reply
     }
 
-    pub async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> Reply {
+    pub(crate) async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> Reply {
         let began = Instant::now();
         eprintln!("[{}] > {text}", self.name);
         self.send_prompt(conversation_id, text);
@@ -300,7 +310,7 @@ impl Host {
         self.finish(&conv, start, began).await
     }
 
-    pub async fn switch(&mut self, to: RuntimeKind) {
+    pub(crate) async fn switch(&mut self, to: RuntimeKind) {
         let started = Instant::now();
         self.send(Command::SwitchRuntime(to));
         self.wait_snap(&format!("switched to {to}"), TIMING.live(), |s| {
@@ -317,7 +327,7 @@ impl Host {
         );
     }
 
-    pub async fn shutdown(&mut self) {
+    pub(crate) async fn shutdown(&mut self) {
         let started = Instant::now();
         self.send(Command::Shutdown);
         let done = self.done.take().expect("already stopped");
@@ -332,7 +342,7 @@ impl Host {
         eprintln!("[{}] shut down in {:?}", self.name, started.elapsed());
     }
 
-    pub fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {
+    pub(crate) fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {
         self.store
             .turns(conversation_id)
             .unwrap()

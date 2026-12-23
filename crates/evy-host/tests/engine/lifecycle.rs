@@ -116,10 +116,9 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
     let pi_pid = fakes.pi.agent_pid().unwrap();
 
     host.switch(RuntimeKind::Hermes).await;
-    wait_until("old Pi agent exits", || !alive(pi_pid)).await;
+    assert_exits(pi_pid, TIMING.timeout(), "the switch").await;
     // Many times the restart delay: a supervised restart would have happened by now.
-    tokio::time::sleep(TIMING.settle()).await;
-    assert_eq!(fakes.pi.starts(), 1);
+    waits::never("a supervised restart", || fakes.pi.starts() != 1).await;
     let snap = host.snap();
     assert_eq!(snap.runtime.restart_count, 0);
     assert_eq!(
@@ -177,7 +176,7 @@ async fn restart_during_session_setup_stops_the_old_agent() {
     host.begin(None, &FX.prompts.greeting).await;
 
     host.send(Command::RestartRuntime);
-    wait_until("the old agent stopped", || !alive(old_pid)).await;
+    assert_exits(old_pid, TIMING.timeout(), "the restart").await;
     fakes.pi.release_sessions().unwrap();
     host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;

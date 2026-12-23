@@ -206,7 +206,8 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
         .await;
     // The scoring was given up: its answer has nowhere to go.
     assert!(late.is_closed());
-    let _ = late.send(FX.approvals.predictions["flags_action"].to_string());
+    late.send(FX.approvals.predictions["flags_action"].to_string())
+        .unwrap_err();
     assert!(host.snap().pending_approvals.is_empty());
     assert!(
         !(host.seen.iter())
@@ -242,7 +243,9 @@ async fn classifier_answers_are_matched_by_operation() {
     let second = hook.ask("write", call("workspace_write"));
     let current = next_call(&mut calls).await;
     // The earlier answer is a flag; it cannot reach the new operation.
-    let _ = earlier.send(FX.approvals.predictions["flags_action"].to_string());
+    earlier
+        .send(FX.approvals.predictions["flags_action"].to_string())
+        .unwrap_err();
     assert!(host.snap().pending_approvals.is_empty());
     current
         .send(FX.approvals.predictions["clears"].to_string())

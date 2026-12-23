@@ -20,6 +20,7 @@ use crate::config::endpoints::parse_ollama_origin;
 use crate::config::timing::millis;
 use crate::contracts::fill;
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,9 +107,6 @@ struct Timing {
     /// How long the other host's serve keeps not answering after ours died.
     #[serde(rename = "winner_delay_ms", deserialize_with = "millis")]
     winner_delay: Duration,
-    /// Time the manager is left polling before it is shut down.
-    #[serde(rename = "polling_ms", deserialize_with = "millis")]
-    polling: Duration,
 }
 
 #[derive(Deserialize)]
@@ -423,7 +421,7 @@ async fn pull(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -
         .pull_line_interval
         .unwrap_or(FX.fake_ollama.pull_line_interval);
     let stream = futures::stream::iter(lines).then(move |line| async move {
-        tokio::time::sleep(interval).await;
+        waits::elapse(interval).await;
         Ok::<_, Infallible>(format!("{line}\n"))
     });
     let stream = match f.pull_stall_after {
@@ -539,13 +537,12 @@ fn fake_with_model() -> Fake {
 }
 
 async fn pull_attempts(fake: &Fake, attempts: usize) {
-    tokio::time::timeout(TIMING.timeout(), async {
-        while fake.pull_bodies.lock().unwrap().len() < attempts {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{attempts} pull attempts"));
+    waits::until(
+        &format!("{attempts} pull attempts"),
+        TIMING.timeout(),
+        || fake.pull_bodies.lock().unwrap().len() >= attempts,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -787,11 +784,8 @@ async fn an_unreachable_external_origin_is_never_started() {
     };
     assert!(message.contains("unavailable"), "{message}");
     assert!(!s.managed);
-    tokio::time::sleep(TIMING.settle()).await;
-    assert!(
-        !tmp.path().join(&FX.serve.spawned).exists(),
-        "spawned a serve"
-    );
+    let spawned = tmp.path().join(&FX.serve.spawned);
+    waits::never("a serve is spawned", || spawned.exists()).await;
     m.shutdown().await;
 }
 
@@ -981,14 +975,11 @@ async fn losing_the_start_race_finds_the_winner() {
 
     wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
     let marker = tmp.path().join(&FX.serve.spawned);
-    tokio::time::timeout(TIMING.short_timeout(), async {
-        while !marker.exists() {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
+    waits::until("a spawned serve", TIMING.short_timeout(), || {
+        marker.exists()
     })
-    .await
-    .unwrap();
-    tokio::time::sleep(FX.timing.winner_delay).await;
+    .await;
+    waits::elapse(FX.timing.winner_delay).await;
     assert_eq!(m.status().borrow().state, ModelState::Starting);
     fake.up.store(true, Ordering::SeqCst);
 
@@ -1017,14 +1008,11 @@ async fn a_serve_that_answers_late_is_found_by_polls_a_start_poll_apart() {
     m.start(LogSink::discard());
 
     let marker = tmp.path().join(&FX.serve.spawned);
-    tokio::time::timeout(TIMING.short_timeout(), async {
-        while !marker.exists() {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
+    waits::until("a spawned serve", TIMING.short_timeout(), || {
+        marker.exists()
     })
-    .await
-    .unwrap();
-    tokio::time::sleep(slow.answer_after).await;
+    .await;
+    waits::elapse(slow.answer_after).await;
     fake.up.store(true, Ordering::SeqCst);
 
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
@@ -1072,11 +1060,10 @@ async fn shutdown_stops_polling() {
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
     m.start(LogSink::discard());
     wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-    tokio::time::sleep(FX.timing.polling).await;
+    let calls = || fake.ps_calls.load(Ordering::SeqCst);
+    waits::until("a poll", TIMING.timeout(), || calls() >= 1).await;
     m.shutdown().await;
-    let calls = fake.ps_calls.load(Ordering::SeqCst);
-    assert!(calls >= 1);
-    tokio::time::sleep(TIMING.settle()).await;
-    assert_eq!(fake.ps_calls.load(Ordering::SeqCst), calls);
+    let made = calls();
+    waits::never("a poll after the stop", || calls() != made).await;
     m.shutdown().await; // idempotent
 }

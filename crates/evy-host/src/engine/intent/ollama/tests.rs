@@ -5,6 +5,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use evy_test_support::waits;
 use serde_json::{Value, json};
 
 use super::*;
@@ -140,7 +141,7 @@ async fn chat(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -
         Reply::Body(body) => axum::Json(body).into_response(),
         Reply::Status(status) => status.into_response(),
         Reply::Late(delay, content) => {
-            tokio::time::sleep(delay).await;
+            waits::elapse(delay).await;
             axum::Json(envelope(&content)).into_response()
         }
     }

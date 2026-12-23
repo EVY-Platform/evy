@@ -13,13 +13,14 @@ use super::{Clock, Core};
 
 use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState, ScheduleRank};
+use crate::channel;
 use crate::config::{Component, SchedulerSettings};
 use crate::host_rank::{HostRank, select_host};
 use crate::record::{ConversationBody, new_id};
 use crate::runtime_names::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
 use crate::store::Store;
-use crate::sync::SchedulerOffer;
+use crate::sync::{SchedulerOffer, SyncService};
 use crate::tools::{Change, Tool, ToolRequest};
 use crate::utc::format_utc_ms;
 
@@ -157,7 +158,7 @@ impl Core {
         let peers = self
             .sync
             .as_ref()
-            .map_or_else(Vec::new, super::super::sync::SyncService::scheduler_peers);
+            .map_or_else(Vec::new, SyncService::scheduler_peers);
         let rank = self.can_dispatch_schedules().then(|| {
             self.host_rank
                 .borrow()
@@ -425,7 +426,7 @@ impl Core {
             reply,
         } = request;
         let result = self.call_tool(runtime, generation, tool, arguments);
-        let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+        channel::answer(reply, result.map_err(|error| format!("{error:#}")));
     }
 
     fn call_tool(

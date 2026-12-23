@@ -1,23 +1,12 @@
 //! The local model's two answers for the host, each one tool-free call to Ollama's native chat
 //! endpoint: what the owner asked for in a turn, and what a web page is about.
 //!
-//! - **Local only.** A request is sent only when the configured Ollama origin is this machine's
-//!   loopback over plain http (the origin EVY itself manages), so the owner's text never leaves
-//!   the machine. The client uses no proxy and follows no redirect.
-//! - **The agent's model.** Both use the agent's model for this platform (`settings.model().id()`),
-//!   so nothing is downloaded or loaded twice. The model manager pulls it, this never does: with
-//!   the model missing a call fails as [`Failure::MissingWeights`].
-//! - **Fresh and fixed.** Every call is a new conversation with a versioned prompt and reply schema
-//!   (`config/contracts/intent.json`, `config/contracts/page-subject.json`), at temperature zero.
-//! - **Bounded.** The request must fit its byte limit and, with room for the reply, the context the
-//!   model is loaded with (a token is never shorter than a byte, so a body that fits in bytes
-//!   cannot be cut by Ollama). An owner message that does not fit is never shortened: the result
-//!   is an unresolved choice ([`IntentContract::over_budget`]) and nothing is sent.
-//! - **Checked.** A reply is parsed strictly, and every piece of evidence in it must be the owner's
-//!   own words ([`Candidates::validate`]). Any failure gives no candidates and so no inferred
-//!   coverage, and carries only its reason code ([`Failure`]).
+//! Both use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
+//! or loaded twice. The model manager pulls it, this never does: with the model missing a call
+//! fails as [`Failure::MissingWeights`].
 //!
-//! [`IntentContract::over_budget`]: crate::engine::intent::contract::IntentContract
+//! Every call is a new conversation with a versioned prompt and reply schema
+//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`), at temperature zero.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -135,6 +124,8 @@ impl OllamaExtractor {
         )
     }
 
+    /// The client uses no proxy and follows no redirect, so a request reaches the configured origin
+    /// and nothing else.
     fn with(
         origin: OllamaOrigin,
         model: &str,
@@ -161,6 +152,7 @@ impl OllamaExtractor {
     }
 
     /// Only an origin EVY manages, whose host is a loopback address, is ever contacted.
+    /// The owner's text never leaves the machine.
     fn verified_loopback(&self) -> bool {
         let loopback = match self.origin.url().host() {
             Some(Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
@@ -237,7 +229,8 @@ impl OllamaExtractor {
     }
 
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
-    /// choice; every other failure is its reason code.
+    /// choice and is never shortened. Every piece of evidence in the reply must be the owner's own
+    /// words. Any other failure is its reason code: no candidates, and so no inferred coverage.
     pub(crate) async fn run(&self, message: &str) -> Result<Candidates, Failure> {
         let chat = INTENT.chat();
         let Some(request) =

@@ -75,8 +75,11 @@ impl WriteFault {
 impl Drop for WriteFault {
     fn drop(&mut self) {
         for name in &self.triggers {
-            // A trigger left behind fails the next write loudly, so nothing is hidden here.
-            self.db.execute_batch(&format!("DROP TRIGGER {name}")).ok();
+            let dropped = self.db.execute_batch(&format!("DROP TRIGGER {name}"));
+            // A second panic would abort the test before it reports the first.
+            if !std::thread::panicking() {
+                dropped.expect("remove the failing trigger");
+            }
         }
     }
 }

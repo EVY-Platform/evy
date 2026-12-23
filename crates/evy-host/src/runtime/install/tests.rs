@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 
 use super::*;
 use crate::contracts::fill;
@@ -180,7 +181,7 @@ async fn server() -> Server {
     let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        axum::serve(listener, app).await.unwrap();
     });
     Server {
         url,
@@ -370,14 +371,11 @@ fn a_cleanup_command_is_waited_for_and_bounded() {
 
     installer.settings.cleanup_timeout = Duration::from_millis(case.limit_ms);
     run(&installer, &case.endless).unwrap_err();
-    let group: u32 = (std::fs::read_to_string(&pid).unwrap().trim())
-        .parse()
-        .unwrap();
-    let deadline = std::time::Instant::now() + TIMING.timeout();
-    while crate::runtime::process::group_alive(group) {
-        assert!(std::time::Instant::now() < deadline, "it still runs");
-        std::thread::sleep(TIMING.poll());
-    }
+    let group = evy_test_support::processes::read_pid_file(&pid);
+    let ended = waits::reached_blocking(TIMING.timeout(), || {
+        !crate::runtime::process::group_alive(group)
+    });
+    assert!(ended, "it still runs");
 }
 
 #[tokio::test]

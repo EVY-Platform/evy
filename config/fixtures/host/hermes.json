@@ -78,6 +78,8 @@
     "fail_session_id": "evy-fail",
     "fail_script": "cat > /dev/null; echo boom >&2; exit 1",
     "fail_stderr": "boom",
+    "kept_session_id": "evy-kept",
+    "kept_script": "cat > /dev/null; rm \"$2\"; mkdir \"$2\"",
     "slow_session_id": "evy-slow",
     "slow_script": "sleep 10"
   },
