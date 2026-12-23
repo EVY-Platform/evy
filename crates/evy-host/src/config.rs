@@ -585,11 +585,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         peer_addrs: PeerAddrs,
-        /// Read by the `config::data_dir` tests.
-        #[serde(rename = "layout")]
-        _layout: serde::de::IgnoredAny,
-        #[serde(rename = "secret_key")]
-        _secret_key: serde::de::IgnoredAny,
         /// Read by the `config::operational` tests.
         #[serde(rename = "operational")]
         _operational: serde::de::IgnoredAny,

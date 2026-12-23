@@ -374,14 +374,6 @@ fn written(bench: &Bench, path: &str) -> String {
         .to_owned()
 }
 
-fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 /// Each command runs once without a question, in the workspace, even one that names a folder
 /// outside it. On Pi the search path is exactly the owner's and none of Pi's own variables is
 /// left; Hermes puts its own folders in front and its own variables stay.
@@ -680,7 +672,7 @@ async fn pi_files_under_a_linked_data_folder() {
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
     use evy_host::engine::{Engine, EngineHandle};
-    use evy_test_support::processes::RuntimeGuard;
+    use evy_test_support::processes::{RuntimeGuard, alive};
     use evy_test_support::timing::TIMING;
     use support::live::{
         Dir, assert_audited, host_config, send_prompt, shut_down, wait_until_ready, workspace,
@@ -722,11 +714,9 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let workspace = workspace(&layout, kind);
     let mark = native_tools::command_marks(&layout, kind).path;
     let background = &FX.commands.background;
-    let pid = |name: &str| {
-        std::fs::read_to_string(workspace.join(name))
-            .ok()
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
+    let pid = |name: &str| -> Option<u32> {
+        let text = std::fs::read_to_string(workspace.join(name)).ok()?;
+        text.trim().parse().ok()
     };
     let ready = |mut host: EngineHandle| async move {
         wait_until_ready(&mut host, kind).await;
@@ -735,12 +725,12 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let prompt = |host: &EngineHandle, name: &str| {
         send_prompt(host, None, &scenarios(kind)[name].prompt);
     };
-    let gone = |pid: String| async move {
+    let gone = |pid: u32| async move {
         let deadline = std::time::Instant::now() + TIMING.timeout();
-        while alive(&pid) && std::time::Instant::now() < deadline {
+        while alive(pid) && std::time::Instant::now() < deadline {
             tokio::time::sleep(TIMING.poll()).await;
         }
-        !alive(&pid)
+        !alive(pid)
     };
 
     // What every engine this test starts checked.
@@ -766,7 +756,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         "Stop ends the running command"
     );
     assert!(
-        alive(&left),
+        alive(left),
         "Stop leaves the background process {left} running"
     );
     assert!(mark.is_file());
@@ -774,7 +764,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     shut_down(host).await;
     checked.extend(observed.take_projected());
     assert!(
-        !alive(&left),
+        !alive(left),
         "the background process {left} outlived the runtime"
     );
     assert!(!mark.exists());
@@ -785,18 +775,18 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     prompt(&host, "command_left_running");
     assert!(!turn_end(&mut host).await);
     let left = pid(&background.left).expect("the background command's process");
-    assert!(alive(&left));
+    assert!(alive(left));
     let EngineHandle { commands, done, .. } = host;
     drop(commands);
     tokio::time::timeout(TIMING.shutdown(), done)
         .await
         .expect("the engine stopped")
         .ok();
-    assert!(alive(&left), "the crash left {left} running");
+    assert!(alive(left), "the crash left {left} running");
     checked.extend(observed.take_projected());
     let (host, mut observed) = Engine::start_observed_as(config(), &owner).unwrap();
     let host = ready(host).await;
-    assert!(gone(left.clone()).await, "cleanup ended {left}");
+    assert!(gone(left).await, "cleanup ended {left}");
     shut_down(host).await;
     checked.extend(observed.take_projected());
     runtimes.assert_none_left().await;

@@ -167,10 +167,17 @@ struct Turn {
     id: Value,
     session_id: String,
     text: String,
+    /// The first word of `text`, in lower case.
+    keyword: String,
     cancel: Arc<AtomicBool>,
 }
 
 impl Turn {
+    /// The words after the keyword.
+    fn rest(&self) -> impl Iterator<Item = &str> {
+        self.text.split_whitespace().skip(1)
+    }
+
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
@@ -501,9 +508,11 @@ impl Agent {
             format!("Session {session_id} not found (create or load it first)"),
         ))?;
         session.cancel.store(false, Ordering::SeqCst);
+        let keyword = text.split_whitespace().next().unwrap_or_default();
         Ok(Turn {
             id: id.clone(),
             session_id,
+            keyword: keyword.to_ascii_lowercase(),
             text,
             cancel: session.cancel.clone(),
         })
@@ -515,15 +524,10 @@ impl Agent {
             return;
         }
 
-        let trimmed = turn.text.trim();
-        let mut words = trimmed.split_whitespace();
-        let keyword = words.next().unwrap_or_default().to_ascii_lowercase();
-        let rest: Vec<&str> = words.collect();
-
-        let Some(reply) = self.scripted_reply(&turn, &keyword, &rest).await else {
+        let Some(reply) = self.scripted_reply(&turn).await else {
             return;
         };
-        if !self.stream_reply(&turn, &keyword, &reply).await {
+        if !self.stream_reply(&turn, &reply).await {
             return turn.answer_cancelled();
         }
         let used = match self.record_turn(&turn, &reply) {
@@ -543,7 +547,7 @@ impl Agent {
         result["usage"] = json!({"inputTokens": used, "outputTokens": tokens(&reply), "totalTokens": used + FAKE.agent.usage.total_extra});
         turn.answer(Ok(result));
 
-        if keyword == FAKE.keywords.trailing {
+        if turn.keyword == FAKE.keywords.trailing {
             notify_update(
                 &turn.session_id,
                 SessionUpdate::AgentMessageChunk(text_chunk(&FAKE.replies.late)),
@@ -551,10 +555,10 @@ impl Agent {
         }
     }
 
-    /// Runs what `keyword` selects and returns the reply to stream. `None` when the turn is
-    /// already answered.
-    async fn scripted_reply(&self, turn: &Turn, keyword: &str, rest: &[&str]) -> Option<String> {
-        let session_id = turn.session_id.as_str();
+    /// Runs what the turn's keyword selects and returns the reply to stream. `None` when the
+    /// turn is already answered.
+    async fn scripted_reply(&self, turn: &Turn) -> Option<String> {
+        let (session_id, keyword) = (turn.session_id.as_str(), turn.keyword.as_str());
         let trimmed = turn.text.trim();
         let (keywords, replies) = (&FAKE.keywords, &FAKE.replies);
         let reply = if let Some(reply) = &self.args.held_reply {
@@ -593,34 +597,21 @@ impl Agent {
         } else if let Some(reply) = self.questions.scenario(keyword, session_id).await {
             reply
         } else if keyword == keywords.checked_call {
-            self.args.hook.checked_call(session_id).await
+            self.checked_call(turn).await
         } else if keyword == keywords.checked_question_other {
-            self.args
-                .hook
-                .checked_question_other(session_id, &self.questions)
-                .await
+            self.checked_question_other(turn).await
         } else if keyword == keywords.unchecked_call || keyword == keywords.unchecked_open {
-            Hook::unchecked_call(session_id, keyword == keywords.unchecked_open);
+            Self::unchecked_call(session_id, keyword == keywords.unchecked_open);
             replies.echo(trimmed)
         } else if keyword == keywords.hook_steps {
-            let answers = self
-                .args
-                .hook
-                .steps(
-                    session_id,
-                    rest,
-                    &turn.cancel,
-                    self.delay(),
-                    &self.questions,
-                )
-                .await;
+            let answers = self.hook_steps(turn).await;
             if answers.is_empty() {
                 replies.echo(trimmed)
             } else {
                 answers.join("\n")
             }
         } else if keyword == keywords.recall {
-            let key = rest.join(" ");
+            let key = turn.rest().collect::<Vec<_>>().join(" ");
             self.recall(session_id, &key)
         } else {
             replies.echo(trimmed)
@@ -630,7 +621,7 @@ impl Agent {
 
     /// Streams `reply` in words, then holds the turn open while the test asks for it. False if it
     /// was cancelled.
-    async fn stream_reply(&self, turn: &Turn, keyword: &str, reply: &str) -> bool {
+    async fn stream_reply(&self, turn: &Turn, reply: &str) -> bool {
         let session_id = turn.session_id.as_str();
         notify_update(
             session_id,
@@ -642,7 +633,7 @@ impl Agent {
             if turn.cancelled() {
                 return false;
             }
-            if i == mid && keyword == FAKE.keywords.unknown_update {
+            if i == mid && turn.keyword == FAKE.keywords.unknown_update {
                 let unknown = &FAKE.unknown;
                 send(&json!({
                     "jsonrpc": RPC.jsonrpc,

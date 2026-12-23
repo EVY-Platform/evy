@@ -402,7 +402,7 @@ impl ChatView {
                 div()
                     .text_size(t.text.small)
                     .text_color(t.palette.muted_foreground)
-                    .child(question_marks(prompt).join(" · ")),
+                    .child(question_caption(prompt)),
             )
             .child(
                 div()
@@ -510,20 +510,20 @@ impl ChatView {
 }
 
 /// The line above the question: its subject, where it came from, the time left and the queue.
-fn question_marks(prompt: &ApprovalPrompt) -> Vec<String> {
+fn question_caption(prompt: &ApprovalPrompt) -> String {
     let asked = &prompt.asked;
-    let mut marks: Vec<String> = vec![asked.subject.clone()];
+    let mut parts = vec![asked.subject.clone()];
     if asked.scheduled {
-        marks.push("Started by a schedule".into());
+        parts.push("Started by a schedule".into());
     }
-    marks.push(prompt.remaining.clone());
+    parts.push(prompt.remaining.clone());
     if prompt.more > 0 {
-        marks.push(match prompt.more {
+        parts.push(match prompt.more {
             1 => "1 more question waiting".to_string(),
             n => format!("{n} more questions waiting"),
         });
     }
-    marks
+    parts.join(" · ")
 }
 
 fn fact_row(

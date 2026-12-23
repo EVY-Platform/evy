@@ -7,8 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use evy_host::runtime::process::raw_pid;
-use rustix::process::{Signal, getpgid, kill_process, kill_process_group, test_kill_process};
+use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
 
 use crate::timing::TIMING;
 
@@ -68,6 +67,11 @@ fn kill_under(roots: &[PathBuf]) {
         }
         let _ = kill_process(pid, Signal::KILL);
     }
+}
+
+/// `pid` for a system call, unless it is 0 or no process can have it.
+fn raw_pid(pid: u32) -> Option<Pid> {
+    i32::try_from(pid).ok().and_then(Pid::from_raw)
 }
 
 /// Whether process `pid` exists; one that ended and was not reaped still does.

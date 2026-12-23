@@ -4,6 +4,8 @@
     "unknown": "claude"
   },
   "group_announced": " (process ",
+  "grace_ms": 3000,
+  "poll_ms": 20,
   "tool_history": {
     "turn": {
       "id": "turn-1",

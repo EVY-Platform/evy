@@ -596,7 +596,7 @@ fn shell_commands_ask_only_what_their_resource_needs() {
         );
         prohibited.operation = format!("{}-other", op.id());
         assert_eq!(rule(&op, &prohibited), Decision::Proceed, "{case}");
-        let op = rebuilt(&op, TaskSource::Scheduled, op.facts().clone());
+        let op = from_source(&op, TaskSource::Scheduled);
         assert_eq!(
             rule(&op, &Coverage::none(&op)),
             Decision::Deny(Reason::ScheduledMutation),
@@ -939,13 +939,13 @@ fn hook_call(case: &str, path: Option<&str>) -> Operation {
     .unwrap()
 }
 
-/// `op` again, in a turn started by `source` and with `facts`.
-fn rebuilt(op: &Operation, source: TaskSource, facts: Facts) -> Operation {
+/// `op` again, in a turn started by `source`.
+fn from_source(op: &Operation, source: TaskSource) -> Operation {
     let turn = TurnContext {
         source,
         ..op.context().clone()
     };
-    Operation::new(op.id(), turn, facts, op.parameters().clone()).unwrap()
+    Operation::new(op.id(), turn, op.facts().clone(), op.parameters().clone()).unwrap()
 }
 
 fn judge(op: &Operation, verb: &str, request: &str, forbid: Option<(&str, &str)>) -> Coverage {
@@ -992,7 +992,7 @@ fn ruled(op: &Operation, coverage: &Coverage) -> Decision {
 fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
     for case in ["pi write in the workspace", "hermes write in the workspace"] {
         let op = hook_call(case, Some("/workspace/notes/report.txt"));
-        let op = rebuilt(&op, TaskSource::Scheduled, op.facts().clone());
+        let op = from_source(&op, TaskSource::Scheduled);
         let rule = |op: &Operation| {
             decide_check(op, &Joined::table(&assess(op)), &Coverage::none(op), &[]).decision
         };
@@ -1002,9 +1002,10 @@ fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
             target_version: Some("old".into()),
             ..op.facts().clone()
         };
-        let op = rebuilt(&op, TaskSource::Scheduled, edit);
+        let op =
+            Operation::new(op.id(), op.context().clone(), edit, op.parameters().clone()).unwrap();
         assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
-        let op = rebuilt(&op, TaskSource::Interactive, op.facts().clone());
+        let op = from_source(&op, TaskSource::Interactive);
         let high = Assessment {
             risk: Some(Risk::High),
             access: AccessLabel::Sensitive,
@@ -1024,7 +1025,7 @@ fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
         );
     }
     let read = hook_call("pi read in the workspace", None);
-    let read = rebuilt(&read, TaskSource::Scheduled, read.facts().clone());
+    let read = from_source(&read, TaskSource::Scheduled);
     assert_eq!(
         decide_check(
             &read,

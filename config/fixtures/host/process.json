@@ -3,9 +3,7 @@
   "stops_on_term": "trap 'exit 1' TERM; while :; do sleep 0.05; done",
   "ignores_term": "trap '' TERM; while :; do sleep 0.05; done",
   "unrelated": "while :; do sleep 0.05; done",
-  "grace_ms": 3000,
   "short_grace_ms": 300,
-  "poll_ms": 20,
   "settle_ms": 500,
   "unreadable_looks": 3,
   "record": "process.json"

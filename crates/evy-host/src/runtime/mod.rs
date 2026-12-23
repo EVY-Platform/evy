@@ -179,6 +179,7 @@ pub trait RuntimeAdapter: Send + Sync {
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
+    use std::time::Duration;
 
     use super::*;
 
@@ -189,6 +190,9 @@ mod tests {
         tool_history: ToolHistoryFixture,
         /// What precedes the process group in the line a start announces it with.
         group_announced: String,
+        /// How long a stopped process group or marked process gets, and how often it is looked at.
+        grace_ms: u64,
+        poll_ms: u64,
     }
 
     #[derive(Deserialize)]
@@ -227,6 +231,24 @@ mod tests {
         fn drop(&mut self) {
             process::signal_group(self.0, rustix::process::Signal::KILL);
         }
+    }
+
+    pub(crate) fn grace() -> Duration {
+        Duration::from_millis(FX.grace_ms)
+    }
+
+    pub(crate) fn poll() -> Duration {
+        Duration::from_millis(FX.poll_ms)
+    }
+
+    /// Starts `command` and collects it once it ends. Returns its pid.
+    pub(crate) fn start_child(mut command: tokio::process::Command) -> u32 {
+        let mut child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        pid
     }
 
     /// Starts `adapter`: how that went, the process group the start announced, and what was

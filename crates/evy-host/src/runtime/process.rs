@@ -61,7 +61,7 @@ impl LaunchSpec {
 
 /// `pid` for a system call: `None` for 0, which would name the caller's own group, and for a
 /// number no process can have.
-pub fn raw_pid(pid: u32) -> Option<UnixPid> {
+pub(crate) fn raw_pid(pid: u32) -> Option<UnixPid> {
     i32::try_from(pid).ok().and_then(UnixPid::from_raw)
 }
 
@@ -317,6 +317,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+    use crate::runtime::tests::{KillsGroup, grace, poll, start_child};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -325,9 +326,7 @@ mod tests {
         stops_on_term: String,
         ignores_term: String,
         unrelated: String,
-        grace_ms: u64,
         short_grace_ms: u64,
-        poll_ms: u64,
         /// How long a recorded process that shows no command line is read again.
         settle_ms: u64,
         /// How many looks show a process with no command line before it shows one again (fewer
@@ -343,30 +342,14 @@ mod tests {
         .expect("process fixture")
     });
 
-    fn grace() -> Duration {
-        Duration::from_millis(F.grace_ms)
-    }
-
-    fn poll() -> Duration {
-        Duration::from_millis(F.poll_ms)
-    }
-
     fn settle() -> Duration {
         Duration::from_millis(F.settle_ms)
     }
 
     fn start(script: &str) -> u32 {
-        let mut child = tokio::process::Command::new(&F.shell)
-            .arg("-c")
-            .arg(script)
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = child.id().unwrap();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        pid
+        let mut command = tokio::process::Command::new(&F.shell);
+        command.arg("-c").arg(script).process_group(0);
+        start_child(command)
     }
 
     /// The record of `pid`, recognised by its script, once `sh` runs it.
@@ -398,7 +381,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(&F.record);
         let pid = start(&F.stops_on_term);
-        let _leftovers = Leftovers(vec![pid]);
+        let _kills = KillsGroup(pid);
         recorded(pid, &F.stops_on_term).await.write(&path).unwrap();
         // The host that started it is gone; the next one finds the record.
         assert!(
@@ -426,7 +409,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_line_unreadable_for_a_moment_is_read_again() {
         let pid = start(&F.unrelated);
-        let _leftovers = Leftovers(vec![pid]);
+        let _kills = KillsGroup(pid);
         let record = recorded(pid, &F.unrelated).await;
         let mut looks = 0;
         let mid_exec = |_| {
@@ -447,7 +430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(&F.record);
         let pid = start(&F.unrelated);
-        let _leftovers = Leftovers(vec![pid]);
+        let _kills = KillsGroup(pid);
         let record = recorded(pid, &F.unrelated).await;
         record.write(&path).unwrap();
         let mut looks = 0;
@@ -515,15 +498,5 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(stop_group(unrelated, grace(), poll()).await);
-    }
-
-    struct Leftovers(Vec<u32>);
-
-    impl Drop for Leftovers {
-        fn drop(&mut self) {
-            for &pid in &self.0 {
-                signal_group(pid, Signal::KILL);
-            }
-        }
     }
 }

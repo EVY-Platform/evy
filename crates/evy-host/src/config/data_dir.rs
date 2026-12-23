@@ -337,12 +337,6 @@ mod tests {
     struct Fixture {
         layout: LayoutCase,
         secret_key: SecretKeyCase,
-        /// Read by the `config` tests.
-        #[serde(rename = "peer_addrs")]
-        _peer_addrs: serde::de::IgnoredAny,
-        /// Read by the `config::operational` tests.
-        #[serde(rename = "operational")]
-        _operational: serde::de::IgnoredAny,
     }
 
     #[derive(Deserialize)]
@@ -400,7 +394,10 @@ mod tests {
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../../config/fixtures/host/config.json")).unwrap()
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/data-dir.json"
+        ))
+        .unwrap()
     });
 
     #[test]

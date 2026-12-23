@@ -1,7 +1,5 @@
 {
   "shell": "/bin/sh",
-  "grace_ms": 3000,
-  "poll_ms": 20,
   "mark": {
     "variable": "EVY_COMMAND_MARK_TEST",
     "file": "commands.mark"

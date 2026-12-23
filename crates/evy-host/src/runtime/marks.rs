@@ -356,13 +356,12 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::runtime::tests::{grace, poll, start_child};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
         shell: String,
-        grace_ms: u64,
-        poll_ms: u64,
         mark: MarkFixture,
         /// How long a marked child sleeps (longer than any test).
         child_sleep_ms: u64,
@@ -388,14 +387,6 @@ mod tests {
             .expect("marks fixture")
     });
 
-    fn grace() -> Duration {
-        Duration::from_millis(F.grace_ms)
-    }
-
-    fn poll() -> Duration {
-        Duration::from_millis(F.poll_ms)
-    }
-
     fn place(dir: &Path) -> MarkPlace {
         MarkPlace {
             path: dir.join(&F.mark.file),
@@ -412,9 +403,10 @@ mod tests {
             .map(Pid::as_u32)
     }
 
-    struct Leftovers(Vec<u32>);
+    /// Kills each process it holds when dropped, not its group: a mark finds processes one by one.
+    struct KillsProcesses(Vec<u32>);
 
-    impl Drop for Leftovers {
+    impl Drop for KillsProcesses {
         fn drop(&mut self) {
             for &pid in &self.0 {
                 signal_process(pid, Signal::KILL);
@@ -454,15 +446,6 @@ mod tests {
         }
     }
 
-    fn start_child(mut command: tokio::process::Command) -> u32 {
-        let mut child = command.spawn().unwrap();
-        let pid = child.id().unwrap();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        pid
-    }
-
     async fn wait_until(mut done: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + grace();
         while !done() {
@@ -481,7 +464,7 @@ mod tests {
         let mark = place.create().unwrap();
         let (shell, left) = run_command(dir.path(), &F.background, Some(&mark)).await;
         let (_, alike) = run_command(dir.path(), &F.background, None).await;
-        let _leftovers = Leftovers(vec![left, alike]);
+        let _kills = KillsProcesses(vec![left, alike]);
         // The shell exited: what it left is someone else's child now.
         wait_until(|| !alive(shell) && parent_of(left) != Some(shell)).await;
         assert!(alive(left));
@@ -507,7 +490,7 @@ mod tests {
         let place = place(dir.path());
         let earlier = place.create().unwrap();
         let (_, left) = run_command(dir.path(), &F.background, Some(&earlier)).await;
-        let _leftovers = Leftovers(vec![left]);
+        let _kills = KillsProcesses(vec![left]);
         let now = place.create().unwrap();
         assert_ne!(now.value, earlier.value);
         assert_eq!(place.end(grace(), poll()).await.unwrap(), Ending::default());
@@ -520,7 +503,7 @@ mod tests {
         let place = place(dir.path());
         let mark = place.create().unwrap();
         let (shell, dropped) = run_command(dir.path(), &F.drops_mark, Some(&mark)).await;
-        let _leftovers = Leftovers(vec![shell, dropped]);
+        let _kills = KillsProcesses(vec![shell, dropped]);
         let left = (place.end_logged(grace(), poll(), &LogSink::discard(), "test"))
             .await
             .unwrap();
@@ -555,7 +538,7 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .process_group(0);
         let child = start_child(command);
-        let _leftovers = Leftovers(vec![child]);
+        let _kills = KillsProcesses(vec![child]);
         let ending = place.end(grace(), poll()).await.unwrap();
         assert_eq!(
             ending,

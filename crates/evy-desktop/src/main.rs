@@ -118,15 +118,22 @@ fn run(cli: &Cli) -> Result<()> {
         .build()
         .context("cannot start the async runtime")?;
 
-    let handle = {
+    let started = {
         let _enter = runtime.enter();
-        Engine::start(config.clone()).with_context(|| {
-            format!(
+        Engine::start(config.clone())
+    };
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(e) => {
+            // Dropping the runtime waits for its blocking work without limit; `main` has yet to
+            // print the error.
+            runtime.shutdown_background();
+            return Err(e.context(format!(
                 "could not start host {:?} in {}",
                 config.name,
                 config.data_dir.display()
-            )
-        })?
+            )));
+        }
     };
     eprintln!(
         "evy: host {} ({}) started; log at {}",
