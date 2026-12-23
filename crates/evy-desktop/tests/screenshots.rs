@@ -2,7 +2,7 @@
 //! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
 //! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
-//! Pi overwrite question, a long Hermes diff, several
+//! Pi new-file question, a long Hermes diff, several
 //! choices, a narrow window, a question from a background schedule and the permissions panel) go
 //! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
@@ -475,7 +475,6 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
         name: "pi-acp".into(),
         version: "0.4.2".into(),
         protocol_version: 1,
-        // `serde_json::Value: FromStr`; inferred, so this test needs no serde_json dependency.
         capabilities:
             r#"{"loadSession":true,"sessionCapabilities":{"close":{},"delete":{},"list":{}}}"#
                 .parse()
@@ -976,7 +975,7 @@ fn asking_in_ferry(
     Ok(())
 }
 
-/// Pi asks before replacing an existing workspace file. This scene shows its details.
+/// EVY asks before Pi creates a workspace file. The card shows the file's lines.
 fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
     let details = [
         "Pi · write",

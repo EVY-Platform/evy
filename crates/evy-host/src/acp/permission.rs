@@ -148,7 +148,7 @@ impl PermissionRequest {
     }
 }
 
-/// Key, session and tool kind only.
+/// Key, session, tool kind and each option's kind only.
 impl fmt::Debug for PermissionRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PermissionRequest")

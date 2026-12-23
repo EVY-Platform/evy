@@ -4,7 +4,7 @@
 #
 #   scripts/check.sh [--changed]
 #
-# Logs and results go to `check` in Cargo's target directory (target/check). The coverage report
+# Logs and results go to target/check under the repository root. The coverage report
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
 # --changed also checks the coverage of the lines this branch changes against the remote's

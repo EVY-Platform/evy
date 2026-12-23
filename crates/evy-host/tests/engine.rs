@@ -623,7 +623,6 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         if let Some(script) = opts.intent {
-            // A scripted extractor stands for a benchmarked one.
             parts = parts.with_intent_script(script);
         }
         if let Some(script) = opts.pages {
@@ -1765,7 +1764,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
 }
 
 /// EVY cannot prepare this launch's command mark (its file cannot be written): the start
-/// fails and says so, rather than leaving a runtime whose every command is denied.
+/// fails and says so, rather than running commands whose leftovers no stop could find.
 #[tokio::test]
 async fn a_launch_that_cannot_prepare_commands_fails_the_start() {
     let fixture = HostFixture::new();

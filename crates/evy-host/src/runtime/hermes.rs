@@ -1465,7 +1465,7 @@ mod tests {
         );
     }
 
-    /// Kills process group `0` when dropped, so a failed test leaves nothing running.
+    /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
     struct KillsGroup(u32);
 
     impl Drop for KillsGroup {

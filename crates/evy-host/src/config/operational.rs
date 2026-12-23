@@ -1,6 +1,6 @@
 //! Operational settings: the timing (`config/timing.json`) and limits (`config/limits.json`),
 //! with the host's probes and discovery names (`config/host.json`). Each component receives a small
-//! read-only view of its own section, filled from these inputs whenever they change.
+//! read-only view of its own section, filled from these inputs when the settings are resolved.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;

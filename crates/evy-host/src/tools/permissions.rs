@@ -12,9 +12,9 @@
 //!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
 //!      attached on this launch.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
-//!      model wrote them. The answer is allow (with the operation's key, the arguments to
-//!      overwrite and how much of the result text to report) or deny with a sentence for the
-//!      model. The owner may be answering a question meanwhile, so the call stays open for up to
+//!      model wrote them. The answer is allow (with the operation's key and how much of the
+//!      result text to report) or deny with a sentence for the model. The owner may
+//!      be answering a question meanwhile, so the call stays open for up to
 //!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
 //!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
 //!      not recorded, never with silence.

@@ -322,7 +322,7 @@ struct Marker {
 
 #[derive(Debug)]
 pub struct Plan {
-    /// Folder prefix and the name in messages (`pi`, `hermes`).
+    /// Folder prefix (`pi`, `hermes`).
     name: String,
     /// Shown in messages (`Pi`, `Hermes`).
     label: String,
@@ -573,7 +573,8 @@ impl Installed {
     }
 }
 
-/// The host environment a child may inherit, filtered by the toolchain's allow-list.
+/// The host's whole environment. [`HostEnvironment::child`] passes on only what the toolchain's
+/// allow-list or the recipe names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostEnvironment {
     vars: Vec<(OsString, OsString)>,

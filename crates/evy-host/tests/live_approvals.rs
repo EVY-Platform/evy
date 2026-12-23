@@ -74,8 +74,8 @@ fn approve_evy(question: &ApprovalView) -> OwnerDecision {
     OwnerDecision::Approve
 }
 
-/// Decisions are followed, with the files group on (the packaged default): only the file tools
-/// are offered; a read and a new file run without a question; replacing a file asks once (on
+/// Decisions are followed, with the files group on and the shell group off: the file tools are
+/// offered and the command tools are not; a read and a new file run without a question; replacing a file asks once (on
 /// Hermes, EVY's allow answers Hermes' own question about the same call); the runtime waits for
 /// the answer; declining writes nothing; approving edits the file once.
 async fn decisions_are_followed(kind: RuntimeKind) {

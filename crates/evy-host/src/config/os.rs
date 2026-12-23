@@ -1,7 +1,7 @@
 //! Which operating system a setting is resolved for.
 //!
 //! [`Os::current`] parses [`std::env::consts::OS`] through serde, so the names exist only as the
-//! enum's `rename_all`. Tests pass an [`Os`] and assert every platform on either machine; an
+//! enum's wire names. Tests pass an [`Os`] and assert every platform on either machine; an
 //! unknown OS fails at startup instead of silently picking one side of a dictionary.
 
 use anyhow::{Result, anyhow};

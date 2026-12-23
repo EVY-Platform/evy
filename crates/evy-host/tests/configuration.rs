@@ -323,8 +323,8 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Every packaged resource, template, image build file and fixture has a reader. A file no
-/// code embeds or reads is configuration that silently stopped meaning anything.
+/// Every file under `config` and `runtimes` has a reader. A file no code embeds or reads is
+/// configuration that silently stopped meaning anything.
 #[test]
 fn every_resource_and_fixture_has_a_reader() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

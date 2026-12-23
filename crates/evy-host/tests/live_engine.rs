@@ -10,7 +10,7 @@
 //! ends by asserting none of them is left.
 //!
 //! Prompts are literal and assertions only look for the planted code or "pong": the model is a
-//! 2B model with thinking off.
+//! small local model with thinking off.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 

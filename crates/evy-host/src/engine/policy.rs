@@ -1,10 +1,11 @@
-//! The permission decision engine: deterministic rules over verified facts. No I/O, no machine
-//! learning and no storage, so the same inputs always give the same decision on every host.
+//! The permission decision engine: deterministic rules over verified facts and, when given one, a
+//! classifier prediction that can add checks and never removes one ([`join`]). No I/O, no model
+//! call and no storage, so the same inputs always give the same decision on every host.
 //!
 //! - **Facts.** An [`Operation`] is built once from what a trusted adapter verified ([`Facts`])
 //!   and the turn it belongs to ([`TurnContext`]). It is immutable. Its digest covers the facts
-//!   and the canonical final parameters, so the preview shown to the owner and the request that
-//!   is dispatched come from one object, and any change makes a different operation.
+//!   and the call's canonical arguments, so the preview shown to the owner and the operation
+//!   recorded as dispatched are one object, and any change makes a different operation.
 //! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
 //!   expose sensitive information ([`AccessLabel`]), is its effect consequential
 //!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
@@ -25,6 +26,11 @@
 //!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
 //!      missing is asked, access before action, and an approval may be remembered for the
 //!      category. An uncertain category matches no grant and pauses.
+//!
+//!   A hook's check goes through [`decide_check`], which first denies any command or file change
+//!   in a scheduled turn and asks once, without remembering, before an interactive replacement of
+//!   an existing file below high risk; everything else falls through to the order above on the
+//!   joined answer. A pause refuses the call, like a deny, with its own reason.
 //!
 //! A grant matches only with every one of its constraints: owner, host, account, category,
 //! kind, permitted operation and, when it has one, its document, folder, domain or category
@@ -178,7 +184,8 @@ pub(crate) enum TaskSource {
     Scheduled,
 }
 
-/// How the operation reaches its target. Recorded, never assessed.
+/// How the operation reaches its target. [`assess`] never reads it; [`decide_check`] has two rules
+/// by route (a scheduled command, a file change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Route {
@@ -627,7 +634,8 @@ impl Operation {
         self.facts.target_version.as_deref()
     }
 
-    /// The final parameters: the one source of both the owner's preview and the dispatch.
+    /// The call's arguments as the model wrote them: what the owner's preview shows and what a
+    /// runtime's own question about the call is compared with.
     pub(crate) fn parameters(&self) -> &serde_json::Value {
         &self.parameters
     }
@@ -636,7 +644,7 @@ impl Operation {
         self.parameters
     }
 
-    /// SHA-256 (lowercase hex) of the verified facts and the canonical final parameters.
+    /// SHA-256 (lowercase hex) of the verified facts and the canonical arguments.
     #[cfg(test)]
     pub(crate) fn digest(&self) -> &str {
         &self.digest
@@ -850,7 +858,7 @@ pub(crate) enum Decision {
     Proceed,
     /// Ask the owner each check, in order: access before action.
     Ask(Vec<Check>),
-    /// Hold this step until the missing fact is resolved. Never a guess.
+    /// A fact the decision needs is missing: the step is refused with that reason. Never a guess.
     Pause(Reason),
     Deny(Reason),
 }

@@ -231,7 +231,6 @@ impl PiAdapter {
             .await
     }
 
-    /// Where `import_history` writes `session_id`.
     /// Finds the files of a session to discard: the imported file, or else the native file whose
     /// header names it. An id no import could have used finds nothing (`None`).
     fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {

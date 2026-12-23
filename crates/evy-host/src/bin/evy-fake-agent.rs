@@ -7,7 +7,7 @@
 //! data in `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`); the values quoted
 //! here are the ones shipped there.
 //!
-//! # Flags (each also as an env var)
+//! # Flags (the variable in parentheses after a flag sets it too)
 //!
 //! - `--state-dir <dir>` (`EVY_FAKE_STATE_DIR`): sessions persist as `<dir>/<session_id>.json` in
 //!   the format documented in `evy_host::runtime::fake`
