@@ -60,8 +60,9 @@ jobs:
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: cargo deny --locked check advisories
 
-      # The npm packages and Python locks cargo-deny does not see. Exceptions, with their
-      # reasons, are in scripts/advisory-exceptions.json.
+      # The npm packages and Python locks cargo-deny does not see, pi-acp's and Hermes' (public
+      # files on GitHub, downloaded without a token) included. Exceptions, with their reasons,
+      # are in scripts/advisory-exceptions.json.
       - name: npm and Python advisories
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: scripts/audit-pins.sh "$RUNNER_TEMP/audit-pins"

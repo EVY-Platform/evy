@@ -73,7 +73,7 @@ Pi and Hermes start with EVY's time and schedule tools and their [native file, c
 - **A step EVY never checked.** If EVY sees the runtime run a step its hook didn't ask about, it stops the runtime and the reply and tells you. With Hermes the step may already have run by then.
 - **Files.** A runtime runs each step exactly as the model wrote it. EVY works out which file a path leads to, and looks again just before it lets the step through: if the path now leads to another file, the step doesn't run. A file outside the workspace follows the same rules as one inside it, and EVY records that it was outside. File tools can't change EVY's own data folder, apart from the runtime's workspace, and EVY records each change it refused there. EVY refuses a path it can't tie to one file: an empty or padded path, a `file:` address, `~user`, a name with a character the runtime rewrites, a missing `..` or `.` and a broken link, and for a change also a file with a second name (a hard link) or one over 16 MB. On Hermes a file tool needs a full path, starting with `/`: EVY refuses a relative or `~` path, because it can't see which folder Hermes would start from, and tells the model to use the full path. On Pi, `~` is Pi's own home in EVY's data folder, and EVY refuses a path with `..` that could mean two different files.
 
-**Commands** run on this computer as you, with your `HOME` and `PATH`. On Pi a command starts in the runtime's workspace. On Hermes it runs in the terminal's current folder, which starts in the workspace and which an earlier `cd` changes. EVY judges a command's words and doesn't know that folder. In Phase 1 nothing isolates them: a command can reach your files, the network, the runtime's own profile and credentials. On macOS a command can also read the key the runtime's hook uses to talk to EVY. EVY never asks just because something is a command. It asks only when what the command touches needs access or an action you haven't allowed, as it does for a file. EVY reads that from the command's words. When it can't tell, for example for a path outside the workspace or a pipe, the command runs and EVY records that it couldn't tell what the command touched. This check tells you what happened. It is not a barrier. [Isolating commands](docs/architecture.html#native-tools) is Phase 2. **Stop** ends the command that is running. Something a command leaves running in the background, such as a web server started with `&` or a Hermes background command, keeps running so later steps can use it. EVY ends it when the runtime stops: when you switch runtimes, when you quit EVY, or the next time EVY starts after a crash. To recognise these processes, every command carries one extra variable, `EVY_COMMAND_MARK`. On Pi, EVY sets it through Pi's own `shellCommandPrefix` setting, which also sets your `HOME` and `PATH` and has the command's shell hold a small mark file open. It needs bash or zsh, and a command whose prefix fails doesn't run. On Hermes the variable is part of the environment Hermes starts with. Hermes puts its own folders in front of your `PATH`, and commands also see its `HERMES_*` variables. EVY never ends a process that doesn't carry the mark. A process that drops it is left running. On macOS so is one of the system's own programs, such as `sleep`, that a Hermes command detached from Hermes, because macOS hides its variables from EVY.
+**Commands** run on this computer as you, with your `HOME` and `PATH`. On Pi a command starts in the runtime's workspace. On Hermes it runs in the terminal's current folder, which starts in the workspace and which an earlier `cd` changes. EVY judges a command's words and doesn't know that folder. In Phase 1 nothing isolates them: a command can reach your files, the network, the runtime's own profile and credentials. On macOS a command can also read the key the runtime's hook uses to talk to EVY. EVY never asks just because something is a command. It asks only when what the command touches needs access or an action you haven't allowed, as it does for a file. EVY reads that from the command's words. When it can't tell, for example for a path outside the workspace or a pipe, the command runs and EVY records that it couldn't tell what the command touched. This check tells you what happened. It is not a barrier. [Isolating commands](docs/architecture.html#native-tools) is Phase 2. **Stop** ends the command that is running. Something a command leaves running in the background, such as a web server started with `&` or a Hermes background command, keeps running so later steps can use it. EVY ends it when the runtime stops: when you switch runtimes, when you quit EVY, or the next time EVY starts after a crash. To recognise these processes, every command carries one extra variable, `EVY_COMMAND_MARK`. The variable is part of the environment both runtimes start with. On Pi, EVY also uses Pi's own `shellCommandPrefix` setting to take out Pi's variables, set your `PATH` and have the command's shell hold a small mark file open. It needs bash, and a command whose prefix fails doesn't run. Hermes puts its own folders in front of your `PATH`, and commands also see its `HERMES_*` variables. EVY never ends a process that doesn't carry the mark. A process that drops it is left running. On macOS so is one of the system's own programs, such as `sleep`, that a Hermes command detached from Hermes, because macOS hides its variables from EVY.
 
 Scheduled turns can read files but not create or change them, and run no commands. During a chat, Pi and Hermes can read and create files silently. Editing or replacing an existing file asks you once, on both runtimes. Hermes also asks its own question about some edits and commands. EVY answers it for you only when it is about exactly the step EVY allowed; otherwise you see Hermes' question too. If the file changes while you decide, EVY refuses the change.
 
@@ -200,11 +200,12 @@ cargo deny --locked check
 ```
 
 The same runs, and `scripts/check.sh`, audit the packages EVY pins outside `Cargo.lock`:
-[`scripts/audit-pins.sh`](scripts/audit-pins.sh) runs `npm audit` on Pi and the browser server and
-`pip-audit` on the two training locks. Any known vulnerability fails, unless
+[`scripts/audit-pins.sh`](scripts/audit-pins.sh) runs `npm audit` on Pi, pi-acp and the browser
+server, and `pip-audit` on Hermes and the two training locks. pi-acp and Hermes are installed from
+GitHub source archives, so it downloads their lock files at the pinned commits; if it cannot, it
+fails. Any known vulnerability fails, unless
 [`scripts/advisory-exceptions.json`](scripts/advisory-exceptions.json) lists it with its date and
-the reason EVY can live with it; an entry that no longer matches a finding fails too. The audit
-does not cover pi-acp and Hermes, which are installed from GitHub source archives. To run it alone:
+the reason EVY can live with it; an entry that no longer matches a finding fails too. To run it alone:
 
 ```sh
 scripts/audit-pins.sh "$(mktemp -d)"
@@ -230,26 +231,28 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 
 The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.
 
-The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi, Hermes and the browser server once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
+The live tests drive the installed Pi and Hermes. Run each live suite serially. The first run downloads and builds Pi, Hermes and the browser server once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory.
+
+Only `live_model` needs a real model, and it never runs in CI: run it on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. It needs Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`), and fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
-cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_model -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
+The other suites use a scripted model and need no Ollama; quit yours first, as some tests check that nothing goes to its default port. `live_engine` kills, stops and switches the runtimes in the middle of a reply and checks that the chat survives. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications` (`/usr/bin/google-chrome` on Linux) and fail without it. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
-cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_browser -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_engine --test live_browser -- --ignored --test-threads=1
 ```
 
 **Live tests in CI.** **EVY Live (scripted model)** in [`ci.yml`](.github/workflows/ci.yml) runs
-`live_tools` and `live_approvals` on every push to `dev` and on every pull
+`live_tools`, `live_approvals`, `live_engine` and `live_browser` on every push to `dev` and on every pull
 request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
 passes without running them. The runs share one
 set of runtime installs per set of pins, kept as a workflow artifact
-([why](.github/actions/runtime-installs/action.yml)). `live_browser` runs only on a Mac: its throwaway
-browser starts Chrome from its macOS path.
+([why](.github/actions/runtime-installs/action.yml)). `live_browser` uses the
+Chrome the runner image ships.
 
 **Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
 

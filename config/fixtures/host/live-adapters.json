@@ -1,6 +1,5 @@
 {
   "host_name": "live",
-  "temp_suffix": ".tmp",
   "agents": {
     "pi": "pi-acp",
     "hermes": "hermes-agent"

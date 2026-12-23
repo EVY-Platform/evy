@@ -29,14 +29,13 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use anyhow::{Context, Result};
-use tokio::sync::mpsc;
 
 use super::approval::Approvals;
 use super::hooks::{Launched, ToolCalls};
 use super::scheduler::ScheduledTurn;
 use super::texts::TEXT;
 use super::{Core, Exit, TaskMsg, hook_set};
-use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
+use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, ToolView};
 use crate::config::Component;
 use crate::log::LogSink;
@@ -82,7 +81,7 @@ pub(super) enum TurnPhase {
     },
     Streaming {
         session_id: String,
-        stream: mpsc::UnboundedReceiver<TurnEvent>,
+        stream: PromptStream,
     },
 }
 
@@ -118,7 +117,7 @@ impl Turn {
     pub fn watch(
         &mut self,
     ) -> (
-        Option<&mut mpsc::UnboundedReceiver<TurnEvent>>,
+        Option<&mut PromptStream>,
         Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {

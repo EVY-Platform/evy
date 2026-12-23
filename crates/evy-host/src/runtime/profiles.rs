@@ -719,6 +719,8 @@ mod tests {
                 extensions.contains(&json!("!extensions/**")),
                 "{extensions:?}"
             );
+            // Pi has the owner's HOME, whose skills it would load.
+            assert_eq!(pi_settings["skills"], json!(["!skills/**"]));
             let hermes = parse_yaml(
                 &render_hermes(settings.model(), Some(&tools), launch, &timing).unwrap(),
             );

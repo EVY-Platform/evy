@@ -79,7 +79,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::acp::{AcpConnection, TurnEvent};
+use crate::acp::{AcpConnection, PromptStream, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of, short_id};
 use crate::host_rank::{self, HostRankSample};
@@ -1103,7 +1103,7 @@ impl Core {
     }
 }
 
-async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> Option<TurnEvent> {
+async fn recv_turn(stream: Option<&mut PromptStream>) -> Option<TurnEvent> {
     match stream {
         Some(stream) => stream.recv().await,
         None => std::future::pending().await,

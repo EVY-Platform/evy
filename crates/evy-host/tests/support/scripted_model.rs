@@ -1,6 +1,7 @@
 //! The scripted model: a fixture Ollama on an ephemeral loopback port that answers the packaged
 //! runtimes' OpenAI-style completions from a [`Script`], so a live test decides every tool call
-//! and every word the "model" says.
+//! and every word the "model" says. A reply can also stop halfway and hold its stream open until the
+//! test releases it ([`Reply::Held`]).
 //!
 //! The server (routes, version, completion envelope and the environment that points EVY at it)
 //! is the `model` section of `config/fixtures/host/live_tools.json`. Ambient Ollama and model
@@ -8,20 +9,25 @@
 //! ignored the override is counted. A test that checks for such requests fails if the port was
 //! taken: quit Ollama, and run the tests one at a time (`--test-threads=1`).
 
-use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::config::{Environment, Settings};
+use evy_test_support::timing::TIMING;
+use futures::{StreamExt as _, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+use super::live::{LIVE, RECALL};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +145,75 @@ pub enum Reply {
     Say(String),
     /// One assistant message with these tool calls (several: simultaneous calls).
     Call(Vec<ToolCall>),
+    /// Streams `start`, then keeps the stream open until the test calls [`Hold::release`], which
+    /// sends `rest` and ends the reply. Only for a request that streams.
+    Held {
+        start: String,
+        rest: String,
+        hold: Hold,
+    },
+}
+
+/// The test's hand on every [`Reply::Held`] made with it. Clones share it.
+#[derive(Clone)]
+pub struct Hold {
+    released: watch::Sender<bool>,
+    /// How many held streams a runtime is still reading.
+    open: watch::Sender<usize>,
+}
+
+/// Counts one held stream until it ends or the runtime closes its connection.
+struct OpenStream(watch::Sender<usize>);
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.send_modify(|open| *open -= 1);
+    }
+}
+
+impl Hold {
+    fn new() -> Hold {
+        Hold {
+            released: watch::Sender::new(false),
+            open: watch::Sender::new(0),
+        }
+    }
+
+    /// Lets every held reply, and any later one, run to its end.
+    pub fn release(&self) {
+        self.released.send_replace(true);
+    }
+
+    pub fn open(&self) -> usize {
+        *self.open.borrow()
+    }
+
+    /// Waits until no runtime reads a held reply any more: a stopped turn must also stop the
+    /// model.
+    pub async fn wait_closed(&self) {
+        let mut open = self.open.subscribe();
+        tokio::time::timeout(TIMING.shutdown(), open.wait_for(|open| *open == 0))
+            .await
+            .expect("a runtime still reads the held reply")
+            .unwrap();
+    }
+
+    /// `start` at once, and `rest` after the release. Dropped unfinished when the runtime closes
+    /// its connection.
+    fn stream(&self, start: String, rest: String) -> Body {
+        self.open.send_modify(|open| *open += 1);
+        let open = OpenStream(self.open.clone());
+        let mut released = self.released.subscribe();
+        let rest = async move {
+            let _open = open;
+            // Fails only when every handle is gone, and then nothing can release the stream.
+            if released.wait_for(|released| *released).await.is_err() {
+                return Err(std::io::Error::other("the test dropped the held reply"));
+            }
+            Ok(rest)
+        };
+        Body::from_stream(stream::iter([Ok(start)]).chain(stream::once(rest)))
+    }
 }
 
 /// Decides every completion. Implementations hold their own scenario state.
@@ -149,6 +224,50 @@ pub trait Script: Send + Sync + 'static {
     /// answer as an Ollama without the model would.
     fn chat(&self, _request: &Value) -> Option<String> {
         None
+    }
+}
+
+/// A model that knows only what the runtime sends it. It answers [`RECALL`]'s question with the
+/// code if an earlier message of the owner in that request holds it, `pong` ([`LIVE`]) with pong,
+/// and the long prompt with a held reply.
+pub struct Remembers {
+    hold: Hold,
+}
+
+impl Remembers {
+    pub fn new() -> (Arc<Remembers>, Hold) {
+        let hold = Hold::new();
+        (Arc::new(Remembers { hold: hold.clone() }), hold)
+    }
+}
+
+impl Script for Remembers {
+    fn reply(&self, turn: &Turn<'_>) -> Reply {
+        let asked = |prompt: &str| turn.prompt.contains(prompt);
+        // A request without tools is not the chat's turn: Hermes asks for a title in the
+        // background and quotes the prompt in it.
+        if offered(turn.request).is_empty() {
+            return Reply::Say(LIVE.other_answer.clone());
+        }
+        if asked(&LIVE.held.prompt) {
+            return Reply::Held {
+                start: LIVE.held.start.clone(),
+                rest: LIVE.held.rest.clone(),
+                hold: self.hold.clone(),
+            };
+        }
+        if asked(&LIVE.pong.prompt) {
+            return Reply::Say(LIVE.pong.reply.clone());
+        }
+        if asked(&RECALL.ask) {
+            let messages = turn.request["messages"].as_array().unwrap();
+            let told = (messages.iter().filter(|message| message["role"] == "user"))
+                .any(|message| message["content"].to_string().contains(&RECALL.code));
+            if told {
+                return Reply::Say(RECALL.code.clone());
+            }
+        }
+        Reply::Say(LIVE.other_answer.clone())
     }
 }
 
@@ -331,9 +450,19 @@ async fn completion(
             return openai_reply(
                 &request,
                 model,
-                json!({"role":"assistant", "content": answer}),
+                &json!({"role":"assistant", "content": answer}),
                 "stop",
             );
+        }
+        Reply::Held { start, rest, hold } => {
+            if request["stream"] != true {
+                eprintln!("a held reply needs a request that streams");
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            }
+            let delta = |content: String| json!({"role": "assistant", "content": content});
+            let start = event(model, &delta(start), None);
+            let rest = event(model, &delta(rest), None) + &end(model, "stop");
+            return event_stream(hold.stream(start, rest));
         }
         Reply::Call(calls) => calls,
     };
@@ -356,7 +485,7 @@ async fn completion(
     openai_reply(
         &request,
         model,
-        json!({"role": "assistant", "tool_calls": tool_calls}),
+        &json!({"role": "assistant", "tool_calls": tool_calls}),
         "tool_calls",
     )
 }
@@ -377,7 +506,7 @@ async fn native_chat(
     }
 }
 
-fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> Response {
+fn openai_reply(request: &Value, model: &str, message: &Value, finish: &str) -> Response {
     let (completion, ollama) = (&SERVER.completion, &SERVER.ollama);
     if request["stream"] != true {
         return Json(json!({
@@ -387,14 +516,24 @@ fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> R
         }))
         .into_response();
     }
-    let mut body = String::new();
-    for (delta, reason) in [(message, None), (json!({}), Some(finish))] {
-        let event = json!({
-            "id": completion.id, "object": "chat.completion.chunk", "created": ollama.created, "model": model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-        });
-        write!(body, "data: {event}\n\n").unwrap();
-    }
-    body.push_str("data: [DONE]\n\n");
-    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    event_stream(event(model, message, None) + &end(model, finish))
+}
+
+/// One event of a streamed reply.
+fn event(model: &str, delta: &Value, finish: Option<&str>) -> String {
+    let (completion, ollama) = (&SERVER.completion, &SERVER.ollama);
+    let event = json!({
+        "id": completion.id, "object": "chat.completion.chunk", "created": ollama.created, "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    });
+    format!("data: {event}\n\n")
+}
+
+/// The last events of a streamed reply.
+fn end(model: &str, finish: &str) -> String {
+    event(model, &json!({}), Some(finish)) + "data: [DONE]\n\n"
+}
+
+fn event_stream(body: impl Into<Body>) -> Response {
+    ([(header::CONTENT_TYPE, "text/event-stream")], body.into()).into_response()
 }

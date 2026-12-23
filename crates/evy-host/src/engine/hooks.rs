@@ -483,8 +483,7 @@ impl Core {
             let envelope = stream.result_envelope.as_ref();
             if *lists_pages && let Some(launched) = self.launched.as_mut() {
                 let whole = result.filter(|_| completed && !request.truncated);
-                let listing = whole.and_then(|result| listing_text(envelope, result));
-                launched.receive_listing(&call.session, &call.key, listing.as_deref());
+                launched.receive_listing(&call.session, &call.key, whole);
             }
             if !completed {
                 let text = match result {
@@ -641,17 +640,6 @@ pub(super) fn how_it_stopped(
 /// runtime's tool call id has this form.
 const FIRST_STEP_ACTIVITY: &str = "evy:browser-first-step";
 
-/// The text of a browser listing's result: as it is without an envelope, else only when the
-/// envelope holds nothing but a text result.
-fn listing_text(envelope: Option<&ResultEnvelope>, result: &str) -> Option<String> {
-    let Some(envelope) = envelope else {
-        return Some(result.to_owned());
-    };
-    let parsed: serde_json::Map<String, Value> = serde_json::from_str(result).ok()?;
-    let only = parsed.get(&envelope.result).filter(|_| parsed.len() == 1)?;
-    only.as_str().map(str::to_owned)
-}
-
 /// The text of a failed browser step's result: as it is without an envelope, else the error
 /// from inside the envelope, or its result when there is none.
 fn failure_text(envelope: Option<&ResultEnvelope>, result: &str) -> Option<String> {
@@ -672,30 +660,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_listing_is_read_from_inside_an_envelope_only() {
-        let list = facts::fixture::CONTEXT.open_pages.as_str();
+    fn a_failures_text_is_read_from_inside_an_envelope() {
+        let text = "Error: no page";
         let hermes = crate::runtime_names::RUNTIMES.streams[&RuntimeKind::Hermes]
             .result_envelope
             .as_ref();
         let envelope = hermes.expect("Hermes wraps a result");
-        let field = |key: &str, value: Value| {
-            Value::Object([(key.to_owned(), value)].into_iter().collect())
-        };
-        let wrapped = field(&envelope.result, list.into()).to_string();
-        assert_eq!(listing_text(hermes, &wrapped).as_deref(), Some(list));
-        assert_eq!(listing_text(None, list).as_deref(), Some(list));
-        let mut both = field(&envelope.result, list.into());
-        both[&envelope.error] = list.into();
-        for unreadable in [
-            field(&envelope.error, list.into()).to_string(),
-            both.to_string(),
-            field(&envelope.result, serde_json::json!([list])).to_string(),
-            list.to_owned(),
-        ] {
-            assert_eq!(listing_text(hermes, &unreadable), None);
+        for key in [&envelope.error, &envelope.result] {
+            let failed = serde_json::json!({ key: text }).to_string();
+            assert_eq!(failure_text(hermes, &failed).as_deref(), Some(text));
         }
-        // A failure's text is its error, which a listing never reads.
-        let failed = field(&envelope.error, list.into()).to_string();
-        assert_eq!(failure_text(hermes, &failed).as_deref(), Some(list));
+        assert_eq!(failure_text(hermes, text), None);
+        assert_eq!(failure_text(None, text).as_deref(), Some(text));
     }
 }

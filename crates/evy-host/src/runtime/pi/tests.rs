@@ -40,6 +40,8 @@ struct Fixture {
 struct LaunchCase {
     installs: String,
     program: String,
+    /// What the launcher gives Node to run as Pi.
+    pi_cli: String,
     /// In place of `program`: leaves a process running in its group, and exits on the first
     /// ACP request, having copied its record to `recorded` in the workspace.
     fake_program: String,
@@ -213,6 +215,16 @@ fn the_launch_keeps_pi_in_the_data_folder() {
         Some(tmp.path().join(&l.agent))
     );
     assert_eq!(a.agent_dir(), tmp.path().join(&l.agent));
+    assert_eq!(
+        value("PI_ACP_PI_COMMAND").map(PathBuf::from),
+        Some(a.launcher_path())
+    );
+    assert_eq!(value("EVY_PI_CLI").map(PathBuf::from), Some(at(&l.pi_cli)));
+    let mark = a.command_marks();
+    assert_eq!(
+        value(&mark.variable),
+        std::fs::read_to_string(&mark.path).ok()
+    );
     for (name, want) in &l.env {
         assert_eq!(value(name).as_deref(), Some(want.as_str()), "{name}");
     }
@@ -514,39 +526,146 @@ fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
     );
 }
 
+/// Puts bash where the launcher finds Node, so Pi's arguments are bash's.
+fn seed_bash_for_pi(installed: &Installed) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = |template: &str, text: &str| {
+        let path = in_install(template, installed);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    place(
+        &FX.launch.program,
+        "#!/bin/sh\nshift\nexec /bin/bash \"$@\"\n",
+    );
+    place(&FX.launch.pi_cli, "");
+}
+
+/// Runs what pi-acp runs as Pi, as it does: with its own environment and arguments for Pi.
+fn run_as_pi(launch: &Launch, args: &[&str], without: Option<&str>) -> std::process::Output {
+    let spec = &launch.spec;
+    let env = (spec.env.iter()).filter(|(name, _)| without.is_none_or(|w| name != w));
+    std::process::Command::new(spec.env_value("PI_ACP_PI_COMMAND").unwrap())
+        .args(args)
+        .env_clear()
+        .envs(env.map(|(k, v)| (k, v)))
+        .current_dir(&spec.cwd)
+        .output()
+        .unwrap()
+}
+
+fn launched(a: &PiAdapter, installed: &Installed) -> Launch {
+    a.launch_from(installed, &HookEndpoint::fixture(), &a.launch_now())
+        .unwrap()
+}
+
+/// `~` in a file tool's path is Pi's `HOME`: what EVY judges it against must be the same folder.
 #[test]
-fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
+fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, installed) = launching(tmp.path());
-    let launch = a
-        .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
-        .unwrap();
+    seed_bash_for_pi(&installed);
+    let launch = launched(&a, &installed);
+    let script =
+        "printf '%s\\n' \"$HOME\" \"$PATH\" \"$PI_CODING_AGENT_DIR\" \"$EVY_HOOK_TOKEN\" \"$1\"";
+    let ran = run_as_pi(&launch, &["-c", script, "pi", "an argument"], None);
+    assert!(ran.status.success(), "{ran:?}");
+    let ran = String::from_utf8(ran.stdout).unwrap();
+    let home = a.file_home().unwrap();
+    assert_eq!(home, Path::new(&FX.launch.host_env["HOME"]));
+    let path = std::env::var("PATH").unwrap();
+    assert_eq!(
+        ran.lines().collect::<Vec<_>>(),
+        [
+            home.to_str().unwrap(),
+            &path,
+            a.agent_dir().to_str().unwrap(),
+            HookEndpoint::fixture().token(),
+            "an argument",
+        ]
+    );
+}
+
+/// Without its own folder Pi would use the owner's `~/.pi`, and a part that is missing is an
+/// error, never another `pi`.
+#[test]
+fn the_launcher_starts_nothing_without_pis_folder_or_a_part_of_the_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, installed) = launching(tmp.path());
+    seed_bash_for_pi(&installed);
+    let launch = launched(&a, &installed);
+    let refused = |without: Option<&str>, named: &str| {
+        let ran = run_as_pi(&launch, &["-c", "echo ran"], without);
+        assert!(!ran.status.success(), "{ran:?}");
+        assert!(ran.stdout.is_empty(), "{ran:?}");
+        let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(stderr.contains(named), "{stderr}");
+    };
+    for name in [
+        "PI_CODING_AGENT_DIR",
+        "EVY_PI_NODE",
+        "EVY_PI_CLI",
+        "EVY_OWNER_HOME",
+        "EVY_OWNER_PATH",
+    ] {
+        refused(Some(name), name);
+    }
+    for part in [&FX.launch.pi_cli, &FX.launch.program] {
+        let part = in_install(part, &installed);
+        std::fs::remove_file(&part).unwrap();
+        refused(None, part.to_str().unwrap());
+    }
+}
+
+#[test]
+fn an_owner_without_a_home_starts_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, installed) = launching(tmp.path());
+    let host = install::HostEnvironment::from_vars([("PATH".into(), "/usr/bin".into())]);
+    let config = config_in(tmp.path());
+    let installer = Installer::new(config.layout().installs_dir(), &config.settings, host);
+    let a = a.with_installer(installer);
+    assert_eq!(a.file_home(), None);
+    let hook = HookEndpoint::fixture();
+    let error = (a.launch_from(&installed, &hook, &a.launch_now()).err()).unwrap();
+    assert!(format!("{error:#}").contains("home folder"), "{error:#}");
+}
+
+#[test]
+fn a_command_runs_as_the_owner_without_the_launchs_variables_and_with_the_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, installed) = launching(tmp.path());
+    seed_bash_for_pi(&installed);
+    let launch = launched(&a, &installed);
     let path = a.agent_dir().join(&PI_SESSION.layout.settings);
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let prefix = settings[native_tools::pi_command_setting()]
         .as_str()
         .unwrap();
     assert!(!prefix.ends_with('\n'));
-    let mark = a.command_marks();
-    let command = format!("printf '%s|' \"$HOME\" \"${}\"; printenv", mark.variable);
-    let ran = std::process::Command::new("/bin/bash")
-        .args(["-c", &format!("{prefix}\n{command}")])
-        .env_clear()
-        .envs(launch.spec.env.iter().map(|(k, v)| (k, v)))
-        .env("PI_SET_BY_PI_ITSELF", "1")
-        .output()
-        .unwrap();
+    // As Pi does: its hook takes the credential out, and Pi puts its own folder on the path.
+    let hook = HookEndpoint::fixture().env();
+    let names: Vec<&str> = hook.iter().map(|(name, _)| name.as_str()).collect();
+    let command = format!(
+        "unset {}\nexport PATH=\"$PI_CODING_AGENT_DIR/bin:$PATH\" PI_SESSION_ID=1\n{prefix}\nprintenv",
+        names.join(" ")
+    );
+    let ran = run_as_pi(&launch, &["-c", &command], None);
     assert!(ran.status.success(), "{ran:?}");
     let ran = String::from_utf8(ran.stdout).unwrap();
+    let mark = a.command_marks();
     let value = std::fs::read_to_string(&mark.path).unwrap();
-    let owner = &FX.launch.host_env["HOME"];
-    assert!(ran.starts_with(&format!("{owner}|{value}|")), "{ran}");
+    for set in [
+        format!("HOME={}", FX.launch.host_env["HOME"]),
+        format!("PATH={}", std::env::var("PATH").unwrap()),
+        format!("{}={value}", mark.variable),
+    ] {
+        assert!(ran.lines().any(|line| line == set), "{set}: {ran}");
+    }
     assert!(!ran.contains("PI_"), "{ran}");
-    let hook = HookEndpoint::fixture().env();
-    let launched = LAUNCH.env.keys().chain(hook.iter().map(|(name, _)| name));
-    for name in launched.filter(|name| *name != "HOME") {
+    for name in LAUNCH.env.keys().filter(|name| *name != "HOME") {
         let set = format!("{name}=");
         assert!(!ran.lines().any(|line| line.starts_with(&set)), "{name}");
     }
-    assert!(!ran.contains(HookEndpoint::fixture().token()), "{ran}");
 }

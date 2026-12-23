@@ -1,5 +1,5 @@
-//! Packaged Pi/Hermes MCP check, and Pi's context window with a prompt longer than 32,768 tokens,
-//! with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port,
+//! Packaged Pi/Hermes MCP check, Pi's context window with a prompt longer than 32,768 tokens, and
+//! both runtimes' native sessions (imports, restarts and stopped replies: [`sessions`]), with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port,
 //! injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides are ignored).
 //! Installs the runtimes on first use; no model or accounts needed. The default Ollama port must be
 //! free, as the tests check that nothing goes there: quit Ollama first. Run with
@@ -40,6 +40,9 @@ use support::live::{
     wait_until_ready,
 };
 use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn};
+
+#[path = "live_tools/sessions.rs"]
+mod sessions;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -310,6 +313,7 @@ async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
     );
 }
 
+/// The text of a message, however the runtime splits it.
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),

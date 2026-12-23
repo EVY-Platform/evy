@@ -1,0 +1,7 @@
+{
+  "long": "Write a story of about 800 words about a ferry crossing the sea at night.",
+  "runner": {
+    "macos": "mlx",
+    "linux": "llamacpp"
+  }
+}

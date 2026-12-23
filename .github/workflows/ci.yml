@@ -237,11 +237,14 @@ jobs:
         run: df -h .
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools and EVY's hooks. The real-model suites run only
-  # locally (README). live_browser is left out: its throwaway browser starts Chrome from its
-  # macOS path (config/fixtures/host/live_browser.json). The job always starts, so it can
-  # become a required check; on a pull request that touches nothing it tests, it skips its steps.
-  # The time limit: about 25 minutes estimated on the runner with nothing cached, and a margin.
+  # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
+  # needs the real model and runs only locally (README). live_browser drives the Chrome that the
+  # runner image ships, at the path config/fixtures/host/live_browser.json names, and fails if it
+  # is not there. The job always starts, so it can become a required check; on a pull request that
+  # touches nothing it tests, it skips its steps.
+  # The time limit: the job took 10 minutes, runtime installs included, before live_engine, the
+  # session tests of live_tools and live_browser joined it. Those take 4 minutes on a Mac, so 6 to
+  # 12 more on the runner (up to three times slower): about 22 minutes at most, and a margin.
   live-scripted:
     name: EVY Live (scripted model)
     runs-on: ubuntu-24.04
@@ -297,7 +300,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: >-
           cargo test --locked -p evy-host --no-fail-fast
-          --test live_tools --test live_approvals
+          --test live_tools --test live_approvals --test live_engine --test live_browser
           -- --ignored --test-threads=1
 
       # When nothing was restored: saved even if a test failed, once all three installs are complete.

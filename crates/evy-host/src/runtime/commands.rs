@@ -1,8 +1,15 @@
 //! The text of Pi's `shellCommandPrefix` setting (`commands.pi_setting`), which Pi's bash tool
-//! puts before every command, joined by one newline: the command then runs with the owner's
-//! `HOME` and `PATH`, without Pi's own variables, and carrying this launch's mark
-//! ([`super::marks`]), which lets Pi's stop end what the command leaves running. Pi applies it
-//! after EVY's hook and the ACP event, so those only ever carry the model's own command.
+//! puts before every command, joined by one newline. Pi itself already runs with the owner's `HOME`
+//! and this launch's mark (`runtimes/pi/start-pi.sh`), so the prefix does only what Pi's own
+//! environment cannot:
+//!
+//! - it unsets Pi's variables: Pi needs `PI_CODING_AGENT_DIR` and adds more for each command;
+//! - it sets the owner's `PATH` again, because Pi puts its own `agent/bin` in front of it;
+//! - it opens the mark file ([`super::marks`]), which finds the programs whose environment macOS
+//!   hides.
+//!
+//! Pi applies it after EVY's hook and the ACP event, so those only ever carry the model's own
+//! command.
 //!
 //! Every value is one shell word, and every step ends the command (status 126) when it fails,
 //! including when the mark file the descriptor holds does not hold this launch's value. Pi runs
@@ -18,28 +25,17 @@ use super::native_tools::CommandEnvironment;
 /// What goes before a command under `environment`, without the newline Pi puts after it.
 pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
     let mark = &environment.mark;
-    let names = (environment.unset.iter())
-        .chain(environment.unset_prefixes.iter())
-        .chain(environment.set.keys())
-        .chain([&mark.variable]);
-    for name in names {
+    let (path, owner_path) = &environment.path;
+    for name in (environment.unset_prefixes.iter()).chain([path, &mark.variable]) {
         ensure!(plain_name(name), "{name:?} is not a plain variable name");
     }
-    let mut steps = Vec::new();
-    if !environment.unset.is_empty() {
-        steps.push(format!("unset {}", environment.unset.join(" ")));
-    }
-    for prefix in &environment.unset_prefixes {
-        steps.push(format!("unset ${{!{prefix}@}}"));
-    }
-    let exported: Vec<String> = (environment.set.iter())
-        .chain([(&mark.variable, &mark.value)])
-        .map(|(name, value)| format!("{name}={}", shell_word(value)))
+    let mut lines: Vec<String> = (environment.unset_prefixes.iter())
+        .map(|prefix| format!("unset ${{!{prefix}@}} || exit 126\n"))
         .collect();
-    steps.push(format!("export {}", exported.join(" ")));
-    let lines: Vec<String> = (steps.iter())
-        .map(|step| format!("{step} || exit 126\n"))
-        .collect();
+    lines.push(format!(
+        "export {path}={} || exit 126\n",
+        shell_word(owner_path)
+    ));
     let text = format!("{}{}", lines.concat(), mark.prefix);
     Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
@@ -54,7 +50,6 @@ fn plain_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::process::Command;
 
     use super::*;
@@ -68,14 +63,10 @@ mod tests {
         .create()
         .unwrap();
         CommandEnvironment {
-            set: BTreeMap::from([
-                (
-                    "HOME".to_owned(),
-                    dir.join("it's \"home\" $X").display().to_string(),
-                ),
-                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-            ]),
-            unset: vec!["EVY_HOOK_TOKEN".to_owned()],
+            path: (
+                "PATH".to_owned(),
+                "/it's \"bin\" $X:/usr/bin:/bin".to_owned(),
+            ),
             unset_prefixes: vec!["PI_".to_owned()],
             mark,
         }
@@ -92,7 +83,6 @@ mod tests {
             .arg(script)
             .env("PI_SECRET", "runtime's")
             .env("PI_OTHER", "x")
-            .env("EVY_HOOK_TOKEN", "token")
             .env("KEPT", "kept")
             .env("PATH", "/nonexistent")
             .output()
@@ -119,7 +109,7 @@ mod tests {
             assert_eq!(output.status.code(), Some(126), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
         };
-        ended(&format!("readonly HOME\n{command}"));
+        ended(&format!("readonly PATH\n{command}"));
         ended(&format!("readonly PI_SECRET\n{command}"));
         let value = std::fs::read_to_string(&mark).unwrap();
         for other in [
@@ -136,20 +126,17 @@ mod tests {
     }
 
     #[test]
-    fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark() {
+    fn a_prefixed_command_runs_with_the_owners_path_without_pis_variables_and_holds_the_mark() {
         let dir = tempfile::tempdir().unwrap();
         let environment = environment(dir.path());
         let prefix = prefix(&environment).unwrap();
-        let command = "printf '%s|' \"$HOME\" \"$PATH\" \"${PI_SECRET-}\" \"${PI_OTHER-}\" \
-                       \"${EVY_HOOK_TOKEN-}\" \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
+        let command = "printf '%s|' \"$PATH\" \"${PI_SECRET-}\" \"${PI_OTHER-}\" \
+                       \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
                        test -e /dev/fd/9 && printf marked";
         let mark = &environment.mark;
         assert_eq!(
             run(&prefixed(&prefix, command)),
-            format!(
-                "{}|/usr/bin:/bin||||kept|{}|marked",
-                environment.set["HOME"], mark.value
-            )
+            format!("{}|||kept|{}|marked", environment.path.1, mark.value)
         );
     }
 
@@ -158,7 +145,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut environment = environment(dir.path());
         let name = "A;rm -rf /";
-        environment.unset.push(name.to_owned());
+        environment.unset_prefixes.push(name.to_owned());
         let error = prefix(&environment).unwrap_err().to_string();
         assert!(error.contains(name), "{error}");
     }

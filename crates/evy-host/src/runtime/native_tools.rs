@@ -18,12 +18,12 @@
 //!
 //! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
 //! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
-//! running ([`marks::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
-//! `shellCommandPrefix` setting (`runtime::commands`) gives a command the owner's environment and
-//! the mark. Hermes has the owner's `HOME` already: its commands inherit its launch environment,
-//! with the mark, `HERMES_*` and the runtime's `PATH`.
+//! running ([`marks::MarkPlace`]). Both runtimes run with the owner's `HOME` and the mark, which their
+//! commands inherit: Pi gets them from EVY's launcher (`runtimes/pi/start-pi.sh`), and its
+//! `shellCommandPrefix` setting (`runtime::commands`) does the rest. Hermes' commands also see
+//! `HERMES_*` and the runtime's `PATH`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -31,13 +31,15 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::contracts::{PREFLIGHT, load};
+use crate::contracts::load;
 use crate::runtime::files::write_atomic_private;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::marks::{self, CommandMark};
 use crate::runtime_names::{RuntimeKind, ToolGroup};
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
+/// Starts Pi for pi-acp with the owner's environment.
+const PI_LAUNCHER: &str = include_str!("../../../../runtimes/pi/start-pi.sh");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
 const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
@@ -77,9 +79,9 @@ struct BrowserRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandRules {
-    /// Variables a Pi command takes from the owner's environment, not Pi's.
-    owner_variables: Vec<String>,
+    /// The variables of the owner's home folder and search path.
     home: String,
+    path: String,
     /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
     /// that name never reach Pi (the toolchain's allow-list).
     pi_prefixes: Vec<String>,
@@ -148,10 +150,6 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 
 impl Catalog {
     fn validate(&self) -> Result<()> {
-        ensure!(
-            self.commands.owner_variables.contains(&self.commands.home),
-            "the owner's home is one of the owner's variables"
-        );
         ensure!(
             !self.groups.contains_key(&ToolGroup::Browser),
             "the browser group's tools belong in browser.tools"
@@ -266,6 +264,17 @@ pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`.
+pub(crate) fn write_pi_launcher(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    write_atomic_private(path, PI_LAUNCHER.as_bytes())
+        .and_then(|()| {
+            let owner_only = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(path, owner_only).context("making it executable")
+        })
+        .with_context(|| format!("writing EVY's Pi launcher to {}", path.display()))
+}
+
 /// Writes EVY's Hermes plugin into the plugin folder of the profile at `profile`, where Hermes
 /// loads it from once `plugins.enabled` names it.
 pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
@@ -288,16 +297,20 @@ pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
     home.is_absolute().then_some(home)
 }
 
+pub(crate) fn owner_path(host: &HostEnvironment) -> Option<String> {
+    host.get(&CATALOG.commands.path)
+        .filter(|path| !path.is_empty())
+}
+
 pub(crate) fn pi_command_setting() -> &'static str {
     &CATALOG.commands.pi_setting
 }
 
-/// The prefix applies it on top of Pi's own environment: the toolchain's allow-list plus the launch.
+/// What Pi's command prefix still sets on top of the environment Pi runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
-    /// The owner's own value of each of `commands.owner_variables` the host has.
-    pub set: BTreeMap<String, String>,
-    pub unset: Vec<String>,
+    /// The variable of the search path, and the owner's value.
+    pub path: (String, String),
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
@@ -305,30 +318,11 @@ pub(crate) struct CommandEnvironment {
 }
 
 impl CommandEnvironment {
-    /// `launched` are Pi's own launch variables. Where the host has no value of its own, Pi's
-    /// stays.
-    pub fn owner<'a>(
-        host: &HostEnvironment,
-        launched: impl IntoIterator<Item = &'a String>,
-        mark: CommandMark,
-    ) -> CommandEnvironment {
-        let set: BTreeMap<String, String> = CATALOG
-            .commands
-            .owner_variables
-            .iter()
-            .filter_map(|name| host.get(name).map(|value| (name.clone(), value)))
-            .collect();
-        let hook = &PREFLIGHT.environment;
-        let unset: BTreeSet<String> = launched
-            .into_iter()
-            .chain([&hook.url, &hook.token])
-            .filter(|name| !CATALOG.commands.owner_variables.contains(name))
-            .cloned()
-            .collect();
+    pub fn owner(owner_path: String, mark: CommandMark) -> CommandEnvironment {
+        let rules = &CATALOG.commands;
         CommandEnvironment {
-            set,
-            unset: unset.into_iter().collect(),
-            unset_prefixes: CATALOG.commands.pi_prefixes.clone(),
+            path: (rules.path.clone(), owner_path),
+            unset_prefixes: rules.pi_prefixes.clone(),
             mark,
         }
     }
@@ -340,6 +334,7 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
+    use crate::contracts::PREFLIGHT;
     use crate::runtime::browser::is_server_tool;
     use crate::runtime::endpoints::HookEndpoint;
 
@@ -387,35 +382,17 @@ mod tests {
     }
 
     #[test]
-    fn a_command_runs_with_the_owners_home_and_path_without_the_hooks_variables() {
-        let host = HostEnvironment::from_vars(
-            [("HOME", "/owner"), ("PATH", "/owner/bin"), ("LANG", "C")]
-                .map(|(k, v)| (k.into(), v.into())),
-        );
-        let launched = ["HOME".to_owned(), "RUNTIME_DIR".to_owned()];
-        let dir = tempfile::tempdir().unwrap();
-        let mark = command_marks_in(dir.path()).create().unwrap();
-        let commands = CommandEnvironment::owner(&host, &launched, mark.clone());
-        let owner = &CATALOG.commands.owner_variables;
-        assert_eq!(
-            commands.set.keys().collect::<Vec<_>>(),
-            owner.iter().collect::<Vec<_>>()
-        );
-        assert_eq!(commands.set[&owner[0]], host.get(&owner[0]).unwrap());
-        assert!(commands.unset.contains(&launched[1]));
-        assert!(commands.unset.contains(&PREFLIGHT.environment.url));
-        assert!(commands.unset.contains(&PREFLIGHT.environment.token));
-        assert!(
-            !commands
-                .unset
-                .iter()
-                .any(|name| commands.set.contains_key(name))
-        );
-        // A host without them sets nothing; the runtime's own value stays.
-        let bare = CommandEnvironment::owner(&HostEnvironment::from_vars([]), &launched, mark);
-        assert!(bare.set.is_empty());
-        assert!(!bare.unset.contains(&launched[0]));
-        assert!(!bare.unset_prefixes.is_empty());
+    fn an_owner_without_an_absolute_home_or_a_search_path_has_none() {
+        let host = |vars: &[(&str, &str)]| {
+            HostEnvironment::from_vars(vars.iter().map(|(k, v)| (k.into(), v.into())))
+        };
+        let owner = host(&[("HOME", "/owner"), ("PATH", "/owner/bin")]);
+        assert_eq!(owner_home(&owner), Some(PathBuf::from("/owner")));
+        assert_eq!(owner_path(&owner).as_deref(), Some("/owner/bin"));
+        for vars in [&[][..], &[("HOME", "relative"), ("PATH", "")]] {
+            assert_eq!(owner_home(&host(vars)), None);
+            assert_eq!(owner_path(&host(vars)), None);
+        }
     }
 
     #[test]

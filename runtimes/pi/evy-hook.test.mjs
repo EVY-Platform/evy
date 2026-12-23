@@ -153,3 +153,30 @@ for (const scenario of wire.cases) {
 		for (const step of scenario.steps) await run(handlers, step);
 	});
 }
+
+// Pi gives the hook an MCP server's whole result; Hermes puts the server's structured content in the
+// result text itself, so the wire cases shared with it do not carry this.
+test("a completed MCP call reports the server's structured content, and a failed one its text", async () => {
+	const handlers = load([]);
+	const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
+	const text = "1: https://example.test/ [selected]";
+	const structuredContent = { pages: [{ id: 1, url: "https://example.test/", title: "é", selected: true }] };
+	const whole = JSON.stringify({ structuredContent });
+	const report = async (isError, limit) => {
+		route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: limit } };
+		await handlers.get("tool_call")({ toolCallId: "call-1", toolName: "list_pages", input: {} }, ctx);
+		route.answer = { status: 200, body: {} };
+		route.seen = [];
+		const content = [{ type: "text", text }];
+		const event = { toolCallId: "call-1", content, isError, structuredContent: { content, structuredContent } };
+		assert.equal(await handlers.get("tool_result")(event, ctx), undefined);
+		assert.equal(route.seen.length, 1);
+		return route.seen[0].body;
+	};
+	const sent = { verb: "report", operation: "op-1" };
+	assert.deepEqual(await report(false, 1000), { ...sent, outcome: "completed", result: whole });
+	assert.deepEqual(await report(true, 1000), { ...sent, outcome: "failed", result: text });
+	const start = { result: whole.slice(0, 20), truncated: true };
+	assert.deepEqual(await report(false, 20), { ...sent, outcome: "completed", ...start });
+	assert.deepEqual(await report(false, 0), { ...sent, outcome: "completed" });
+});

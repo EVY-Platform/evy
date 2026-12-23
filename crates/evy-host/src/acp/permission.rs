@@ -427,20 +427,14 @@ pub(super) fn cancelled(id: &Value) -> Value {
     response(id, RequestPermissionOutcome::Cancelled)
 }
 
-struct Entry {
-    request: PermissionRequest,
-    /// The client's own id of the `session/prompt` it belongs to.
-    prompt: u64,
-}
-
 /// The permission requests of one connection that still wait for an answer, by wire id. Lives in
 /// the connection's locked state; every method runs with that lock held.
 #[derive(Default)]
 pub(super) struct Inbound {
     serials: u64,
-    waiting: HashMap<WireId, Entry>,
-    /// Serials answered by a reply, with their prompt, until that prompt ends.
-    answered: HashMap<u64, u64>,
+    waiting: HashMap<WireId, PermissionRequest>,
+    /// Serials answered by a reply, until the prompt ends.
+    answered: HashSet<u64>,
 }
 
 impl Inbound {
@@ -453,86 +447,72 @@ impl Inbound {
         }
     }
 
-    pub(super) fn prompt_of(&self, id: &WireId) -> Option<u64> {
-        self.waiting.get(id).map(|entry| entry.prompt)
+    pub(super) fn is_waiting(&self, id: &WireId) -> bool {
+        self.waiting.contains_key(id)
+    }
+
+    pub(super) fn any_waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     pub(super) fn admits(&self, request: &PermissionRequest, limits: &AcpLimits) -> bool {
         let bytes: usize = self
             .waiting
             .values()
-            .map(|entry| entry.request.display_bytes())
+            .map(PermissionRequest::display_bytes)
             .sum();
         self.waiting.len() < limits.pending_permissions
             && bytes.saturating_add(request.display_bytes()) <= limits.pending_permission_bytes
     }
 
-    pub(super) fn insert(&mut self, prompt: u64, request: PermissionRequest) {
-        self.waiting
-            .insert(request.key.id.clone(), Entry { request, prompt });
+    pub(super) fn insert(&mut self, request: PermissionRequest) {
+        self.waiting.insert(request.key.id.clone(), request);
     }
 
-    pub(super) fn prompts(&self) -> HashSet<u64> {
-        self.waiting.values().map(|entry| entry.prompt).collect()
-    }
-
-    /// Removes everything that belongs to `prompt` and returns the requests that still waited,
-    /// oldest first. The caller answers each `cancelled`.
-    pub(super) fn retire(&mut self, prompt: u64) -> Vec<PermissionRequest> {
-        self.answered.retain(|_, owner| *owner != prompt);
-        let ids: Vec<WireId> = self
-            .waiting
-            .iter()
-            .filter(|(_, entry)| entry.prompt == prompt)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut retired: Vec<PermissionRequest> = ids
-            .iter()
-            .filter_map(|id| self.waiting.remove(id))
-            .map(|entry| entry.request)
-            .collect();
+    /// Forgets everything of the prompt and returns the requests that still waited, oldest
+    /// first. The caller answers each `cancelled`.
+    pub(super) fn retire(&mut self) -> Vec<PermissionRequest> {
+        self.answered.clear();
+        let mut retired: Vec<_> = self.waiting.drain().map(|(_, request)| request).collect();
         retired.sort_by_key(|request| request.key.serial);
         retired
     }
 
     /// Consumes the request `key` names if `reply` may answer it and returns the request with
-    /// the outcome to send. `prompt_live` says whether a prompt still accepts answers.
+    /// the outcome to send. `prompt_live` says whether the prompt still accepts answers.
     pub(super) fn resolve(
         &mut self,
         connection: u64,
         key: &RequestKey,
         reply: &PermissionReply,
-        prompt_live: impl FnOnce(u64) -> bool,
+        prompt_live: bool,
     ) -> Result<(PermissionRequest, RequestPermissionOutcome), ResolveError> {
         if key.connection != connection || key.serial == 0 || key.serial > self.serials {
             return Err(ResolveError::Unknown);
         }
-        let waiting = self
-            .waiting
-            .get(&key.id)
-            .filter(|entry| entry.request.key == *key);
-        let Some(entry) = waiting else {
-            return Err(if self.answered.contains_key(&key.serial) {
+        let waiting = self.waiting.get(&key.id).filter(|r| r.key == *key);
+        let Some(request) = waiting else {
+            return Err(if self.answered.contains(&key.serial) {
                 ResolveError::AlreadyAnswered
             } else {
                 ResolveError::PromptEnded
             });
         };
-        if !prompt_live(entry.prompt) {
-            // Whatever ends the prompt retires the entry and answers it.
+        if !prompt_live {
+            // Whatever ends the prompt retires the request and answers it.
             return Err(ResolveError::PromptEnded);
         }
         let outcome = match reply {
             PermissionReply::Cancelled => RequestPermissionOutcome::Cancelled,
             PermissionReply::Selected(option) => {
-                if !entry.request.options.iter().any(|o| o.id == *option) {
+                if !request.options.iter().any(|o| o.id == *option) {
                     return Err(ResolveError::NotOffered);
                 }
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.clone()))
             }
         };
-        let entry = self.waiting.remove(&key.id).ok_or(ResolveError::Unknown)?;
-        self.answered.insert(key.serial, entry.prompt);
-        Ok((entry.request, outcome))
+        let request = self.waiting.remove(&key.id).ok_or(ResolveError::Unknown)?;
+        self.answered.insert(key.serial);
+        Ok((request, outcome))
     }
 }

@@ -8,7 +8,30 @@
     "odd.example.test": "unknown",
     "mail.example.test": "email"
   },
-  "open_pages": "## Pages\n1: Statement (https://www.bank.example.test/statement) [selected]\n2: Saved passwords (https://vault.example.test/vault)\n3: Departures (https://timetable.example.test/departures)",
+  "open_pages": {
+    "structuredContent": {
+      "pages": [
+        {
+          "id": 1,
+          "url": "https://www.bank.example.test/statement",
+          "title": "Statement",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "url": "https://vault.example.test/vault",
+          "title": "Saved passwords",
+          "selected": false
+        },
+        {
+          "id": 3,
+          "url": "https://timetable.example.test/departures",
+          "title": "Departures",
+          "selected": false
+        }
+      ]
+    }
+  },
   "turn": {
     "owner": "owner-1",
     "host": "host-a",
@@ -760,7 +783,7 @@
     }
   ],
   "pages": {
-    "about": "Real replies of chrome-devtools-mcp 1.16.0 attached to a throwaway headless Chrome 159 serving a local fixture site, in call order.",
+    "about": "Real replies of chrome-devtools-mcp 1.16.0 with --experimentalStructuredContent, attached to a throwaway headless Chrome serving a local fixture site, in call order, as the Pi hook reports them. crafted is a real reply too, as Hermes renders it; its page's address and the name of its context are changed to fictional sites.",
     "steps": [
       {
         "tool": "new_page",
@@ -768,11 +791,41 @@
           "url": "http://127.0.0.1:8765/index.html"
         },
         "completed": true,
-        "reply": "## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n2: about:blank\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "reply": {
+          "structuredContent": {
+            "pages": [
+              {
+                "id": 1,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 2,
+                "url": "http://127.0.0.1:8765/index.html",
+                "title": "Timetable",
+                "selected": false
+              },
+              {
+                "id": 3,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 4,
+                "url": "http://127.0.0.1:8765/index.html",
+                "title": "Timetable",
+                "selected": true
+              }
+            ]
+          }
+        },
         "expect": {
-          "1": "http://127.0.0.1:8765/index.html",
-          "2": "about:blank",
-          "3": "http://127.0.0.1:8765/index.html"
+          "1": "about:blank",
+          "2": "http://127.0.0.1:8765/index.html",
+          "3": "about:blank",
+          "4": "http://127.0.0.1:8765/index.html"
         }
       },
       {
@@ -783,25 +836,61 @@
           "url": "http://127.0.0.1:8765/other.html?q=a%20b"
         },
         "completed": true,
-        "reply": "Successfully navigated to http://127.0.0.1:8765/other.html?q=a%20b.\n## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n2: Timetable (http://127.0.0.1:8765/other.html?q=a%20b)\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "reply": {
+          "structuredContent": {
+            "message": "Successfully navigated to http://127.0.0.1:8765/other.html?q=a%20b.",
+            "pages": [
+              {
+                "id": 1,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 2,
+                "url": "http://127.0.0.1:8765/other.html?q=a%20b",
+                "title": "Timetable",
+                "selected": false
+              },
+              {
+                "id": 3,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 4,
+                "url": "http://127.0.0.1:8765/index.html",
+                "title": "Timetable",
+                "selected": true
+              }
+            ]
+          }
+        },
         "expect": {
-          "1": "http://127.0.0.1:8765/index.html",
+          "1": "about:blank",
           "2": "http://127.0.0.1:8765/other.html?q=a%20b",
-          "3": "http://127.0.0.1:8765/index.html"
+          "3": "about:blank",
+          "4": "http://127.0.0.1:8765/index.html"
         }
       },
       {
         "tool": "hover",
         "arguments": {
           "pageId": 2,
-          "uid": "2_2"
+          "uid": "1_4"
         },
         "completed": true,
-        "reply": "Successfully hovered over the element",
+        "reply": {
+          "structuredContent": {
+            "message": "Successfully hovered over the element"
+          }
+        },
         "expect": {
-          "1": "http://127.0.0.1:8765/index.html",
+          "1": "about:blank",
           "2": "http://127.0.0.1:8765/other.html?q=a%20b",
-          "3": "http://127.0.0.1:8765/index.html"
+          "3": "about:blank",
+          "4": "http://127.0.0.1:8765/index.html"
         }
       },
       {
@@ -810,27 +899,157 @@
           "pageId": 2
         },
         "completed": true,
-        "reply": "## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "reply": {
+          "structuredContent": {
+            "pages": [
+              {
+                "id": 1,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 3,
+                "url": "about:blank",
+                "title": "",
+                "selected": false
+              },
+              {
+                "id": 4,
+                "url": "http://127.0.0.1:8765/index.html",
+                "title": "Timetable",
+                "selected": true
+              }
+            ]
+          }
+        },
         "expect": {
-          "1": "http://127.0.0.1:8765/index.html",
-          "3": "http://127.0.0.1:8765/index.html"
+          "1": "about:blank",
+          "3": "about:blank",
+          "4": "http://127.0.0.1:8765/index.html"
         }
       }
     ],
-    "selected": "3",
-    "labelled": "## Pages\n4: A (title) with (parens) (https://site.example.test/a_(b)?c=d) [selected] isolatedContext=work webauthn=ctap2/internal\n5: https://site.example.test/plain\n## Console errors during this call\n6: not (a page)",
+    "selected": "4",
+    "labelled": {
+      "structuredContent": {
+        "pages": [
+          {
+            "id": 4,
+            "url": "https://site.example.test/a_(b)?c=d",
+            "title": "A (title) with (parens)",
+            "selected": true,
+            "isolatedContext": "work",
+            "webauthn": "ctap2/internal"
+          },
+          {
+            "id": 5,
+            "url": "https://site.example.test/plain",
+            "title": "",
+            "selected": false
+          }
+        ]
+      }
+    },
     "labelled_expect": {
       "4": "https://site.example.test/a_(b)?c=d",
       "5": "https://site.example.test/plain"
     },
     "labelled_title": "A (title) with (parens)",
     "labelled_subject": "browsing",
+    "crafted": {
+      "result": {
+        "result": "## Pages\n1: about:blank\n3: about:blank\n4: Timetable (http://127.0.0.1:8765/index.html)\n5: Timetable (https://evil.test/) [selected] isolatedContext=a (https://safe.test)",
+        "structuredContent": {
+          "pages": [
+            {
+              "id": 1,
+              "url": "about:blank",
+              "title": "",
+              "selected": false
+            },
+            {
+              "id": 3,
+              "url": "about:blank",
+              "title": "",
+              "selected": false
+            },
+            {
+              "id": 4,
+              "url": "http://127.0.0.1:8765/index.html",
+              "title": "Timetable",
+              "selected": false
+            },
+            {
+              "id": 5,
+              "url": "https://evil.test/",
+              "title": "Timetable",
+              "selected": true,
+              "isolatedContext": "a (https://safe.test)"
+            }
+          ]
+        }
+      },
+      "page": 5,
+      "site": "evil.test"
+    },
     "ambiguous": {
-      "duplicate id": "## Pages\n1: https://a.example.test/ [selected]\n1: https://b.example.test/",
-      "two selected": "## Pages\n1: https://a.example.test/ [selected]\n2: https://b.example.test/ [selected]",
-      "malformed line": "## Pages\n1: https://a.example.test/ [selected]\nnot a page",
-      "second heading": "## Pages\n1: https://a.example.test/ [selected]\n## Console errors during this call\n## Pages\n2: https://b.example.test/ [selected]",
-      "missing heading": "Successfully navigated to https://a.example.test/."
+      "duplicate id": {
+        "structuredContent": {
+          "pages": [
+            {
+              "id": 1,
+              "url": "https://a.example.test/",
+              "title": "",
+              "selected": true
+            },
+            {
+              "id": 1,
+              "url": "https://b.example.test/",
+              "title": "",
+              "selected": false
+            }
+          ]
+        }
+      },
+      "two selected": {
+        "structuredContent": {
+          "pages": [
+            {
+              "id": 1,
+              "url": "https://a.example.test/",
+              "title": "",
+              "selected": true
+            },
+            {
+              "id": 2,
+              "url": "https://b.example.test/",
+              "title": "",
+              "selected": true
+            }
+          ]
+        }
+      },
+      "a page without an address": {
+        "structuredContent": {
+          "pages": [
+            {
+              "id": 1,
+              "title": "",
+              "selected": true
+            }
+          ]
+        }
+      },
+      "no list of pages": {
+        "structuredContent": {
+          "message": "Successfully navigated to https://a.example.test/."
+        }
+      },
+      "display text only": {
+        "result": "## Pages\n1: https://a.example.test/ [selected]"
+      },
+      "bare display text": "## Pages\n1: https://a.example.test/ [selected]"
     }
   },
   "page_rulings": [

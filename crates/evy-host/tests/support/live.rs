@@ -173,6 +173,35 @@ pub struct Live {
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
+    pub held: HeldReply,
+    /// What the scripted model says to anything else.
+    pub other_answer: String,
+    /// The names of the two hosts of an engine test.
+    pub hosts: Hosts,
+    /// Events shown when a wait on an engine times out.
+    pub tail_events: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hosts {
+    pub a: String,
+    pub b: String,
+}
+
+/// A prompt whose reply the scripted model holds after `start`, until the test releases `rest`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldReply {
+    pub prompt: String,
+    pub start: String,
+    pub rest: String,
+}
+
+impl HeldReply {
+    pub fn whole(&self) -> String {
+        format!("{}{}", self.start, self.rest)
+    }
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).
@@ -212,13 +241,11 @@ pub static RECALL: LazyLock<Recall> = LazyLock::new(|| {
     )
 });
 
-/// `config/fixtures/host/live-adapters.json`: shared by the live Pi and Hermes adapter tests.
+/// `config/fixtures/host/live-adapters.json`: the agent each runtime says it is over ACP.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adapters {
     pub host_name: String,
-    /// Suffix of temp files a profile write must not leave behind.
-    pub temp_suffix: String,
     pub agents: AgentNames,
 }
 
@@ -227,6 +254,15 @@ pub struct Adapters {
 pub struct AgentNames {
     pub pi: String,
     pub hermes: String,
+}
+
+impl AgentNames {
+    pub fn of(&self, kind: RuntimeKind) -> &str {
+        match kind {
+            RuntimeKind::Pi => &self.pi,
+            RuntimeKind::Hermes => &self.hermes,
+        }
+    }
 }
 
 pub static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
@@ -423,10 +459,6 @@ pub fn live_settings() -> Settings {
 /// `live_browser` names another, a throwaway one.
 pub fn isolated(name: &str, data_dir: &Path) -> HostConfig {
     HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
-}
-
-pub fn live_config(name: &str, path: &Path) -> HostConfig {
-    shared_installs(isolated(name, path).with_settings(live_settings()))
 }
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),

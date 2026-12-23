@@ -4,7 +4,7 @@ DRAFT NOTES, not posted, and **not postable as written to Pi**. Pi's `CONTRIBUTI
 
 Evidence: probes on 21 December 2026 against Pi 1.8.0 (`@earendil-works/pi-coding-agent`, published `dist/`) and pi-acp `69377cb5` (package 0.0.35), macOS, a scripted model. `<agent>` is the agent folder.
 
-Context for every post: a desktop host runs Pi through pi-acp and decides every tool call itself, with one small extension on `tool_call` and `tool_result`. It runs pi-acp and `pi` with an isolated `HOME` and `PI_CODING_AGENT_DIR` so the owner's own skills and settings stay out.
+Context for every post: a desktop host runs Pi through pi-acp and decides every tool call itself, with one small extension on `tool_call` and `tool_result`. It runs pi-acp with an isolated `HOME`, and starts `pi` through a launcher (`PI_ACP_PI_COMMAND`) with the owner's `HOME`, an isolated `PI_CODING_AGENT_DIR` and `!skills/**`, so the owner's own skills and settings stay out.
 
 ## Recommendation per item
 
@@ -19,11 +19,11 @@ Context for every post: a desktop host runs Pi through pi-acp and decides every 
 
 ## (a) pi-acp: comment on #32 "Support custom location for session-map.json"
 
-pi-acp keeps `session-map.json` in `join(homedir(), ".pi", "pi-acp")` (`dist/index.js:454-461`), while Pi follows `PI_CODING_AGENT_DIR`. A host can only move pi-acp's state by changing `HOME`, which `pi` and every command then inherit. An environment variable (as #111 proposed), or deriving the folder from `PI_CODING_AGENT_DIR` when set, would let us keep `HOME` untouched for pi-acp.
+pi-acp keeps `session-map.json` in `join(homedir(), ".pi", "pi-acp")` (`dist/index.js:454-461`), while Pi follows `PI_CODING_AGENT_DIR`. A host can only move pi-acp's state by changing `HOME`, which `pi` and every command then inherit unless a `PI_ACP_PI_COMMAND` launcher restores it. An environment variable (as #111 proposed), or deriving the folder from `PI_CODING_AGENT_DIR` when set, would let us keep `HOME` untouched for pi-acp.
 
 ## (b) Command environment: notes only
 
-Commands get Pi's own environment (`getShellEnv`, `dist/utils/shell.js:201-212`). Our host sets the owner's `HOME` and `PATH` with `shellCommandPrefix` (`docs/settings.md:146`, `docs/shell-aliases.md:38-48`; joined with a newline at `dist/core/tools/bash.js:200`), which applies to `!` commands too. Its limits: values are shell text the host must quote, and the shell starts with Pi's environment before the prefix runs. `spawnHook` (`docs/extensions.md:2445-2456`) sets the real spawn environment but only for a `bash` tool an extension re-registers. Given #2088, do not ask again.
+Commands get Pi's own environment (`getShellEnv`, `dist/utils/shell.js:201-212`). Our host sets the owner's `PATH` and unsets `PI_*` with `shellCommandPrefix` (`docs/settings.md:146`, `docs/shell-aliases.md:38-48`; joined with a newline at `dist/core/tools/bash.js:200`), which applies to `!` commands too. Its limits: values are shell text the host must quote, and the shell starts with Pi's environment before the prefix runs. `spawnHook` (`docs/extensions.md:2445-2456`) sets the real spawn environment but only for a `bash` tool an extension re-registers. Given #2088, do not ask again.
 
 ## (c) Pi: new issue, "Contribution Proposal" (What / Why / How)
 

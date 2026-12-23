@@ -22,8 +22,8 @@
 //!
 //! **Browser.** Each tool is a step: one that opens an address (the address is its argument), one
 //! that reads or acts on a page (the page is its argument, else the selected page), or one that
-//! only lists or closes pages, which is routine. A page is the address the latest tab list the
-//! server printed gives it ([`Pages`]).
+//! only lists or closes pages, which is routine. A page is the address the server's latest
+//! structured list of open pages gives it ([`Pages`]).
 //!
 //! - With an `http`/`https` address the resource is that page, private to the owner (the browser
 //!   is theirs and signed in). What the page is comes from its site's subject: the local model
@@ -108,7 +108,7 @@ pub(crate) enum ToolRule {
         address: Option<String>,
         /// The argument naming the page a step acts on; without it, the selected page.
         page: Option<String>,
-        /// The server's reply lists every open page ([`BrowserRules::page_list`]).
+        /// The server's reply lists every open page ([`Pages::from_listing`]).
         #[serde(default)]
         lists_pages: bool,
     },
@@ -179,25 +179,6 @@ pub(crate) struct BrowserRules {
     /// A site's subject, as the local model names it (a permission category or the unknown
     /// word) → the decision table resource a page of that subject is.
     pub subjects: BTreeMap<String, String>,
-    pub page_list: PageList,
-}
-
-/// How the server's replies list the open pages: after `heading`, one line per page,
-/// `<id><separator><title><address_open><address><address_close>` (or `<id><separator><address>`
-/// for a page without a title), then any of `selected` and `suffixes`. The list ends at the next
-/// line starting with `section_prefix`. An address never holds a space.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PageList {
-    pub heading: String,
-    pub section_prefix: String,
-    pub separator: String,
-    pub address_open: String,
-    pub address_close: String,
-    /// Marks the selected page.
-    pub selected: String,
-    /// Other labels after the address, each with a value without spaces.
-    pub suffixes: Vec<String>,
 }
 
 impl ToolFacts {
@@ -652,70 +633,47 @@ impl Pages {
         Some((address, self.titles.get(&page).map(String::as_str)))
     }
 
-    /// The pages a listing step's `reply` says are open: `None` unless it is one whole,
-    /// unambiguous listing.
-    pub(crate) fn from_listing(reply: &str) -> Option<Pages> {
-        page_list(&TOOL_FACTS.browser.page_list, reply)
+    /// The pages a listing step's reported `result` says are open: `None` unless it carries the
+    /// browser server's structured list, with no id twice and at most one page selected.
+    pub(crate) fn from_listing(result: &str) -> Option<Pages> {
+        let listing: Listing = serde_json::from_str(result).ok()?;
+        let mut pages = Pages::default();
+        for page in listing.structured.pages {
+            if page.selected && pages.selected.replace(page.id).is_some() {
+                return None;
+            }
+            if pages.addresses.insert(page.id, page.url).is_some() {
+                return None;
+            }
+            if let Some(title) = page.title {
+                pages.titles.insert(page.id, title);
+            }
+        }
+        Some(pages)
     }
 }
 
-/// Every page a reply lists: `None` unless the reply holds exactly one listing whose every line
-/// is a page, with no id twice and at most one selected.
-fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
-    let is_heading = |line: &str| line.trim_end() == format.heading;
-    let mut lines = reply.lines().skip_while(|line| !is_heading(line));
-    lines.next()?;
-    let mut listed: Vec<&str> = Vec::new();
-    let mut after = Vec::new();
-    for line in lines.by_ref() {
-        if line.starts_with(&format.section_prefix) {
-            after.push(line);
-            break;
-        }
-        if !line.trim().is_empty() {
-            listed.push(line);
-        }
-    }
-    if after.into_iter().chain(lines).any(is_heading) {
-        return None;
-    }
-    let mut pages = Pages::default();
-    for line in listed {
-        let (id, rest) = line.split_once(&format.separator)?;
-        let id = id.trim().parse::<u64>().ok()?;
-        let mut rest = rest.trim_end();
-        // Labels after the address, last first; each value holds no space.
-        for suffix in format.suffixes.iter().rev() {
-            if let Some((before, value)) = rest.rsplit_once(suffix.as_str())
-                && !value.contains(' ')
-            {
-                rest = before;
-            }
-        }
-        if let Some(stripped) = rest.strip_suffix(format.selected.as_str()) {
-            if pages.selected.replace(id).is_some() {
-                return None;
-            }
-            rest = stripped;
-        }
-        let titled = rest
-            .strip_suffix(format.address_close.as_str())
-            .and_then(|rest| rest.rsplit_once(format.address_open.as_str()));
-        let (title, address) = match titled {
-            Some((title, address)) => (title.trim(), address),
-            None => ("", rest),
-        };
-        if address.is_empty() || address.contains(' ') {
-            return None;
-        }
-        if pages.addresses.insert(id, address.to_owned()).is_some() {
-            return None;
-        }
-        if !title.is_empty() {
-            pages.titles.insert(id, title.to_owned());
-        }
-    }
-    Some(pages)
+/// What EVY reads of a listing step's result, which both hooks report as JSON: the browser
+/// server's structured content (its `--experimentalStructuredContent` flag), never its text.
+#[derive(Deserialize)]
+struct Listing {
+    #[serde(rename = "structuredContent")]
+    structured: OpenPages,
+}
+
+#[derive(Deserialize)]
+struct OpenPages {
+    pages: Vec<OpenPage>,
+}
+
+/// One page, with only the fields EVY uses: the server adds others, such as the
+/// `isolatedContext` name the model chose.
+#[derive(Deserialize)]
+struct OpenPage {
+    id: u64,
+    url: String,
+    title: Option<String>,
+    selected: bool,
 }
 
 /// `path` resolved against `cwd` (or the workspace), lexically, as an absolute path. `None` when
@@ -774,8 +732,8 @@ pub(crate) mod fixture {
     pub(crate) struct Context {
         pub(crate) workspace: String,
         pub(crate) subjects: Subjects,
-        /// The tab list the browser server last printed, for steps on open pages.
-        pub(crate) open_pages: String,
+        /// The result of the latest listing step, for steps on open pages.
+        pub(crate) open_pages: Value,
         pub(crate) turn: TurnContext,
         cases: Vec<Case>,
     }
