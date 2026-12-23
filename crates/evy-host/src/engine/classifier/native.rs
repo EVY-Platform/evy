@@ -13,13 +13,10 @@
     reason = "hand-written FFI binding to the CatBoost C API through dlopen"
 )]
 
+use crate::digest::sha256_hex_read;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::io::Read as _;
 use std::path::Path;
 use std::ptr::NonNull;
-
-use data_encoding::HEXLOWER;
-use sha2::{Digest, Sha256};
 
 use super::bundle::{CONTRACT, HeadPolicy, VerifiedBundle, check_classes};
 use super::{Head, LoadError, Scorer};
@@ -69,24 +66,15 @@ struct Api {
 }
 
 fn file_sha256(path: &Path) -> Result<String, LoadError> {
-    let mut file = std::fs::File::open(path).map_err(|e| match e.kind() {
+    let file = std::fs::File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             LoadError::Library(format!("{} is missing", path.display()))
         }
         _ => LoadError::Library(format!("cannot read {}: {e}", path.display())),
     })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 16];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|e| LoadError::Library(format!("cannot read {}: {e}", path.display())))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(HEXLOWER.encode(&hasher.finalize()))
+    let (digest, _) = sha256_hex_read(std::io::BufReader::new(file))
+        .map_err(|e| LoadError::Library(format!("cannot read {}: {e}", path.display())))?;
+    Ok(digest)
 }
 
 fn dl_error() -> String {
@@ -201,7 +189,9 @@ impl Models {
         let mut models = Models {
             api,
             calcers: Vec::with_capacity(Head::ALL.len()),
-            width: crate::contracts::PERMISSION_FEATURES.fields.len(),
+            width: crate::engine::classifier::features::PERMISSION_FEATURES
+                .fields
+                .len(),
         };
         let prediction_type = CString::new(CONTRACT.prediction_type.as_str())
             .map_err(|e| LoadError::Library(e.to_string()))?;
@@ -337,17 +327,18 @@ mod tests {
     use serde_json::Value;
 
     use super::super::bundle::tests::{edit_manifest, synthetic};
-    use super::super::bundle::{self, Files, model_file, sha256};
+    use super::super::bundle::{self, Files, model_file};
     use super::super::tests::{read_bundle, real_bundle, real_library, settings};
     use super::super::*;
+    use crate::digest::sha256_hex;
 
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
     fn swap_models(files: &mut Files<Vec<u8>>, a: Head, b: Head) {
         let (fa, fb) = (model_file(a), model_file(b));
         let (ba, bb) = (files[&fa].clone(), files[&fb].clone());
         *files = edit_manifest(files, |m| {
-            m["heads"][a.index()]["model_sha256"] = Value::String(sha256(&bb));
-            m["heads"][b.index()]["model_sha256"] = Value::String(sha256(&ba));
+            m["heads"][a.index()]["model_sha256"] = Value::String(sha256_hex(&bb));
+            m["heads"][b.index()]["model_sha256"] = Value::String(sha256_hex(&ba));
         });
         files.insert(fa, bb);
         files.insert(fb, ba);

@@ -29,19 +29,19 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
-use crate::api::LogSink;
+use crate::api::RuntimeDescription;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
-use crate::runtime::native_tools::HookEndpoint;
-use crate::runtime::{
-    HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-};
+use crate::log::LogSink;
+use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::install::ProgressSink;
+use crate::runtime::{HistoryTurn, RuntimeAdapter, StartedRuntime};
+use crate::runtime_names::RuntimeKind;
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
 
-pub static FAKE: LazyLock<FakeResource> = LazyLock::new(|| {
-    crate::config::defaults::embedded("config/fixtures/host/fake.json", FAKE_JSON)
-});
+pub static FAKE: LazyLock<FakeResource> =
+    LazyLock::new(|| crate::contracts::embedded("config/fixtures/host/fake.json", FAKE_JSON));
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ pub struct FakeResource {
     pub permission: FakePermission,
     pub hook: FakeHook,
     /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
-    pub streams: std::collections::BTreeMap<RuntimeKind, crate::contracts::StreamFacts>,
+    pub streams: std::collections::BTreeMap<RuntimeKind, crate::runtime_names::StreamFacts>,
 }
 
 /// What the agent's stand-in hook checks and runs.
@@ -441,6 +441,7 @@ pub struct FakeAdapter {
     cleanups: AtomicUsize,
     knobs: Mutex<Knobs>,
     acp: AcpSettings,
+    context_window: u64,
 }
 
 impl FakeAdapter {
@@ -463,6 +464,7 @@ impl FakeAdapter {
             cleanups: AtomicUsize::new(0),
             knobs: Mutex::new(Knobs::default()),
             acp: Settings::defaults().engine().acp.clone(),
+            context_window: Settings::defaults().model().ollama_context(),
         }
     }
 
@@ -653,8 +655,12 @@ impl RuntimeAdapter for FakeAdapter {
         None
     }
 
-    fn stream(&self) -> &'static crate::contracts::StreamFacts {
+    fn stream(&self) -> &'static crate::runtime_names::StreamFacts {
         &FAKE.streams[&self.kind]
+    }
+
+    fn context_window(&self) -> Option<u64> {
+        (self.kind == RuntimeKind::Hermes).then_some(self.context_window)
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -768,7 +774,7 @@ impl RuntimeAdapter for FakeAdapter {
         let _ = std::fs::remove_file(self.session_file(session_id));
     }
 
-    async fn stop(&self) -> Result<super::LeftRunning> {
+    async fn stop(&self) -> Result<crate::runtime::process::LeftRunning> {
         self.stops.fetch_add(1, Ordering::SeqCst);
         let (hook, fail, gate, left) = {
             let mut k = self.knobs();
@@ -788,7 +794,7 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted stop failure");
         }
-        Ok(super::LeftRunning(left))
+        Ok(crate::runtime::process::LeftRunning(left))
     }
 
     async fn cleanup(&self, _log: LogSink) -> Result<()> {

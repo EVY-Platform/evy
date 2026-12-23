@@ -158,6 +158,10 @@ jobs:
       - name: Clippy
         run: scripts/clippy.sh
 
+      # The shipped app: every other build turns on the host's `test-support` seams.
+      - name: Build without the test seams
+        run: cargo check -p evy-desktop --locked
+
       # Source scanning ignores cfg, so one platform covers both.
       - name: Unused dependencies
         if: runner.os == 'Linux'

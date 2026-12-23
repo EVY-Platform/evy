@@ -17,8 +17,9 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::api::{HistoryRequest, LogSink, Reply};
+use crate::api::{HistoryRequest, Reply};
 use crate::config::Component;
+use crate::log::LogSink;
 use crate::store::Store;
 
 /// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let

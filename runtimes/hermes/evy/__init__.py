@@ -12,7 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 
-# Model-facing. The Pi hook and wire.json carry the same text.
+# Model-facing: the text of `unavailable` in config/contracts/preflight.json, which owns it.
 FAILED = "EVY could not check this step, so it did not run."
 
 # Before anything else: no command Hermes starts may inherit them.

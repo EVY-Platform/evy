@@ -14,16 +14,17 @@
 
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result, bail};
-use data_encoding::HEXLOWER;
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 
-use crate::config::{ModelSettings, ToolSettings};
+use crate::config::defaults::EnvTarget;
+use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::contracts::SESSIONS;
-use crate::runtime::RuntimeKind;
+use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
+use crate::runtime::endpoints::ToolEndpoint;
 use crate::runtime::native_tools;
-use crate::tools::ToolEndpoint;
+use crate::runtime_names::RuntimeKind;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
@@ -223,13 +224,12 @@ pub struct RuntimeIdentity {
 impl RuntimeIdentity {
     /// What the store records: a digest of the identity, never the identity itself.
     pub fn digest(&self, kind: RuntimeKind) -> String {
-        use sha2::{Digest as _, Sha256};
         let identity = json!({
             "runtime": kind,
             "model": self.model,
             "provider": self.provider,
         });
-        HEXLOWER.encode(&Sha256::digest(identity.to_string().as_bytes()))
+        sha256_hex(identity.to_string().as_bytes())
     }
 }
 
@@ -278,7 +278,7 @@ pub(crate) fn hermes_hook_timeout(tools: &ToolSettings) -> u64 {
 /// Hermes gives up on what it waits for at its own timeouts: the hook's answer must outlast
 /// everything before it, its own approval question EVY's wait for a decision, and Hermes
 /// refuses a hook timeout above its maximum.
-pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
+fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     let approvals = TEMPLATES.hermes["approvals"]["timeout"]
         .as_u64()
         .expect("checked at load");
@@ -301,6 +301,57 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
                 wait.as_millis()
             );
         }
+    }
+    Ok(())
+}
+
+/// What Hermes needs of the settings, checked when it starts.
+pub(crate) fn check_hermes_settings(model: &ModelSettings, tools: &ToolSettings) -> Result<()> {
+    if model.ollama_context() < model.hermes_minimum() {
+        bail!(
+            "the Ollama context of {} tokens is below the {} tokens Hermes requires (check {})",
+            model.ollama_context(),
+            model.hermes_minimum(),
+            environment::name(EnvTarget::OllamaContextLength)
+        );
+    }
+    check_hermes_timeouts(tools)
+}
+
+/// What Pi needs of the settings, checked when it starts.
+pub(crate) fn check_pi_settings(model: &ModelSettings) -> Result<()> {
+    check_pi_context(model).map_err(|e| {
+        anyhow!(
+            "{e:#} (check {} and {})",
+            environment::name(EnvTarget::OllamaContextLength),
+            environment::name(EnvTarget::PiContextLength)
+        )
+    })
+}
+
+fn check_pi_context(model: &ModelSettings) -> Result<()> {
+    let context = model.pi_context();
+    if context > model.ollama_context() {
+        bail!(
+            "Pi's context of {context} tokens exceeds the {} tokens Ollama serves",
+            model.ollama_context()
+        );
+    }
+    let budget = pi_budget();
+    if budget.max_output >= context {
+        bail!(
+            "Pi's output limit of {} tokens does not fit its {context}-token context",
+            budget.max_output
+        );
+    }
+    let kept = budget
+        .reserve
+        .checked_add(budget.keep_recent)
+        .ok_or_else(|| anyhow!("Pi's compaction budgets overflow"))?;
+    if kept >= context {
+        bail!(
+            "Pi's compaction reserve and retained tokens ({kept}) leave no room for input in its {context}-token context"
+        );
     }
     Ok(())
 }
@@ -425,7 +476,7 @@ pub(crate) fn render_hermes(
 mod tests {
     use super::*;
     use crate::config::{Environment, Os, Settings};
-    use crate::runtime::native_tools::ToolGroup;
+    use crate::runtime_names::ToolGroup;
 
     /// Overrides and what both profiles must then say.
     #[derive(serde::Deserialize)]
@@ -479,7 +530,7 @@ mod tests {
 
     /// The packaged settings with only the model changed.
     fn other_model() -> Settings {
-        let name = crate::config::environment::name(crate::config::defaults::EnvTarget::Model);
+        let name = environment::name(EnvTarget::Model);
         settings(&std::collections::BTreeMap::from([(
             name.to_owned(),
             fixture().other_model,
@@ -570,7 +621,7 @@ mod tests {
     fn model_names_with_punctuation_round_trip() {
         for id in fixture().punctuated_models {
             let settings = Settings::resolve(&Environment::from_pairs([(
-                crate::config::environment::name(crate::config::defaults::EnvTarget::Model),
+                environment::name(EnvTarget::Model),
                 id.as_str(),
             )]))
             .unwrap();
@@ -694,6 +745,15 @@ mod tests {
 
     /// Hermes waits for the hook's answer through the body read and the decision,
     /// plus the reply margin.
+    #[test]
+    fn both_runtimes_accept_the_packaged_settings() {
+        for os in Os::ALL {
+            let settings = Settings::defaults_for(os);
+            check_pi_settings(settings.model()).unwrap();
+            check_hermes_settings(settings.model(), &settings.tools()).unwrap();
+        }
+    }
+
     #[test]
     fn hermes_timeouts_outlast_the_check_wait() {
         let tools = Settings::defaults().tools();

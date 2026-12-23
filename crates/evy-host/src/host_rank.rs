@@ -10,7 +10,7 @@ use sysinfo::System;
 use tokio::sync::watch;
 
 use crate::config::HostRankSettings;
-use crate::config::operational::{ConnectivityProbe, MemoryProbe, PowerProbe};
+use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
 use crate::record::now_ms;
 
 /// Field order is preference order.

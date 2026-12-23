@@ -342,7 +342,7 @@ pub(super) fn validate(
         title,
         kind: shown.kind,
         preview: if preview_clipped {
-            super::clip(&preview, limits.permission_preview_bytes)
+            crate::text::clip(&preview, limits.permission_preview_bytes)
         } else {
             preview
         },

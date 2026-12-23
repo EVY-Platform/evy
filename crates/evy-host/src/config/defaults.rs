@@ -3,22 +3,20 @@
 //! unknown fields rejected). A malformed resource is a build defect: `contracts::force_all`
 //! parses each one in a test, so it fails `cargo test` before it can ship.
 
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
+use anyhow::{Result, bail};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
-use crate::runtime::RuntimeKind;
+use crate::contracts::embedded;
+use crate::runtime_names::RuntimeKind;
 
 pub(crate) const HOST_JSON: &str = include_str!("../../../../config/host.json");
 pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
 pub(crate) const DEV_JSON: &str = include_str!("../../../../config/dev.json");
-
-/// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
-pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e}"))
-}
 
 pub(crate) static HOST: LazyLock<HostResource> =
     LazyLock::new(|| embedded("config/host.json", HOST_JSON));
@@ -37,22 +35,21 @@ pub(crate) struct HostResource {
     pub runtime_fallback: RuntimeKind,
     /// The native tool groups each managed runtime may use, each call checked by EVY. `browser` is
     /// required.
-    pub native_tools:
-        std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::native_tools::ToolGroup>>,
+    pub native_tools: std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime_names::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
     pub tool_server: ToolServerResource,
     pub host_rank: ProbesResource,
     pub sync: DiscoveryResource,
-    pub classifier: super::ClassifierSettings,
+    pub classifier: ClassifierSettings,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProbesResource {
-    pub power_probe: super::os::PerOs<super::operational::PowerProbe>,
-    pub memory_probe: super::os::PerOs<super::operational::MemoryProbe>,
-    pub connectivity_probe: super::os::PerOs<super::operational::ConnectivityProbe>,
+    pub power_probe: super::os::PerOs<PowerProbe>,
+    pub memory_probe: super::os::PerOs<MemoryProbe>,
+    pub connectivity_probe: super::os::PerOs<ConnectivityProbe>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,7 +111,7 @@ pub(crate) struct ContextResource {
 pub(crate) struct OllamaBinaryResource {
     pub executable: String,
     /// Directories searched after `EVY_OLLAMA` and `PATH`, in order.
-    pub install_dirs: Vec<std::path::PathBuf>,
+    pub install_dirs: Vec<PathBuf>,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,
@@ -147,7 +144,7 @@ pub(crate) struct DevHost {
 impl DevResource {
     /// The launcher passes these to a shell: keep them to plain, quotable values. Labels become
     /// one path component each; every derived port must fit.
-    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let plain = |s: &str, extra: &[char]| {
             !s.is_empty()
                 && s.chars().all(|c| {
@@ -226,6 +223,90 @@ pub(crate) enum EnvTarget {
     DevBSyncPort,
 }
 
+/// The `classifier` section of `config/host.json`: the `CatBoost` permission classifier, which
+/// scores every native operation. Relative paths are inside the data directory. A missing native
+/// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
+/// turns the classifier off.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClassifierSettings {
+    /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
+    /// runtime ([`HostConfig::classifier_library`] can name another).
+    pub library: PathBuf,
+    /// Bound on one prediction, queueing included. A later result is dropped.
+    #[serde(
+        rename = "timeout_ms",
+        deserialize_with = "crate::config::timing::millis"
+    )]
+    pub timeout: Duration,
+    /// Predictions that may wait for the worker; one more is refused, never queued.
+    pub queue: usize,
+}
+
+impl ClassifierSettings {
+    pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join(&self.library)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.library.as_os_str().is_empty() {
+            bail!("the classifier library path must not be empty");
+        }
+        if self.timeout.is_zero() {
+            bail!("the classifier timeout must be above zero");
+        }
+        if self.queue == 0 {
+            bail!("the classifier queue must hold at least one prediction");
+        }
+        Ok(())
+    }
+}
+
+/// How this host's mains state is read. The macOS command was calibrated against `pmset`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PowerProbe {
+    Command {
+        program: String,
+        args: Vec<String>,
+        plugged_in_marker: String,
+    },
+    /// A sysfs `power_supply` class. Tests point `root` at a temporary tree.
+    PowerSupply { root: String },
+}
+
+/// How this host's available memory is read. The macOS command was calibrated against `vm_stat`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryProbe {
+    Command {
+        program: String,
+        args: Vec<String>,
+        /// Precedes the page size on the first output line.
+        page_size_marker: String,
+        /// Lines whose page counts add up to the available memory.
+        available_labels: Vec<String>,
+    },
+    /// `sysinfo`: refresh the monitor's [`sysinfo::System`], then `available_memory`.
+    /// Zero is unknown.
+    System {},
+}
+
+/// How this host's default route is read. The macOS probe is frust-connectivity.
+///
+/// A [`Self::DefaultRoute`] reading never yields metered: the route table has no expensive or
+/// constrained flag.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConnectivityProbe {
+    System {},
+    /// IPv4 route table and the sysfs net class. Tests point both at a temporary tree.
+    DefaultRoute {
+        routes: String,
+        interfaces: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
@@ -284,8 +365,7 @@ mod tests {
     /// The hosts the sourced launcher's `load_hosts` parsed, one `|`-separated line each, with
     /// only these variables set.
     fn launcher_hosts(pairs: &[(&str, String)]) -> std::process::Output {
-        let script =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev-two-hosts.sh");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev-two-hosts.sh");
         let mut cmd = std::process::Command::new(&DEV_FX.shell);
         cmd.env_clear()
             .env("PATH", &DEV_FX.shell_path)

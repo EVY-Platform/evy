@@ -24,10 +24,10 @@
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 
 use anyhow::Context as _;
-use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -35,38 +35,26 @@ use super::Core;
 use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::hooks::{Allowed, CallState, Detail};
-use super::intent::ollama::Failure;
-use super::intent::{Candidates, IntentExtractor, PageNamer, PageQuestion};
+use super::intent::{Candidates, IntentExtractor, PageNamer};
 use super::operations::{
     AuditReason, Authority, Code, DispatchPermit, Event as Audit, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason, Ruling,
-    TaskSource, TurnContext,
+    self, Basis, Category, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
 };
+use super::texts::TEXT;
+use super::turn::Turn;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision};
 use crate::config::Component;
-use crate::contracts::{PERMISSIONS, wire_name};
+use crate::contracts::{Denial, wire_name};
+use crate::engine::intent::Failure;
+use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS, Reason};
 use crate::record::new_id;
-use crate::tools::permissions::{CheckReply, CheckRequest, Denial, HookRequest, Stamp, Why};
+use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest, Stamp};
 
 mod view;
-pub(super) use view::OwnStop;
-
-#[cfg(test)]
-pub(super) fn force_contracts() {
-    std::sync::LazyLock::force(&TEXT);
-}
-use view::TEXT;
-
-pub(super) fn own_stops() -> &'static view::OwnStops {
-    &TEXT.own_stops
-}
-
-pub(super) fn runtime_stops() -> &'static view::RuntimeStops {
-    &TEXT.runtime_stops
-}
+use view::{Asked, check_view, native_view};
 
 #[derive(Default)]
 pub(super) enum Intent {
@@ -93,6 +81,39 @@ struct AbortOnDrop(tokio::task::AbortHandle);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// What deciding checks needs for the engine's life, whichever turn they belong to.
+pub(super) struct Services {
+    /// Grants, operations and audit history.
+    pub store: PermissionStore,
+    intent: Arc<dyn IntentExtractor>,
+    page_namer: Arc<dyn PageNamer>,
+    /// The local classifier once it is ready. `None` before that and when it could not load (see
+    /// the [`super::classifier`] module).
+    classifier: Option<Arc<dyn super::classifier::Score>>,
+    /// Each site's subject, as the local model named it, for the life of the host process.
+    /// Memory only, never logged.
+    page_subjects: facts::Subjects,
+    /// The sites whose subject is being named.
+    naming: HashSet<String>,
+}
+
+impl Services {
+    pub(super) fn new(
+        store: PermissionStore,
+        intent: Arc<dyn IntentExtractor>,
+        page_namer: Arc<dyn PageNamer>,
+    ) -> Self {
+        Services {
+            store,
+            intent,
+            page_namer,
+            classifier: None,
+            page_subjects: facts::Subjects::new(),
+            naming: HashSet::new(),
+        }
     }
 }
 
@@ -137,7 +158,10 @@ impl Approvals {
 
     /// Reply handles of checks still waiting, to notice a hook that hangs up.
     pub(super) fn waiting_replies(&mut self) -> Vec<&mut oneshot::Sender<CheckReply>> {
-        let looking = self.looking.iter_mut().map(|looked| &mut looked.reply);
+        let looking = self
+            .looking
+            .iter_mut()
+            .map(|looked| &mut looked.check.reply);
         looking
             .chain(self.ops.iter_mut().map(|op| &mut op.reply))
             .collect()
@@ -167,11 +191,17 @@ impl Approvals {
 /// A check whose file EVY is looking at, off the loop ([`super::TaskMsg::Observed`]).
 struct Looking {
     key: String,
+    check: PendingCheck,
+    _look: AbortOnDrop,
+}
+
+/// A counted check of the turn `generation` that waits for its answer.
+struct PendingCheck {
+    generation: u64,
     request: CheckRequest,
     rule: Option<&'static ToolRule>,
     deadline: Instant,
     reply: oneshot::Sender<CheckReply>,
-    _look: AbortOnDrop,
 }
 
 struct CheckedOp {
@@ -251,7 +281,7 @@ fn edit_asked_about(
     };
     let baseline = match (&target.version, &diff.old_text) {
         (Some(facts::Version::Sha256(sha)), Some(old)) => {
-            crate::runtime::install::sha256_hex(old.as_bytes()) == *sha
+            crate::digest::sha256_hex(old.as_bytes()) == *sha
         }
         (Some(facts::Version::Missing), None) => true,
         _ => false,
@@ -310,55 +340,11 @@ impl Audit {
     }
 }
 
-/// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
-pub(super) struct Scripted(pub super::IntentScript);
-
-#[async_trait]
-impl IntentExtractor for Scripted {
-    async fn extract(&self, message: String) -> Result<Candidates, Failure> {
-        let json = (self.0)(&message).await.ok_or(Failure::Unreachable)?;
-        Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
-    }
-}
-
-/// A page namer answering from a script, for tests (see `EngineParts::with_page_script`).
-pub(super) struct ScriptedPages(pub super::PageScript);
-
-#[async_trait]
-impl PageNamer for ScriptedPages {
-    async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
-        (self.0)(&page.address, page.title.as_deref())
-            .await
-            .ok_or(Failure::Unreachable)
-    }
-}
-
-/// A classifier answering from a script, for tests (see
-/// `EngineParts::with_classifier_script`).
-pub(super) struct ScriptedClassifier(pub super::ClassifierScript);
-
-#[async_trait]
-impl super::classifier::Score for ScriptedClassifier {
-    async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String> {
-        let verified = super::classifier::verified(&vector);
-        let json = (self.0)(vector)
-            .await
-            .ok_or_else(|| String::from("the script gave no answer"))?;
-        let prediction: policy::Prediction =
-            serde_json::from_str(&json).map_err(|e| format!("the script's answer: {e}"))?;
-        // Like the native models: whether the facts were verified comes from the inputs.
-        Ok(policy::Prediction {
-            verified,
-            ..prediction
-        })
-    }
-}
-
 /// Opens the permission store and recovers it before the engine or its history reader sees it. A
 /// failure of either fails the start.
 pub(super) fn open_permissions(
     config: &crate::config::HostConfig,
-    log: &crate::api::LogSink,
+    log: &crate::log::LogSink,
     now_ms: i64,
 ) -> anyhow::Result<PermissionStore> {
     let settings = &config.settings.engine().permissions;
@@ -376,8 +362,8 @@ pub(super) fn open_permissions(
     Ok(store)
 }
 
-fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<Why>) {
-    let _ = reply.send(CheckReply::denied(why));
+fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
+    let _ = reply.send(CheckReply::denied(&why.into().word()));
 }
 
 impl Core {
@@ -390,7 +376,7 @@ impl Core {
     }
 
     fn audit(&self, op: &Operation, event: &Audit) {
-        if let Err(e) = (self.permissions).record_decision(op, event, self.clock.now_ms()) {
+        if let Err(e) = (self.approvals.store).record_decision(op, event, self.clock.now_ms()) {
             self.log.warn(
                 Component::Engine,
                 format!("recording a permission decision for {}: {e}", op.id()),
@@ -400,7 +386,7 @@ impl Core {
 
     pub(super) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
-        match (self.permissions).views(&owner, &self.host_id, self.clock.now_ms()) {
+        match (self.approvals.store).views(&owner, &self.host_id, self.clock.now_ms()) {
             Ok(views) => self.snap.grants = views,
             Err(e) => {
                 self.log.warn(
@@ -474,7 +460,7 @@ impl Core {
         };
         if self.live_context(generation, &request.session_id).is_none() {
             let other_session = (self.turn.as_ref())
-                .and_then(super::turn::Turn::streaming_session)
+                .and_then(Turn::streaming_session)
                 .is_some_and(|session| session != request.session_id);
             let reason = if other_session {
                 Denial::UnknownSession
@@ -500,9 +486,17 @@ impl Core {
         }
         let paths = launched.paths.clone();
         let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
-        let look = match facts::Look::of(rule, &request.arguments) {
+        let look = facts::Look::of(rule, &request.arguments);
+        let check = PendingCheck {
+            generation,
+            request,
+            rule,
+            deadline,
+            reply,
+        };
+        let look = match look {
             Ok(look) => look,
-            Err(known) => return self.checked(generation, request, rule, &known, deadline, reply),
+            Err(known) => return self.checked(check, &known),
         };
         let key = new_id();
         let looked = key.clone();
@@ -517,10 +511,7 @@ impl Core {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.looking.push(Looking {
                 key,
-                request,
-                rule,
-                deadline,
-                reply,
+                check,
                 _look: AbortOnDrop(task),
             });
         }
@@ -547,28 +538,20 @@ impl Core {
         };
         let looked = looking.remove(at);
         let Some(observed) = observed else {
-            return deny(looked.reply, Denial::Unavailable);
+            return deny(looked.check.reply, Denial::Unavailable);
         };
-        self.checked(
-            generation,
-            looked.request,
-            looked.rule,
-            &observed,
-            looked.deadline,
-            looked.reply,
-        );
+        self.checked(looked.check, &observed);
     }
 
     /// Decides a counted check once what it names on disk is known.
-    fn checked(
-        &mut self,
-        generation: u64,
-        request: CheckRequest,
-        rule: Option<&'static ToolRule>,
-        observed: &Observation,
-        deadline: Instant,
-        reply: oneshot::Sender<CheckReply>,
-    ) {
+    fn checked(&mut self, check: PendingCheck, observed: &Observation) {
+        let PendingCheck {
+            generation,
+            request,
+            rule,
+            deadline,
+            reply,
+        } = check;
         if reply.is_closed() {
             return;
         }
@@ -596,7 +579,7 @@ impl Core {
             &request.arguments,
             observed,
             pages,
-            &self.page_subjects,
+            &self.approvals.page_subjects,
         );
         let no_command = matches!(rule, Some(ToolRule::Shell { .. }))
             && facts::command(rule, &request.arguments).is_none();
@@ -671,10 +654,10 @@ impl Core {
             .collect();
         let timeout = self.config.settings.engine().page_subject.timeout;
         for PageQuery { site, question } in wanted {
-            if !self.naming.insert(site.clone()) {
+            if !self.approvals.naming.insert(site.clone()) {
                 continue;
             }
-            let namer = self.page_namer.clone();
+            let namer = self.approvals.page_namer.clone();
             let answered = site.clone();
             self.spawn_task(
                 async move {
@@ -701,7 +684,7 @@ impl Core {
     /// Only the reason code of a failure is logged, never the site, the address, the title or
     /// the reply.
     pub(super) fn on_page_subject(&mut self, site: &str, result: Result<String, String>) {
-        self.naming.remove(site);
+        self.approvals.naming.remove(site);
         let result = result.and_then(|subject| {
             (PERMISSIONS.vocabulary.subjects().contains(&subject))
                 .then_some(subject)
@@ -709,7 +692,9 @@ impl Core {
         });
         let subject = match result {
             Ok(subject) => {
-                self.page_subjects.insert(site.to_owned(), subject.clone());
+                self.approvals
+                    .page_subjects
+                    .insert(site.to_owned(), subject.clone());
                 subject
             }
             Err(reason) => {
@@ -781,12 +766,15 @@ impl Core {
         };
         let op = &entry.op;
         let coverage = match &approvals.intent {
-            Intent::Ready { text, candidates } => {
-                policy::match_intent(candidates, text, op, &approvals.consumed)
-            }
+            Intent::Ready { text, candidates } => crate::engine::intent::coverage::match_intent(
+                candidates,
+                text,
+                op,
+                &approvals.consumed,
+            ),
             _ => Coverage::none(op),
         };
-        let saved = (self.permissions).list(&owner, &self.host_id, self.clock.now_ms());
+        let saved = (self.approvals.store).list(&owner, &self.host_id, self.clock.now_ms());
         let (saved, store_ok) = match saved {
             Ok(saved) => (saved, true),
             Err(e) => {
@@ -877,7 +865,7 @@ impl Core {
         self.ask_next(id);
     }
 
-    fn close_operation(&mut self, id: &str, why: impl Into<Why>, audit: Option<Audit>) {
+    fn close_operation(&mut self, id: &str, why: impl Into<AuditReason>, audit: Option<Audit>) {
         let why = why.into();
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -967,7 +955,7 @@ impl Core {
         &self,
         id: &str,
         authority: &[(Kind, Authority)],
-    ) -> Result<DispatchPermit, Why> {
+    ) -> Result<DispatchPermit, AuditReason> {
         let entry = (self.turn.as_ref())
             .and_then(|t| t.approvals.op(id))
             .ok_or(Denial::Cancelled)?;
@@ -976,7 +964,8 @@ impl Core {
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let category = &entry.assessment.category;
-        self.permissions
+        self.approvals
+            .store
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
             .map_err(|refusal| match refusal {
                 Refusal::Refused(code) => {
@@ -1080,12 +1069,31 @@ impl Core {
         if staged.is_empty() {
             return;
         }
-        if let Err(e) = (self.permissions).remember(staged, self.clock.now_ms()) {
+        if let Err(e) = (self.approvals.store).remember(staged, self.clock.now_ms()) {
             self.log
                 .warn(Component::Engine, format!("permission not saved: {e}"));
             return;
         }
         self.refresh_grants();
+    }
+
+    /// Records the outcome the hook reported for the operation `operation`: whether it was
+    /// recorded.
+    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
+        let outcome = if completed {
+            super::operations::Outcome::Completed { provider_ref: None }
+        } else {
+            super::operations::Outcome::Failed
+        };
+        let recorded =
+            (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms());
+        if let Err(e) = &recorded {
+            self.log.warn(
+                Component::Engine,
+                format!("outcome of operation {operation} not recorded: {e}"),
+            );
+        }
+        recorded.is_ok()
     }
 
     fn drop_questions_of(&mut self, id: &str) {
@@ -1118,7 +1126,8 @@ impl Core {
             return;
         }
         let deadline = entry.deadline;
-        let view = self.check_view(turn, entry, &check, ApprovalKey(new_id()));
+        let asked = self.asked(turn, entry.expires_at_ms);
+        let view = check_view(asked, &entry.op, &entry.tool, &entry.shown, &check);
         self.audit(&entry.op, &Audit::prompted(&check, Verdict::Requested));
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -1131,6 +1140,36 @@ impl Core {
                 check,
             },
         });
+    }
+
+    /// A new question of `turn` that expires at `expires_at_ms`.
+    fn asked(&self, turn: &Turn, expires_at_ms: i64) -> Asked {
+        Asked {
+            request: ApprovalKey(new_id()),
+            conversation_id: turn.conversation_id.clone(),
+            scheduled: turn.scheduled.is_some(),
+            expires_at_ms,
+            details_budget: self.details_budget(turn),
+        }
+    }
+
+    /// Bytes of details every other waiting question already shows.
+    fn details_budget(&self, turn: &Turn) -> usize {
+        let limits = &self.config.settings.engine().approvals.limits;
+        let used: usize = turn
+            .approvals
+            .questions
+            .iter()
+            .map(|q| q.view.details.len())
+            .sum();
+        limits.preview_bytes.saturating_sub(used).min(
+            self.config
+                .settings
+                .engine()
+                .acp
+                .limits
+                .permission_preview_bytes,
+        )
     }
 
     pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
@@ -1165,7 +1204,9 @@ impl Core {
             return;
         }
         let deadline = self.clock.now() + self.approval_timeout();
-        let view = self.native_view(turn, &request, ApprovalKey(new_id()), deadline);
+        let asked = self.asked(turn, self.clock.ms_at(deadline));
+        let approvable = allow_once(&request).is_some();
+        let view = native_view(asked, turn.runtime, &request, approvable);
         if let Some(turn) = &mut self.turn {
             turn.approvals.questions.push(Question {
                 view,
@@ -1351,7 +1392,7 @@ impl Core {
 
     pub(super) fn revoke_grant(&mut self, grant: String) {
         use crate::api::RevokeOutcome;
-        let write = (self.permissions)
+        let write = (self.approvals.store)
             .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
             .map_err(|e| {
                 self.log
@@ -1376,19 +1417,20 @@ impl Core {
 
     /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
     /// if it fails, steps are decided by the decision table alone (see [`super::classifier`]).
-    pub(super) fn start_classifier(&mut self) {
+    pub(super) fn start_classifier(&mut self, source: &super::ClassifierSource) {
         use super::ClassifierSource;
         use crate::api::ClassifierStatus;
-        match self.classifier_source.take() {
-            None | Some(ClassifierSource::Absent) => {
+        match source {
+            ClassifierSource::Absent => {
                 self.snap.classifier =
                     ClassifierStatus::Unavailable(String::from("this host was started without it"));
             }
-            Some(ClassifierSource::Ready(scorer)) => {
-                self.classifier = Some(scorer);
+            #[cfg(feature = "test-support")]
+            ClassifierSource::Ready(scorer) => {
+                self.approvals.classifier = Some(Arc::clone(scorer));
                 self.snap.classifier = ClassifierStatus::Ready;
             }
-            Some(ClassifierSource::Packaged) => {
+            ClassifierSource::Packaged => {
                 let settings = self.config.settings.classifier().clone();
                 let library_dir = (self.config.classifier_library.clone())
                     .unwrap_or_else(|| settings.library_dir(&self.config.data_dir));
@@ -1402,8 +1444,8 @@ impl Core {
                         let result = match loaded {
                             Ok(Ok(classifier)) => {
                                 let description = classifier.describe();
-                                let scorer: std::sync::Arc<dyn super::classifier::Score> =
-                                    std::sync::Arc::new(classifier);
+                                let scorer: Arc<dyn super::classifier::Score> =
+                                    Arc::new(classifier);
                                 Ok((scorer, description))
                             }
                             Ok(Err(e)) => Err(e.to_string()),
@@ -1421,7 +1463,7 @@ impl Core {
 
     pub(super) fn on_classifier_started(
         &mut self,
-        result: Result<(std::sync::Arc<dyn super::classifier::Score>, String), String>,
+        result: Result<(Arc<dyn super::classifier::Score>, String), String>,
     ) {
         use crate::api::ClassifierStatus;
         match result {
@@ -1430,7 +1472,7 @@ impl Core {
                     Component::Engine,
                     format!("the local permission model is ready: {description}"),
                 );
-                self.classifier = Some(scorer);
+                self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
             }
             Err(reason) => {
@@ -1475,7 +1517,7 @@ impl Core {
                 tool: tool.to_owned(),
             });
         }
-        let scorer = self.classifier.clone()?;
+        let scorer = self.approvals.classifier.clone()?;
         let timeout = self.config.settings.classifier().timeout;
         let operation = op.id().to_owned();
         let failed = operation.clone();
@@ -1566,7 +1608,7 @@ impl Core {
     fn begin_intent(&mut self) {
         let conn_id = self.conn().map(|conn| conn.id());
         let timeout = self.config.settings.engine().intent.timeout;
-        let extractor = self.intent.clone();
+        let extractor = self.approvals.intent.clone();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1693,7 +1735,7 @@ impl Core {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals
                 .looking
-                .retain(|looked| !looked.reply.is_closed());
+                .retain(|looked| !looked.check.reply.is_closed());
         }
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())
@@ -1750,7 +1792,7 @@ impl Core {
             }
         }
         for looked in approvals.looking.drain(..) {
-            deny(looked.reply, reason);
+            deny(looked.check.reply, reason);
         }
         let closing: Vec<(String, Category)> = (approvals.ops.iter())
             .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))

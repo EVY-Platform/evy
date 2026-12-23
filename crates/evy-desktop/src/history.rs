@@ -72,16 +72,18 @@ where
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reading {
+    Idle,
+    InFlight,
+    /// Another read of the current target was asked for while one ran.
+    ThenAgain,
+}
+
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent request flags, not one state"
-)]
 pub struct Requests {
     generation: u64,
-    in_flight: bool,
-    /// Another read of the current target was asked for while one ran.
-    again: bool,
+    reading: Reading,
     /// The current target has something to read (a new chat has nothing).
     target: bool,
     /// The window is closing: nothing more is read.
@@ -100,8 +102,7 @@ impl Requests {
     pub fn new(target: bool) -> Self {
         Requests {
             generation: 0,
-            in_flight: false,
-            again: false,
+            reading: Reading::Idle,
             target,
             closed: false,
         }
@@ -111,7 +112,7 @@ impl Requests {
     /// whether the new target needs a read. Returns the generation to dispatch now, if any.
     pub fn retarget(&mut self, fetch: bool) -> Option<u64> {
         self.generation += 1;
-        self.again = false;
+        self.forget_queued();
         self.target = fetch;
         self.request()
     }
@@ -121,19 +122,18 @@ impl Requests {
     pub fn request(&mut self) -> Option<u64> {
         if self.closed || !self.target {
             None
-        } else if self.in_flight {
-            self.again = true;
+        } else if self.reading != Reading::Idle {
+            self.reading = Reading::ThenAgain;
             None
         } else {
-            self.in_flight = true;
+            self.reading = Reading::InFlight;
             Some(self.generation)
         }
     }
 
     /// The request asked for `generation` has answered (or its reply channel closed).
     pub fn complete(&mut self, generation: u64) -> Completion {
-        self.in_flight = false;
-        let follow_up = std::mem::take(&mut self.again)
+        let follow_up = (std::mem::replace(&mut self.reading, Reading::Idle) == Reading::ThenAgain)
             .then(|| self.request())
             .flatten();
         Completion {
@@ -142,10 +142,16 @@ impl Requests {
         }
     }
 
+    fn forget_queued(&mut self) {
+        if self.reading == Reading::ThenAgain {
+            self.reading = Reading::InFlight;
+        }
+    }
+
     /// The window is closing: replies still to come are stale and nothing more is read.
     pub fn close(&mut self) {
         self.closed = true;
-        self.again = false;
+        self.forget_queued();
     }
 }
 

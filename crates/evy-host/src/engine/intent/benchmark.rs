@@ -13,12 +13,16 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::ollama::OllamaExtractor;
-pub use super::ollama::{Failure, Probe};
+pub use super::ollama::Probe;
 use super::{Candidates, PageQuestion};
 use crate::config::Settings;
-use crate::contracts::{INTENT, PAGE_SUBJECT, PERMISSIONS, wire_name};
+use crate::contracts::wire_name;
 use crate::engine::facts;
-use crate::engine::policy::{Decision, Operation, Sensitivity, assess, decide, match_intent};
+pub use crate::engine::intent::Failure;
+use crate::engine::intent::contract::{INTENT, PAGE_SUBJECT};
+use crate::engine::intent::coverage::match_intent;
+use crate::engine::policy::table::{PERMISSIONS, Sensitivity};
+use crate::engine::policy::{Decision, Operation, assess, decide};
 
 pub fn versions() -> (String, String) {
     (INTENT.prompt_version.clone(), INTENT.schema_version.clone())

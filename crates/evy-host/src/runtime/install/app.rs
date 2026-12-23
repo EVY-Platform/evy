@@ -16,9 +16,12 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 use serde::Deserialize;
 
-use super::{Installer, TOOLCHAIN, lock, remove_path, sha256_hex};
+use super::{Installer, TOOLCHAIN, lock, remove_path};
 use crate::contracts::{FILES, fill};
-use crate::runtime::{ProgressSink, path_text, process};
+use crate::digest::sha256_hex;
+use crate::runtime::files::path_text;
+use crate::runtime::install::ProgressSink;
+use crate::runtime::process;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

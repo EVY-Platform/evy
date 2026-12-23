@@ -17,10 +17,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::features;
-use crate::contracts::{PERMISSION_FEATURES, PERMISSIONS, wire_name};
-use crate::engine::policy::{
-    Audience, EffectKind, Facts, Place, Recurrence, Resource, Route, Scope, Visibility,
-};
+use crate::contracts::wire_name;
+use crate::engine::classifier::features::PERMISSION_FEATURES;
+use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
+use crate::engine::policy::{Facts, Place, Recurrence, Resource, Route, Scope, Visibility};
 
 /// `config/contracts/permission-projection.json`.
 #[derive(Debug, Deserialize)]
@@ -120,7 +120,7 @@ pub(super) fn force_contracts() {
 
 static PROJECTION: LazyLock<Projection> = LazyLock::new(|| {
     let name = "config/contracts/permission-projection.json";
-    let rules: Projection = crate::config::defaults::embedded(
+    let rules: Projection = crate::contracts::embedded(
         name,
         include_str!("../../../../../config/contracts/permission-projection.json"),
     );
@@ -451,7 +451,7 @@ mod tests {
     use super::*;
     use crate::engine::facts::fixture::{CONTEXT, derived as derived_facts};
     use crate::engine::facts::{Pages, Subjects};
-    use crate::runtime::RuntimeKind;
+    use crate::runtime_names::RuntimeKind;
 
     /// The `projections` of `config/fixtures/host/permission-features.json`, also read by the
     /// Python tests.
@@ -651,7 +651,8 @@ mod tests {
 
     #[test]
     fn projection_describes_every_fact_word() {
-        use crate::engine::policy::{Audience, EffectKind, Place, Recurrence, Route, Scope};
+        use crate::engine::policy::table::{Audience, EffectKind};
+        use crate::engine::policy::{Place, Recurrence, Route, Scope};
         fn has_in<T>(map: &BTreeMap<String, T>, word: &str) {
             assert!(map.contains_key(word), "{word}");
         }

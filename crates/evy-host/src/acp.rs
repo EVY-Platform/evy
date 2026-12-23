@@ -65,31 +65,23 @@ use agent_client_protocol_schema::v1::{
     SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::api::{LogSink, ToolActivity};
+use crate::api::AgentInfo;
 use crate::config::{AcpSettings, Component};
-use crate::contracts::{ACP, RPC, head};
+use crate::contracts::{ACP, RPC};
+use crate::log::LogSink;
+use crate::record::ToolActivity;
+use crate::text::clip;
 
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
     RequestKey, ResolveError, ToolKind, WireId,
 };
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    /// `agentInfo.name` (empty if the agent sent none).
-    pub name: String,
-    /// `agentInfo.version` (empty if the agent sent none).
-    pub version: String,
-    pub protocol_version: u32,
-    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: Value,
-}
 
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
 /// ends with exactly one `Done` (also when the connection dies).
@@ -1519,13 +1511,6 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
 }
 
-pub(crate) fn clip(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_owned();
-    }
-    format!("{}…", head(s, max))
-}
-
 fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
         .client_capabilities(ClientCapabilities::default())
@@ -1534,6 +1519,7 @@ fn initialize_request() -> InitializeRequest {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use serde::Deserialize;
     use std::sync::LazyLock;
 
     use super::*;
@@ -1746,7 +1732,7 @@ pub(crate) mod tests {
         conn: AcpConnection,
         dispatcher: Dispatcher,
         written: mpsc::UnboundedReceiver<Outgoing>,
-        logs: mpsc::UnboundedReceiver<crate::api::LogLine>,
+        logs: mpsc::UnboundedReceiver<crate::log::LogLine>,
         closed: watch::Sender<Option<String>>,
     }
 

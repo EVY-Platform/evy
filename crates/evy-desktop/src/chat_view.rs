@@ -11,9 +11,10 @@ use std::collections::HashSet;
 
 use evy_host::api::{
     ChunkKind, ClassifierStatus, Command, ConversationHistory, ConversationTurn, Event,
-    HistoryRequest, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
+    HistoryRequest, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep, ToolStatus,
+    ToolView,
 };
-use evy_host::runtime::RuntimeKind;
+use evy_host::runtime_names::RuntimeKind;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
@@ -35,9 +36,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
 
-pub use approval::{ApprovalPrompt, choice_id};
+pub use approval::{ApprovalPrompt, ApprovalQuestion, choice_id};
 
-use crate::ToggleDebugPanel;
+use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::short_id;
 use crate::history::{self, Requests};
@@ -66,7 +67,7 @@ pub enum Row {
         text: SharedString,
         runtime: RuntimeKind,
         from: Option<SharedString>,
-        tools: Vec<ToolActivity>,
+        tools: Vec<ToolView>,
     },
     /// The reply being streamed for the active turn. `replying` is false once it stopped or
     /// failed (the partial text stays, without the in-progress tag).
@@ -75,7 +76,7 @@ pub enum Row {
         runtime: RuntimeKind,
         thinking: bool,
         replying: bool,
-        tools: Vec<ToolActivity>,
+        tools: Vec<ToolView>,
     },
     /// Something went wrong with the active turn (not stored).
     Notice { text: SharedString, error: bool },
@@ -100,7 +101,18 @@ struct ActiveReply {
     /// Set by `TurnFailed`: why the reply ended without being stored.
     failure: Option<(String, bool)>,
     scheduled: bool,
-    tools: Vec<ToolActivity>,
+    tools: Vec<ToolView>,
+}
+
+/// Whether anything still answers this view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineLink {
+    Open,
+    /// The window is closing. It stays so when the engine then stops.
+    Closing,
+    /// The engine's event stream ended ([`ChatView::engine_stopped`]): nothing answers any more, so
+    /// the last snapshot (which may still say `Busy`) no longer describes EVY.
+    Gone,
 }
 
 struct OpenRead {
@@ -140,10 +152,7 @@ pub struct ChatView {
     /// A prompt the engine refused before it started (not tied to a reply).
     notice: Option<String>,
     load_error: Option<String>,
-    closing: bool,
-    /// The engine's event stream ended ([`Self::engine_stopped`]): nothing answers any more, so
-    /// the last snapshot (which may still say `Busy`) no longer describes EVY.
-    engine_gone: bool,
+    engine: EngineLink,
     debug_open: bool,
     rows: Vec<Row>,
     /// How many of `rows`, from the start, show saved and pending turns; the active reply's follow.
@@ -200,8 +209,7 @@ impl ChatView {
             sending: false,
             notice: None,
             load_error: None,
-            closing: false,
-            engine_gone: false,
+            engine: EngineLink::Open,
             debug_open: false,
             rows: Vec::new(),
             saved_rows: 0,
@@ -248,10 +256,10 @@ impl ChatView {
 
     pub fn disabled_reason(&self) -> Option<SharedString> {
         let s = &self.snapshot;
-        if self.closing {
+        if self.engine == EngineLink::Closing {
             return Some("EVY is closing.".into());
         }
-        if self.engine_gone {
+        if self.engine == EngineLink::Gone {
             return Some("EVY closed. Open EVY again to send.".into());
         }
         // While the target prepares, the current runtime keeps answering; after that, admission
@@ -298,10 +306,10 @@ impl ChatView {
     }
 
     pub fn status_line(&self) -> SharedString {
-        if self.closing {
+        if self.engine == EngineLink::Closing {
             return "Closing…".into();
         }
-        if self.engine_gone {
+        if self.engine == EngineLink::Gone {
             return "EVY closed".into();
         }
         let s = &self.snapshot;
@@ -382,10 +390,10 @@ impl ChatView {
     fn status_color(&self) -> Hsla {
         let t = &self.settings.theme;
         let s = &self.snapshot;
-        if self.closing {
+        if self.engine == EngineLink::Closing {
             return t.palette.yellow;
         }
-        if self.engine_gone {
+        if self.engine == EngineLink::Gone {
             return t.palette.subtle_foreground;
         }
         match &s.switch {
@@ -474,7 +482,7 @@ impl ChatView {
     }
 
     pub fn set_closing(&mut self, cx: &mut Context<Self>) {
-        self.closing = true;
+        self.engine = EngineLink::Closing;
         self.requests.close();
         self.loading = None;
         self.sync_approvals(cx);
@@ -691,7 +699,9 @@ impl ChatView {
 
     /// The engine's event stream ended: nothing will answer a prompt in flight any more.
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
-        self.engine_gone = true;
+        if self.engine == EngineLink::Open {
+            self.engine = EngineLink::Gone;
+        }
         self.sync_approvals(cx);
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
             active.failure = Some((history::engine_gone(), false));
@@ -720,7 +730,7 @@ impl ChatView {
     }
 
     fn switcher_locked(&self) -> bool {
-        self.closing
+        self.engine == EngineLink::Closing
             || self
                 .snapshot
                 .switch
@@ -1478,7 +1488,7 @@ impl Render for ChatView {
 fn reply_column(
     t: &'static ThemeSettings,
     ix: usize,
-    tools: &[ToolActivity],
+    tools: &[ToolView],
 ) -> impl IntoElement + ParentElement {
     v_flex()
         .id(SharedString::from(format!("transcript-{ix}")))
@@ -1490,13 +1500,13 @@ fn reply_column(
         .children(tools.iter().map(|activity| tool_status(t, activity)))
 }
 
-fn tool_status(t: &ThemeSettings, activity: &ToolActivity) -> impl IntoElement {
+fn tool_status(t: &ThemeSettings, activity: &ToolView) -> impl IntoElement {
     let name = activity.title.as_deref().unwrap_or("Tool");
-    let status = match activity.status.as_deref() {
-        Some("completed") => "completed",
-        Some("failed") => "failed",
-        Some("pending") => "queued",
-        _ => "running",
+    let status = match activity.status {
+        ToolStatus::Queued => "queued",
+        ToolStatus::Running => "running",
+        ToolStatus::Completed => "completed",
+        ToolStatus::Failed => "failed",
     };
     div()
         .text_size(t.text.small)

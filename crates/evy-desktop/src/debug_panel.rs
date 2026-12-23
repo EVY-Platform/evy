@@ -5,10 +5,11 @@
 use std::collections::VecDeque;
 
 use evy_host::api::{
-    Command, HostSnapshot, LogLevel, LogLine, ModelState, PeerPathKind, PeerState, RuntimeState,
-    ScheduleRank, SwitchStep,
+    Command, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState, ScheduleRank,
+    SwitchStep,
 };
 use evy_host::host_rank::{Connectivity, NetworkInterface};
+use evy_host::log::{LogLevel, LogLine};
 use evy_host::record::now_ms;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,

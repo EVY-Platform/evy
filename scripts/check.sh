@@ -101,6 +101,7 @@ group_build() {
     run clippy scripts/clippy.sh
     run doctests cargo test --workspace --locked --doc
     run shear cargo shear --locked
+    run shipped cargo check -p evy-desktop --locked
     run docs docs
 }
 
@@ -121,7 +122,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-checks="prek deny audit-pins python-env python-tests pi-hook clippy doctests shear docs tests screenshots coverage"
+checks="prek deny audit-pins python-env python-tests pi-hook clippy doctests shear shipped docs tests screenshots coverage"
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
 if [ "$changed" = 1 ]; then
     checks="$checks diff-cover"

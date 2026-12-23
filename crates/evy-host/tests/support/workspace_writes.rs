@@ -3,13 +3,12 @@
 use super::{Bench, FX, Launch, support, write_scenario, write_tool};
 use evy_host::api::{
     ApprovalKind, AuditOutcome, ChunkKind, Command, Event, HistoryRequest, OwnerDecision,
-    ToolActivity,
+    ToolStatus, ToolView,
 };
 use evy_host::config::DataLayout;
-use evy_host::contracts::{PREFLIGHT, RUNTIMES};
+use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle};
-use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::native_tools::ToolGroup;
+use evy_host::runtime_names::{RUNTIMES, RuntimeKind, ToolGroup};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -26,7 +25,7 @@ struct Finished {
     runtime: RuntimeKind,
     conversation: String,
     turn: String,
-    activity: BTreeMap<String, ToolActivity>,
+    activity: BTreeMap<String, ToolView>,
     text: String,
     failure: Option<String>,
 }
@@ -137,7 +136,7 @@ fn verified_write(
     });
     let completed = writes
         .next()
-        .is_some_and(|item| item.status.as_deref() == Some("completed"));
+        .is_some_and(|item| item.status == ToolStatus::Completed);
     if !completed
         || writes.next().is_some()
         || outcomes

@@ -18,25 +18,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::{HostConfig, Os};
 use crate::contracts::load;
+use crate::runtime::files::path_text;
 use crate::runtime::install::app::AppRecipe;
-use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
-use crate::runtime::native_tools::{self, ToolGroup};
-use crate::runtime::{ProgressSink, RuntimeKind, path_text};
+use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan, ProgressSink};
+use crate::runtime::native_tools;
+use crate::runtime_names::{Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Browser {
-    Chrome,
-    Edge,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,8 +120,6 @@ struct LaunchServices {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerRules {
-    /// How both runtimes name this server's tools: this prefix and the tool's own name.
-    tools_prefix: String,
     /// After the install's own arguments; `{user_data_dir}` is the profile.
     args: Vec<String>,
     env: BTreeMap<String, String>,
@@ -248,25 +240,30 @@ impl Catalog {
                 !rules.unreachable.is_empty(),
                 "{name} names no unreachable text"
             );
-            ensure!(!rules.tools_prefix.is_empty(), "{name} has no tools prefix");
         }
-        Ok(())
+        native_tools::check_browser_tools(|tool| self.is_server_tool(tool))
     }
+
+    fn is_server_tool(&self, tool: &str) -> bool {
+        self.servers
+            .keys()
+            .any(|server| tool.starts_with(&tools_prefix(server)))
+    }
+}
+
+/// How both runtimes name the tools of the MCP server `server`: this prefix and the tool's own
+/// name.
+fn tools_prefix(server: &str) -> String {
+    format!("mcp__{}__", server.replace('-', "_"))
 }
 
 fn servers_plan() -> Result<&'static Plan> {
     PLAN.as_ref().map_err(|e| anyhow!("{e}"))
 }
 
-pub(crate) fn tools_prefixes() -> impl Iterator<Item = &'static str> {
-    CATALOG.servers.values().map(|s| s.tools_prefix.as_str())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BrowserTarget {
-    /// The owner's own, signed in as them.
-    Owners,
-    Profile(BrowserChoice),
+#[cfg(test)]
+pub(crate) fn is_server_tool(tool: &str) -> bool {
+    CATALOG.is_server_tool(tool)
 }
 
 impl BrowserTarget {
@@ -278,13 +275,6 @@ impl BrowserTarget {
             user_data_dir: data_dir.join(&CATALOG.placeholders.user_data_dir),
         })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BrowserChoice {
-    pub browser: Browser,
-    /// The profile's user data folder: the owner's own, or a test's throwaway one.
-    pub user_data_dir: PathBuf,
 }
 
 /// The default browser `default_id` when it is supported, else the first of the preference,
@@ -472,7 +462,7 @@ fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
-        tools: native_tools::server_tools(&rules.tools_prefix),
+        tools: native_tools::server_tools(&tools_prefix(&entry.server)),
         first_step: FirstStep::of(choice.browser),
     })
 }

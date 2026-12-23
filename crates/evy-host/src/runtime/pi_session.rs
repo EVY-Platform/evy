@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use crate::contracts::{PI_SESSION, SESSIONS};
 
-use crate::record::format_utc_ms;
 use crate::runtime::HistoryTurn;
+use crate::utc::format_utc_ms;
 
 /// The model a session file records: Pi's provider key and `api` (from
 /// `config/runtimes/pi/models.json`) and the model id from the settings.

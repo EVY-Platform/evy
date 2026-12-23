@@ -19,6 +19,7 @@
 //! permission history. Neither is ever added to the transcript.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use evy_host::api::{
     ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
@@ -40,7 +41,7 @@ use gpui_kit::component::{
     v_flex,
 };
 
-use super::{ChatView, content_max_width};
+use super::{ChatView, EngineLink, content_max_width};
 use crate::format::{countdown, escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
 
@@ -82,34 +83,14 @@ pub(super) struct Approvals {
     history_generation: u64,
     /// Drop the receiver when the panel closes or a newer read replaces it.
     history_read: Option<Task<()>>,
-    prepared: Option<Prepared>,
+    /// The question on screen.
+    asked: Option<Rc<ApprovalQuestion>>,
 }
 
-/// The question on screen with engine strings already escaped. Owned here so a countdown tick
-/// does not escape or copy the detail preview again while it is collapsed.
-#[derive(Debug)]
-struct Prepared {
-    request: ApprovalKey,
-    question: String,
-    explanation: String,
-    facts: Vec<(String, String)>,
-    subject: String,
-    covers: String,
-    choices: Vec<(OwnerDecision, String)>,
-    /// Present when the engine sent details. Copied into the tree only while they are open.
-    details: Option<String>,
-    clipped: bool,
-    scheduled: bool,
-    expires_at_ms: i64,
-}
-
-/// The question on screen, as drawn: every engine string already escaped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about the question, not one state"
-)]
-pub struct ApprovalPrompt {
+/// What a question asks, with every engine string already escaped. Prepared once and shared, so a
+/// countdown tick does not escape or copy the detail preview again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApprovalQuestion {
     pub request: ApprovalKey,
     pub question: String,
     pub explanation: String,
@@ -119,20 +100,27 @@ pub struct ApprovalPrompt {
     pub subject: String,
     /// What my answer covers, or why approving is not offered.
     pub covers: String,
+    /// The buttons, in display order. Decline is always one of them.
+    pub choices: Vec<(OwnerDecision, String)>,
+    /// Runtime name, command or diff; `None` when there are none.
+    pub details: Option<String>,
+    /// The full action cannot be shown: only declining is offered.
+    pub clipped: bool,
+    pub scheduled: bool,
+    expires_at_ms: i64,
+}
+
+/// The question on screen, as drawn now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalPrompt {
+    pub asked: Rc<ApprovalQuestion>,
     /// "1 min 45 s left".
     pub remaining: String,
     /// The deadline has passed on this Mac's clock: nothing can be answered.
     pub expired: bool,
     /// Further questions waiting after this one.
     pub more: usize,
-    pub scheduled: bool,
-    /// The buttons, in display order. Decline is always one of them.
-    pub choices: Vec<(OwnerDecision, String)>,
-    /// Runtime name, command or diff; `None` when there are none.
-    pub details: Option<String>,
     pub details_open: bool,
-    /// The full action cannot be shown: only declining is offered.
-    pub clipped: bool,
     /// What I answered, while EVY has not taken the question away yet.
     pub answered: Option<OwnerDecision>,
     pub undelivered: bool,
@@ -232,8 +220,8 @@ fn grant_text(grant: &GrantView) -> String {
     parts.join(" · ")
 }
 
-fn prepare(view: &ApprovalView) -> Prepared {
-    Prepared {
+fn prepare(view: &ApprovalView) -> ApprovalQuestion {
+    ApprovalQuestion {
         request: view.request.clone(),
         question: escape_controls(&view.question),
         explanation: escape_controls(&view.explanation),
@@ -255,28 +243,18 @@ fn prepare(view: &ApprovalView) -> Prepared {
 impl ChatView {
     /// The question on screen: the oldest pending one, when its chat is open.
     pub fn approval_prompt(&self) -> Option<ApprovalPrompt> {
-        let prepared = self.approvals.prepared.as_ref()?;
-        let key = &prepared.request;
+        let asked = Rc::clone(self.approvals.asked.as_ref()?);
+        let key = &asked.request;
         let answer = self.approvals.answers.get(key);
-        let more = self.snapshot.pending_approvals.len().saturating_sub(1);
-        let ms_left = prepared.expires_at_ms.saturating_sub(now_ms());
+        let ms_left = asked.expires_at_ms.saturating_sub(now_ms());
         Some(ApprovalPrompt {
-            request: key.clone(),
-            question: prepared.question.clone(),
-            explanation: prepared.explanation.clone(),
-            facts: prepared.facts.clone(),
-            subject: prepared.subject.clone(),
-            covers: prepared.covers.clone(),
             remaining: format!("{} left", countdown(ms_left)),
             expired: ms_left <= 0,
-            more,
-            scheduled: prepared.scheduled,
-            choices: prepared.choices.clone(),
-            details: prepared.details.clone(),
+            more: self.snapshot.pending_approvals.len().saturating_sub(1),
             details_open: self.approvals.details_open.contains(key),
-            clipped: prepared.clipped,
             answered: answer.map(|given| given.decision),
             undelivered: answer.is_some_and(|given| !given.delivered),
+            asked,
         })
     }
 
@@ -295,7 +273,7 @@ impl ChatView {
     }
 
     fn oldest_question(&self) -> Option<&ApprovalView> {
-        if self.closing || self.engine_gone {
+        if self.engine != EngineLink::Open {
             return None;
         }
         self.snapshot.pending_approvals.first()
@@ -310,7 +288,7 @@ impl ChatView {
     /// no longer applies, re-arm a newly shown question and keep the countdown running while
     /// any question waits.
     pub(super) fn sync_approvals(&mut self, cx: &mut Context<Self>) {
-        let live = !(self.closing || self.engine_gone);
+        let live = self.engine == EngineLink::Open;
         let pending: HashSet<&ApprovalKey> = if live {
             self.snapshot
                 .pending_approvals
@@ -365,7 +343,7 @@ impl ChatView {
                 }
             }));
         }
-        self.approvals.prepared = self.shown_question().map(prepare);
+        self.approvals.asked = self.shown_question().map(prepare).map(Rc::new);
         cx.notify();
     }
 
@@ -463,7 +441,7 @@ impl ChatView {
     }
 
     fn request_history(&mut self, cx: &mut Context<Self>) {
-        if self.closing || self.engine_gone {
+        if self.engine != EngineLink::Open {
             self.approvals.panel_failure = true;
             cx.notify();
             return;
@@ -501,62 +479,51 @@ impl ChatView {
     }
 
     pub(super) fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let prepared = self.approvals.prepared.as_ref()?;
+        let prompt = self.approval_prompt()?;
+        let asked = &prompt.asked;
         let settings = self.settings;
         let t = &settings.theme;
         let a = &settings.chat.approval;
-        let key = prepared.request.clone();
-        let answered = self
-            .approvals
-            .answers
-            .get(&key)
-            .map(|given| (given.decision, given.delivered));
-        let ms_left = prepared.expires_at_ms.saturating_sub(now_ms());
-        let expired = ms_left <= 0;
-        let inert = answered.is_some() || expired;
-        let details_open = self.approvals.details_open.contains(&key);
-        let more = self.snapshot.pending_approvals.len().saturating_sub(1);
+        let key = asked.request.clone();
+        let inert = prompt.answered.is_some() || prompt.expired;
+        let details_open = prompt.details_open;
 
-        let mut marks: Vec<String> = vec![prepared.subject.clone()];
-        if prepared.scheduled {
+        let mut marks: Vec<String> = vec![asked.subject.clone()];
+        if asked.scheduled {
             marks.push("Started by a schedule".into());
         }
-        marks.push(format!("{} left", countdown(ms_left)));
-        if more > 0 {
-            marks.push(match more {
+        marks.push(prompt.remaining.clone());
+        if prompt.more > 0 {
+            marks.push(match prompt.more {
                 1 => "1 more question waiting".to_string(),
                 n => format!("{n} more questions waiting"),
             });
         }
 
-        let facts = prepared
-            .facts
-            .iter()
-            .enumerate()
-            .map(|(i, (label, value))| {
-                h_flex()
-                    .items_start()
-                    .gap(t.spacing.lg)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(a.fact_label_width)
-                            .text_color(t.palette.muted_foreground)
-                            .child(label.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(t.palette.foreground)
-                            .child(SelectableText::new(
-                                SharedString::from(format!("approval-fact-{i}-{}", key.0)),
-                                value.clone(),
-                            )),
-                    )
-            });
+        let facts = asked.facts.iter().enumerate().map(|(i, (label, value))| {
+            h_flex()
+                .items_start()
+                .gap(t.spacing.lg)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(a.fact_label_width)
+                        .text_color(t.palette.muted_foreground)
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(t.palette.foreground)
+                        .child(SelectableText::new(
+                            SharedString::from(format!("approval-fact-{i}-{}", key.0)),
+                            value.clone(),
+                        )),
+                )
+        });
 
-        let details = prepared.details.as_ref().map(|details| {
+        let details = asked.details.as_ref().map(|details| {
             let toggle_key = key.clone();
             v_flex()
                 .gap(t.spacing.md)
@@ -597,15 +564,13 @@ impl ChatView {
                 })
         });
 
-        let status: Option<(SharedString, Hsla)> = if answered
-            .is_some_and(|(_, delivered)| !delivered)
-        {
+        let status: Option<(SharedString, Hsla)> = if prompt.undelivered {
             Some((
                 "EVY didn't get my answer because it isn't running, so nothing was allowed.".into(),
                 t.palette.red,
             ))
-        } else if let Some((decision, _)) = answered {
-            let label = prepared
+        } else if let Some(decision) = prompt.answered {
+            let label = asked
                 .choices
                 .iter()
                 .find(|(d, _)| *d == decision)
@@ -614,7 +579,7 @@ impl ChatView {
                 format!("Sent “{label}”. Waiting for EVY…").into(),
                 t.palette.muted_foreground,
             ))
-        } else if expired {
+        } else if prompt.expired {
             Some((
                 "Time ran out, so nothing was allowed.".into(),
                 t.palette.yellow,
@@ -623,7 +588,7 @@ impl ChatView {
             None
         };
 
-        let buttons = prepared.choices.iter().map(|(decision, label)| {
+        let buttons = asked.choices.iter().map(|(decision, label)| {
             let decision = *decision;
             let request = key.clone();
             Button::new(SharedString::from(choice_id(&key, decision)))
@@ -655,18 +620,18 @@ impl ChatView {
                     .text_color(t.palette.foreground)
                     .child(SelectableText::new(
                         SharedString::from(format!("approval-question-{}", key.0)),
-                        prepared.question.clone(),
+                        asked.question.clone(),
                     )),
             )
-            .when(!prepared.explanation.is_empty(), |el| {
+            .when(!asked.explanation.is_empty(), |el| {
                 el.child(div().text_color(t.palette.secondary_foreground).child(
                     SelectableText::new(
                         SharedString::from(format!("approval-explanation-{}", key.0)),
-                        prepared.explanation.clone(),
+                        asked.explanation.clone(),
                     ),
                 ))
             })
-            .when(!prepared.facts.is_empty(), |el| {
+            .when(!asked.facts.is_empty(), |el| {
                 el.child(
                     v_flex()
                         .id("approval-effect")
@@ -681,12 +646,12 @@ impl ChatView {
             .child(
                 div()
                     .text_size(t.text.small)
-                    .text_color(if prepared.clipped {
+                    .text_color(if asked.clipped {
                         t.palette.yellow
                     } else {
                         t.palette.muted_foreground
                     })
-                    .child(prepared.covers.clone()),
+                    .child(asked.covers.clone()),
             )
             .children(details)
             .vertical_scrollbar(&self.approvals.body_scroll);

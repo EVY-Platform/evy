@@ -9,19 +9,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::Clock;
+use super::{Clock, Core};
 
-use super::Core;
 use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState, ScheduleRank};
 use crate::config::{Component, SchedulerSettings};
+use crate::contracts::{Frequency, ScheduleStatus};
 use crate::host_rank::{HostRank, select_host};
-use crate::record::{ConversationBody, format_utc_ms, new_id};
-use crate::runtime::RuntimeKind;
-use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
+use crate::record::{ConversationBody, new_id};
+use crate::runtime_names::RuntimeKind;
+use crate::schedule::{Occurrence, Recurrence, Schedule, time_zone};
 use crate::store::Store;
 use crate::sync::SchedulerOffer;
 use crate::tools::{Change, Tool, ToolRequest};
+use crate::utc::format_utc_ms;
 
 pub(super) struct ScheduledTurn {
     pub(super) occurrence: Occurrence,
@@ -30,6 +31,13 @@ pub(super) struct ScheduledTurn {
     superseded: Vec<Occurrence>,
     /// The dispatch is recorded and the prompt is going to the runtime.
     pub(super) claimed: bool,
+}
+
+/// A scheduled turn for the engine to admit.
+pub(super) struct DueTurn {
+    pub(super) conversation_id: String,
+    pub(super) prompt: String,
+    pub(super) turn: ScheduledTurn,
 }
 
 struct Election {
@@ -203,7 +211,8 @@ impl Core {
         }
     }
 
-    pub(super) fn tick_scheduler(&mut self) {
+    /// The scheduled turn that is due and can start now, if any.
+    pub(super) fn tick_scheduler(&mut self) -> Option<DueTurn> {
         self.scheduler.tick_at = self.clock.now() + self.scheduler.settings.tick;
         let now = self.clock.now_ms();
         if now.saturating_sub(self.scheduler.last_tick_ms)
@@ -213,19 +222,20 @@ impl Core {
         }
         self.scheduler.last_tick_ms = now;
         let election = self.elect_scheduler();
-        let error = self
-            .scan_schedules(now, &election)
-            .err()
-            .map(|error| format!("checking schedules: {error:#}"));
+        let (due, error) = match self.scan_schedules(now, &election) {
+            Ok(due) => (due, None),
+            Err(error) => (None, Some(format!("checking schedules: {error:#}"))),
+        };
         if let Some(message) = &error
             && self.scheduler.scan_error.as_ref() != Some(message)
         {
             self.log.error(Component::Scheduler, message.clone());
         }
         self.scheduler.scan_error = error;
+        due
     }
 
-    fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<()> {
+    fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
         let open_since = election.open_since;
         let schedules = self.store.schedules()?;
         let can_dispatch = election.elected && self.admission_error().is_none();
@@ -254,7 +264,7 @@ impl Core {
         // Election requires catch-up. Until then, discard stale questions without scanning runs.
         if !election.caught_up {
             self.snap.missed_schedules.clear();
-            return Ok(());
+            return Ok(None);
         }
         let mut missed = Vec::new();
         let mut next = None::<(ScheduledTurn, &Schedule)>;
@@ -317,14 +327,11 @@ impl Core {
             }
         }
         self.snap.missed_schedules = missed;
-        if let Some((turn, schedule)) = next {
-            self.admit_prompt(
-                Some(schedule.conversation_id.clone()),
-                schedule.prompt.clone(),
-                Some(turn),
-            );
-        }
-        Ok(())
+        Ok(next.map(|(turn, schedule)| DueTurn {
+            conversation_id: schedule.conversation_id.clone(),
+            prompt: schedule.prompt.clone(),
+            turn,
+        }))
     }
 
     /// Record the active scheduled turn's dispatch, unless the election or the schedule moved

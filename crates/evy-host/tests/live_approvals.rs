@@ -17,8 +17,9 @@
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::PermissionRecords;
-use evy_host::runtime::native_tools::{self, ToolGroup};
-use evy_host::runtime::{RuntimeKind, install};
+use evy_host::runtime::install;
+use evy_host::runtime::native_tools::{self};
+use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error};
 
@@ -256,7 +257,7 @@ async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
     assert!(
         bench
             .model
-            .saw(&denial(evy_host::HookDenial::Unavailable.as_str()))
+            .saw(&denial(evy_host::contracts::Denial::Unavailable.as_str()))
             > 0
     );
     bench.finish().await;
@@ -447,10 +448,12 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let printed = bench.run("read_token", unasked).await;
     printed.finished();
     assert_eq!(bench.model.saw(&token), 0, "the token reached the model");
-    assert!(
-        !format!("{:?}", printed.activity).contains(&token),
-        "the token reached the tool activity"
-    );
+    // The saved turn holds what the runtime showed of the call, with its output.
+    let store = &bench.observed.store;
+    for chat in store.conversations().unwrap() {
+        let saved = format!("{:?}", store.turns(&chat.id).unwrap());
+        assert!(!saved.contains(&token), "the token reached the saved turn");
+    }
 
     // Of the next two commands, the audit records only the one that names a folder outside the
     // workspace as not established.

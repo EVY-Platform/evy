@@ -308,37 +308,6 @@
     },
     {
       "env": {
-        "EVY_OLLAMA_CONTEXT_LENGTH": "32768"
-      },
-      "names": "EVY_OLLAMA_CONTEXT_LENGTH"
-    },
-    {
-      "env": {
-        "EVY_PI_CONTEXT_LENGTH": "131072"
-      },
-      "names": "EVY_PI_CONTEXT_LENGTH"
-    },
-    {
-      "env": {
-        "EVY_OLLAMA_CONTEXT_LENGTH": "64000",
-        "EVY_PI_CONTEXT_LENGTH": "65536"
-      },
-      "names": "EVY_PI_CONTEXT_LENGTH"
-    },
-    {
-      "env": {
-        "EVY_PI_CONTEXT_LENGTH": "8192"
-      },
-      "names": "EVY_PI_CONTEXT_LENGTH"
-    },
-    {
-      "env": {
-        "EVY_PI_CONTEXT_LENGTH": "2048"
-      },
-      "names": "EVY_PI_CONTEXT_LENGTH"
-    },
-    {
-      "env": {
         "EVY_DATA_DIR": ""
       },
       "names": "EVY_DATA_DIR"
@@ -348,6 +317,44 @@
         "EVY_OLLAMA": ""
       },
       "names": "EVY_OLLAMA"
+    }
+  ],
+  "rejected_at_start": [
+    {
+      "runtime": "hermes",
+      "env": {
+        "EVY_OLLAMA_CONTEXT_LENGTH": "32768"
+      },
+      "names": "EVY_OLLAMA_CONTEXT_LENGTH"
+    },
+    {
+      "runtime": "pi",
+      "env": {
+        "EVY_PI_CONTEXT_LENGTH": "131072"
+      },
+      "names": "EVY_PI_CONTEXT_LENGTH"
+    },
+    {
+      "runtime": "pi",
+      "env": {
+        "EVY_OLLAMA_CONTEXT_LENGTH": "64000",
+        "EVY_PI_CONTEXT_LENGTH": "65536"
+      },
+      "names": "EVY_PI_CONTEXT_LENGTH"
+    },
+    {
+      "runtime": "pi",
+      "env": {
+        "EVY_PI_CONTEXT_LENGTH": "8192"
+      },
+      "names": "EVY_PI_CONTEXT_LENGTH"
+    },
+    {
+      "runtime": "pi",
+      "env": {
+        "EVY_PI_CONTEXT_LENGTH": "2048"
+      },
+      "names": "EVY_PI_CONTEXT_LENGTH"
     }
   ],
   "non_unicode": {

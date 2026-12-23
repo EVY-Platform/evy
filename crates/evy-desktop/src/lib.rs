@@ -11,6 +11,7 @@
 //! });
 //! ```
 
+pub mod actions;
 pub mod app_view;
 pub mod chat_view;
 mod chrome;
@@ -28,21 +29,9 @@ use gpui::{
     Pixels, Point, Task, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
+use crate::actions::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 use crate::app_view::AppView;
 use crate::settings::AppAction;
-
-gpui::actions!(
-    evy,
-    [
-        ToggleDebugPanel,
-        /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
-        Quit,
-        ToggleFullscreen,
-        /// Fill the usable area of the current display or restore the previous frame.
-        FitScreen,
-        NewChat,
-    ]
-);
 
 /// Initialize gpui-kit, the theme, key bindings and the app menu from the packaged desktop
 /// settings. Call once, before opening windows.

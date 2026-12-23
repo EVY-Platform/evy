@@ -28,19 +28,19 @@ use agent_client_protocol_schema::v1::ToolCallStatus;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::approval::{OwnStop, own_stops, runtime_stops};
 use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
-use super::operations;
+use super::texts::{OwnStop, TEXT};
 use super::{AfterStop, Core};
 use crate::acp::Stopped;
-use crate::api::ToolActivity;
 use crate::config::Component;
 use crate::config::limits::ToolLimits;
-use crate::contracts::{Ran, ResultEnvelope, StreamFacts, fill, wire_name};
+use crate::contracts::{Outcome, fill, wire_name};
+use crate::record::ToolActivity;
 use crate::runtime::browser::FirstStep;
-use crate::runtime::{LeftRunning, RuntimeKind};
-use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
+use crate::runtime::process::LeftRunning;
+use crate::runtime_names::{Ran, ResultEnvelope, RuntimeKind, StreamFacts};
+use crate::tools::permissions::{AttachReply, ReportReply, ReportRequest, Stamp};
 
 /// The launch whose runtime is running or starting, as its hook sees it.
 pub(super) struct Launched {
@@ -293,7 +293,7 @@ impl Core {
     pub(super) fn issue_hook(
         &mut self,
         kind: RuntimeKind,
-    ) -> crate::runtime::native_tools::HookEndpoint {
+    ) -> crate::runtime::endpoints::HookEndpoint {
         let adapter = self.adapter(kind);
         let cwd = std::path::PathBuf::from(adapter.describe().session_cwd);
         let limits = self.config.settings.tools().limits;
@@ -399,7 +399,7 @@ impl Core {
 
     /// An id a runtime chose, short enough for a log line.
     pub(super) fn clip_id(&self, id: &str) -> String {
-        crate::acp::clip(id, self.config.settings.engine().acp.limits.clip_bytes)
+        crate::text::clip(id, self.config.settings.engine().acp.limits.clip_bytes)
     }
 
     /// An attach that does not count ([`Launched::attach`]) is refused.
@@ -498,24 +498,6 @@ impl Core {
         let _ = reply.send(ReportReply::Recorded);
     }
 
-    /// Records the outcome the hook reported for the operation `operation`: whether it was
-    /// recorded.
-    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
-        let outcome = if completed {
-            operations::Outcome::Completed { provider_ref: None }
-        } else {
-            operations::Outcome::Failed
-        };
-        let recorded = (self.permissions).record_outcome(operation, &outcome, self.clock.now_ms());
-        if let Err(e) = &recorded {
-            self.log.warn(
-                Component::Engine,
-                format!("outcome of operation {operation} not recorded: {e}"),
-            );
-        }
-        recorded.is_ok()
-    }
-
     /// Shows the owner the browser's first-time step, once in the turn `generation`, when a
     /// failed browser step's result `text` says the server could not reach the browser. The
     /// step is an entry of the turn's tool activity of its own, so it is saved with the turn.
@@ -567,7 +549,7 @@ impl Core {
 
     fn shown_activity(&self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;
-        let clip = |text: String| crate::acp::clip(&text, limits.clip_bytes);
+        let clip = |text: String| crate::text::clip(&text, limits.clip_bytes);
         ToolActivity {
             id: activity.id,
             title: activity.title.map(clip),
@@ -597,7 +579,7 @@ impl Core {
             self.kind,
             self.clip_id(id)
         );
-        self.stop_runtime_itself(&what, &own_stops().unchecked);
+        self.stop_runtime_itself(&what, &TEXT.own_stops.unchecked);
     }
 
     /// Stop the runtime for a reason of EVY's own, `what` happened: revoke the hook's token,
@@ -636,7 +618,7 @@ pub(super) fn how_it_stopped(
     left: &LeftRunning,
     cleanup: Option<String>,
 ) -> String {
-    let stops = runtime_stops();
+    let stops = &TEXT.runtime_stops;
     let mut stop = match stopped {
         Some(Stopped::Killed) => stops.killed.clone(),
         Some(Stopped::Exited) => stops.exited.clone(),
@@ -692,7 +674,7 @@ mod tests {
     #[test]
     fn a_listing_is_read_from_inside_an_envelope_only() {
         let list = facts::fixture::CONTEXT.open_pages.as_str();
-        let hermes = crate::contracts::RUNTIMES.streams[&RuntimeKind::Hermes]
+        let hermes = crate::runtime_names::RUNTIMES.streams[&RuntimeKind::Hermes]
             .result_envelope
             .as_ref();
         let envelope = hermes.expect("Hermes wraps a result");

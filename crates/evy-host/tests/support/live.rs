@@ -10,17 +10,16 @@ use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
-    ApprovalView, AuditView, Command, Event, HistoryRequest, LogLevel, LogLine, OwnerDecision,
-    RuntimeState, ToolActivity,
+    ApprovalView, AuditView, Command, Event, HistoryRequest, OwnerDecision, RuntimeState, ToolView,
 };
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::{ACP, PREFLIGHT, RUNTIMES, fill};
+use evy_host::contracts::{ACP, PREFLIGHT, fill};
 use evy_host::engine::{EngineHandle, PermissionRecords, Projected};
-use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
-use evy_host::runtime::RuntimeKind;
-use evy_host::runtime::browser::BrowserTarget;
-use evy_host::runtime::native_tools::HookEndpoint;
+use evy_host::log::{LogLevel, LogLine};
+use evy_host::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody, now_ms};
+use evy_host::runtime::endpoints::HookEndpoint;
+use evy_host::runtime_names::{BrowserTarget, RUNTIMES, RuntimeKind};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -113,7 +112,8 @@ async fn answer(
         return axum::Json(serde_json::json!({})).into_response();
     }
     if verb == Some(check) {
-        let reason = evy_host::hook_denial(evy_host::HookDenial::NoActiveTurn.as_str());
+        let reason =
+            evy_host::contracts::denial(evy_host::contracts::Denial::NoActiveTurn.as_str());
         return axum::Json(serde_json::json!({"decision": "deny", "reason": reason}))
             .into_response();
     }
@@ -519,7 +519,7 @@ pub struct Ran {
     /// `Some` when the turn failed: the error and whether it was cancelled.
     pub failed: Option<(String, bool)>,
     /// The last state of each tool call the turn showed.
-    pub activity: BTreeMap<String, ToolActivity>,
+    pub activity: BTreeMap<String, ToolView>,
 }
 
 impl Ran {

@@ -19,14 +19,13 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use self::permissions::{PermissionReceiver, PermissionState, Stamp};
-use crate::api::LogSink;
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
-use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ToolAction};
+use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ScheduleStatus, ToolAction};
+use crate::log::LogSink;
 use crate::record::secret;
-use crate::runtime::RuntimeKind;
-use crate::runtime::native_tools::HookEndpoint;
-use crate::schedule::ScheduleStatus;
+use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime_names::RuntimeKind;
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
@@ -52,51 +51,6 @@ pub(crate) enum Change {
     Update,
     Run,
     Status(ScheduleStatus),
-}
-
-#[derive(Clone)]
-pub(crate) struct ToolEndpoint {
-    url: String,
-    token: String,
-}
-
-impl ToolEndpoint {
-    pub(crate) fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub(crate) fn authorization(&self) -> String {
-        format!("{} {}", MCP.authorization_scheme, self.token)
-    }
-
-    pub(crate) fn server_name(&self) -> &str {
-        &MCP.server_name
-    }
-
-    /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
-    #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
-        Self::from_fixture("current")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rotated_fixture() -> Self {
-        Self::from_fixture("rotated")
-    }
-
-    #[cfg(test)]
-    fn from_fixture(which: &str) -> Self {
-        let f: Value =
-            serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json"))
-                .expect("tools fixture");
-        Self {
-            url: f["url"].as_str().expect("fixture url").to_owned(),
-            token: f["tokens"][which]
-                .as_str()
-                .expect("fixture token")
-                .to_owned(),
-        }
-    }
 }
 
 pub(crate) struct ToolServer {
@@ -239,10 +193,7 @@ impl ToolServer {
     }
 
     pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
-        ToolEndpoint {
-            url: mcp_url(self.local).into(),
-            token: self.tokens.get(runtime).to_owned(),
-        }
+        ToolEndpoint::new(mcp_url(self.local), self.tokens.get(runtime))
     }
 
     /// A fresh token for the hook of the launch `launch`, whose requests carry it from now on.

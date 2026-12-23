@@ -12,12 +12,13 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use evy_host::api::LogSink;
 use evy_host::config::{Environment, Settings};
 use evy_host::contracts::{ACP, fill};
-use evy_host::runtime::{
-    HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
-};
+use evy_host::log::LogSink;
+use evy_host::runtime::hermes::HermesAdapter;
+use evy_host::runtime::install::ProgressSink;
+use evy_host::runtime::{HistoryTurn, RuntimeAdapter, StartedRuntime};
+use evy_host::runtime_names::RuntimeKind;
 use serde::Deserialize;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]

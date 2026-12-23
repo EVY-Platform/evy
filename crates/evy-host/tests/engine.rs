@@ -17,32 +17,36 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use evy_host::HookDenial;
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, RevokeOutcome,
-    RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
+    HostSnapshot, ModelState, ModelStatus, OwnerDecision, PeerState, RevokeOutcome, RuntimeState,
+    ScheduleRank, SwitchStep, ToolView,
 };
-use evy_host::config::operational::{Operational, millis};
+use evy_host::config::operational::Operational;
+use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
-use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
+use evy_host::contracts::{Denial, Frequency, MCP, PREFLIGHT, RPC, ScheduleStatus, fill};
+use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
 use evy_host::engine::{
-    ClassifierScript, Clock, ClockHand, Engine, EngineHooks, EngineParts, IntentScript, Observed,
-    PageScript, PermissionRecords, fetched_library_dir,
+    Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
+    fetched_library_dir,
 };
 use evy_host::host_rank::{Connectivity, HostRank};
+use evy_host::log::LogSink;
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
-    ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
+    ConversationBody, Record, RecordBody, RecordKind, ToolActivity, TurnBody, new_id, now_ms,
 };
-use evy_host::runtime::browser::BrowserTarget;
-use evy_host::runtime::fake::{FAKE, FakeOpen};
-use evy_host::runtime::native_tools::{self, HookEndpoint, ToolGroup};
-use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
-use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
+use evy_host::runtime::RuntimeAdapter;
+use evy_host::runtime::endpoints::HookEndpoint;
+use evy_host::runtime::fake::{FAKE, FakeAdapter, FakeOpen};
+use evy_host::runtime::native_tools::{self};
+use evy_host::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
+use evy_host::schedule::{Recurrence, RunState, Schedule};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
+use evy_host::utc::format_utc_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -135,7 +139,7 @@ async fn a_check_whose_file_could_not_be_looked_at_in_time_is_refused_and_counte
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let (chat, hook) = held_write_turn(&mut host, None, &FX.approvals.prompt).await;
     let late = hook.check("late", write).await;
-    assert!(denied(&late, HookDenial::Unavailable.as_str()), "{late}");
+    assert!(denied(&late, Denial::Unavailable.as_str()), "{late}");
     let again = hook.check("late", write).await;
     assert!(denied(&again, reason("repeated_call")), "{again}");
     pi.release_reply(&hook.session).unwrap();
@@ -3074,7 +3078,7 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     // Outside a turn a check is denied before the engine hears anything.
     let (status, reply) = host.ask_hook(&WIRE["check"]).await;
     assert_eq!(status, 200);
-    assert!(denied(&reply, HookDenial::NoActiveTurn.as_str()), "{reply}");
+    assert!(denied(&reply, Denial::NoActiveTurn.as_str()), "{reply}");
     // An outcome the engine did not record is an error, never an empty success.
     let (status, _) = host.ask_hook(&WIRE["report"]).await;
     assert_ne!(status, 200);
@@ -3213,8 +3217,8 @@ static LIMITS: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../../config/limits.json")).unwrap());
 
 fn reason(name: &str) -> &'static str {
-    (HookDenial::ALL.into_iter())
-        .map(HookDenial::as_str)
+    (Denial::ALL.into_iter())
+        .map(Denial::as_str)
         .find(|word| *word == name)
         .unwrap()
 }
@@ -3247,7 +3251,7 @@ fn allowed(reply: &Value) -> bool {
 /// Denied for the reason word `why`, with the text the hook shows the model for it.
 fn denied(reply: &Value, why: &str) -> bool {
     reply["decision"] == WIRE["replies"]["deny"]["decision"]
-        && reply["reason"] == evy_host::hook_denial(why)
+        && reply["reason"] == evy_host::contracts::denial(why)
 }
 
 #[derive(Clone)]
@@ -4425,7 +4429,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(denied(&empty, reason("repeated_call")), "{empty}");
     assert!(host.stop(&chat).await.cancelled);
     let late = hook.check("late", write).await;
-    assert!(denied(&late, HookDenial::NoActiveTurn.as_str()), "{late}");
+    assert!(denied(&late, Denial::NoActiveTurn.as_str()), "{late}");
     host.shutdown().await;
 }
 
@@ -5759,7 +5763,10 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
     let origins: Vec<&str> = opened.turns.iter().map(|t| t.origin.as_str()).collect();
     assert_eq!(origins, [me.as_str(), &me, &other]);
     assert_eq!(opened.turns[1].assistant_text, mine.text);
-    assert_eq!(opened.turns[2].tool_activity, FX.history.tool_activity);
+    let shown: Vec<ToolView> = (FX.history.tool_activity.iter())
+        .map(ToolView::from)
+        .collect();
+    assert_eq!(opened.turns[2].tool_activity, shown);
 
     let saved = host.store.conversation(&chat).unwrap().unwrap();
     assert_eq!(

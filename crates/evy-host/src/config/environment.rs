@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -189,41 +188,4 @@ pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<Strin
         bail!("{name} must be an Ollama model name such as name:tag, without spaces");
     }
     Ok(Some(text))
-}
-
-/// `.env.example`: one commented line per variable with its packaged default, generated from
-/// `config/env.json` and the resolved defaults (a test keeps the checked-in copy in step).
-///
-/// A default that is the same on every OS stays one line. A default that differs is one line per
-/// OS, each after its own `os_labels` comment line, so the file can show both without naming an OS
-/// in code and every assignment is valid shell once uncommented.
-pub fn env_example() -> String {
-    let resolved = super::Os::ALL.map(|os| (os, super::Settings::defaults_for(os)));
-    let mut out = String::new();
-    out.push_str(
-        "# EVY environment overrides. Generated from config/env.json: do not edit by hand.\n\
-         # EVY never loads this file. Export a variable in the shell that starts EVY, then restart.\n\
-         # Unset a variable to return to the packaged default shown here.\n",
-    );
-    for v in &ENV.variables {
-        out.push('\n');
-        let _ = writeln!(out, "# {}", v.summary);
-        let values: Vec<_> = resolved
-            .iter()
-            .map(|(os, settings)| (*os, settings.example_default(v.target)))
-            .collect();
-        let same = values.iter().all(|(_, value)| value == &values[0].1);
-        let rows = if same {
-            &values[..1]
-        } else {
-            values.as_slice()
-        };
-        for (os, value) in rows {
-            if !same {
-                let _ = writeln!(out, "# {}:", ENV.os_labels.get(*os));
-            }
-            let _ = writeln!(out, "# {}={}", v.name, value.as_deref().unwrap_or(""));
-        }
-    }
-    out
 }

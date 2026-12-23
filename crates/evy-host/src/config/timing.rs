@@ -9,12 +9,12 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
 
 pub(crate) static PACKAGED: LazyLock<Timing> =
-    LazyLock::new(|| super::defaults::embedded("config/timing.json", TIMING_JSON));
+    LazyLock::new(|| crate::contracts::embedded("config/timing.json", TIMING_JSON));
 
 /// A duration written as whole milliseconds (fields named `*_ms`).
 mod ms {
@@ -22,7 +22,7 @@ mod ms {
 
     use serde::Serializer;
 
-    pub use crate::config::operational::millis as deserialize;
+    pub use super::millis as deserialize;
 
     pub fn serialize<S: Serializer>(value: &Duration, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_u64(u64::try_from(value.as_millis()).unwrap_or(u64::MAX))
@@ -330,4 +330,10 @@ impl Timing {
         }
         Ok(())
     }
+}
+
+/// Deserializes a whole number of milliseconds (fields named `*_ms`). Public so test fixtures
+/// can describe their timings the same way.
+pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    u64::deserialize(d).map(Duration::from_millis)
 }

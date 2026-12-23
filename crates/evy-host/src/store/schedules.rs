@@ -6,9 +6,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
 
 use super::{Store, append_conversation_if_absent, append_in};
-use crate::contracts::SCHEDULE_QUERIES;
+use crate::contracts::{REQUESTED, SCHEDULE_QUERIES, ScheduleStatus};
 use crate::record::{ConversationBody, Record, RecordKind, new_id};
-use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule, ScheduleStatus};
+use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule};
 
 pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Result<()> {
     ensure!(
@@ -43,9 +43,6 @@ pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Res
     Ok(())
 }
 
-/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
-/// `rank=0` so they can use the partial index.
-pub(crate) const REQUESTED: u8 = 0;
 /// From here up, the occurrence reached a runtime.
 const STARTED: u8 = 2;
 
@@ -565,7 +562,7 @@ impl Store {
             created_at_ms: h.created_at_ms,
         };
         let recurrence = Recurrence {
-            frequency: crate::schedule::Frequency::Hourly,
+            frequency: crate::contracts::Frequency::Hourly,
             start_local: h.start_local.clone(),
             timezone: h.timezone.clone(),
         };
@@ -583,9 +580,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::Frequency;
     use crate::record::TurnBody;
-    use crate::runtime::RuntimeKind;
-    use crate::schedule::Frequency;
+    use crate::runtime_names::RuntimeKind;
     use crate::store::InsertOutcome;
 
     fn fx() -> &'static TestFixture {

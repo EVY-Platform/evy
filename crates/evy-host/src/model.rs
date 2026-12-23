@@ -33,10 +33,11 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::api::{LogSink, ModelState, ModelStatus};
+use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, ModelTiming, Settings};
 use crate::contracts::OLLAMA;
+use crate::log::LogSink;
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
@@ -755,7 +756,7 @@ mod tests {
     use super::*;
     use crate::config::Environment;
     use crate::config::endpoints::parse_ollama_origin;
-    use crate::config::operational::millis;
+    use crate::config::timing::millis;
     use crate::contracts::fill;
     use evy_test_support::timing::TIMING;
 

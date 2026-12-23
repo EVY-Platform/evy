@@ -24,7 +24,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::Html;
 use axum::routing::{get, post};
-use evy_host::runtime::browser::{Browser, BrowserChoice, BrowserTarget};
+use evy_host::runtime_names::{Browser, BrowserChoice, BrowserTarget};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;

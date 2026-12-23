@@ -18,19 +18,21 @@
 //!   disconnecting its account, counts for every operation not yet dispatched: the dispatch
 //!   checks each grant again in its own transaction.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use super::operations::{self, AuditReason, Code, Refusal, Source};
-use super::policy::{Category, EffectKind, Grant, Kind, Risk, Selector};
+use super::policy::{Category, Grant, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
 use crate::config::{DataLayout, PermissionSettings, create_private_dir};
-use crate::contracts::{FILES, PERMISSION_STORE, PERMISSIONS_SQL, fill, wire_name};
+use crate::contracts::{FILES, fill, load, placeholders, wire_name};
+use crate::engine::policy::table::{CheckSource, EffectKind, Kind, PERMISSIONS, Risk};
 use crate::store::set_pragmas;
 
 /// The store could not read or commit what protected work depends on. Pause that work; keep
@@ -671,6 +673,132 @@ fn tighten(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+const PERMISSION_STORE_JSON: &str =
+    include_str!("../../../../config/contracts/permission-store.json");
+pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
+    load(
+        (
+            "config/contracts/permission-store.json",
+            PERMISSION_STORE_JSON,
+        ),
+        PermissionStoreContract::validate,
+    )
+});
+
+pub(crate) const PERMISSIONS_SQL: &str =
+    include_str!("../../../../config/contracts/permissions.sql");
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionStoreContract {
+    pub pragmas: Vec<(String, String)>,
+    /// What `PRAGMA quick_check` answers for an intact database.
+    pub healthy: String,
+    /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
+    pub side_files: Vec<String>,
+    pub history: HistoryText,
+    pub grants: GrantText,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistoryText {
+    /// Each category, and the unknown one, as the owner would name it.
+    pub subjects: BTreeMap<String, String>,
+    /// The first sentence whose outcome matches, and whose source and kind match or are `null`,
+    /// describes an event.
+    pub sentences: Vec<HistorySentence>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistorySentence {
+    pub outcome: AuditOutcome,
+    pub source: Option<Source>,
+    pub kind: Option<Kind>,
+    /// Which answer required the check; absent matches any.
+    #[serde(default)]
+    pub check: Option<CheckSource>,
+    /// Mentions `{subject}`.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantText {
+    pub unnamed_account: String,
+    pub scopes: ScopeText,
+    /// Each effect a grant can be limited to, as a gerund.
+    pub effects: BTreeMap<EffectKind, String>,
+    /// Mentions `{effect}`.
+    pub effect_only: String,
+    /// Mentions `{scope}` and `{effect}`.
+    pub scope_and_effect: String,
+}
+
+/// Each mentions `{target}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScopeText {
+    pub document: String,
+    pub folder: String,
+    pub domain: String,
+}
+
+impl PermissionStoreContract {
+    fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
+            "pragmas, the health answer and side files are required"
+        );
+        ensure!(
+            (self.history.subjects.keys()).eq(&PERMISSIONS.vocabulary.subjects()),
+            "history must name every category and the unknown one"
+        );
+        for sentence in &self.history.sentences {
+            placeholders(&sentence.text, &["subject"])?;
+        }
+        for outcome in AUDIT_OUTCOMES {
+            ensure!(
+                self.history.sentences.iter().any(|s| s.outcome == outcome
+                    && s.source.is_none()
+                    && s.kind.is_none()
+                    && s.check.is_none()),
+                "the {} outcome needs a sentence for any source and kind",
+                wire_name(&outcome)
+            );
+        }
+        let text = &self.grants;
+        for scope in [
+            &text.scopes.document,
+            &text.scopes.folder,
+            &text.scopes.domain,
+        ] {
+            placeholders(scope, &["target"])?;
+        }
+        placeholders(&text.effect_only, &["effect"])?;
+        placeholders(&text.scope_and_effect, &["scope", "effect"])?;
+        for effect in EffectKind::ALL {
+            ensure!(
+                text.effects.contains_key(&effect) == (effect != EffectKind::Unknown),
+                "grant text must name every known effect"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
+    AuditOutcome::Requested,
+    AuditOutcome::Allowed,
+    AuditOutcome::Denied,
+    AuditOutcome::Revoked,
+    AuditOutcome::Dispatched,
+    AuditOutcome::Completed,
+    AuditOutcome::Failed,
+    AuditOutcome::Unknown,
+];
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::collections::BTreeMap;
@@ -734,7 +862,7 @@ pub(super) mod tests {
         pub verdict: operations::Verdict,
         pub text: String,
         #[serde(default)]
-        pub check: Option<crate::engine::policy::CheckSource>,
+        pub check: Option<CheckSource>,
     }
 
     #[derive(Deserialize)]

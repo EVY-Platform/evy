@@ -6,25 +6,7 @@ use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::SCHEDULES;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum Frequency {
-    Once,
-    Hourly,
-    Daily,
-    Weekly,
-}
-
-impl Frequency {
-    pub const ALL: [Frequency; 4] = [
-        Frequency::Once,
-        Frequency::Hourly,
-        Frequency::Daily,
-        Frequency::Weekly,
-    ];
-}
+use crate::contracts::{Frequency, SCHEDULES, ScheduleStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Recurrence {
@@ -142,14 +124,6 @@ fn naive(ms: i64) -> Option<DateTime> {
     epoch.checked_add(SignedDuration::from_millis(ms)).ok()
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ScheduleStatus {
-    Active,
-    Paused,
-    Removed,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Schedule {
     pub id: String,
@@ -183,7 +157,7 @@ impl Occurrence {
     }
 
     pub(crate) fn prompt_text(&self, text: &str) -> String {
-        SCHEDULES.prompt(&crate::record::format_utc_ms(self.due_ms), text)
+        SCHEDULES.prompt(&crate::utc::format_utc_ms(self.due_ms), text)
     }
 }
 

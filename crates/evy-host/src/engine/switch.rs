@@ -16,7 +16,9 @@ use anyhow::Result;
 use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
 use crate::config::Component;
-use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
+use crate::runtime::StartedRuntime;
+use crate::runtime::install::ProgressSink;
+use crate::runtime_names::RuntimeKind;
 use crate::store::settings_keys;
 
 pub(super) struct Switch {

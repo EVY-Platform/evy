@@ -8,6 +8,10 @@
 //! text) stays a file under `config/contracts/`, embedded at compile time, parsed strictly and
 //! validated once. `force_all` loads every one, so a malformed resource fails `cargo test`
 //! before it can ship.
+//!
+//! This module imports nothing else of the crate, so any part may use it. A contract with one
+//! user is with that user instead: the engine keeps the permission and intent contracts,
+//! [`crate::runtime_names`] what the runtimes are called.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -16,15 +20,6 @@ use anyhow::{Result, bail, ensure};
 use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-use crate::api::AuditOutcome;
-use crate::engine::intent::Term;
-use crate::engine::operations::Source;
-use crate::engine::policy::{
-    AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, Reason, Risk, Sensitivity,
-};
-use crate::runtime::RuntimeKind;
-use crate::schedule::{Frequency, ScheduleStatus};
 
 macro_rules! resource {
     ($file:literal) => {
@@ -35,12 +30,17 @@ macro_rules! resource {
     };
 }
 
+/// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
+pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e}"))
+}
+
 /// Parse and validate one embedded contract. Panics with its name: only a broken build can fail.
 pub(crate) fn load<T: DeserializeOwned>(
     (name, text): (&str, &str),
     validate: fn(&T) -> Result<()>,
 ) -> T {
-    let value: T = crate::config::defaults::embedded(name, text);
+    let value: T = embedded(name, text);
     validate(&value).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
     value
 }
@@ -53,39 +53,12 @@ pub static STORAGE: LazyLock<StorageContract> =
     LazyLock::new(|| load(resource!("storage.json"), |_| Ok(())));
 pub static SCHEDULES: LazyLock<SchedulesContract> =
     LazyLock::new(|| load(resource!("schedules.json"), SchedulesContract::validate));
-pub static RUNTIMES: LazyLock<RuntimesContract> =
-    LazyLock::new(|| load(resource!("runtimes.json"), RuntimesContract::validate));
 pub static PI_SESSION: LazyLock<PiSessionContract> =
     LazyLock::new(|| load(resource!("pi-session.json"), PiSessionContract::validate));
 pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
     load(
         resource!("hermes-session.json"),
         HermesSessionContract::validate,
-    )
-});
-
-pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
-    LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
-pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
-    load(
-        resource!("permission-store.json"),
-        PermissionStoreContract::validate,
-    )
-});
-pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
-
-pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
-    load(
-        resource!("permission-features.json"),
-        PermissionFeaturesContract::validate,
-    )
-});
-pub(crate) static INTENT: LazyLock<IntentContract> =
-    LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
-pub(crate) static PAGE_SUBJECT: LazyLock<PageSubjectContract> = LazyLock::new(|| {
-    load(
-        resource!("page-subject.json"),
-        PageSubjectContract::validate,
     )
 });
 
@@ -111,16 +84,10 @@ pub(crate) fn force_all() {
     LazyLock::force(&PREFLIGHT);
     LazyLock::force(&STORAGE);
     LazyLock::force(&SCHEDULES);
-    LazyLock::force(&RUNTIMES);
+    LazyLock::force(&crate::runtime_names::RUNTIMES);
     LazyLock::force(&PI_SESSION);
     LazyLock::force(&HERMES_SESSION);
     LazyLock::force(&SCHEDULE_QUERIES);
-    LazyLock::force(&PERMISSIONS);
-    LazyLock::force(&PERMISSION_FEATURES);
-    LazyLock::force(&INTENT);
-    LazyLock::force(&PAGE_SUBJECT);
-    LazyLock::force(&PERMISSION_STORE);
-    LazyLock::force(&crate::engine::facts::TOOL_FACTS);
     crate::engine::force_contracts();
     LazyLock::force(&defaults::HOST);
     LazyLock::force(&defaults::MODEL);
@@ -183,11 +150,6 @@ macro_rules! wire_enum {
 }
 pub(crate) use wire_enum;
 
-/// The longest start of `text` of at most `max` bytes, cut at a character boundary.
-pub(crate) fn head(text: &str, max: usize) -> &str {
-    text.split_at(text.floor_char_boundary(max)).0
-}
-
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
         .iter()
@@ -196,7 +158,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
         })
 }
 
-fn placeholders(template: &str, names: &[&str]) -> Result<()> {
+pub(crate) fn placeholders(template: &str, names: &[&str]) -> Result<()> {
     for name in names {
         ensure!(
             template.contains(&format!("{{{name}}}")),
@@ -221,299 +183,6 @@ pub static FILES: FilesContract = FilesContract {
     private_dir_mode: 0o700,
     executable_bits: 0o111,
 };
-
-/// `config/contracts/permissions.json`: the permission vocabulary and the decision
-/// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
-/// (`training/permissions/corpus.py`), whose labels use the same words.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PermissionsContract {
-    pub vocabulary: PermissionVocabulary,
-    /// What a verified kind of document or location is about and how protected it is.
-    pub resources: BTreeMap<String, ResourceRule>,
-    pub effects: BTreeMap<EffectKind, EffectRule>,
-    /// What reaching each audience adds to an operation. An unknown audience has no entry.
-    pub audiences: BTreeMap<Audience, Outcome>,
-    /// The least risk of an operation over many sensitive items at once.
-    pub bulk_sensitive_risk: Risk,
-    pub intent: IntentRules,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PermissionVocabulary {
-    pub kinds: Vec<Kind>,
-    pub access: Vec<AccessLabel>,
-    pub action: Vec<ActionLabel>,
-    pub risks: Vec<Risk>,
-    pub categories: Vec<String>,
-    pub unknown_category: String,
-    pub reasons: Vec<Reason>,
-}
-
-impl PermissionVocabulary {
-    /// Every category and the unknown one.
-    pub(crate) fn subjects(&self) -> BTreeSet<String> {
-        (self.categories.iter())
-            .chain([&self.unknown_category])
-            .cloned()
-            .collect()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ResourceRule {
-    pub category: String,
-    pub sensitivity: Sensitivity,
-}
-
-/// What an effect amounts to, by the sensitivity of what it touches.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct EffectRule {
-    /// Whether the effect shows the resource's content to the runtime or sends it on.
-    pub exposes: bool,
-    pub none: Outcome,
-    pub low: Outcome,
-    pub medium: Outcome,
-    pub high: Outcome,
-}
-
-impl EffectRule {
-    pub(crate) fn outcome(&self, sensitivity: Sensitivity) -> Outcome {
-        match sensitivity {
-            Sensitivity::None => self.none,
-            Sensitivity::Low => self.low,
-            Sensitivity::Medium => self.medium,
-            Sensitivity::High => self.high,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Outcome {
-    pub action: ActionLabel,
-    pub risk: Risk,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentRules {
-    /// The effects each verb of an owner request can mean. A verb not listed matches nothing.
-    pub operations: BTreeMap<String, Vec<EffectKind>>,
-    /// The effect a request for access asks for, whatever the operation then does.
-    pub access_effect: EffectKind,
-    /// Verbs whose request also covers reading the resource they change: amending, editing
-    /// or filing the owner's own document reads it.
-    pub reading_verbs: BTreeSet<String>,
-    /// Words that name nothing ("my", "the", "it").
-    pub ignored_words: BTreeSet<String>,
-    /// Opening and closing quotation marks: text between them is quoted, not said.
-    pub quotes: Vec<(char, char)>,
-}
-
-impl PermissionsContract {
-    fn validate(&self) -> Result<()> {
-        let v = &self.vocabulary;
-        ensure!(v.kinds == Kind::ALL, "kinds must list every kind in order");
-        ensure!(
-            v.access == AccessLabel::ALL && v.action == ActionLabel::ALL,
-            "access and action must list every label in order"
-        );
-        ensure!(v.risks == Risk::ALL, "risks must rise from low to high");
-        ensure!(
-            v.reasons == Reason::ALL,
-            "reasons must list every reason code in order"
-        );
-        let token =
-            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '_');
-        let categories: BTreeSet<_> = v.categories.iter().collect();
-        ensure!(
-            categories.len() == v.categories.len() && v.categories.iter().all(|c| token(c)),
-            "categories must be distinct lowercase words"
-        );
-        ensure!(
-            token(&v.unknown_category) && !categories.contains(&v.unknown_category),
-            "the unknown category must not be one of the subjects"
-        );
-        for (name, rule) in &self.resources {
-            ensure!(token(name), "resource {name:?} is not a lowercase word");
-            ensure!(
-                categories.contains(&rule.category),
-                "resource {name} has the unknown category {}",
-                rule.category
-            );
-        }
-        for kind in EffectKind::ALL {
-            let Some(rule) = self.effects.get(&kind) else {
-                ensure!(
-                    kind == EffectKind::Unknown,
-                    "no rule for the {} effect",
-                    wire_name(&kind)
-                );
-                continue;
-            };
-            ensure!(kind != EffectKind::Unknown, "an unknown effect has no rule");
-            let outcomes = Sensitivity::ALL.map(|s| rule.outcome(s));
-            ensure!(
-                outcomes.iter().all(|o| o.action != ActionLabel::Unknown),
-                "the {} effect has an unknown action",
-                wire_name(&kind)
-            );
-            ensure!(
-                outcomes.windows(2).all(|w| w[0].risk <= w[1].risk),
-                "the {} effect's risk must not fall as sensitivity rises",
-                wire_name(&kind)
-            );
-        }
-        for audience in Audience::ALL {
-            let known = audience != Audience::Unknown;
-            ensure!(
-                self.audiences.contains_key(&audience) == known,
-                "audiences must rate every audience except the unknown one"
-            );
-        }
-        ensure!(
-            self.audiences
-                .values()
-                .all(|o| o.action != ActionLabel::Unknown),
-            "an audience has an unknown action"
-        );
-        for (verb, effects) in &self.intent.operations {
-            ensure!(
-                token(verb) && !effects.is_empty() && !effects.contains(&EffectKind::Unknown),
-                "intent operation {verb:?} must be a lowercase word with known effects"
-            );
-        }
-        ensure!(
-            (self.intent.reading_verbs.iter())
-                .all(|verb| self.intent.operations.contains_key(verb)),
-            "every reading verb must be an intent operation"
-        );
-        ensure!(
-            self.intent.access_effect != EffectKind::Unknown,
-            "the access effect must be a known effect"
-        );
-        ensure!(
-            !self.intent.quotes.is_empty(),
-            "no quotation marks are defined"
-        );
-        Ok(())
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PermissionStoreContract {
-    pub pragmas: Vec<(String, String)>,
-    /// What `PRAGMA quick_check` answers for an intact database.
-    pub healthy: String,
-    /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
-    pub side_files: Vec<String>,
-    pub history: HistoryText,
-    pub grants: GrantText,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HistoryText {
-    /// Each category, and the unknown one, as the owner would name it.
-    pub subjects: BTreeMap<String, String>,
-    /// The first sentence whose outcome matches, and whose source and kind match or are `null`,
-    /// describes an event.
-    pub sentences: Vec<HistorySentence>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HistorySentence {
-    pub outcome: AuditOutcome,
-    pub source: Option<Source>,
-    pub kind: Option<Kind>,
-    /// Which answer required the check; absent matches any.
-    #[serde(default)]
-    pub check: Option<CheckSource>,
-    /// Mentions `{subject}`.
-    pub text: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct GrantText {
-    pub unnamed_account: String,
-    pub scopes: ScopeText,
-    /// Each effect a grant can be limited to, as a gerund.
-    pub effects: BTreeMap<EffectKind, String>,
-    /// Mentions `{effect}`.
-    pub effect_only: String,
-    /// Mentions `{scope}` and `{effect}`.
-    pub scope_and_effect: String,
-}
-
-/// Each mentions `{target}`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ScopeText {
-    pub document: String,
-    pub folder: String,
-    pub domain: String,
-}
-
-impl PermissionStoreContract {
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.pragmas.is_empty() && !self.healthy.is_empty() && !self.side_files.is_empty(),
-            "pragmas, the health answer and side files are required"
-        );
-        ensure!(
-            (self.history.subjects.keys()).eq(&PERMISSIONS.vocabulary.subjects()),
-            "history must name every category and the unknown one"
-        );
-        for sentence in &self.history.sentences {
-            placeholders(&sentence.text, &["subject"])?;
-        }
-        for outcome in AUDIT_OUTCOMES {
-            ensure!(
-                self.history.sentences.iter().any(|s| s.outcome == outcome
-                    && s.source.is_none()
-                    && s.kind.is_none()
-                    && s.check.is_none()),
-                "the {} outcome needs a sentence for any source and kind",
-                wire_name(&outcome)
-            );
-        }
-        let text = &self.grants;
-        for scope in [
-            &text.scopes.document,
-            &text.scopes.folder,
-            &text.scopes.domain,
-        ] {
-            placeholders(scope, &["target"])?;
-        }
-        placeholders(&text.effect_only, &["effect"])?;
-        placeholders(&text.scope_and_effect, &["scope", "effect"])?;
-        for effect in EffectKind::ALL {
-            ensure!(
-                text.effects.contains_key(&effect) == (effect != EffectKind::Unknown),
-                "grant text must name every known effect"
-            );
-        }
-        Ok(())
-    }
-}
-
-pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
-    AuditOutcome::Requested,
-    AuditOutcome::Allowed,
-    AuditOutcome::Denied,
-    AuditOutcome::Revoked,
-    AuditOutcome::Dispatched,
-    AuditOutcome::Completed,
-    AuditOutcome::Failed,
-    AuditOutcome::Unknown,
-];
 
 /// JSON-RPC 2.0: the version tag and the error codes EVY sends and reads.
 #[derive(Debug)]
@@ -686,7 +355,7 @@ pub struct PreflightContract {
     pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
     /// What a hook shows the model for each of EVY's own reasons to deny a check, by its word
-    /// ([`crate::tools::permissions::Denial`]); `default` for any other.
+    /// ([`Denial`]); `default` for any other.
     pub denials: BTreeMap<String, String>,
 }
 
@@ -708,13 +377,13 @@ impl PreflightContract {
     /// What a hook may ask, in order: when a session opens, before a tool runs and after it.
     #[cfg(feature = "test-support")]
     pub fn verbs(&self) -> [&'static str; 3] {
-        crate::tools::permissions::Verb::ALL.map(crate::tools::permissions::Verb::as_str)
+        Verb::ALL.map(Verb::as_str)
     }
 
     /// How a report says an allowed call ended: completed, failed.
     #[cfg(feature = "test-support")]
     pub fn outcomes(&self) -> [&'static str; 2] {
-        crate::tools::permissions::Outcome::ALL.map(crate::tools::permissions::Outcome::as_str)
+        Outcome::ALL.map(Outcome::as_str)
     }
 
     fn validate(&self) -> Result<()> {
@@ -727,7 +396,7 @@ impl PreflightContract {
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
         );
-        let words = (crate::tools::permissions::Denial::ALL.iter())
+        let words = (Denial::ALL.iter())
             .map(|denial| denial.as_str())
             .chain(["default"]);
         ensure!(
@@ -738,6 +407,69 @@ impl PreflightContract {
             "the denials must name exactly EVY's own reasons and a default"
         );
         Ok(())
+    }
+}
+
+wire_enum! {
+    /// What a hook asks the route for.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Verb {
+        Attach => "attach",
+        Check => "check",
+        Report => "report",
+    }
+}
+
+wire_enum! {
+    /// How a hook reports that an allowed call ended.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Outcome {
+        Completed => "completed",
+        Failed => "failed",
+    }
+}
+
+wire_enum! {
+    /// A reason of EVY's own to deny a check. `preflight.json`'s `denials` holds the text a hook
+    /// shows the model for each of these words, and for nothing else but its default.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Denial {
+        Declined => "declined",
+        Expired => "expired",
+        Cancelled => "cancelled",
+        TooManyQuestions => "too_many_questions",
+        /// No turn is streaming, so the call belongs to nothing the owner asked for.
+        NoActiveTurn => "no_active_turn",
+        /// The engine cannot take the call, or could not look at its file in time.
+        Unavailable => "unavailable",
+        /// The engine took the call and did not answer in time.
+        NoAnswer => "no_answer",
+        /// A tool outside the enabled groups, the browser and EVY's own.
+        NotEnabled => "not_enabled",
+        /// A session EVY did not open on this launch.
+        UnknownSession => "unknown_session",
+        /// An empty tool call id, or one already checked this turn.
+        RepeatedCall => "repeated_call",
+        /// The path no longer leads to the target EVY checked, or the target changed.
+        Changed => "changed",
+        /// A change to EVY's own folder.
+        Protected => "protected",
+        /// An argument no checked path binds.
+        Unbound => "unbound",
+        /// A path that is not absolute, on a runtime whose folder for it EVY does not know.
+        RelativePath => "relative_path",
+        /// A path the runtime and the file system resolve to different files.
+        AmbiguousPath => "ambiguous_path",
+        StoreUnavailable => "store_unavailable",
+    }
+}
+
+/// What a hook shows the model for the reason word `reason`.
+pub fn denial(reason: &str) -> String {
+    let denials = &PREFLIGHT.denials;
+    match denials.get(reason) {
+        Some(text) => text.clone(),
+        None => format!("{} ({reason})", denials["default"]),
     }
 }
 
@@ -918,7 +650,7 @@ impl ScheduleQueries {
     }
 
     fn validate(&self) -> Result<()> {
-        let queued = format!("rank={}", crate::store::schedules::REQUESTED);
+        let queued = format!("rank={REQUESTED}");
         for (name, sql) in [
             ("schedules.sql", SCHEDULES_SQL),
             ("queued_for_schedule", self.queued_for_schedule.as_str()),
@@ -937,6 +669,36 @@ impl ScheduleQueries {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Frequency {
+    Once,
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+impl Frequency {
+    pub const ALL: [Frequency; 4] = [
+        Frequency::Once,
+        Frequency::Hourly,
+        Frequency::Daily,
+        Frequency::Weekly,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleStatus {
+    Active,
+    Paused,
+    Removed,
+}
+
+/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
+/// `rank=0` so they can use the partial index.
+pub(crate) const REQUESTED: u8 = 0;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -981,85 +743,6 @@ impl SchedulesContract {
     pub fn prompt(&self, due: &str, text: &str) -> String {
         // The task text goes last, so braces in it are never read as placeholders.
         fill(&self.prompt_template, &[("due", due), ("text", text)])
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimesContract {
-    pub labels: BTreeMap<RuntimeKind, String>,
-    pub imported_session_prefix: String,
-    pub tool_history: ToolHistory,
-    pub streams: BTreeMap<RuntimeKind, StreamFacts>,
-}
-
-/// What a runtime's ACP stream and session open show. The engine reads these, never the
-/// runtime's name; an adapter states its own ([`crate::runtime::RuntimeAdapter::stream`]).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StreamFacts {
-    /// The stream event that shows an occurrence of a call ran, one for each allowed call.
-    pub ran: Ran,
-    /// The end of a call with an empty id never shows: one still open when the turn ends, with
-    /// more starts than checks, ran unchecked.
-    pub hides_empty_id_ends: bool,
-    /// A session open that dies before the hook attached means the hook did not load.
-    pub open_dies_without_hook: bool,
-    /// The object a browser tool's result text comes in, when it comes in one.
-    pub result_envelope: Option<ResultEnvelope>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Ran {
-    /// Its start: the runtime starts only what its hook let through.
-    Start,
-    /// Its completion: the runtime reports every call it ran completed.
-    Completion,
-}
-
-/// `{"<result>": ...}` or `{"<error>": ...}`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResultEnvelope {
-    pub result: String,
-    pub error: String,
-}
-
-/// How a turn's recorded tool calls read in imported history. The record goes after the owner's
-/// request and never into the reply: a model repeats what its earlier replies look like, so a
-/// record there comes back as text in place of a tool call.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolHistory {
-    /// Appended to the request. `{runtime}` ran the turn; `{calls}` is one line per call.
-    pub note: String,
-    /// One call: its `{title}` and `{status}`.
-    pub call: String,
-    /// Follows a call that recorded its `{input}` (JSON).
-    pub input: String,
-    /// Follows a call that recorded its `{output}` (JSON).
-    pub output: String,
-    pub separator: String,
-    pub untitled: String,
-    pub no_status: String,
-}
-
-impl RuntimesContract {
-    fn validate(&self) -> Result<()> {
-        for kind in RuntimeKind::ALL {
-            ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
-            ensure!(
-                self.streams.contains_key(&kind),
-                "no stream facts for {kind:?}"
-            );
-        }
-        let history = &self.tool_history;
-        placeholders(&history.note, &["runtime", "calls"])?;
-        placeholders(&history.call, &["title", "status"])?;
-        placeholders(&history.input, &["input"])?;
-        placeholders(&history.output, &["output"])?;
-        Ok(())
     }
 }
 
@@ -1208,286 +891,6 @@ impl HermesSessionContract {
     }
 }
 
-/// `config/contracts/permission-features.json`: the ordered classifier inputs and the class order
-/// of each of the four heads, shared with `training/permissions/features.py`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PermissionFeaturesContract {
-    pub fields: Vec<FeatureField>,
-    pub targets: Vec<FeatureTarget>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FeatureField {
-    pub name: String,
-    /// Every input is categorical; deserialising rejects any other type.
-    #[serde(rename = "type")]
-    pub kind: FeatureKind,
-    #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
-    pub producer: String,
-    pub values: Vec<String>,
-    /// The value an absent fact takes. Absent evidence is never the same as verified absence.
-    pub missing: String,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum FeatureKind {
-    Categorical,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FeatureTarget {
-    pub name: String,
-    pub classes: Vec<String>,
-}
-
-impl PermissionFeaturesContract {
-    fn validate(&self) -> Result<()> {
-        let mut names = BTreeSet::new();
-        for field in &self.fields {
-            ensure!(names.insert(&field.name), "{} is repeated", field.name);
-            let values: BTreeSet<_> = field.values.iter().collect();
-            ensure!(
-                values.len() == field.values.len(),
-                "{} repeats a value",
-                field.name
-            );
-            ensure!(
-                values.contains(&field.missing),
-                "{} cannot represent a missing fact",
-                field.name
-            );
-        }
-        let mut targets = BTreeSet::new();
-        for target in &self.targets {
-            ensure!(targets.insert(&target.name), "{} is repeated", target.name);
-            let classes: BTreeSet<_> = target.classes.iter().collect();
-            ensure!(
-                !classes.is_empty() && classes.len() == target.classes.len(),
-                "{} has no classes or repeats one",
-                target.name
-            );
-        }
-        Ok(())
-    }
-}
-
-/// `config/contracts/intent.json`: the versioned prompt and response schema of local intent
-/// extraction. The schema is sent to Ollama as is, so it must name exactly the kinds, verbs and
-/// terms the host understands.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentContract {
-    pub prompt_version: String,
-    pub schema_version: String,
-    pub stream: bool,
-    pub think: bool,
-    pub options: IntentOptions,
-    pub roles: IntentRoles,
-    /// The system prompt, one line per entry.
-    pub system: Vec<String>,
-    pub user: IntentUser,
-    /// The unresolved choice reported when the owner's message does not fit the budget.
-    pub over_budget: String,
-    /// The JSON schema of a reply, sent as Ollama's `format`.
-    pub schema: serde_json::Value,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentOptions {
-    pub temperature: f64,
-    /// Context the model is loaded with: a request that could exceed it is never sent.
-    pub num_ctx: u64,
-    /// Most tokens of one reply.
-    pub num_predict: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentRoles {
-    pub system: String,
-    pub user: String,
-}
-
-/// How the user turn is laid out: the owner's message, what the owner quoted and a fixed closing
-/// section, joined by `separator`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentUser {
-    pub separator: String,
-    pub message: String,
-    pub quoted: String,
-    pub quoted_item: String,
-    /// The prompt explains selected items, which EVY never sends: this says there are none.
-    pub no_selections: String,
-    /// An empty list.
-    pub none: String,
-}
-
-/// What intent extraction and page naming each send the local model: a fresh, tool-free chat
-/// with the contract's system prompt and reply schema. The two contracts stay apart.
-pub(crate) struct Chat<'a> {
-    pub roles: &'a IntentRoles,
-    pub system: &'a [String],
-    pub stream: bool,
-    pub think: bool,
-    pub schema: &'a serde_json::Value,
-    pub options: &'a IntentOptions,
-}
-
-impl Chat<'_> {
-    /// What both contracts hold to, with their `versions`; `task` names the call in errors.
-    fn validate(&self, task: &str, versions: [&str; 2]) -> Result<()> {
-        ensure!(
-            versions.iter().all(|version| !version.trim().is_empty()),
-            "the prompt and schema need versions"
-        );
-        ensure!(!self.stream, "{task} must not stream");
-        ensure!(
-            self.options.temperature == 0.0,
-            "{task} must run at temperature zero"
-        );
-        ensure!(
-            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
-            "a reply must fit the context"
-        );
-        ensure!(!self.system.is_empty(), "no system prompt");
-        Ok(())
-    }
-
-    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
-        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
-        let Some(values) = values else {
-            bail!("the schema has no enum at {pointer}");
-        };
-        values
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<_>>()
-            .ok_or_else(|| anyhow::anyhow!("the schema enum at {pointer} is not strings"))
-    }
-}
-
-impl IntentContract {
-    pub(crate) fn chat(&self) -> Chat<'_> {
-        Chat {
-            roles: &self.roles,
-            system: &self.system,
-            stream: self.stream,
-            think: self.think,
-            schema: &self.schema,
-            options: &self.options,
-        }
-    }
-
-    fn validate(&self) -> Result<()> {
-        let chat = self.chat();
-        chat.validate("extraction", [&self.prompt_version, &self.schema_version])?;
-        ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
-        let u = &self.user;
-        placeholders(&u.message, &["text"])?;
-        placeholders(&u.quoted_item, &["text"])?;
-        placeholders(&u.quoted, &["items"])?;
-        placeholders(&u.no_selections, &[])?;
-        let request = "/properties/requests/items/properties";
-        let kinds = chat.schema_enum(&format!("{request}/kind/enum"))?;
-        ensure!(
-            kinds == Kind::ALL.iter().map(wire_name).collect(),
-            "the intent schema must offer exactly the permission kinds"
-        );
-        let verbs = chat.schema_enum(&format!("{request}/operation/enum"))?;
-        ensure!(
-            verbs.iter().eq(PERMISSIONS.intent.operations.keys()),
-            "the intent schema must offer exactly the verbs of permissions.json"
-        );
-        let terms = chat.schema_enum("/properties/constraints/items/properties/term/enum")?;
-        ensure!(
-            terms == Term::ALL.iter().map(wire_name).collect(),
-            "the intent schema must offer exactly the constraint terms"
-        );
-        Ok(())
-    }
-}
-
-/// `config/contracts/page-subject.json`: the versioned prompt and response schema with which
-/// the local model names what a web page is about, from its address and title. The schema
-/// offers exactly the permission categories and the unknown word.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PageSubjectContract {
-    pub prompt_version: String,
-    pub schema_version: String,
-    pub stream: bool,
-    pub think: bool,
-    /// The context is intent extraction's, so naming never reloads the shared model.
-    #[serde(deserialize_with = "naming_options")]
-    pub options: IntentOptions,
-    pub roles: IntentRoles,
-    pub system: Vec<String>,
-    pub user: PageSubjectUser,
-    pub schema: serde_json::Value,
-}
-
-fn naming_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IntentOptions, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Own {
-        temperature: f64,
-        num_predict: u64,
-    }
-    let own = Own::deserialize(d)?;
-    Ok(IntentOptions {
-        temperature: own.temperature,
-        num_ctx: INTENT.options.num_ctx,
-        num_predict: own.num_predict,
-    })
-}
-
-/// How the user turn is laid out: the address line, then the title line.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PageSubjectUser {
-    pub address: String,
-    pub title: String,
-    pub no_title: String,
-    pub separator: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PageSubjectReply {
-    pub subject: String,
-}
-
-impl PageSubjectContract {
-    pub(crate) fn chat(&self) -> Chat<'_> {
-        Chat {
-            roles: &self.roles,
-            system: &self.system,
-            stream: self.stream,
-            think: self.think,
-            schema: &self.schema,
-            options: &self.options,
-        }
-    }
-
-    fn validate(&self) -> Result<()> {
-        let chat = self.chat();
-        chat.validate("naming", [&self.prompt_version, &self.schema_version])?;
-        placeholders(&self.user.address, &["address"])?;
-        placeholders(&self.user.title, &["title"])?;
-        ensure!(
-            chat.schema_enum("/properties/subject/enum")? == PERMISSIONS.vocabulary.subjects(),
-            "the page subject schema must offer exactly the categories and the unknown word"
-        );
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1495,74 +898,6 @@ mod tests {
     #[test]
     fn contracts_parse_and_validate() {
         force_all();
-    }
-
-    fn permissions_json() -> serde_json::Value {
-        serde_json::from_str(resource!("permissions.json").1).unwrap()
-    }
-
-    #[test]
-    fn contracts_permissions_table_is_complete_and_strict() {
-        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
-        let edit = |change: &dyn Fn(&mut serde_json::Value)| -> Result<()> {
-            let mut v = permissions_json();
-            change(&mut v);
-            serde_json::from_value::<PermissionsContract>(v)?.validate()
-        };
-        edit(&|_| {}).unwrap();
-        let effect = wire_name(&EffectKind::Delete);
-        let unknown = PERMISSIONS.vocabulary.unknown_category.clone();
-        let resource = PERMISSIONS.resources.keys().next().unwrap().clone();
-        let reason = wire_name(&Reason::OwnerProhibited);
-        let cases: Vec<(&str, Change)> = vec![
-            (
-                "missing effect",
-                Box::new(|v| {
-                    v["effects"].as_object_mut().unwrap().remove(&effect);
-                }),
-            ),
-            (
-                "unknown effect",
-                Box::new(|v| v["effects"]["teleport"] = v["effects"][&effect].clone()),
-            ),
-            (
-                "rated unknown effect",
-                Box::new(|v| {
-                    let rated = v["effects"][&effect].clone();
-                    v["effects"][wire_name(&EffectKind::Unknown)] = rated;
-                }),
-            ),
-            (
-                "falling risk",
-                Box::new(|v| v["effects"][&effect]["high"]["risk"] = wire_name(&Risk::Low).into()),
-            ),
-            (
-                "uncategorised resource",
-                Box::new(|v| v["resources"][&resource]["category"] = unknown.clone().into()),
-            ),
-            (
-                "rated unknown audience",
-                Box::new(|v| {
-                    let rated = v["audiences"][wire_name(&Audience::New)].clone();
-                    v["audiences"][wire_name(&Audience::Unknown)] = rated;
-                }),
-            ),
-            (
-                "renamed reason",
-                Box::new(|v| v["vocabulary"]["reasons"][0] = "because".into()),
-            ),
-            (
-                "dropped reason",
-                Box::new(|v| {
-                    let reasons = v["vocabulary"]["reasons"].as_array_mut().unwrap();
-                    reasons.retain(|r| r != &serde_json::Value::from(reason.clone()));
-                }),
-            ),
-            ("extra field", Box::new(|v| v["surprise"] = true.into())),
-        ];
-        for (what, change) in cases {
-            assert!(edit(&*change).is_err(), "{what} was accepted");
-        }
     }
 
     fn mcp_json() -> serde_json::Value {

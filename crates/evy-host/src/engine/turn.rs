@@ -31,16 +31,18 @@ use tokio::time::Instant;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::{Approvals, own_stops, runtime_stops};
+use super::approval::Approvals;
 use super::hooks::{Launched, ToolCalls};
 use super::scheduler::ScheduledTurn;
-use super::{Core, Exit, Runtime, TaskMsg, hook_set};
+use super::texts::TEXT;
+use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
+use crate::api::{ChunkKind, Event, ToolView};
 use crate::config::Component;
-use crate::contracts::RUNTIMES;
-use crate::record::{ConversationBody, TurnBody, new_id, title_from_prompt};
-use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
+use crate::log::LogSink;
+use crate::record::{ConversationBody, ToolActivity, TurnBody, new_id, title_from_prompt};
+use crate::runtime::{HistoryTurn, RuntimeAdapter};
+use crate::runtime_names::{RUNTIMES, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
 use crate::tools::permissions::CheckReply;
@@ -305,35 +307,6 @@ impl SessionJob {
 }
 
 impl Core {
-    pub(super) fn admission_error(&self) -> Option<String> {
-        if self.closing.is_some() {
-            return Some("EVY is closing.".to_owned());
-        }
-        if let Some(s) = &self.switch
-            && s.admission_closed()
-        {
-            return Some(format!(
-                "EVY is switching to {}. Try again in a moment.",
-                s.to
-            ));
-        }
-        if self.turn.is_some() {
-            return Some("EVY is still answering. Wait for the reply or stop it first.".to_owned());
-        }
-        match &self.runtime {
-            Runtime::Running(_) => None,
-            Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
-            Runtime::Stopping {
-                then: super::AfterStop::Fail { why },
-                ..
-            } => Some(format!(
-                "EVY can't answer right now: {}",
-                self.stopped_text(why, &runtime_stops().stopping)
-            )),
-            _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
-        }
-    }
-
     pub(super) fn admit_prompt(
         &mut self,
         conversation_id: Option<String>,
@@ -554,7 +527,7 @@ impl Core {
     /// The runtime would run a session EVY does not decide the steps of (`what`): it is
     /// stopped.
     fn stop_not_attached(&mut self, what: &str) {
-        self.stop_runtime_itself(what, &own_stops().not_attached);
+        self.stop_runtime_itself(what, &TEXT.own_stops.not_attached);
     }
 
     fn prompt_session(&mut self, session_id: String) {
@@ -571,7 +544,7 @@ impl Core {
             match self.claim_scheduled_turn() {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.turn = None;
+                    self.retire_turn();
                     return;
                 }
                 Err(error) => {
@@ -687,12 +660,13 @@ impl Core {
             stored.status = activity.status.or_else(|| stored.status.take());
             stored.input = activity.input.or_else(|| stored.input.take());
             stored.output = activity.output.or_else(|| stored.output.take());
-            stored.clone()
+            ToolView::from(&*stored)
         } else if turn.tool_activity.len()
             < self.config.settings.engine().limits.max_tool_activities
         {
-            turn.tool_activity.push(activity.clone());
-            activity
+            let shown = ToolView::from(&activity);
+            turn.tool_activity.push(activity);
+            shown
         } else {
             return;
         };
@@ -786,16 +760,23 @@ impl Core {
     }
 
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
-    pub(super) fn finish_turn(&mut self, end: TurnEnd) {
+    /// Takes the turn out of the engine with everything that acts for it: its checks, the open
+    /// in flight, its stamp on the tool routes and what its calls kept.
+    pub(super) fn retire_turn(&mut self) -> Option<Turn> {
         self.cancel_approvals();
         if let Some(launched) = self.launched.as_mut() {
             launched.abandon_open();
         }
-        let Some(turn) = self.turn.take() else {
-            return;
-        };
+        let turn = self.turn.take()?;
         self.tool_server.publish(|stamp| stamp.turn = None);
         self.end_calls_of(turn.generation);
+        Some(turn)
+    }
+
+    pub(super) fn finish_turn(&mut self, end: TurnEnd) {
+        let Some(turn) = self.retire_turn() else {
+            return;
+        };
         let conversation_id = turn.conversation_id;
         let prompted = matches!(turn.phase, TurnPhase::Streaming { .. });
         match end {
