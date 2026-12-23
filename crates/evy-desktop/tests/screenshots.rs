@@ -13,16 +13,18 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_desktop::app_view::AppView;
+use evy_host::acp::AgentInfo;
 use evy_host::api::{
-    ActiveTurn, AgentInfo, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
+    ActiveTurn, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
     ApprovalView, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView, HostSnapshot,
     MissedSchedule, ModelState, OwnerDecision, PeerPath, PeerPathKind, PeerState, PeerStatus,
-    RuntimeDescription, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
+    RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::host_rank::HostRankSample;
 use evy_host::log::{LogLevel, LogLine};
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
+use evy_host::runtime::RuntimeDescription;
 use evy_host::runtime_names::RuntimeKind;
 use evy_host::schedule::Occurrence;
 use evy_host::store::Store;

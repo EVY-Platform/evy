@@ -11,12 +11,13 @@
 //!
 //! This module imports nothing else of the crate, so any part may use it. A contract with one
 //! user is with that user instead: the engine keeps the permission and intent contracts,
-//! [`crate::runtime_names`] what the runtimes are called.
+//! [`crate::schedule`] and its store the schedule ones, [`crate::runtime_names`] what the runtimes
+//! are called.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -45,14 +46,15 @@ pub(crate) fn load<T: DeserializeOwned>(
     value
 }
 
+/// The version EVY gives the agents and its tools' clients, and shows in the debug panel.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
 pub static PREFLIGHT: LazyLock<PreflightContract> =
     LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
 pub static STORAGE: LazyLock<StorageContract> =
     LazyLock::new(|| load(resource!("storage.json"), |_| Ok(())));
-pub static SCHEDULES: LazyLock<SchedulesContract> =
-    LazyLock::new(|| load(resource!("schedules.json"), SchedulesContract::validate));
 pub static PI_SESSION: LazyLock<PiSessionContract> =
     LazyLock::new(|| load(resource!("pi-session.json"), PiSessionContract::validate));
 pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
@@ -65,15 +67,6 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
 pub const SCHEDULES_SQL: &str = resource!("schedules.sql").1;
-pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
-    let (name, text) = resource!("schedule-queries.sql");
-    let queries = ScheduleQueries::parse(text)
-        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
-    queries
-        .validate()
-        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
-    queries
-});
 
 /// Loads and validates every embedded resource, so a broken one fails a test by name and not
 /// the first start that happens to read it.
@@ -83,11 +76,11 @@ pub(crate) fn force_all() {
     LazyLock::force(&MCP);
     LazyLock::force(&PREFLIGHT);
     LazyLock::force(&STORAGE);
-    LazyLock::force(&SCHEDULES);
+    LazyLock::force(&crate::schedule::SCHEDULES);
     LazyLock::force(&crate::runtime_names::RUNTIMES);
     LazyLock::force(&PI_SESSION);
     LazyLock::force(&HERMES_SESSION);
-    LazyLock::force(&SCHEDULE_QUERIES);
+    LazyLock::force(&crate::store::schedules::SCHEDULE_QUERIES);
     crate::engine::force_contracts();
     LazyLock::force(&defaults::HOST);
     LazyLock::force(&defaults::MODEL);
@@ -612,140 +605,6 @@ pub struct SettingsKeys {
     pub name: String,
 }
 
-/// `config/contracts/schedule-queries.sql`: rank-sensitive statements, by `-- name:`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScheduleQueries {
-    pub upsert_attempt: String,
-    pub upsert_run: String,
-    pub queued_for_schedule: String,
-    pub requested_runs: String,
-    pub attempt_open: String,
-    pub open_attempts: String,
-}
-
-impl ScheduleQueries {
-    fn parse(text: &str) -> Result<Self> {
-        let mut queries = serde_json::Map::new();
-        let mut current: Option<(String, String)> = None;
-        for line in text.lines() {
-            if let Some(name) = line.strip_prefix("-- name:") {
-                if let Some((name, sql)) = current.take() {
-                    queries.insert(name, sql.trim().into());
-                }
-                let name = name.trim().to_owned();
-                if queries.contains_key(&name) {
-                    bail!("query {name} is defined twice");
-                }
-                current = Some((name, String::new()));
-            } else if let Some((_, sql)) = current.as_mut() {
-                sql.push_str(line);
-                sql.push('\n');
-            }
-        }
-        if let Some((name, sql)) = current {
-            queries.insert(name, sql.trim().into());
-        }
-        Ok(serde_json::from_value(serde_json::Value::Object(queries))?)
-    }
-
-    fn validate(&self) -> Result<()> {
-        let queued = format!("rank={REQUESTED}");
-        for (name, sql) in [
-            ("schedules.sql", SCHEDULES_SQL),
-            ("queued_for_schedule", self.queued_for_schedule.as_str()),
-            ("requested_runs", self.requested_runs.as_str()),
-        ] {
-            ensure!(
-                sql.contains(&queued),
-                "{name} must spell a queued run as {queued} to use the partial index"
-            );
-        }
-        let active = format!("'{}'", wire_name(&ScheduleStatus::Active));
-        ensure!(
-            self.requested_runs.contains(&active),
-            "requested_runs must filter on the {active} status"
-        );
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum Frequency {
-    Once,
-    Hourly,
-    Daily,
-    Weekly,
-}
-
-impl Frequency {
-    pub const ALL: [Frequency; 4] = [
-        Frequency::Once,
-        Frequency::Hourly,
-        Frequency::Daily,
-        Frequency::Weekly,
-    ];
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ScheduleStatus {
-    Active,
-    Paused,
-    Removed,
-}
-
-/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
-/// `rank=0` so they can use the partial index.
-pub(crate) const REQUESTED: u8 = 0;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SchedulesContract {
-    /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
-    pub prompt_template: String,
-    /// Accepted `start_local` formats, tried in order, in jiff's `strptime` syntax.
-    pub start_formats: Vec<String>,
-    pub interval_hours: BTreeMap<Frequency, i64>,
-    /// Every IANA offset lies strictly inside this bound.
-    pub offset_bound_hours: i64,
-}
-
-impl SchedulesContract {
-    fn validate(&self) -> Result<()> {
-        placeholders(&self.prompt_template, &["due", "text"])?;
-        ensure!(!self.start_formats.is_empty(), "no start formats");
-        for format in &self.start_formats {
-            let written = jiff::civil::DateTime::default()
-                .strftime(format)
-                .to_string();
-            ensure!(
-                jiff::civil::DateTime::strptime(format, written).is_ok(),
-                "start format {format:?} is not one jiff can read back"
-            );
-        }
-        for frequency in Frequency::ALL {
-            let step = self.interval_hours.get(&frequency);
-            match frequency {
-                Frequency::Once => ensure!(step.is_none(), "once has no interval"),
-                _ => ensure!(
-                    step.is_some_and(|h| *h > 0),
-                    "{} needs a positive interval",
-                    wire_name(&frequency)
-                ),
-            }
-        }
-        ensure!(self.offset_bound_hours > 0, "offset bound must be positive");
-        Ok(())
-    }
-
-    pub fn prompt(&self, due: &str, text: &str) -> String {
-        // The task text goes last, so braces in it are never read as placeholders.
-        fill(&self.prompt_template, &[("due", due), ("text", text)])
-    }
-}
-
 #[derive(Debug)]
 pub struct Roles {
     pub user: &'static str,
@@ -924,32 +783,5 @@ mod tests {
         let mut unknown = mcp_json();
         unknown["tools"][0]["action"] = "launch".into();
         assert!(serde_json::from_value::<McpContract>(unknown).is_err());
-    }
-
-    #[test]
-    fn named_queries_reject_unknown_missing_and_repeated_names() {
-        let text = resource!("schedule-queries.sql").1;
-        assert!(ScheduleQueries::parse(text).is_ok());
-        let extra = format!("{text}\n-- name: surprise\nSELECT 1\n");
-        assert!(ScheduleQueries::parse(&extra).is_err());
-        let repeated = format!("{text}\n-- name: open_attempts\nSELECT 1\n");
-        assert!(ScheduleQueries::parse(&repeated).is_err());
-        let missing = text.replace("-- name: open_attempts", "-- open attempts");
-        assert!(ScheduleQueries::parse(&missing).is_err());
-    }
-
-    #[test]
-    fn queued_runs_share_the_index_predicate() {
-        let mut queries = ScheduleQueries::parse(resource!("schedule-queries.sql").1).unwrap();
-        queries.requested_runs = queries.requested_runs.replace("rank=0", "rank<1");
-        assert!(queries.validate().is_err());
-    }
-
-    #[test]
-    fn templates_fill_in_order() {
-        assert_eq!(
-            SCHEDULES.prompt("2026-01-01T00:00:00.000Z", "say {due}"),
-            "[EVY scheduled run, due 2026-01-01T00:00:00.000Z]\n\nsay {due}"
-        );
     }
 }

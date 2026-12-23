@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use super::classifier::{Score, verified};
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
 use super::policy::Prediction;
+use super::{ClassifierSource, EngineParts};
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
 pub type IntentScript =
@@ -22,8 +23,34 @@ pub type PageScript = Arc<
     dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
 >;
 
+impl EngineParts {
+    /// Answer the classifier from a script instead of the native models, for tests: an
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
+    /// table's answer stands).
+    #[must_use]
+    pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
+        self.classifier = ClassifierSource::Ready(Arc::new(ScriptedClassifier(script)));
+        self
+    }
+
+    /// Answer what each web page is about from a script instead of a model, for tests: the
+    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
+    /// naming fails, so the page is not established).
+    #[must_use]
+    pub fn with_page_script(self, script: PageScript) -> Self {
+        self.with_page_namer(Arc::new(ScriptedPages(script)))
+    }
+
+    /// Answer intent extraction from a script instead of a model, for tests: the owner's text
+    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    #[must_use]
+    pub fn with_intent_script(self, script: IntentScript) -> Self {
+        self.with_intent(Arc::new(Scripted(script)))
+    }
+}
+
 /// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
-pub(super) struct Scripted(pub IntentScript);
+struct Scripted(IntentScript);
 
 #[async_trait]
 impl IntentExtractor for Scripted {
@@ -34,7 +61,7 @@ impl IntentExtractor for Scripted {
 }
 
 /// A page namer answering from a script, for tests (see `EngineParts::with_page_script`).
-pub(super) struct ScriptedPages(pub PageScript);
+struct ScriptedPages(PageScript);
 
 #[async_trait]
 impl PageNamer for ScriptedPages {
@@ -47,7 +74,7 @@ impl PageNamer for ScriptedPages {
 
 /// A classifier answering from a script, for tests (see
 /// `EngineParts::with_classifier_script`).
-pub(super) struct ScriptedClassifier(pub ClassifierScript);
+struct ScriptedClassifier(ClassifierScript);
 
 #[async_trait]
 impl Score for ScriptedClassifier {

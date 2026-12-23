@@ -111,7 +111,7 @@ impl From<TurnRow> for ConversationTurn {
             assistant_text: turn.assistant_text,
             runtime: turn.runtime,
             scheduled: turn.scheduled.is_some(),
-            tool_activity: turn.tool_activity.iter().map(ToolView::from).collect(),
+            tool_activity: turn.tool_activity.into_iter().map(ToolView::from).collect(),
         }
     }
 }

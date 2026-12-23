@@ -101,7 +101,7 @@ group_build() {
     run clippy scripts/clippy.sh
     run doctests cargo test --workspace --locked --doc
     run shear cargo shear --locked
-    run shipped cargo check -p evy-desktop --locked
+    run shipped scripts/shipped-check.sh
     run docs docs
 }
 

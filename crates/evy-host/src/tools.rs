@@ -21,11 +21,12 @@ use tokio::sync::{mpsc, oneshot};
 use self::permissions::{PermissionReceiver, PermissionState, Stamp};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
-use crate::contracts::{MCP, McpTool, PREFLIGHT, RPC, ScheduleStatus, ToolAction};
+use crate::contracts::{APP_VERSION, MCP, McpTool, PREFLIGHT, RPC, ToolAction};
 use crate::log::LogSink;
 use crate::record::secret;
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime_names::RuntimeKind;
+use crate::schedule::ScheduleStatus;
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
@@ -322,7 +323,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 .unwrap_or(&MCP.protocols[0]);
             json!({
                 "protocolVersion": version,
-                "serverInfo": {"name": MCP.server_name, "version": crate::APP_VERSION},
+                "serverInfo": {"name": MCP.server_name, "version": APP_VERSION},
                 "capabilities": {"tools": {}},
             })
         }
@@ -529,7 +530,7 @@ mod tests {
             let result = &reply.unwrap()["result"];
             assert_eq!(result["protocolVersion"], *agreed, "{params}");
             assert_eq!(result["serverInfo"]["name"], MCP.server_name);
-            assert_eq!(result["serverInfo"]["version"], crate::APP_VERSION);
+            assert_eq!(result["serverInfo"]["version"], APP_VERSION);
             assert!(result["capabilities"]["tools"].is_object());
         }
     }

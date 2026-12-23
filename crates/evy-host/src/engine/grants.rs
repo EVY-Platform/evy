@@ -685,8 +685,7 @@ pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock
     )
 });
 
-pub(crate) const PERMISSIONS_SQL: &str =
-    include_str!("../../../../config/contracts/permissions.sql");
+const PERMISSIONS_SQL: &str = include_str!("../../../../config/contracts/permissions.sql");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -788,7 +787,7 @@ impl PermissionStoreContract {
     }
 }
 
-pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
+const AUDIT_OUTCOMES: [AuditOutcome; 8] = [
     AuditOutcome::Requested,
     AuditOutcome::Allowed,
     AuditOutcome::Denied,

@@ -29,7 +29,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use evy_host::acp::AcpConnection;
-use evy_host::api::RuntimeDescription;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::contracts::PREFLIGHT;
@@ -37,7 +36,7 @@ use evy_host::log::LogSink;
 use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::install::ProgressSink;
 use evy_host::runtime::process::LeftRunning;
-use evy_host::runtime::{HistoryTurn, RuntimeAdapter, StartedRuntime};
+use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 use evy_host::runtime_names::RuntimeKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -145,8 +144,12 @@ impl RuntimeAdapter for Hooked {
         self.inner.kind()
     }
 
-    fn context_window(&self) -> Option<u64> {
+    fn context_window(&self) -> u64 {
         self.inner.context_window()
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        self.inner.check_settings()
     }
 
     fn describe(&self) -> RuntimeDescription {

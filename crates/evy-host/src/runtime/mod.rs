@@ -9,7 +9,7 @@ pub(crate) mod commands;
 pub mod endpoints;
 #[cfg(feature = "test-support")]
 pub mod fake;
-pub mod files;
+pub(crate) mod files;
 pub mod hermes;
 pub mod install;
 pub mod native_tools;
@@ -18,14 +18,14 @@ pub mod pi_session;
 pub mod process;
 pub mod profiles;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::acp::AcpConnection;
-use crate::api::{AgentInfo, RuntimeDescription};
+use crate::acp::{AcpConnection, AgentInfo};
 use crate::contracts::fill;
 use crate::log::LogSink;
 use crate::record::{ToolActivity, TurnBody};
@@ -107,6 +107,20 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
     ))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeDescription {
+    pub kind: RuntimeKind,
+    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`
+    /// (empty for the fake adapter).
+    pub install: String,
+    /// The command a start runs (empty for the fake adapter).
+    pub command: String,
+    /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
+    pub session_cwd: String,
+    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "69377cb5"}`.
+    pub versions: BTreeMap<String, String>,
+}
+
 #[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
@@ -129,9 +143,12 @@ pub trait RuntimeAdapter: Send + Sync {
     /// `None` leaves every `~` path unresolved.
     fn file_home(&self) -> Option<PathBuf>;
 
-    /// The context the runtime plans its chats for, when it is EVY's to compare with what the
-    /// model serves.
-    fn context_window(&self) -> Option<u64>;
+    /// The context the runtime plans its chats for: the model must serve at least this much.
+    fn context_window(&self) -> u64;
+
+    /// Whether the runtime can run with its settings. The engine asks before every start, before
+    /// it prepares a switch, and before it starts the model, which is given the same settings.
+    fn check_settings(&self) -> Result<()>;
 
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.

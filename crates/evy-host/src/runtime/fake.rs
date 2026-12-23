@@ -22,20 +22,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
-use crate::api::RuntimeDescription;
 use crate::config::{AcpSettings, Settings};
 use crate::contracts::fill;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::install::ProgressSink;
-use crate::runtime::{HistoryTurn, RuntimeAdapter, StartedRuntime};
+use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 use crate::runtime_names::RuntimeKind;
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
@@ -410,6 +409,7 @@ type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Knobs {
+    refuse_settings: bool,
     fail_prepare: usize,
     fail_start: usize,
     fail_import: usize,
@@ -486,6 +486,11 @@ impl FakeAdapter {
     /// Delay between streamed chunks for agents started from now on (default in [`FAKE`]).
     pub fn set_chunk_delay_ms(&self, ms: u64) {
         self.chunk_delay_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// The runtime refuses its settings from now on, as the real ones do a context too small.
+    pub fn refuse_settings(&self) {
+        self.knobs().refuse_settings = true;
     }
 
     pub fn fail_next_prepare(&self) {
@@ -659,8 +664,13 @@ impl RuntimeAdapter for FakeAdapter {
         &FAKE.streams[&self.kind]
     }
 
-    fn context_window(&self) -> Option<u64> {
-        (self.kind == RuntimeKind::Hermes).then_some(self.context_window)
+    fn context_window(&self) -> u64 {
+        self.context_window
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        ensure!(!self.knobs().refuse_settings, "scripted settings refusal");
+        Ok(())
     }
 
     fn describe(&self) -> RuntimeDescription {

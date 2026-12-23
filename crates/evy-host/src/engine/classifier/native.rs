@@ -72,7 +72,7 @@ fn file_sha256(path: &Path) -> Result<String, LoadError> {
         }
         _ => LoadError::Library(format!("cannot read {}: {e}", path.display())),
     })?;
-    let (digest, _) = sha256_hex_read(std::io::BufReader::new(file))
+    let (digest, _) = sha256_hex_read(file)
         .map_err(|e| LoadError::Library(format!("cannot read {}: {e}", path.display())))?;
     Ok(digest)
 }

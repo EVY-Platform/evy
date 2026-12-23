@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::features;
-use crate::contracts::wire_name;
+use crate::contracts::{load, wire_name};
 use crate::engine::classifier::features::PERMISSION_FEATURES;
 use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
 use crate::engine::policy::{Facts, Place, Recurrence, Resource, Route, Scope, Visibility};
@@ -118,16 +118,16 @@ pub(super) fn force_contracts() {
     LazyLock::force(&PROJECTION);
 }
 
+const PROJECTION_JSON: &str =
+    include_str!("../../../../../config/contracts/permission-projection.json");
 static PROJECTION: LazyLock<Projection> = LazyLock::new(|| {
-    let name = "config/contracts/permission-projection.json";
-    let rules: Projection = crate::contracts::embedded(
-        name,
-        include_str!("../../../../../config/contracts/permission-projection.json"),
-    );
-    rules
-        .validate()
-        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
-    rules
+    load(
+        (
+            "config/contracts/permission-projection.json",
+            PROJECTION_JSON,
+        ),
+        Projection::validate,
+    )
 });
 
 /// Whether `name` is the wire name of a `T`.

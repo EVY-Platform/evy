@@ -218,8 +218,8 @@ fn invalid_overrides_name_the_variable_without_echoing_secrets() {
     }
 }
 
-/// Each runtime refuses its own bad settings when it starts, before installing anything, and the
-/// start stays failed.
+/// Each runtime refuses its own bad settings when it starts, before Ollama is given them or
+/// anything is installed, and the start stays failed.
 #[tokio::test]
 async fn a_runtime_fails_to_start_on_settings_it_cannot_run_with() {
     for case in fixture().rejected_at_start {
@@ -232,9 +232,10 @@ async fn a_runtime_fails_to_start_on_settings_it_cannot_run_with() {
             std::sync::Arc::new(PiAdapter::new(&config)),
             std::sync::Arc::new(HermesAdapter::new(&config)),
         ];
+        let model = std::sync::Arc::new(NoopModelManager::new());
         let parts = EngineParts::new(
             adapters.into_iter().map(|a| (a.kind(), a)).collect(),
-            std::sync::Arc::new(NoopModelManager::new()),
+            model.clone(),
             SyncConfig::disabled(),
         );
         let mut host = Engine::start_with(config, parts).unwrap();
@@ -253,6 +254,7 @@ async fn a_runtime_fails_to_start_on_settings_it_cannot_run_with() {
             panic!("{:?} started", case.env);
         };
         assert!(error.contains(&case.names), "{error}");
+        assert_eq!(model.starts(), 0, "{:?} reached the model", case.env);
         assert_eq!(
             std::fs::read_dir(dir.join("runtimes/installs")).map_or(0, Iterator::count),
             0

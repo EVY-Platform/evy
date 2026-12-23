@@ -231,7 +231,7 @@ pub(crate) enum EnvTarget {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClassifierSettings {
     /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
-    /// runtime ([`HostConfig::classifier_library`] can name another).
+    /// runtime ([`crate::config::HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
     /// Bound on one prediction, queueing included. A later result is dropped.
     #[serde(

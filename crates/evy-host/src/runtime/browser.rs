@@ -27,7 +27,9 @@ use crate::runtime::files::path_text;
 use crate::runtime::install::app::AppRecipe;
 use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan, ProgressSink};
 use crate::runtime::native_tools;
-use crate::runtime_names::{Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup};
+use crate::runtime_names::{
+    Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
+};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
@@ -247,14 +249,8 @@ impl Catalog {
     fn is_server_tool(&self, tool: &str) -> bool {
         self.servers
             .keys()
-            .any(|server| tool.starts_with(&tools_prefix(server)))
+            .any(|server| tool.starts_with(&mcp_tool_name(server, "")))
     }
-}
-
-/// How both runtimes name the tools of the MCP server `server`: this prefix and the tool's own
-/// name.
-fn tools_prefix(server: &str) -> String {
-    format!("mcp__{}__", server.replace('-', "_"))
 }
 
 fn servers_plan() -> Result<&'static Plan> {
@@ -462,7 +458,7 @@ fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
-        tools: native_tools::server_tools(&tools_prefix(&entry.server)),
+        tools: native_tools::server_tools(&mcp_tool_name(&entry.server, "")),
         first_step: FirstStep::of(choice.browser),
     })
 }

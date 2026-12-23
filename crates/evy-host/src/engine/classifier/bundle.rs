@@ -16,19 +16,17 @@ use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
 use crate::config::Os;
+use crate::contracts::load;
 use crate::digest::sha256_hex;
 use crate::engine::classifier::features::{FeatureKind, PERMISSION_FEATURES};
 
+const CONTRACT_JSON: &str =
+    include_str!("../../../../../config/contracts/permission-classifier.json");
 pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
-    let name = "config/contracts/permission-classifier.json";
-    let contract: ClassifierContract = crate::contracts::embedded(
-        name,
-        include_str!("../../../../../config/contracts/permission-classifier.json"),
-    );
-    contract
-        .validate()
-        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
-    contract
+    load(
+        ("config/contracts/permission-classifier.json", CONTRACT_JSON),
+        ClassifierContract::validate,
+    )
 });
 
 /// Digests of the compiled-in contracts a bundle must have been exported against.

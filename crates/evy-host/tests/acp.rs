@@ -14,10 +14,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use evy_host::acp::{
-    AcpConnection, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
+    AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
     ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
 };
-use evy_host::api::AgentInfo;
 use evy_host::config::timing::millis;
 use evy_host::contracts::fill;
 use evy_host::log::{LogLevel, LogLine, LogSink};

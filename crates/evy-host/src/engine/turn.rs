@@ -759,9 +759,10 @@ impl Core {
         });
     }
 
-    /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     /// Takes the turn out of the engine with everything that acts for it: its checks, the open
-    /// in flight, its stamp on the tool routes and what its calls kept.
+    /// in flight, its stamp on the tool routes and what its calls kept. Reports nothing:
+    /// [`Self::finish_turn`] does that, except for a scheduled turn withdrawn before its claim,
+    /// which nobody saw, and at shutdown, which sends its own event.
     pub(super) fn retire_turn(&mut self) -> Option<Turn> {
         self.cancel_approvals();
         if let Some(launched) = self.launched.as_mut() {
@@ -773,6 +774,7 @@ impl Core {
         Some(turn)
     }
 
+    /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         let Some(turn) = self.retire_turn() else {
             return;

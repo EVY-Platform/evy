@@ -54,7 +54,7 @@ pub(super) fn encode(facts: &Map<String, Value>) -> Result<Vec<String>> {
 
 const FEATURES_JSON: &str =
     include_str!("../../../../../config/contracts/permission-features.json");
-pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
+pub(super) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
     load(
         ("config/contracts/permission-features.json", FEATURES_JSON),
         PermissionFeaturesContract::validate,
@@ -65,14 +65,14 @@ pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = La
 /// of each of the four heads, shared with `training/permissions/features.py`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PermissionFeaturesContract {
+pub(super) struct PermissionFeaturesContract {
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FeatureField {
+pub(super) struct FeatureField {
     pub name: String,
     /// Every input is categorical; deserialising rejects any other type.
     #[serde(rename = "type")]
@@ -86,13 +86,13 @@ pub(crate) struct FeatureField {
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum FeatureKind {
+pub(super) enum FeatureKind {
     Categorical,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FeatureTarget {
+pub(super) struct FeatureTarget {
     pub name: String,
     pub classes: Vec<String>,
 }

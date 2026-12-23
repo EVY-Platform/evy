@@ -49,9 +49,9 @@ use serde_json::Value;
 
 use super::intent::PageQuestion;
 use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
-use crate::contracts::{Denial, fill, load};
+use crate::contracts::{Denial, MCP, load};
 use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
-use crate::runtime_names::RuntimeKind;
+use crate::runtime_names::{RuntimeKind, mcp_tool_name};
 use anyhow::{Result, ensure};
 #[cfg(test)]
 pub(crate) use observe::observe;
@@ -69,7 +69,6 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
-    pub own_tools: OwnTools,
     pub native_questions: NativeQuestions,
 }
 
@@ -80,16 +79,6 @@ pub(crate) struct NativeQuestions {
     pub command: String,
     pub tool: String,
     pub arguments: String,
-}
-
-/// How a runtime names a tool of EVY's own MCP server.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnTools {
-    /// With `{server}` and `{tool}`, each with every character but ASCII letters and digits
-    /// replaced by `separator`.
-    pub name: String,
-    pub separator: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,26 +248,8 @@ impl ToolFacts {
 
 /// The names the runtimes call the tools of EVY's own MCP server by.
 pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let own = &TOOL_FACTS.own_tools;
-    let clean = |text: &str| -> String {
-        (text.chars())
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_string()
-                } else {
-                    own.separator.clone()
-                }
-            })
-            .collect()
-    };
-    let server = clean(&crate::contracts::MCP.server_name);
-    (crate::contracts::MCP.tools.iter())
-        .map(|tool| {
-            fill(
-                &own.name,
-                &[("server", &server), ("tool", &clean(&tool.name))],
-            )
-        })
+    (MCP.tools.iter())
+        .map(|tool| mcp_tool_name(&MCP.server_name, &tool.name))
         .collect()
 });
 

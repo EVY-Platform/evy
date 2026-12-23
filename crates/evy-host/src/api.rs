@@ -10,14 +10,16 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::oneshot;
 
+use crate::acp::AgentInfo;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::contracts::APP_VERSION;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::record::ToolActivity;
+use crate::runtime::RuntimeDescription;
 use crate::runtime_names::RuntimeKind;
 use crate::schedule::Occurrence;
 
@@ -132,17 +134,33 @@ pub enum ToolStatus {
     Failed,
 }
 
+impl ToolStatus {
+    fn of(activity: &ToolActivity) -> Self {
+        match activity.status.as_deref() {
+            Some("completed") => ToolStatus::Completed,
+            Some("failed") => ToolStatus::Failed,
+            Some("pending") => ToolStatus::Queued,
+            _ => ToolStatus::Running,
+        }
+    }
+}
+
+impl From<ToolActivity> for ToolView {
+    fn from(activity: ToolActivity) -> Self {
+        ToolView {
+            status: ToolStatus::of(&activity),
+            id: activity.id,
+            title: activity.title,
+        }
+    }
+}
+
 impl From<&ToolActivity> for ToolView {
     fn from(activity: &ToolActivity) -> Self {
         ToolView {
+            status: ToolStatus::of(activity),
             id: activity.id.clone(),
             title: activity.title.clone(),
-            status: match activity.status.as_deref() {
-                Some("completed") => ToolStatus::Completed,
-                Some("failed") => ToolStatus::Failed,
-                Some("pending") => ToolStatus::Queued,
-                _ => ToolStatus::Running,
-            },
         }
     }
 }
@@ -429,7 +447,7 @@ impl HostSnapshot {
             host_id: host_id.into(),
             name: name.into(),
             data_dir: data_dir.into(),
-            app_version: crate::APP_VERSION.to_string(),
+            app_version: APP_VERSION.to_string(),
             host_rank: None,
             schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
@@ -668,31 +686,6 @@ pub struct ActiveTurn {
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeDescription {
-    pub kind: RuntimeKind,
-    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`
-    /// (empty for the fake adapter).
-    pub install: String,
-    /// The command a start runs (empty for the fake adapter).
-    pub command: String,
-    /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
-    pub session_cwd: String,
-    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "69377cb5"}`.
-    pub versions: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    /// `agentInfo.name` (empty if the agent sent none).
-    pub name: String,
-    /// `agentInfo.version` (empty if the agent sent none).
-    pub version: String,
-    pub protocol_version: u32,
-    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: Value,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

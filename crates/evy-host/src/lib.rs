@@ -27,6 +27,3 @@ pub mod utc;
 /// extractor and matcher over JSON. See `engine::intent::benchmark`.
 #[cfg(feature = "test-support")]
 pub use engine::intent::benchmark as intent_benchmark;
-
-/// Version shown in the debug panel (`HostSnapshot::app_version`).
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

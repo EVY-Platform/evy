@@ -50,12 +50,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
-use defaults::{EnvTarget, HOST, MODEL};
+use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
 use iroh::SecretKey;
 use url::Url;
 
-use crate::config::defaults::{ClassifierSettings, ENV};
 use crate::contracts::wire_name;
 use crate::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 pub use environment::Environment;
@@ -836,7 +835,7 @@ pub fn short_id(host_id: &str) -> &str {
     host_id.get(..8).unwrap_or(host_id)
 }
 
-pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
+fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for group in groups {
         ensure!(

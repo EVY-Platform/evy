@@ -41,7 +41,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
-use crate::api::RuntimeDescription;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::contracts::PI_SESSION;
 use crate::log::LogSink;
@@ -53,8 +52,8 @@ use crate::runtime::install::{self, Installed, Installer, ProgressSink};
 use crate::runtime::native_tools::CommandEnvironment;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
-    HistoryTurn, RuntimeAdapter, StartedRuntime, native_tools, pi_session, profiles,
-    valid_session_id,
+    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
+    profiles, valid_session_id,
 };
 use crate::runtime_names::RuntimeKind;
 
@@ -363,8 +362,12 @@ impl RuntimeAdapter for PiAdapter {
         Some(self.layout.pi_home())
     }
 
-    fn context_window(&self) -> Option<u64> {
-        None
+    fn context_window(&self) -> u64 {
+        self.model.pi_context()
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        profiles::check_pi_settings(&self.model)
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -387,7 +390,6 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        profiles::check_pi_settings(&self.model)?;
         progress.report("checking the Pi install…");
         self.installer
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
@@ -535,8 +537,7 @@ mod tests {
     use crate::runtime::files::block_atomic_write;
     use crate::runtime::process::ProcessRecord;
     use crate::runtime::tests::{in_install, started};
-    use crate::runtime_names::BrowserTarget;
-    use crate::runtime_names::ToolGroup;
+    use crate::runtime_names::{BrowserTarget, ToolGroup};
     use serde_json::json;
 
     use crate::contracts::fill;

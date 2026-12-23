@@ -303,7 +303,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/digest.rs"><code>digest.rs</code></a></td><td>SHA-256 as hex.</td></tr>
         <tr><td><a href="../crates/evy-host/src/text.rs"><code>text.rs</code></a></td><td>Cutting text at a byte limit.</td></tr>
         <tr><td><a href="../crates/evy-host/src/utc.rs"><code>utc.rs</code></a></td><td>Epoch milliseconds as UTC text.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types, and what the chat shows of a tool call.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types, and what the chat shows of a tool call. Imports the agent's and the runtime's descriptions from <code>acp.rs</code> and <code>runtime/mod.rs</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, snapshots and shutdown.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the saved peer list and of sync's allowlist.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td></tr>
@@ -328,12 +328,12 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama intent extractor.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>The CatBoost classifier worker that scores every native operation, and its startup.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings, cached sessions and the history reads the UI gets.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>schedule.rs</code></a></td><td>Local recurrence rules, UTC occurrences and run states.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results, with their named queries.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>schedule.rs</code></a></td><td>The schedule contract, local recurrence rules, UTC occurrences and run states.</td></tr>
         <tr><td><a href="../crates/evy-host/src/record.rs"><code>record.rs</code></a></td><td>Record types, the tool calls saved with a turn, decoding, IDs and conversation titles.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td><td>The private <code>/permissions</code> route: <code>attach</code>, <code>check</code> and <code>report</code>.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout, and what the agent says of itself.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td><td>Validates <code>session/request_permission</code> and guarantees one answer.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama discovery, startup, model downloads and status.</td></tr>
         <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td></tr>
@@ -351,8 +351,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Runtimes</th></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, session ID checks and the history an import writes.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime_names.rs"><code>runtime_names.rs</code></a></td><td>What the host calls the runtimes, their tool groups and the browsers, with the facts of each runtime.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, runtime descriptions, session ID checks and the history an import writes.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime_names.rs"><code>runtime_names.rs</code></a></td><td>What the host calls the runtimes, their tool groups and the browsers, with the facts of each runtime and how both name an MCP server's tools.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/files.rs"><code>runtime/files.rs</code></a></td><td>Atomic writes of the files EVY generates.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/endpoints.rs"><code>runtime/endpoints.rs</code></a></td><td>Where a launch reaches EVY's tools and its permission route, with that launch's credential.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a></td><td>Downloads pinned toolchains and runtimes, checks their hashes, installs them into digest-named folders and finds an intact install.</td></tr>
@@ -1078,7 +1078,7 @@ sequenceDiagram
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>
-    <li><strong>Context.</strong> <code>EVY_OLLAMA_CONTEXT_LENGTH</code> defaults to 65,536 tokens and must allow at least 64,000 for Hermes. Pi uses the same window unless <code>EVY_PI_CONTEXT_LENGTH</code> sets a smaller one. Pi checks its output and compaction budgets against that window when it starts, and Hermes its minimum: a bad value is a failed start, not a rejected launch. Pi compacts 6,144 tokens before its window is full (<code>compaction.reserveTokens</code>): the 4,096 tokens it always keeps free, plus its 2,048-token reply.</li>
+    <li><strong>Context.</strong> <code>EVY_OLLAMA_CONTEXT_LENGTH</code> defaults to 65,536 tokens and must allow at least 64,000 for Hermes. Pi uses the same window unless <code>EVY_PI_CONTEXT_LENGTH</code> sets a smaller one. Pi checks its output and compaction budgets against that window when it starts, and Hermes its minimum: a bad value is a failed start, not a rejected launch, and EVY does not start Ollama with it. EVY logs a warning when the model serves less than the runtime's window. Pi compacts 6,144 tokens before its window is full (<code>compaction.reserveTokens</code>): the 4,096 tokens it always keeps free, plus its 2,048-token reply.</li>
   </ul>
   <figure>
     <div class="scroll">

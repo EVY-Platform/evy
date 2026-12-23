@@ -18,7 +18,7 @@ use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::install;
-use evy_host::runtime::native_tools::{self};
+use evy_host::runtime::native_tools;
 use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error};

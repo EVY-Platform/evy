@@ -11,8 +11,7 @@
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use evy_host::api::AgentInfo;
+use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::config::{Environment, Settings};
 use evy_host::contracts::{ACP, fill};
 use evy_host::log::{LogLevel, LogSink};

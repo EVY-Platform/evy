@@ -16,16 +16,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use evy_host::acp::TurnOutcome;
 use evy_host::api::{Command, Event};
-use evy_host::contracts::ScheduleStatus;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::log::{LogLevel, LogSink};
 use evy_host::record::TurnBody;
 use evy_host::runtime::install::ProgressSink;
-use evy_host::runtime::native_tools::{self};
+use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{RuntimeAdapter, profiles};
 use evy_host::runtime_names::{RuntimeKind, ToolGroup};
-use evy_host::schedule::RunState;
+use evy_host::schedule::{RunState, ScheduleStatus};
 use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::IgnoredAny;

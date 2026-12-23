@@ -65,15 +65,14 @@ use agent_client_protocol_schema::v1::{
     SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::api::AgentInfo;
 use crate::config::{AcpSettings, Component};
-use crate::contracts::{ACP, RPC};
+use crate::contracts::{ACP, APP_VERSION, RPC};
 use crate::log::LogSink;
 use crate::record::ToolActivity;
 use crate::text::clip;
@@ -82,6 +81,17 @@ pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
     RequestKey, ResolveError, ToolKind, WireId,
 };
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// `agentInfo.name` (empty if the agent sent none).
+    pub name: String,
+    /// `agentInfo.version` (empty if the agent sent none).
+    pub version: String,
+    pub protocol_version: u32,
+    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
+    pub capabilities: Value,
+}
 
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
 /// ends with exactly one `Done` (also when the connection dies).
@@ -1514,7 +1524,7 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
 fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
         .client_capabilities(ClientCapabilities::default())
-        .client_info(Implementation::new(ACP.client_name, crate::APP_VERSION))
+        .client_info(Implementation::new(ACP.client_name, APP_VERSION))
 }
 
 #[cfg(test)]
@@ -2230,7 +2240,7 @@ pub(crate) mod tests {
     fn initialize_names_this_build_and_offers_no_files_or_terminal() {
         let params = to_params(&initialize_request()).unwrap();
         assert_eq!(params["clientInfo"]["name"], ACP.client_name);
-        assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
+        assert_eq!(params["clientInfo"]["version"], APP_VERSION);
         let offered = &params["clientCapabilities"];
         assert_eq!(offered["fs"]["readTextFile"], false);
         assert_eq!(offered["fs"]["writeTextFile"], false);

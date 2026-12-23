@@ -13,7 +13,7 @@ pub(crate) fn path_text(path: &Path) -> Result<&str> {
 /// Write `bytes` to `path` atomically: write `<path>.tmp` (for Pi not `*.jsonl`, so pi-acp never
 /// scans it), fsync, rename. Creates the parent directory. Used for the adapters' config and
 /// import files.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_with(path, bytes, |name| std::fs::File::create(name))
 }
 

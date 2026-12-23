@@ -1,14 +1,85 @@
 //! Immutable schedule revisions and occurrence events share the normal replicated log.
 //! SQL projects them in deterministic order, including histories received after a partition.
 
-use anyhow::{Context, Result, ensure};
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::{Store, append_conversation_if_absent, append_in};
-use crate::contracts::{REQUESTED, SCHEDULE_QUERIES, ScheduleStatus};
+use crate::contracts::{SCHEDULES_SQL, wire_name};
 use crate::record::{ConversationBody, Record, RecordKind, new_id};
-use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule};
+use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule, ScheduleStatus};
+
+const SCHEDULE_QUERIES_SQL: &str =
+    include_str!("../../../../config/contracts/schedule-queries.sql");
+pub(crate) static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
+    ScheduleQueries::parse(SCHEDULE_QUERIES_SQL)
+        .and_then(|queries| queries.validate().map(|()| queries))
+        .unwrap_or_else(|e| {
+            panic!("packaged config/contracts/schedule-queries.sql is invalid: {e:#}")
+        })
+});
+
+/// `config/contracts/schedule-queries.sql`: rank-sensitive statements, by `-- name:`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScheduleQueries {
+    pub upsert_attempt: String,
+    pub upsert_run: String,
+    pub queued_for_schedule: String,
+    pub requested_runs: String,
+    pub attempt_open: String,
+    pub open_attempts: String,
+}
+
+impl ScheduleQueries {
+    fn parse(text: &str) -> Result<Self> {
+        let mut queries = serde_json::Map::new();
+        let mut current: Option<(String, String)> = None;
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("-- name:") {
+                if let Some((name, sql)) = current.take() {
+                    queries.insert(name, sql.trim().into());
+                }
+                let name = name.trim().to_owned();
+                if queries.contains_key(&name) {
+                    bail!("query {name} is defined twice");
+                }
+                current = Some((name, String::new()));
+            } else if let Some((_, sql)) = current.as_mut() {
+                sql.push_str(line);
+                sql.push('\n');
+            }
+        }
+        if let Some((name, sql)) = current {
+            queries.insert(name, sql.trim().into());
+        }
+        Ok(serde_json::from_value(serde_json::Value::Object(queries))?)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let queued = format!("rank={REQUESTED}");
+        for (name, sql) in [
+            ("schedules.sql", SCHEDULES_SQL),
+            ("queued_for_schedule", self.queued_for_schedule.as_str()),
+            ("requested_runs", self.requested_runs.as_str()),
+        ] {
+            ensure!(
+                sql.contains(&queued),
+                "{name} must spell a queued run as {queued} to use the partial index"
+            );
+        }
+        let active = format!("'{}'", wire_name(&ScheduleStatus::Active));
+        ensure!(
+            self.requested_runs.contains(&active),
+            "requested_runs must filter on the {active} status"
+        );
+        Ok(())
+    }
+}
 
 pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Result<()> {
     ensure!(
@@ -42,6 +113,10 @@ pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Res
     )?;
     Ok(())
 }
+
+/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
+/// `rank=0` so they can use the partial index.
+const REQUESTED: u8 = 0;
 
 /// From here up, the occurrence reached a runtime.
 const STARTED: u8 = 2;
@@ -545,7 +620,7 @@ struct ScheduledTurnFixture {
 }
 
 #[cfg(test)]
-static TEST_FX: std::sync::LazyLock<TestFixture> = std::sync::LazyLock::new(|| {
+static TEST_FX: LazyLock<TestFixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../config/fixtures/host/schedules.json"
     ))
@@ -562,7 +637,7 @@ impl Store {
             created_at_ms: h.created_at_ms,
         };
         let recurrence = Recurrence {
-            frequency: crate::contracts::Frequency::Hourly,
+            frequency: crate::schedule::Frequency::Hourly,
             start_local: h.start_local.clone(),
             timezone: h.timezone.clone(),
         };
@@ -580,10 +655,29 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::Frequency;
     use crate::record::TurnBody;
     use crate::runtime_names::RuntimeKind;
+    use crate::schedule::Frequency;
     use crate::store::InsertOutcome;
+
+    #[test]
+    fn named_queries_reject_unknown_missing_and_repeated_names() {
+        let text = SCHEDULE_QUERIES_SQL;
+        assert!(ScheduleQueries::parse(text).is_ok());
+        let extra = format!("{text}\n-- name: surprise\nSELECT 1\n");
+        assert!(ScheduleQueries::parse(&extra).is_err());
+        let repeated = format!("{text}\n-- name: open_attempts\nSELECT 1\n");
+        assert!(ScheduleQueries::parse(&repeated).is_err());
+        let missing = text.replace("-- name: open_attempts", "-- open attempts");
+        assert!(ScheduleQueries::parse(&missing).is_err());
+    }
+
+    #[test]
+    fn queued_runs_share_the_index_predicate() {
+        let mut queries = ScheduleQueries::parse(SCHEDULE_QUERIES_SQL).unwrap();
+        queries.requested_runs = queries.requested_runs.replace("rank=0", "rank<1");
+        assert!(queries.validate().is_err());
+    }
 
     fn fx() -> &'static TestFixture {
         &TEST_FX

@@ -1,9 +1,9 @@
 //! The engine: one `select!` loop that owns all host state (`Core`).
 //!
 //! - **Startup:** validate the configuration → take the lock → open the store → load or create
-//!   the secret key → start sync → `cleanup()` both adapters → start the model manager →
-//!   `prepare` + `start` the saved runtime. A model identity change marks each runtime's cached
-//!   sessions dirty before any can be reused.
+//!   the secret key → start sync → `cleanup()` both adapters → start the model manager, unless
+//!   the saved runtime refuses its settings → `prepare` + `start` the saved runtime. A model
+//!   identity change marks each runtime's cached sessions dirty before any can be reused.
 //! - **One turn at a time per host** (`turn.rs`). A prompt sent while `Busy` is rejected.
 //! - **The loop never waits.** Long work (prepare, start, stop, import, load) runs in spawned
 //!   tasks that report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always
@@ -189,28 +189,9 @@ impl EngineParts {
         self
     }
 
-    /// Answer the classifier from a script instead of the native models, for tests: an
-    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
-    /// table's answer stands).
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn with_classifier_script(mut self, script: scripts::ClassifierScript) -> Self {
-        self.classifier = ClassifierSource::Ready(Arc::new(scripts::ScriptedClassifier(script)));
-        self
-    }
-
     pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
         self.pages = pages;
         self
-    }
-
-    /// Answer what each web page is about from a script instead of a model, for tests: the
-    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
-    /// naming fails, so the page is not established).
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn with_page_script(self, script: scripts::PageScript) -> Self {
-        self.with_page_namer(Arc::new(scripts::ScriptedPages(script)))
     }
 
     fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
@@ -220,14 +201,6 @@ impl EngineParts {
     pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
         self.intent = intent;
         self
-    }
-
-    /// Answer intent extraction from a script instead of a model, for tests: the owner's text
-    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn with_intent_script(self, script: scripts::IntentScript) -> Self {
-        self.with_intent(Arc::new(scripts::Scripted(script)))
     }
 }
 
@@ -764,6 +737,7 @@ pub(crate) struct Core {
     store_feed: broadcast::Receiver<Record>,
     log_rx: mpsc::UnboundedReceiver<LogLine>,
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
+    /// `None` until the model manager is started.
     model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
 
     events: mpsc::UnboundedSender<Event>,
@@ -901,14 +875,26 @@ impl Core {
         self.refresh_grants();
         self.start_classifier(&classifier);
 
+        // Ollama is given the runtime's context when it starts and EVY never stops it, so settings
+        // the runtime refuses must not reach it. The launch below fails on them and says why.
+        if self.adapter(self.selected).check_settings().is_ok() {
+            self.start_model();
+        }
+
+        self.launch(self.selected, StartReason::Initial, true);
+        self.recover_schedules();
+    }
+
+    /// Starts the model manager, once: for the first runtime that accepts its settings.
+    fn start_model(&mut self) {
+        if self.model_rx.is_some() {
+            return;
+        }
         self.model.start(self.log.clone());
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();
         self.model_rx = Some(model);
         self.check_model_context();
-
-        self.launch(self.selected, StartReason::Initial, true);
-        self.recover_schedules();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -1302,6 +1288,11 @@ impl Core {
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
         let work = async move {
+            // Every start passes here, a rollback to a runtime that never ran included.
+            if let Err(e) = target.check_settings() {
+                let result = Err(e.context(format!("preparing {kind}")));
+                return TaskMsg::Started { op, result };
+            }
             if prepare {
                 let progress_tx = tx.clone();
                 let progress = ProgressSink::new(move |step| {
@@ -1663,9 +1654,7 @@ impl Core {
     }
 
     fn check_model_context(&mut self) {
-        let Some(expected) = self.adapter(self.selected).context_window() else {
-            return;
-        };
+        let expected = self.adapter(self.selected).context_window();
         if let Some(len) = self.snap.model.context_length
             && len < expected
             && self.context_warned != Some(len)

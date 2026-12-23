@@ -5,34 +5,69 @@ use std::fmt;
 
 use crate::contracts::{MCP, PREFLIGHT};
 
-/// Where a launch's hook asks, with this launch's token.
+/// A loopback address and the token it takes. `Debug` leaves the token out.
 #[derive(Clone, PartialEq, Eq)]
-pub struct HookEndpoint {
+struct Credential {
     url: String,
     token: String,
 }
 
-impl HookEndpoint {
-    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
-        HookEndpoint {
+impl Credential {
+    fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        Credential {
             url: url.into(),
             token: token.into(),
         }
     }
 
+    fn authorization(&self, scheme: &str) -> String {
+        format!("{scheme} {}", self.token)
+    }
+
+    /// The values at these JSON pointers in `config/fixtures/host/tools.json`.
+    #[cfg(test)]
+    fn fixture(url: &str, token: &str) -> Self {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
+                .expect("tools fixture");
+        let text = |pointer: &str| {
+            (fixture.pointer(pointer).and_then(serde_json::Value::as_str))
+                .unwrap_or_else(|| panic!("no {pointer} in the tools fixture"))
+        };
+        Self::new(text(url), text(token))
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credential")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a launch's hook asks, with this launch's token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookEndpoint(Credential);
+
+impl HookEndpoint {
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        HookEndpoint(Credential::new(url, token))
+    }
+
     pub fn url(&self) -> &str {
-        &self.url
+        &self.0.url
     }
 
     pub fn token(&self) -> &str {
-        &self.token
+        &self.0.token
     }
 
     pub(crate) fn env(&self) -> [(String, String); 2] {
         let names = &PREFLIGHT.environment;
         [
-            (names.url.clone(), self.url.clone()),
-            (names.token.clone(), self.token.clone()),
+            (names.url.clone(), self.0.url.clone()),
+            (names.token.clone(), self.0.token.clone()),
         ]
     }
 
@@ -46,51 +81,34 @@ impl HookEndpoint {
     }
 
     pub fn authorization(&self) -> String {
-        format!("{} {}", PREFLIGHT.authorization_scheme, self.token)
+        self.0.authorization(&PREFLIGHT.authorization_scheme)
     }
 
     /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        let f: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
-                .expect("tools fixture");
-        let f = &f["permissions"];
-        Self::new(
-            f["url"].as_str().expect("fixture url"),
-            f["token"].as_str().expect("fixture token"),
-        )
+        HookEndpoint(Credential::fixture(
+            "/permissions/url",
+            "/permissions/token",
+        ))
     }
 }
 
-impl fmt::Debug for HookEndpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HookEndpoint")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct ToolEndpoint {
-    url: String,
-    token: String,
-}
+/// Where a runtime's model calls EVY's own tools, with that runtime's token.
+#[derive(Clone, Debug)]
+pub(crate) struct ToolEndpoint(Credential);
 
 impl ToolEndpoint {
     pub(crate) fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
-        ToolEndpoint {
-            url: url.into(),
-            token: token.into(),
-        }
+        ToolEndpoint(Credential::new(url, token))
     }
 
     pub(crate) fn url(&self) -> &str {
-        &self.url
+        &self.0.url
     }
 
     pub(crate) fn authorization(&self) -> String {
-        format!("{} {}", MCP.authorization_scheme, self.token)
+        self.0.authorization(&MCP.authorization_scheme)
     }
 
     pub(crate) fn server_name(&self) -> &str {
@@ -100,22 +118,11 @@ impl ToolEndpoint {
     /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self::from_fixture("current")
+        ToolEndpoint(Credential::fixture("/url", "/tokens/current"))
     }
 
     #[cfg(test)]
     pub(crate) fn rotated_fixture() -> Self {
-        Self::from_fixture("rotated")
-    }
-
-    #[cfg(test)]
-    fn from_fixture(which: &str) -> Self {
-        let f: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/tools.json"))
-                .expect("tools fixture");
-        Self::new(
-            f["url"].as_str().expect("fixture url"),
-            f["tokens"][which].as_str().expect("fixture token"),
-        )
+        ToolEndpoint(Credential::fixture("/url", "/tokens/rotated"))
     }
 }

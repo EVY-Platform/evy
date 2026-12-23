@@ -49,8 +49,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
-use crate::acp::AcpConnection;
-use crate::api::{AgentInfo, RuntimeDescription};
+use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
@@ -62,7 +61,8 @@ use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
 use crate::runtime::install::{self, Installed, Installer, ProgressSink};
 use crate::runtime::process::{self, CommandMark, LaunchSpec, StartedGroup};
 use crate::runtime::{
-    HistoryTurn, RuntimeAdapter, StartedRuntime, native_tools, profiles, valid_session_id,
+    HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
+    valid_session_id,
 };
 use crate::runtime_names::RuntimeKind;
 
@@ -519,8 +519,12 @@ impl RuntimeAdapter for HermesAdapter {
         None
     }
 
-    fn context_window(&self) -> Option<u64> {
-        Some(self.model.ollama_context())
+    fn context_window(&self) -> u64 {
+        self.model.ollama_context()
+    }
+
+    fn check_settings(&self) -> Result<()> {
+        profiles::check_hermes_settings(&self.model, &self.timing)
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -543,7 +547,6 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        profiles::check_hermes_settings(&self.model, &self.timing)?;
         progress.report("checking the Hermes install…");
         self.installer
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
@@ -775,8 +778,7 @@ mod tests {
     use crate::runtime::files::block_atomic_write;
     use crate::runtime::process::ProcessRecord;
     use crate::runtime::tests::{KillsGroup, in_install, started};
-    use crate::runtime_names::BrowserTarget;
-    use crate::runtime_names::ToolGroup;
+    use crate::runtime_names::{BrowserTarget, ToolGroup};
     use evy_test_support::timing::TIMING;
 
     impl HermesAdapter {

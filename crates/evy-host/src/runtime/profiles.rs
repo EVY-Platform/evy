@@ -743,8 +743,6 @@ mod tests {
         );
     }
 
-    /// Hermes waits for the hook's answer through the body read and the decision,
-    /// plus the reply margin.
     #[test]
     fn both_runtimes_accept_the_packaged_settings() {
         for os in Os::ALL {
@@ -754,6 +752,8 @@ mod tests {
         }
     }
 
+    /// Hermes waits for the hook's answer through the body read and the decision,
+    /// plus the reply margin.
     #[test]
     fn hermes_timeouts_outlast_the_check_wait() {
         let tools = Settings::defaults().tools();

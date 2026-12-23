@@ -13,6 +13,10 @@
     "untitled": "tool call",
     "no_status": "status not recorded"
   },
+  "mcp_tools": {
+    "name": "mcp__{server}__{tool}",
+    "separator": "_"
+  },
   "streams": {
     "pi": {
       "ran": "completion",

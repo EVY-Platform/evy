@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{load, placeholders};
+use crate::contracts::{fill, load, placeholders};
 
 crate::contracts::wire_enum! {
     /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
@@ -75,7 +75,29 @@ pub struct RuntimesContract {
     pub labels: BTreeMap<RuntimeKind, String>,
     pub imported_session_prefix: String,
     pub tool_history: ToolHistory,
+    mcp_tools: McpToolNames,
     pub streams: BTreeMap<RuntimeKind, StreamFacts>,
+}
+
+/// How both runtimes name a tool of an MCP server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpToolNames {
+    /// With `{server}` and `{tool}`, each with every character but ASCII letters and digits
+    /// replaced by `separator`.
+    name: String,
+    separator: String,
+}
+
+/// What both runtimes call `tool` of the MCP server `server`. With an empty `tool`: what the names
+/// of all its tools start with.
+pub(crate) fn mcp_tool_name(server: &str, tool: &str) -> String {
+    let names = &RUNTIMES.mcp_tools;
+    let clean = |text: &str| text.replace(|c: char| !c.is_ascii_alphanumeric(), &names.separator);
+    fill(
+        &names.name,
+        &[("server", &clean(server)), ("tool", &clean(tool))],
+    )
 }
 
 /// What a runtime's ACP stream and session open show. The engine reads these, never the
@@ -139,6 +161,11 @@ impl RuntimesContract {
                 "no stream facts for {kind:?}"
             );
         }
+        placeholders(&self.mcp_tools.name, &["server"])?;
+        ensure!(
+            self.mcp_tools.name.ends_with("{tool}"),
+            "an MCP tool's name must end with {{tool}}"
+        );
         let history = &self.tool_history;
         placeholders(&history.note, &["runtime", "calls"])?;
         placeholders(&history.call, &["title", "status"])?;
