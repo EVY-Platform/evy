@@ -480,7 +480,6 @@ impl Core {
         if let Some(ToolRule::Browser { lists_pages, .. }) = allowed.rule {
             let max = self.config.settings.tools().limits.max_result_bytes;
             let result = request.result.as_deref().filter(|r| r.len() <= max);
-            let envelope = stream.result_envelope.as_ref();
             if *lists_pages && let Some(launched) = self.launched.as_mut() {
                 let whole = result.filter(|_| completed && !request.truncated);
                 launched.receive_listing(&call.session, &call.key, whole);
@@ -488,7 +487,7 @@ impl Core {
             if !completed {
                 let text = match result {
                     Some(result) if request.truncated => Some(result.to_owned()),
-                    Some(result) => failure_text(envelope, result),
+                    Some(result) => failure_text(stream.result_envelope.as_ref(), result),
                     None => None,
                 };
                 self.show_first_step(call.generation, text.as_deref());

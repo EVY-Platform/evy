@@ -14,38 +14,25 @@
 //! Every value is one shell word, and every step ends the command (status 126) when it fails,
 //! including when the mark file the descriptor holds does not hold this launch's value. Pi runs
 //! commands in bash (EVY never sets its `shellPath`), whose `${!PREFIX@}` lists the variables to
-//! unset by prefix. A variable name that is not a plain name gives no prefix, and a launch
-//! without one does not start.
+//! unset by prefix. The catalog holds only plain variable names (`Catalog::validate`).
 
-use anyhow::{Result, ensure};
+use super::marks::{CommandMark, shell_word};
+use super::native_tools;
 
-use super::marks::shell_word;
-use super::native_tools::CommandEnvironment;
-
-/// What goes before a command under `environment`, without the newline Pi puts after it.
-pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
-    let mark = &environment.mark;
-    let (path, owner_path) = &environment.path;
-    for name in (environment.unset_prefixes.iter()).chain([path, &mark.variable]) {
-        ensure!(plain_name(name), "{name:?} is not a plain variable name");
-    }
-    let mut lines: Vec<String> = (environment.unset_prefixes.iter())
+/// What goes before a command that runs with `owner_path` and `mark`, without the newline Pi puts
+/// after it.
+pub(crate) fn prefix(owner_path: &str, mark: &CommandMark) -> String {
+    let rules = native_tools::commands();
+    let mut lines: Vec<String> = (rules.pi_prefixes.iter())
         .map(|prefix| format!("unset ${{!{prefix}@}} || exit 126\n"))
         .collect();
     lines.push(format!(
-        "export {path}={} || exit 126\n",
+        "export {}={} || exit 126\n",
+        rules.path,
         shell_word(owner_path)
     ));
     let text = format!("{}{}", lines.concat(), mark.prefix);
-    Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
-}
-
-fn plain_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    text.strip_suffix('\n').unwrap_or(&text).to_owned()
 }
 
 #[cfg(test)]
@@ -53,23 +40,11 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::runtime::marks::MarkPlace;
 
-    fn environment(dir: &std::path::Path) -> CommandEnvironment {
-        let mark = MarkPlace {
-            path: dir.join("commands.mark"),
-            variable: "EVY_COMMAND_MARK".to_owned(),
-        }
-        .create()
-        .unwrap();
-        CommandEnvironment {
-            path: (
-                "PATH".to_owned(),
-                "/it's \"bin\" $X:/usr/bin:/bin".to_owned(),
-            ),
-            unset_prefixes: vec!["PI_".to_owned()],
-            mark,
-        }
+    const OWNER_PATH: &str = "/it's \"bin\" $X:/usr/bin:/bin";
+
+    fn mark(dir: &std::path::Path) -> CommandMark {
+        native_tools::command_marks_in(dir).create().unwrap()
     }
 
     fn prefixed(prefix: &str, command: &str) -> String {
@@ -100,10 +75,9 @@ mod tests {
     #[test]
     fn a_failed_step_or_another_mark_ends_the_command_before_it_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let environment = environment(dir.path());
-        let prefix = prefix(&environment).unwrap();
+        let prefix = prefix(OWNER_PATH, &mark(dir.path()));
         let command = prefixed(&prefix, "printf ran");
-        let mark = dir.path().join("commands.mark");
+        let mark = native_tools::command_marks_in(dir.path()).path;
         let ended = |script: &str| {
             let output = shell(script);
             assert_eq!(output.status.code(), Some(126), "{output:?}");
@@ -128,25 +102,14 @@ mod tests {
     #[test]
     fn a_prefixed_command_runs_with_the_owners_path_without_pis_variables_and_holds_the_mark() {
         let dir = tempfile::tempdir().unwrap();
-        let environment = environment(dir.path());
-        let prefix = prefix(&environment).unwrap();
+        let mark = mark(dir.path());
+        let prefix = prefix(OWNER_PATH, &mark);
         let command = "printf '%s|' \"$PATH\" \"${PI_SECRET-}\" \"${PI_OTHER-}\" \
                        \"$KEPT\" \"$EVY_COMMAND_MARK\"; \
                        test -e /dev/fd/9 && printf marked";
-        let mark = &environment.mark;
         assert_eq!(
             run(&prefixed(&prefix, command)),
-            format!("{}|||kept|{}|marked", environment.path.1, mark.value)
+            format!("{}|||kept|{}|marked", OWNER_PATH, mark.value)
         );
-    }
-
-    #[test]
-    fn a_name_that_is_not_plain_gives_no_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut environment = environment(dir.path());
-        let name = "A;rm -rf /";
-        environment.unset_prefixes.push(name.to_owned());
-        let error = prefix(&environment).unwrap_err().to_string();
-        assert!(error.contains(name), "{error}");
     }
 }

@@ -64,150 +64,31 @@
   },
   {
     "audit": "pi-acp",
-    "id": "GHSA-f886-m6hf-6m8v",
-    "package": "brace-expansion",
+    "advisories": [
+      { "id": "GHSA-f886-m6hf-6m8v", "package": "brace-expansion" },
+      { "id": "GHSA-3jxr-9vmj-r5cp", "package": "brace-expansion" },
+      { "id": "GHSA-mh99-v99m-4gvg", "package": "brace-expansion" },
+      { "id": "GHSA-rgw5-rvv9-x895", "package": "brace-expansion" },
+      { "id": "GHSA-q2hr-2g5m-vwhr", "package": "brace-expansion" },
+      { "id": "GHSA-qhr7-859c-m2p7", "package": "brace-expansion" },
+      { "id": "GHSA-6j4f-fj2g-mc7p", "package": "brace-expansion" },
+      { "id": "GHSA-3ppc-4f35-3m26", "package": "minimatch" },
+      { "id": "GHSA-7r86-cg39-jmmj", "package": "minimatch" },
+      { "id": "GHSA-23c5-xmqv-rm74", "package": "minimatch" },
+      { "id": "GHSA-g3hv-75wg-m249", "package": "minimatch" },
+      { "id": "GHSA-c859-jr93-m5j4", "package": "minimatch" },
+      { "id": "GHSA-rfgr-cjwv-66j6", "package": "semver" },
+      { "id": "GHSA-25h7-pfq9-p65f", "package": "flatted" },
+      { "id": "GHSA-rf6f-7fwh-wjgh", "package": "flatted" },
+      { "id": "GHSA-h67p-54hq-rp68", "package": "js-yaml" },
+      { "id": "GHSA-52cp-r559-cp3m", "package": "js-yaml" },
+      { "id": "GHSA-5p4m-2wfm-xmqj", "package": "js-yaml" },
+      { "id": "GHSA-2883-xcg3-v3hh", "package": "js-yaml" },
+      { "id": "GHSA-2g4f-4pwh-qvx6", "package": "ajv" },
+      { "id": "GHSA-p498-v437-472g", "package": "@humanfs/node" }
+    ],
     "recorded": "2026-12-24",
-    "reason": "Moderate: a zero-step sequence hangs. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-3jxr-9vmj-r5cp",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "High: exponential time on {} groups. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-mh99-v99m-4gvg",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "High: unbounded expansion exhausts memory. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-rgw5-rvv9-x895",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "High: unbounded intermediate arrays exhaust memory. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-q2hr-2g5m-vwhr",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: quadratic time on a crafted pattern. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-qhr7-859c-m2p7",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "High: nested groups exhaust the stack. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-6j4f-fj2g-mc7p",
-    "package": "brace-expansion",
-    "recorded": "2026-12-24",
-    "reason": "High: comma parsing exhausts the stack. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-3ppc-4f35-3m26",
-    "package": "minimatch",
-    "recorded": "2026-12-24",
-    "reason": "High: repeated wildcards take very long to match. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-7r86-cg39-jmmj",
-    "package": "minimatch",
-    "recorded": "2026-12-24",
-    "reason": "High: repeated ** segments take very long to match. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-23c5-xmqv-rm74",
-    "package": "minimatch",
-    "recorded": "2026-12-24",
-    "reason": "High: nested extglobs take very long to match. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-g3hv-75wg-m249",
-    "package": "minimatch",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: a crafted glob amplifies into very many parts. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-c859-jr93-m5j4",
-    "package": "minimatch",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: escape() matches more or less than its input. Not exposed: only eslint (with typescript-eslint) uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-rfgr-cjwv-66j6",
-    "package": "semver",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: slow parsing of a hostile version range. Not exposed: only typescript-eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-25h7-pfq9-p65f",
-    "package": "flatted",
-    "recorded": "2026-12-24",
-    "reason": "High: unbounded recursion in parse(). Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-rf6f-7fwh-wjgh",
-    "package": "flatted",
-    "recorded": "2026-12-24",
-    "reason": "High: prototype pollution in parse(). Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-h67p-54hq-rp68",
-    "package": "js-yaml",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: quadratic time on repeated merge aliases. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-52cp-r559-cp3m",
-    "package": "js-yaml",
-    "recorded": "2026-12-24",
-    "reason": "High: quadratic time on merge-key chains. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-5p4m-2wfm-xmqj",
-    "package": "js-yaml",
-    "recorded": "2026-12-24",
-    "reason": "High: quadratic time on !!omap. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-2883-xcg3-v3hh",
-    "package": "js-yaml",
-    "recorded": "2026-12-24",
-    "reason": "High: quadratic time on empty merge sources. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-2g4f-4pwh-qvx6",
-    "package": "ajv",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: slow regular expression with the $data option. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
-  },
-  {
-    "audit": "pi-acp",
-    "id": "GHSA-p498-v437-472g",
-    "package": "@humanfs/node",
-    "recorded": "2026-12-24",
-    "reason": "Moderate: a recursive copy follows symlinks out of its folder. Not exposed: only eslint uses it, which EVY never runs. EVY installs it with pi-acp's development packages and removes it after the build. Remove when the pi-acp pin moves past it."
+    "reason": "Moderate and high: crafted patterns, versions, YAML and JSON take very long or exhaust memory or the stack; flatted's parse() also allows prototype pollution, minimatch's escape() matches the wrong input, and @humanfs/node's recursive copy follows symlinks out of its folder. Not exposed: only eslint and typescript-eslint use these packages, and EVY never runs either. EVY installs them with pi-acp's development packages and removes them after the build. Remove each advisory when the pi-acp pin moves past it."
   },
   {
     "audit": "hermes",

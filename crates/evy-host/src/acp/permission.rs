@@ -9,9 +9,9 @@
 //! `AcpConnection::resolve_permission` with the request's [`RequestKey`].
 //!
 //! - **One answer.** An entry leaves [`Inbound`] exactly once, under the connection's state lock:
-//!   by a reply, or by being retired (the prompt ended, was cancelled or lost its reader, a
-//!   `session/load` started, the connection closed). A retired request is answered with the ACP
-//!   `cancelled` outcome, which grants nothing.
+//!   by a reply, or by being retired (the prompt ended, was cancelled or lost its reader, or
+//!   the connection closed). A retired request is answered with the ACP `cancelled` outcome,
+//!   which grants nothing.
 //! - **One request per key.** A key names the connection, the order of arrival on it and the
 //!   original JSON-RPC id with its type (`7` and `"7"` are different requests). An id the agent
 //!   uses again later gets a new key, so an old decision can never answer a newer request.

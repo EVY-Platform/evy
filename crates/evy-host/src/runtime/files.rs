@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
+use crate::contracts::FILES;
+
 pub(crate) fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("{} is not valid UTF-8", path.display()))
@@ -20,6 +22,18 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Write a generated profile containing an ephemeral credential with owner-only permissions.
 #[cfg(unix)]
 pub(super) fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, FILES.private_mode)
+}
+
+/// Write a generated program only the owner may read, change or run.
+#[cfg(unix)]
+pub(super) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, FILES.private_executable_mode)
+}
+
+/// [`write_atomic`] with the file created under `mode`, so it is never readable by others.
+#[cfg(unix)]
+fn write_atomic_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     write_atomic_with(path, bytes, |name| {
@@ -31,7 +45,7 @@ pub(super) fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(crate::contracts::FILES.private_mode)
+            .mode(mode)
             .open(name)
     })
 }

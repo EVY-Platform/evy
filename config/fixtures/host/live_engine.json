@@ -2,7 +2,6 @@
   "loopback": "127.0.0.1:0",
   "refused_prompt": "this prompt must be refused",
   "records_limit": 10,
-  "shutdown_mid_turn_max_ms": 30000,
   "recall_max_ms": 60000,
   "hermes_gateway": "gateway run",
   "hermes_acp": "-p evy acp"

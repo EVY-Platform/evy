@@ -9,7 +9,7 @@
 //! logs/ollama.log               output of an `ollama serve` this host spawned
 //! logs/hermes-gateway.log       output of the Hermes gateway
 //! runtimes/installs/<runtime>-<identity>/   a pinned runtime install (see `runtime::install`)
-//! runtimes/pi/home/             Pi's HOME; its profile and sessions are in agent/ below it
+//! runtimes/pi/home/             pi-acp's HOME; Pi's settings and sessions are in agent/ below it
 //! runtimes/pi/workspace/        Pi's working folder and session cwd
 //! runtimes/pi/start-pi.sh       starts Pi for pi-acp with the owner's environment
 //! runtimes/pi/process.json      the running pi-acp process, for cleanup after a crash

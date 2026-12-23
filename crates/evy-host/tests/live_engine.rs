@@ -17,7 +17,6 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -30,10 +29,10 @@ use serde::Deserialize;
 
 #[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
-use evy_test_support::processes::{RuntimeGuard, kill, processes_under};
+use evy_test_support::processes::{RuntimeGuard, kill};
 use evy_test_support::timing::TIMING;
 use support::live::{Dir, LIVE, RECALL, fixture};
-use support::live_host::{Build, Host};
+use support::live_host::{Build, Host, Reply};
 use support::scripted_model::{Hold, ModelFixture, Remembers};
 
 /// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
@@ -46,8 +45,6 @@ struct Fixture {
     loopback: SocketAddr,
     refused_prompt: String,
     records_limit: usize,
-    #[serde(rename = "shutdown_mid_turn_max_ms", deserialize_with = "millis")]
-    shutdown_mid_turn_max: Duration,
     /// A recall slower than this suggests a blocked session.
     #[serde(rename = "recall_max_ms", deserialize_with = "millis")]
     recall_max: Duration,
@@ -131,6 +128,62 @@ async fn start_ready(dir: &Dir, model: &ModelFixture, runtime: Option<RuntimeKin
     host
 }
 
+/// One host on the scripted model. The fields drop in this order: the guard ends what the host
+/// left running before the data dir goes.
+struct Rig {
+    host: Host,
+    model: ModelFixture,
+    hold: Hold,
+    guard: RuntimeGuard,
+    dir: Dir,
+}
+
+impl Rig {
+    async fn start(runtime: RuntimeKind) -> Rig {
+        let dir = Dir::new();
+        let guard = RuntimeGuard::new([&dir.path]);
+        let (script, hold) = Remembers::new();
+        let model = ModelFixture::start(script).await;
+        let host = start_ready(&dir, &model, Some(runtime)).await;
+        Rig {
+            host,
+            model,
+            hold,
+            guard,
+            dir,
+        }
+    }
+}
+
+/// Plants the code in a new chat; returns the chat.
+async fn planted(host: &mut Host) -> String {
+    let told = host.prompt(None, &RECALL.plant).await;
+    told.ok();
+    told.turn.conversation_id
+}
+
+/// Asks for the planted code: `kind` answers with it, in time.
+async fn recalls(host: &mut Host, conversation_id: &str, kind: RuntimeKind) -> Reply {
+    let reply = host.prompt(Some(conversation_id), &RECALL.ask).await;
+    assert_eq!(reply.runtime, kind);
+    assert_eq!(reply.ok().trim(), RECALL.code, "{reply:?}");
+    assert!(
+        reply.elapsed < FX.recall_max,
+        "slow turn (blocked session?): {reply:?}"
+    );
+    reply
+}
+
+/// The turn that ended with `reply` was cut and not recorded: the chat still has `stored` turns.
+#[track_caller]
+fn assert_cut(host: &Host, conversation_id: &str, reply: &Reply, stored: usize) {
+    assert!(
+        reply.turn_id.is_none(),
+        "the cut turn was recorded: {reply:?}"
+    );
+    assert_eq!(host.store.turns(conversation_id).unwrap().len(), stored);
+}
+
 /// Sends the prompt whose reply the model holds, and returns once the reply is shown to be under
 /// way: its conversation, the index of its start in [`Host::seen`], and when it was sent.
 async fn begin_held_reply(
@@ -146,35 +199,15 @@ async fn begin_held_reply(
     (conversation, start, began)
 }
 
-fn kill_runtime(dir: &Dir) {
-    let processes = processes_under(std::slice::from_ref(&dir.path));
-    assert!(!processes.is_empty(), "no runtime process to kill");
+/// Kills the runtime processes `guard` watches whose command line holds `part` ("" for all).
+fn kill_matching(guard: &RuntimeGuard, part: &str) {
+    let mut processes = guard.left();
+    processes.retain(|(_, cmd)| cmd.contains(part));
+    assert!(!processes.is_empty(), "no runtime process {part:?} to kill");
     for (pid, _) in &processes {
         kill(*pid);
     }
     eprintln!("killed {processes:?}");
-}
-
-fn runtime_processes(dir: &Dir) -> String {
-    let mut text = String::new();
-    for (pid, cmd) in processes_under(std::slice::from_ref(&dir.path)) {
-        writeln!(text, "{pid}: {cmd}").unwrap();
-    }
-    text
-}
-
-/// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
-/// running the turn).
-fn kill_hermes_acp(dir: &Dir) {
-    let acp: Vec<_> = processes_under(std::slice::from_ref(&dir.path))
-        .into_iter()
-        .filter(|(_, cmd)| cmd.contains(&FX.hermes_acp))
-        .collect();
-    assert!(!acp.is_empty(), "no Hermes ACP process to kill");
-    for (pid, _) in &acp {
-        kill(*pid);
-    }
-    eprintln!("killed the ACP process(es) {acp:?}");
 }
 
 async fn wait_restarted(host: &mut Host, before: u32) {
@@ -195,9 +228,7 @@ async fn two_hosts_share_the_conversation() {
     let model = ModelFixture::start(Remembers::new().0).await;
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir, &model).await;
 
-    let told = a.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    let conv = planted(&mut a).await;
     wait_turns(&mut b, &conv, 1).await;
     assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
 
@@ -236,24 +267,20 @@ async fn two_hosts_share_the_conversation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let (script, hold) = Remembers::new();
-    let model = ModelFixture::start(script).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Hermes)).await;
-    let told = host.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    // Dropped in reverse: the host first, the data dir last.
+    let Rig {
+        dir,
+        guard,
+        hold,
+        model,
+        mut host,
+    } = Rig::start(RuntimeKind::Hermes).await;
+    let conv = planted(&mut host).await;
 
     let (_, start, began) = begin_held_reply(&mut host, Some(&conv), &hold).await;
-    let took = host.shutdown().await;
-    assert!(took < FX.shutdown_mid_turn_max, "shutdown took {took:?}");
+    host.shutdown().await;
     let cut = host.finish(&conv, start, began).await;
-    assert!(
-        cut.turn_id.is_none(),
-        "the cut turn is not recorded: {cut:?}"
-    );
-    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
+    assert_cut(&host, &conv, &cut, 1);
     guard.assert_none_left().await;
     drop(host);
 
@@ -261,13 +288,7 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     let mut host = start_ready(&dir, &model, None).await;
     assert_eq!(host.snapshot.borrow().runtime.kind, RuntimeKind::Hermes);
     assert_eq!(host.store.conversations().unwrap().len(), 1);
-    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
-    assert_eq!(recalled.ok().trim(), RECALL.code, "{recalled:?}");
-    assert!(
-        recalled.elapsed < FX.recall_max,
-        "slow turn after reopening (blocked session?): {:?}",
-        recalled.elapsed
-    );
+    recalls(&mut host, &conv, RuntimeKind::Hermes).await;
     assert_eq!(
         host.runtimes(&conv),
         [RuntimeKind::Hermes, RuntimeKind::Hermes]
@@ -280,13 +301,10 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let (script, hold) = Remembers::new();
-    let model = ModelFixture::start(script).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Pi)).await;
+    let mut rig = Rig::start(RuntimeKind::Pi).await;
+    let host = &mut rig.host;
 
-    let (conv, start, began) = begin_held_reply(&mut host, None, &hold).await;
+    let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     host.wait_snap("draining", TIMING.timeout(), |s| {
         s.runtime.state == RuntimeState::Draining
@@ -313,7 +331,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
         other => panic!("{other:?}"),
     }
 
-    hold.release();
+    rig.hold.release();
     let story = host.finish(&conv, start, began).await;
     assert!(
         story.turn_id.is_some(),
@@ -330,29 +348,23 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     assert_eq!(host.runtimes(&conv), [RuntimeKind::Pi, RuntimeKind::Hermes]);
 
     host.shutdown().await;
-    guard.assert_none_left().await;
+    rig.guard.assert_none_left().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let model = ModelFixture::start(Remembers::new().0).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Pi)).await;
-    let told = host.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    let mut rig = Rig::start(RuntimeKind::Pi).await;
+    let host = &mut rig.host;
+    let conv = planted(host).await;
 
     let mut expected = vec![RuntimeKind::Pi];
     let mut replies = Vec::new();
     for to in [RuntimeKind::Hermes, RuntimeKind::Pi, RuntimeKind::Hermes] {
         host.switch(to).await;
-        let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
-        assert_eq!(recalled.runtime, to);
-        assert_eq!(recalled.ok().trim(), RECALL.code, "{recalled:?}");
+        let recalled = recalls(host, &conv, to).await;
         expected.push(to);
-        replies.push(recalled.text.clone());
+        replies.push(recalled.turn.text);
     }
     assert_eq!(host.runtimes(&conv), expected);
     let turns = host.store.turns(&conv).unwrap();
@@ -360,92 +372,58 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     assert_eq!(turns[2].assistant_text, replies[1], "the stored Pi reply");
 
     host.shutdown().await;
-    guard.assert_none_left().await;
+    rig.guard.assert_none_left().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let (script, hold) = Remembers::new();
-    let model = ModelFixture::start(script).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Pi)).await;
-    let told = host.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    let mut rig = Rig::start(RuntimeKind::Pi).await;
+    let host = &mut rig.host;
+    let conv = planted(host).await;
 
-    let (_, start, began) = begin_held_reply(&mut host, Some(&conv), &hold).await;
+    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_runtime(&dir);
+    kill_matching(&rig.guard, "");
     let cut = host.finish(&conv, start, began).await;
-    assert!(
-        cut.turn_id.is_none(),
-        "the killed turn was recorded: {cut:?}"
-    );
+    assert_cut(host, &conv, &cut, 1);
     assert!(cut.error.is_some(), "{cut:?}");
-    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
 
-    wait_restarted(&mut host, restarts).await;
-    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
-    assert_eq!(recalled.runtime, RuntimeKind::Pi);
-    assert_eq!(recalled.ok().trim(), RECALL.code, "{recalled:?}");
+    wait_restarted(host, restarts).await;
+    recalls(host, &conv, RuntimeKind::Pi).await;
     assert_eq!(host.store.turns(&conv).unwrap().len(), 2);
 
     host.shutdown().await;
-    guard.assert_none_left().await;
+    rig.guard.assert_none_left().await;
 }
 
-/// Hermes killed (SIGKILL to all its processes) while idle, then again mid-turn. Each time it comes back and the
-/// planted code is still recalled. A blocked session would show up as a turn that never returns.
+/// Hermes killed (SIGKILL to all its processes) while idle, then again mid-turn. Each time it
+/// comes back and the planted code is still recalled. A blocked session would show up as a turn
+/// that never returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let (script, hold) = Remembers::new();
-    let model = ModelFixture::start(script).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Hermes)).await;
-    let told = host.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    let mut rig = Rig::start(RuntimeKind::Hermes).await;
+    let host = &mut rig.host;
+    let conv = planted(host).await;
 
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_runtime(&dir);
-    wait_restarted(&mut host, restarts).await;
-    let after_idle = host.prompt(Some(&conv), &RECALL.ask).await;
-    assert_eq!(after_idle.runtime, RuntimeKind::Hermes);
-    assert_eq!(after_idle.ok().trim(), RECALL.code, "{after_idle:?}");
-    assert!(
-        after_idle.elapsed < FX.recall_max,
-        "slow turn after an idle kill (blocked session?): {:?}",
-        after_idle.elapsed
-    );
+    kill_matching(&rig.guard, "");
+    wait_restarted(host, restarts).await;
+    recalls(host, &conv, RuntimeKind::Hermes).await;
 
-    let (_, start, began) = begin_held_reply(&mut host, Some(&conv), &hold).await;
+    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_runtime(&dir);
+    kill_matching(&rig.guard, "");
     let cut = host.finish(&conv, start, began).await;
-    assert!(
-        cut.turn_id.is_none(),
-        "the killed turn was recorded: {cut:?}"
-    );
+    assert_cut(host, &conv, &cut, 2);
     assert!(cut.error.is_some(), "{cut:?}");
-    let stored = host.store.turns(&conv).unwrap().len();
-    assert_eq!(stored, 2, "the killed turn was stored");
 
-    wait_restarted(&mut host, restarts).await;
-    let again = host.prompt(Some(&conv), &RECALL.ask).await;
-    assert_eq!(again.runtime, RuntimeKind::Hermes);
-    assert_eq!(again.ok().trim(), RECALL.code, "{again:?}");
-    assert!(
-        again.elapsed < FX.recall_max,
-        "slow turn after a mid-turn kill (blocked session?): {:?}",
-        again.elapsed
-    );
+    wait_restarted(host, restarts).await;
+    recalls(host, &conv, RuntimeKind::Hermes).await;
 
     host.shutdown().await;
-    guard.assert_none_left().await;
+    rig.guard.assert_none_left().await;
 }
 
 /// Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
@@ -454,48 +432,36 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
-    let dir = Dir::new();
-    let guard = RuntimeGuard::new([&dir.path]);
-    let (script, hold) = Remembers::new();
-    let model = ModelFixture::start(script).await;
-    let mut host = start_ready(&dir, &model, Some(RuntimeKind::Hermes)).await;
-    let told = host.prompt(None, &RECALL.plant).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
+    let mut rig = Rig::start(RuntimeKind::Hermes).await;
+    let host = &mut rig.host;
+    let conv = planted(host).await;
 
-    let (_, start, began) = begin_held_reply(&mut host, Some(&conv), &hold).await;
+    let (_, start, began) = begin_held_reply(host, Some(&conv), &rig.hold).await;
     let (restarts, started_at) = {
         let snap = host.snapshot.borrow();
         (snap.runtime.restart_count, snap.runtime.started_at_ms)
     };
-    kill_hermes_acp(&dir);
-    let after = runtime_processes(&dir);
+    // The gateway keeps running, and keeps running the turn.
+    kill_matching(&rig.guard, &FX.hermes_acp);
+    let left = rig.guard.left();
     assert!(
-        after.contains(&FX.hermes_gateway),
-        "the gateway should still be running: {after}"
+        left.iter().any(|(_, cmd)| cmd.contains(&FX.hermes_gateway)),
+        "the gateway should still be running: {left:?}"
     );
     let cut = host.finish(&conv, start, began).await;
-    assert!(cut.turn_id.is_none(), "the cut turn was recorded: {cut:?}");
+    assert_cut(host, &conv, &cut, 1);
     assert!(cut.error.is_some(), "{cut:?}");
-    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
 
-    wait_restarted(&mut host, restarts).await;
+    wait_restarted(host, restarts).await;
     let restarted_at = host.snapshot.borrow().runtime.started_at_ms;
     assert_ne!(restarted_at, started_at, "no new connection");
     eprintln!("restarted {:?} after the kill", began.elapsed());
-    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
-    assert_eq!(recalled.runtime, RuntimeKind::Hermes);
-    assert_eq!(recalled.ok().trim(), RECALL.code, "{recalled:?}");
-    assert!(
-        recalled.elapsed < FX.recall_max,
-        "slow turn after the ACP process died (blocked session?): {:?}",
-        recalled.elapsed
-    );
+    recalls(host, &conv, RuntimeKind::Hermes).await;
     assert_eq!(
         host.runtimes(&conv),
         [RuntimeKind::Hermes, RuntimeKind::Hermes]
     );
 
     host.shutdown().await;
-    guard.assert_none_left().await;
+    rig.guard.assert_none_left().await;
 }

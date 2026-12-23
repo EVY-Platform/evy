@@ -13,7 +13,8 @@
 # uv.lock does not list.
 #
 # A finding fails unless scripts/advisory-exceptions.json lists it, and an exception that matches
-# no finding fails too, so it is removed once a pin moves past the advisory.
+# no finding fails too, so it is removed once a pin moves past the advisory. An entry names one
+# advisory (`id`, `package`), or several that share its reason (`advisories`); each is matched alone.
 #
 #   scripts/audit-pins.sh <scratch folder>
 set -euo pipefail
@@ -156,11 +157,13 @@ audit_python training-dev "$ROOT/training/permissions/requirements-dev.lock"
 jq -s 'add | unique' "$work"/*.found.json >"$work/found.json"
 jq -nr --slurpfile found "$work/found.json" --slurpfile known "$exceptions" '
     def key: [.audit, .id, .package];
-    ($known[0] | map(key)) as $listed | ($found[0] | map(key)) as $seen
+    [$known[0][] | .audit as $audit | (.advisories // [{id, package}])[] | {audit: $audit, id, package}]
+        as $exceptions
+    | ($exceptions | map(key)) as $listed | ($found[0] | map(key)) as $seen
     | ($found[0][] | key as $k
         | (if $listed | index([$k]) then "excepted" else "VULNERABLE" end)
           + "  \(.audit)  \(.package)  \(.id)  \(.detail)"),
-      ($known[0][] | key as $k | select($seen | index([$k]) | not)
+      ($exceptions[] | key as $k | select($seen | index([$k]) | not)
         | "STALE EXCEPTION  \(.audit)  \(.package)  \(.id): no longer found, remove it")
 ' >"$work/result.txt"
 cat "$work/result.txt"

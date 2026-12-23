@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
@@ -193,6 +193,8 @@ pub struct Hosts {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldReply {
+    /// Asks for a reply long enough that the real model, too, is still streaming when a test acts
+    /// on the first chunk (≈ 10 s at its ≈ 90 tokens/s).
     pub prompt: String,
     pub start: String,
     pub rest: String,
@@ -457,13 +459,13 @@ pub fn live_settings() -> Settings {
 
 /// A host whose browser tools attach to no browser: the owner's own is never a test's, and only
 /// `live_browser` names another, a throwaway one.
-pub fn isolated(name: &str, data_dir: &Path) -> HostConfig {
+fn isolated(name: &str, data_dir: &Path) -> HostConfig {
     HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
 }
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),
 /// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
-pub fn shared_installs(mut config: HostConfig) -> HostConfig {
+fn shared_installs(mut config: HostConfig) -> HostConfig {
     config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
     config.classifier_library = Some(evy_host::engine::fetched_library_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
@@ -492,11 +494,16 @@ impl Dir {
     }
 }
 
-/// A host config for `kind` on `settings`, with the shared runtime installs and relays off, so
-/// the test stays on this machine.
-pub fn host_config(name: &str, dir: &Path, settings: Settings, kind: RuntimeKind) -> HostConfig {
+/// A host config for `kind` (or for the runtime the host last ran on) on `settings`, with the
+/// shared runtime installs and relays off, so the test stays on this machine.
+pub fn host_config(
+    name: &str,
+    dir: &Path,
+    settings: Settings,
+    kind: impl Into<Option<RuntimeKind>>,
+) -> HostConfig {
     let mut config = shared_installs(isolated(name, dir).with_settings(settings));
-    config.runtime = Some(kind);
+    config.runtime = kind.into();
     config.no_relay = true;
     config
 }
@@ -665,8 +672,6 @@ pub fn imported_session_id() -> String {
 pub struct Reply {
     pub text: String,
     pub outcome: TurnOutcome,
-    /// From sending the prompt to the first message chunk.
-    pub first_chunk: Option<Duration>,
     /// The last context usage reported: `(used, size)` tokens.
     pub usage: Option<(u64, u64)>,
 }
@@ -679,16 +684,12 @@ pub async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -
     let mut reply = Reply {
         text: String::new(),
         outcome: TurnOutcome::Failed("stream ended without Done".into()),
-        first_chunk: None,
         usage: None,
     };
     tokio::time::timeout(TIMING.live(), async {
         while let Some(event) = rx.recv().await {
             match event {
-                TurnEvent::MessageChunk(chunk) => {
-                    reply.first_chunk.get_or_insert_with(|| started.elapsed());
-                    reply.text.push_str(&chunk);
-                }
+                TurnEvent::MessageChunk(chunk) => reply.text.push_str(&chunk),
                 TurnEvent::Usage { used, size } => reply.usage = Some((used, size)),
                 TurnEvent::Done(outcome) => {
                     reply.outcome = outcome;

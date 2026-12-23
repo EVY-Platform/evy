@@ -32,9 +32,9 @@ use serde::Deserialize;
 
 use crate::config::DataLayout;
 use crate::contracts::load;
-use crate::runtime::files::write_atomic_private;
+use crate::runtime::files::{write_atomic_executable, write_atomic_private};
 use crate::runtime::install::HostEnvironment;
-use crate::runtime::marks::{self, CommandMark};
+use crate::runtime::marks;
 use crate::runtime_names::{RuntimeKind, ToolGroup};
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
@@ -78,13 +78,13 @@ struct BrowserRules {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CommandRules {
+pub(crate) struct CommandRules {
     /// The variables of the owner's home folder and search path.
     home: String,
-    path: String,
+    pub path: String,
     /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
     /// that name never reach Pi (the toolchain's allow-list).
-    pi_prefixes: Vec<String>,
+    pub pi_prefixes: Vec<String>,
     pi_setting: String,
     /// How EVY recognises what a command leaves running ([`marks::MarkPlace`]).
     mark: MarkRules,
@@ -171,6 +171,11 @@ impl Catalog {
             self.hooks.hermes.max_hook_timeout_s > 0,
             "hooks.hermes.max_hook_timeout_s is zero"
         );
+        // The names Pi's command prefix writes into shell text unquoted.
+        let commands = &self.commands;
+        for name in (commands.pi_prefixes.iter()).chain([&commands.path, &commands.mark.variable]) {
+            ensure!(plain_name(name), "{name:?} is not a plain variable name");
+        }
         Ok(())
     }
 
@@ -266,12 +271,7 @@ pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
 
 /// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`.
 pub(crate) fn write_pi_launcher(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    write_atomic_private(path, PI_LAUNCHER.as_bytes())
-        .and_then(|()| {
-            let owner_only = std::fs::Permissions::from_mode(0o700);
-            std::fs::set_permissions(path, owner_only).context("making it executable")
-        })
+    write_atomic_executable(path, PI_LAUNCHER.as_bytes())
         .with_context(|| format!("writing EVY's Pi launcher to {}", path.display()))
 }
 
@@ -302,30 +302,21 @@ pub(crate) fn owner_path(host: &HostEnvironment) -> Option<String> {
         .filter(|path| !path.is_empty())
 }
 
+pub(crate) fn commands() -> &'static CommandRules {
+    &CATALOG.commands
+}
+
 pub(crate) fn pi_command_setting() -> &'static str {
     &CATALOG.commands.pi_setting
 }
 
-/// What Pi's command prefix still sets on top of the environment Pi runs with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CommandEnvironment {
-    /// The variable of the search path, and the owner's value.
-    pub path: (String, String),
-    pub unset_prefixes: Vec<String>,
-    /// This launch's mark, which every command and what it starts carries: the runtime's stop
-    /// ends what a command left running by it.
-    pub mark: CommandMark,
-}
-
-impl CommandEnvironment {
-    pub fn owner(owner_path: String, mark: CommandMark) -> CommandEnvironment {
-        let rules = &CATALOG.commands;
-        CommandEnvironment {
-            path: (rules.path.clone(), owner_path),
-            unset_prefixes: rules.pi_prefixes.clone(),
-            mark,
-        }
-    }
+/// Whether a shell can take `name` as a variable's name, with nothing to quote.
+fn plain_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -477,6 +468,26 @@ mod tests {
             .unwrap()
             .push(browser);
         assert!(load(&mixed).is_err());
+    }
+
+    #[test]
+    fn a_command_variable_that_is_not_a_plain_name_is_refused() {
+        let catalog: Value = serde_json::from_str(NATIVE_TOOLS_JSON).unwrap();
+        let name = "A;rm -rf /";
+        for at in [
+            "/commands/pi_prefixes/0",
+            "/commands/path",
+            "/commands/mark/variable",
+        ] {
+            let mut catalog = catalog.clone();
+            *catalog.pointer_mut(at).unwrap() = name.into();
+            let error = serde_json::from_value::<Catalog>(catalog)
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(name), "{at}: {error}");
+        }
     }
 
     #[test]

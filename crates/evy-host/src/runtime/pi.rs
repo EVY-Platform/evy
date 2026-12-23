@@ -23,7 +23,8 @@
 //! which `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading
 //! anything else from `agent/extensions/`.
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools` turns on the built-in tools of
+//! Facts: `NPM_CONFIG_OFFLINE` and `NODE_ENV` are set for pi-acp only: the launcher takes them out
+//! before Pi starts; `defaultTools` turns on the built-in tools of
 //! the enabled groups and no other; the managed `mcp.json` supplies EVY's tools and the browser's
 //! server.
 //! Pi inherits the hook's address and token from pi-acp; the hook takes them out as it loads.
@@ -53,7 +54,6 @@ use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
 use crate::runtime::install::{self, Installed, Installer, ProgressSink};
 use crate::runtime::marks::{CommandMark, MarkPlace};
-use crate::runtime::native_tools::CommandEnvironment;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
@@ -151,22 +151,15 @@ impl PiAdapter {
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
-        let commands = (self.command_environment()).context("preparing EVY's command prefix")?;
-        let command_prefix =
-            super::commands::prefix(&commands).context("preparing EVY's command prefix")?;
+        let owner_path = self.owner_path()?;
+        let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
+        let command_prefix = super::commands::prefix(&owner_path, &mark);
         self.write_config(groups, Some(&command_prefix))?;
         native_tools::write_pi_launcher(&self.launcher_path())?;
         Ok(Launch {
-            spec: self.spec(installed, Some((hook, &commands.mark)))?,
+            spec: self.spec(installed, &owner_path, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
         })
-    }
-
-    /// What a command of one launch runs with, under a mark of its own.
-    fn command_environment(&self) -> Result<CommandEnvironment> {
-        let owner_path = self.owner_path()?;
-        let mark = self.command_marks().create()?;
-        Ok(CommandEnvironment::owner(owner_path, mark))
     }
 
     fn owner_path(&self) -> Result<String> {
@@ -178,19 +171,19 @@ impl PiAdapter {
     fn spec(
         &self,
         installed: &Installed,
+        owner_path: &str,
         launch: Option<(&HookEndpoint, &CommandMark)>,
     ) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let launcher = self.launcher_path();
         let owner_home = (self.file_home()).context("the owner's home folder is not known")?;
-        let owner_path = self.owner_path()?;
         let extra = [
             ("home", path_text(&home)?),
             ("agent", path_text(&agent)?),
             ("launcher", path_text(&launcher)?),
             ("owner_home", path_text(&owner_home)?),
-            ("owner_path", &owner_path),
+            ("owner_path", owner_path),
         ];
         let mut env = installed.environment(
             self.installer.host(),
@@ -411,7 +404,7 @@ impl RuntimeAdapter for PiAdapter {
         let command = plan
             .zip(dir.as_ref())
             .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
-            .and_then(|installed| self.spec(&installed, None).ok());
+            .and_then(|installed| self.spec(&installed, &self.owner_path().ok()?, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Pi,
             install: dir.map_or_default(|d| d.display().to_string()),

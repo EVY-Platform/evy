@@ -15,13 +15,13 @@ use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::install::ProgressSink;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter};
-use evy_test_support::processes::{RuntimeGuard, processes_under};
+use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
 use serde::Deserialize;
 
 use super::support::live::{
-    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, imported_session_id, isolated,
-    refuse_approval, shared_installs,
+    ADAPTERS, HookRoute, LIVE, RECALL, collect_reply, fixture, host_config, imported_session_id,
+    refuse_approval,
 };
 use super::support::scripted_model::{Hold, ModelFixture, Remembers};
 use super::text_of;
@@ -76,7 +76,7 @@ struct Harness<A> {
     /// The model's long reply.
     hold: Hold,
     /// Dropped before `dir` is removed: ends the runtime even on a failed test.
-    _guard: RuntimeGuard,
+    guard: RuntimeGuard,
     dir: tempfile::TempDir,
 }
 
@@ -88,15 +88,18 @@ impl<A: RuntimeAdapter> Harness<A> {
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
-        let config = shared_installs(
-            isolated(&ADAPTERS.host_name, dir.path()).with_settings(model.settings.clone()),
+        let config = host_config(
+            &ADAPTERS.host_name,
+            dir.path(),
+            model.settings.clone(),
+            None,
         );
         Harness {
             adapter: adapter(&config),
             route: HookRoute::start().await,
             model,
             hold,
-            _guard: RuntimeGuard::new([dir.path()]),
+            guard: RuntimeGuard::new([dir.path()]),
             dir,
         }
     }
@@ -126,8 +129,7 @@ impl<A: RuntimeAdapter> Harness<A> {
             .stop()
             .await
             .unwrap_or_else(|e| panic!("stop: {e:#}"));
-        let left = processes_under(&[self.dir.path().to_path_buf()]);
-        assert_eq!(left, vec![], "still running after stop");
+        assert_eq!(self.guard.left(), vec![], "still running after stop");
     }
 
     fn cwd(&self) -> String {

@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use super::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
-use super::live::{Dir, LIVE, isolated, refuse_approval_log, shared_installs};
+use super::live::{Dir, LIVE, host_config, refuse_approval_log};
 
 pub enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
@@ -83,9 +83,7 @@ impl Host {
         settings: &Settings,
         build: Build,
     ) -> Host {
-        let mut config = shared_installs(isolated(name, &dir.path).with_settings(settings.clone()));
-        config.runtime = runtime;
-        config.no_relay = true;
+        let mut config = host_config(name, &dir.path, settings.clone(), runtime);
         if let Build::Parts(_, Some((peer, addr))) = &build {
             config.peers = vec![peer.clone()];
             config.peer_addrs = BTreeMap::from([(peer.clone(), vec![*addr])]);
@@ -233,15 +231,13 @@ impl Host {
         }
     }
 
-    pub async fn wait_ready(&mut self, kind: RuntimeKind) -> Duration {
+    pub async fn wait_ready(&mut self, kind: RuntimeKind) {
         let started = Instant::now();
         self.wait_snap(&format!("{kind} ready"), TIMING.live(), |s| {
             s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
         })
         .await;
-        let took = started.elapsed();
-        eprintln!("[{}] {kind} ready in {took:?}", self.name);
-        took
+        eprintln!("[{}] {kind} ready in {:?}", self.name, started.elapsed());
     }
 
     pub fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
@@ -304,7 +300,7 @@ impl Host {
         self.finish(&conv, start, began).await
     }
 
-    pub async fn switch(&mut self, to: RuntimeKind) -> Duration {
+    pub async fn switch(&mut self, to: RuntimeKind) {
         let started = Instant::now();
         self.send(Command::SwitchRuntime(to));
         self.wait_snap(&format!("switched to {to}"), TIMING.live(), |s| {
@@ -314,12 +310,14 @@ impl Host {
                 && s.switch.is_none()
         })
         .await;
-        let took = started.elapsed();
-        eprintln!("[{}] switched to {to} in {took:?}", self.name);
-        took
+        eprintln!(
+            "[{}] switched to {to} in {:?}",
+            self.name,
+            started.elapsed()
+        );
     }
 
-    pub async fn shutdown(&mut self) -> Duration {
+    pub async fn shutdown(&mut self) {
         let started = Instant::now();
         self.send(Command::Shutdown);
         let done = self.done.take().expect("already stopped");
@@ -331,9 +329,7 @@ impl Host {
             .expect("engine exited without signalling done");
         self.drain();
         self.commands = None;
-        let took = started.elapsed();
-        eprintln!("[{}] shut down in {took:?}", self.name);
-        took
+        eprintln!("[{}] shut down in {:?}", self.name, started.elapsed());
     }
 
     pub fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {

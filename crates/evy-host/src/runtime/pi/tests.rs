@@ -447,17 +447,22 @@ async fn a_start_without_the_browser_server_runs_nothing() {
     assert!(a.group.lock().unwrap().is_none());
 }
 
+/// Writes `text` as a program where `template` names it in the install.
+fn place_executable(template: &str, text: &str, installed: &Installed) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = in_install(template, installed);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// `launching`, with the fixture's `fake_program` in place of Node.
 fn launching_fake(root: &Path) -> PiAdapter {
-    use std::os::unix::fs::PermissionsExt as _;
     let (a, installed) = launching(root);
     a.installer
         .seed(install::packaged(RuntimeKind::Pi).unwrap());
     crate::runtime::browser::seed_server(&a.installer);
-    let program = in_install(&FX.launch.program, &installed);
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    std::fs::write(&program, &FX.launch.fake_program).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    place_executable(&FX.launch.program, &FX.launch.fake_program, &installed);
     a
 }
 
@@ -528,18 +533,9 @@ fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
 
 /// Puts bash where the launcher finds Node, so Pi's arguments are bash's.
 fn seed_bash_for_pi(installed: &Installed) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let place = |template: &str, text: &str| {
-        let path = in_install(template, installed);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    place(
-        &FX.launch.program,
-        "#!/bin/sh\nshift\nexec /bin/bash \"$@\"\n",
-    );
-    place(&FX.launch.pi_cli, "");
+    let node = "#!/bin/sh\nshift\nexec /bin/bash \"$@\"\n";
+    place_executable(&FX.launch.program, node, installed);
+    place_executable(&FX.launch.pi_cli, "", installed);
 }
 
 /// Runs what pi-acp runs as Pi, as it does: with its own environment and arguments for Pi.

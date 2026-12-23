@@ -33,9 +33,6 @@ use support::live_host::{Build, Host};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// Long enough to still be streaming when the test acts on the first chunk (≈ 10 s at the
-    /// model's ≈ 90 tokens/s).
-    long: String,
     /// The Ollama runner `/api/ps` reports for the packaged model. The name differs by OS.
     runner: PerOs<String>,
 }
@@ -203,7 +200,7 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
             host.switch(kind).await;
         }
         let began = Instant::now();
-        host.send_prompt(conv.as_deref(), &FX.long);
+        host.send_prompt(conv.as_deref(), &LIVE.held.prompt);
         let (c, runtime, start) = host.wait_started().await;
         assert_eq!(runtime, kind);
         host.wait_chunk(&c).await;
