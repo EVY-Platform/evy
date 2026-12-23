@@ -1,0 +1,286 @@
+//! Peers: saved, set at launch, and sharing turns between two hosts.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_saved_and_applied_live() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join(&FX.layout.host);
+    let me = key_id(&dir);
+    let [p1, p2, p3] = &FX.layout.peers;
+    let peer1 = key_id(&tmp.path().join(p1));
+    let peer2 = key_id(&tmp.path().join(p2));
+    let opts = || Opts::synced(&FX.hosts.a);
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+
+    host.send(Command::AddPeer(peer1.clone()));
+    host.send(Command::AddPeer(peer2.clone()));
+    host.wait_snap("peers listed", |s| s.peers.len() == 2).await;
+    host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
+    host.wait_logged("peer not added").await;
+    host.send(Command::AddPeer(FX.invalid_peer_ids.blank.clone()));
+    host.send(Command::AddPeer(me.clone()));
+    host.wait_logged("own ID").await;
+
+    // A change that cannot be saved is not applied either.
+    let fault = WriteFault::on(
+        &DataLayout::new(&dir).db(),
+        "peers",
+        &[Write::Insert, Write::Delete],
+    );
+    host.send(Command::RemovePeer(peer1.clone()));
+    host.wait_logged("peer not removed").await;
+    let peer3 = key_id(&tmp.path().join(p3));
+    host.send(Command::AddPeer(peer3.clone()));
+    host.wait_logged("peer not added: saving the peer").await;
+    tokio::time::sleep(TIMING.settle()).await;
+    let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
+    drop(fault);
+
+    host.send(Command::RemovePeer(peer1.clone()));
+    let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
+    assert_eq!(snap.peers[0].id, peer2);
+    assert_eq!(host.store.peers().unwrap(), vec![peer2.clone()]);
+    host.shutdown().await;
+    drop(host);
+
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
+    assert_eq!(snap.peers[0].id, peer2);
+    host.shutdown().await;
+}
+
+/// A peer named at launch stays: removing it is refused, because it would be back on the next
+/// start. A peer the owner added beside it is removed as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_set_at_launch_cannot_be_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let [p1, p2, _] = &FX.layout.peers;
+    let pinned = key_id(&tmp.path().join(p1));
+    let added = key_id(&tmp.path().join(p2));
+    let mut host = Host::ready(
+        &tmp.path().join(&FX.layout.host),
+        &fakes,
+        Opts {
+            peers: vec![pinned.clone()],
+            ..Opts::synced(&FX.hosts.a)
+        },
+    )
+    .await;
+    host.send(Command::AddPeer(added.clone()));
+    host.wait_snap("both peers listed", |s| s.peers.len() == 2)
+        .await;
+
+    host.send(Command::RemovePeer(pinned.clone()));
+    host.wait_logged("was set when EVY started").await;
+    host.send(Command::RemovePeer(added));
+    let snap = host
+        .wait_snap("the added peer is gone", |s| s.peers.len() == 1)
+        .await;
+    assert_eq!(snap.peers[0].id, pinned);
+    assert!(host.store.peers().unwrap().is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_added_while_sync_is_down_is_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join(&FX.layout.host);
+    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
+    let mut sync = SyncConfig::local_test(&FX.hosts.a);
+    let taken = std::net::UdpSocket::bind(sync.bind_addr.unwrap()).unwrap();
+    sync.bind_addr = Some(taken.local_addr().unwrap());
+    let mut host = Host::ready(
+        &dir,
+        &fakes,
+        Opts {
+            sync,
+            ..Opts::default()
+        },
+    )
+    .await;
+    host.wait_logged("sync could not start").await;
+
+    host.send(Command::AddPeer(peer.clone()));
+    host.wait_logged("added").await;
+    assert!(
+        host.snap().peers.is_empty(),
+        "nothing connects without sync"
+    );
+    assert_eq!(host.store.peers().unwrap(), vec![peer.clone()]);
+    host.shutdown().await;
+}
+
+/// `--peer` / `--peer-addr` merged with a peer saved earlier by `AddPeer`: each id once, and both
+/// the saved peer (it dials us) and the addressed peer (we dial it) actually sync a turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dirs: Vec<PathBuf> = (0..3)
+        .map(|i| {
+            tmp.path()
+                .join(fill(&FX.layout.cli_host, &[("i", &i.to_string())]))
+        })
+        .collect();
+    dirs.sort_by_key(|d| key_id(d));
+    // Lowest id dials; highest is dialed. The host under test sits in the middle.
+    let (dir_s, dir_a, dir_c) = (&dirs[0], &dirs[1], &dirs[2]);
+    let (id_s, id_a, id_c) = (key_id(dir_s), key_id(dir_a), key_id(dir_c));
+    assert!(id_s < id_a && id_a < id_c);
+
+    let names = &FX.layout.cli_fakes;
+    let fakes_a = Fakes::new(&tmp.path().join(&names.a));
+    let fakes_s = Fakes::new(&tmp.path().join(&names.s));
+    let fakes_c = Fakes::new(&tmp.path().join(&names.c));
+
+    let layout = DataLayout::new(dir_a);
+    let settings = evy_host::config::Settings::defaults();
+    let store = Store::open(&layout.db(), &settings.engine().store).unwrap();
+    store.add_peer(&id_s).unwrap();
+    drop(store);
+
+    let mut c = Host::ready(
+        dir_c,
+        &fakes_c,
+        Opts {
+            peers: vec![id_a.clone()],
+            ..Opts::synced(&FX.hosts.c)
+        },
+    )
+    .await;
+    let c_addrs = read_sync_addrs(dir_c);
+
+    // S is repeated on the command line (already saved) and must still appear once.
+    let mut a = Host::ready(
+        dir_a,
+        &fakes_a,
+        Opts {
+            peers: vec![id_s.clone(), id_c.clone(), id_s.clone()],
+            peer_addrs: BTreeMap::from([(id_c.clone(), c_addrs)]),
+            ..Opts::synced(&FX.hosts.a)
+        },
+    )
+    .await;
+    let a_addrs = read_sync_addrs(dir_a);
+
+    let mut s = Host::ready(
+        dir_s,
+        &fakes_s,
+        Opts {
+            peers: vec![id_a.clone()],
+            peer_addrs: BTreeMap::from([(id_a.clone(), a_addrs)]),
+            ..Opts::synced(&FX.hosts.s)
+        },
+    )
+    .await;
+
+    let snap = a
+        .wait_snap("both peers connected, each once", |p| {
+            p.peers.len() == 2
+                && p.peers
+                    .iter()
+                    .all(|peer| peer.state == PeerState::Connected)
+        })
+        .await;
+    let mut listed: Vec<&str> = snap.peers.iter().map(|p| p.id.as_str()).collect();
+    listed.sort_unstable();
+    let mut expect = vec![id_s.as_str(), id_c.as_str()];
+    expect.sort_unstable();
+    assert_eq!(listed, expect);
+    s.wait_snap("saved peer's dial connected", |p| {
+        p.peers
+            .iter()
+            .any(|peer| peer.id == id_a && peer.state == PeerState::Connected)
+    })
+    .await;
+    c.wait_snap("addressed peer accepted our dial", |p| {
+        p.peers
+            .iter()
+            .any(|peer| peer.id == id_a && peer.state == PeerState::Connected)
+    })
+    .await;
+
+    assert_eq!(a.store.peers().unwrap(), vec![id_s.clone()]);
+
+    let told = a.prompt(None, &FX.prompts.greeting).await;
+    let conv = told.conversation_id.clone();
+    wait_until("saved peer has the turn", || {
+        s.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    wait_until("addressed peer has the turn", || {
+        c.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(s.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+    assert_eq!(c.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+
+    a.shutdown().await;
+    s.shutdown().await;
+    c.shutdown().await;
+    for dir in [dir_s, dir_a, dir_c] {
+        assert_intact(dir);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path(), None, None).await;
+
+    let told = a.prompt(None, &FX.recall.code.plant).await;
+    assert_eq!(told.runtime, RuntimeKind::Pi);
+    let conv = told.conversation_id.clone();
+    b.wait_event(|e| matches!(e, Event::StoreChanged)).await;
+    wait_until("B has A's turn", || {
+        b.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+    assert_eq!(
+        b.store.conversations().unwrap()[0].title,
+        FX.recall.code.plant
+    );
+
+    let recalled = b.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(recalled.runtime, RuntimeKind::Hermes);
+    assert_eq!(recalled.ok(), FX.recall.code.answer);
+    assert_eq!(fakes_b.hermes.imports().len(), 1);
+    wait_until("A has B's turn", || {
+        a.store.turns(&conv).unwrap().len() == 2
+    })
+    .await;
+
+    a.send_prompt(Some(&conv), &FX.recall.pet.plant);
+    b.send_prompt(Some(&conv), &FX.recall.car.plant);
+    let (ca, _) = a.wait_started().await;
+    let (cb, _) = b.wait_started().await;
+    a.finish(&ca).await.ok();
+    b.finish(&cb).await.ok();
+    wait_until("both converge", || {
+        let (ta, tb) = (a.turn_ids(&conv), b.turn_ids(&conv));
+        ta.len() == 4 && ta == tb
+    })
+    .await;
+    assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
+
+    // A's next prompt sees B's turns (its session missed them, so it re-imports in order).
+    let reply = a.prompt(Some(&conv), &FX.recall.car.ask).await;
+    assert_eq!(reply.ok(), FX.recall.car.answer);
+    let last = fakes_a.pi.imports().pop().unwrap();
+    assert_eq!(ids(&last.turns), b.turn_ids(&conv)[..4].to_vec());
+
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(fakes_a.pi.stops(), 1);
+    assert_eq!(fakes_b.hermes.stops(), 1);
+    lock_released(&dir_a, "A's lock released").await;
+    lock_released(&dir_b, "B's lock released").await;
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
+}
