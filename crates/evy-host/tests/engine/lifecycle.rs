@@ -374,7 +374,7 @@ async fn two_engines_keep_their_own_operational_settings() {
     let short = tuning.a.title_chars;
     assert_eq!(
         title(&a),
-        evy_host::record::title_from_prompt(prompt, short)
+        evy_contracts::record::title_from_prompt(prompt, short)
     );
     assert!(title(&a).chars().count() <= short);
     assert_eq!(title(&b), prompt);

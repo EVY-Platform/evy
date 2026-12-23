@@ -11,17 +11,16 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
+use evy_contracts::fill;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::grants::{
-    PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, unreadable, word,
-};
+use super::audit::{AuditReason, Code, Row, Source, append, from_word, unreadable, word};
+use super::grants::{PermissionStore, Refusal, StoreUnavailable, approval_kind, grant_in};
 use super::policy::{Category, Operation, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
-use crate::contracts::fill;
 use crate::engine::grants::PERMISSION_STORE;
-use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS, Reason};
+use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS};
 
 /// Where a dispatched operation is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,76 +32,6 @@ pub(crate) enum State {
     Failed,
     /// It may have happened; EVY could not confirm either way and will not retry by itself.
     Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Source {
-    OwnerRequest,
-    /// The owner's answer to a question.
-    Prompt,
-    Grant,
-    Policy,
-    Recovery,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Code {
-    UnknownOperation,
-    UnknownGrant,
-    /// A high-risk approval is never remembered.
-    HighRisk,
-    InvalidGrant,
-    GrantMismatch,
-    /// The authority cannot apply: a repeated kind, or an owner request on a scheduled run.
-    InvalidAuthority,
-    AuthorityExpired,
-    GrantRevoked,
-    AccountDisconnected,
-    AlreadyDispatched,
-    Cancelled,
-    /// The outcome is already recorded.
-    NotRecordable,
-    Restart,
-}
-
-/// Why a check was asked or denied: a rule of the decision table, the store's refusal to record
-/// the operation, or a reason of EVY's own. The audit and the hook's answer both use its word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AuditReason {
-    Policy(Reason),
-    Store(Code),
-    /// Refused before any rule, or closed without one.
-    Refused(crate::contracts::Denial),
-}
-
-impl AuditReason {
-    pub(crate) fn word(self) -> String {
-        match self {
-            AuditReason::Policy(reason) => word(&reason),
-            AuditReason::Store(code) => word(&code),
-            AuditReason::Refused(denial) => denial.as_str().to_owned(),
-        }
-    }
-}
-
-impl From<Reason> for AuditReason {
-    fn from(reason: Reason) -> AuditReason {
-        AuditReason::Policy(reason)
-    }
-}
-
-impl From<Code> for AuditReason {
-    fn from(code: Code) -> AuditReason {
-        AuditReason::Store(code)
-    }
-}
-
-impl From<crate::contracts::Denial> for AuditReason {
-    fn from(denial: crate::contracts::Denial) -> AuditReason {
-        AuditReason::Refused(denial)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,40 +51,6 @@ impl Authority {
             Authority::PromptResponse { .. } => Source::Prompt,
             Authority::Grant(_) => Source::Grant,
         }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum Refusal {
-    Refused(Code),
-    /// Pause protected work.
-    Unavailable(StoreUnavailable),
-}
-
-impl Refusal {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> Option<Code> {
-        match self {
-            Refusal::Refused(code) => Some(*code),
-            Refusal::Unavailable(_) => None,
-        }
-    }
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Refusal::Refused(code) => write!(f, "refused: {}", word(code)),
-            Refusal::Unavailable(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-impl From<StoreUnavailable> for Refusal {
-    fn from(e: StoreUnavailable) -> Refusal {
-        Refusal::Unavailable(e)
     }
 }
 
@@ -212,47 +107,6 @@ pub(crate) struct Event {
     pub verdict: Verdict,
     pub reason: Option<AuditReason>,
     pub check: Option<CheckSource>,
-}
-
-/// One decision, automatic or the owner's, or one observed outcome: when, which operation and turn
-/// (opaque ids), which kind and category, where the decision came from, a reason code and the
-/// outcome. Never a prompt, address, recipient, amount, body or secret.
-pub(super) struct Row<'a> {
-    pub ts_ms: i64,
-    pub operation: Option<&'a str>,
-    pub grant: Option<&'a str>,
-    pub generation: Option<i64>,
-    pub kind: Option<Kind>,
-    pub category: &'a str,
-    pub source: Source,
-    pub reason: Option<AuditReason>,
-    pub outcome: AuditOutcome,
-    pub check: Option<CheckSource>,
-    pub outside: bool,
-}
-
-/// Append an audit event, in a transaction that [`PermissionStore::audited`] prunes.
-pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
-    conn.execute(
-        "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           source, reason, outcome, check_source, outside)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            row.ts_ms,
-            row.operation,
-            row.grant,
-            row.generation,
-            row.kind.map(|kind| word(&kind)),
-            row.category,
-            word(&row.source),
-            row.reason.map(AuditReason::word),
-            word(&row.outcome),
-            row.check.map(|check| word(&check)),
-            row.outside
-        ],
-    )
-    .context("appending an audit event")?;
-    Ok(())
 }
 
 struct Record {
@@ -450,23 +304,6 @@ fn insert_in(
 }
 
 impl PermissionStore {
-    /// [`PermissionStore::transact`] for work that appends audit events: the oldest beyond the
-    /// newest `audit_rows` are dropped once, just before the commit.
-    pub(super) fn audited<T>(
-        &self,
-        f: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
-    ) -> Result<T, StoreUnavailable> {
-        let keep = i64::try_from(self.settings().limits.audit_rows).unwrap_or(i64::MAX);
-        self.transact(|tx| {
-            let value = f(tx)?;
-            tx.execute(
-                "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?1",
-                [keep],
-            )?;
-            Ok(value)
-        })
-    }
-
     /// Record `op` as dispatched on `authority` and give the one permit to run it, in one
     /// transaction. `authority` has one entry per kind of check it needed (none for an operation
     /// the policy let proceed by itself), and `checks` which answer required each. `category` is

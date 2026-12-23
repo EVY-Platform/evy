@@ -1,18 +1,21 @@
-//! Fixed protocol and storage contracts: values that must be identical on every machine (wire
-//! identifiers, error codes, frame bounds, record and session formats, SQL schema). None is an
-//! environment setting.
+//! What EVY's crates agree on: fixed protocol and storage contracts (wire identifiers, error
+//! codes, frame bounds, record and session formats, SQL schema), the records themselves
+//! ([`record`], [`schedule`]) and shared names ([`runtime_names`], [`os`]). None is a setting.
 //!
 //! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
-//! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
-//! A contract something else reads too (the hooks, the training scripts, SQL, owner-facing
-//! text) stays a file under `config/contracts/`, embedded at compile time, parsed strictly and
-//! validated once. `force_all` loads every one, so a malformed resource fails `cargo test`
-//! before it can ship.
+//! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in [`wire_enum!`].
+//! A contract something else reads too (the hooks, the training scripts, SQL, owner-facing text)
+//! stays a file under `config/contracts/`, embedded at compile time, parsed strictly by [`load`]
+//! and validated once. A test loads every one, so a malformed resource fails it by name.
 //!
-//! This module imports nothing else of the crate, so any part may use it. A contract with one
-//! user is with that user instead: the engine keeps the permission and intent contracts,
-//! [`crate::schedule`] and its store the schedule ones, [`crate::runtime_names`] what the runtimes
-//! are called.
+//! This crate depends on no other crate of the workspace, so any part may use it. A contract with
+//! one user is with that user instead: the engine keeps the permission and intent contracts.
+
+pub mod os;
+pub mod record;
+pub mod runtime_names;
+pub mod schedule;
+pub mod utc;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -32,15 +35,12 @@ macro_rules! resource {
 }
 
 /// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
-pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
+pub fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e}"))
 }
 
 /// Parse and validate one embedded contract. Panics with its name: only a broken build can fail.
-pub(crate) fn load<T: DeserializeOwned>(
-    (name, text): (&str, &str),
-    validate: fn(&T) -> Result<()>,
-) -> T {
+pub fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Result<()>) -> T {
     let value: T = embedded(name, text);
     validate(&value).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
     value
@@ -68,31 +68,8 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 pub const STORE_SQL: &str = resource!("store.sql").1;
 pub const SCHEDULES_SQL: &str = resource!("schedules.sql").1;
 
-/// Loads and validates every embedded resource, so a broken one fails a test by name and not
-/// the first start that happens to read it.
-#[cfg(test)]
-pub(crate) fn force_all() {
-    use crate::config::{defaults, limits, operational, timing};
-    LazyLock::force(&MCP);
-    LazyLock::force(&PREFLIGHT);
-    LazyLock::force(&STORAGE);
-    LazyLock::force(&crate::schedule::SCHEDULES);
-    LazyLock::force(&crate::runtime_names::RUNTIMES);
-    LazyLock::force(&PI_SESSION);
-    LazyLock::force(&HERMES_SESSION);
-    LazyLock::force(&crate::store::schedules::SCHEDULE_QUERIES);
-    crate::engine::force_contracts();
-    LazyLock::force(&defaults::HOST);
-    LazyLock::force(&defaults::MODEL);
-    LazyLock::force(&defaults::ENV);
-    LazyLock::force(&defaults::DEV);
-    LazyLock::force(&operational::PACKAGED);
-    LazyLock::force(&timing::PACKAGED);
-    LazyLock::force(&limits::PACKAGED);
-}
-
 /// The wire name serde gives a unit variant (`rename_all` on the enum decides it).
-pub(crate) fn wire_name<T: Serialize>(value: &T) -> String {
+pub fn wire_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         other => panic!("not a unit variant: {other:?}"),
@@ -101,6 +78,7 @@ pub(crate) fn wire_name<T: Serialize>(value: &T) -> String {
 
 /// An enum whose every variant has one wire name, written once beside it. Generates the enum,
 /// `ALL` (in the order written), `as_str` and serde impls that read and write that name.
+#[macro_export]
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
@@ -141,7 +119,6 @@ macro_rules! wire_enum {
         }
     };
 }
-pub(crate) use wire_enum;
 
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
@@ -151,7 +128,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
         })
 }
 
-pub(crate) fn placeholders(template: &str, names: &[&str]) -> Result<()> {
+pub fn placeholders(template: &str, names: &[&str]) -> Result<()> {
     for name in names {
         ensure!(
             template.contains(&format!("{{{name}}}")),
@@ -350,6 +327,7 @@ pub struct PreflightContract {
     /// The variables a hook reads the route's address and its launch's token from.
     pub environment: HookEnvironment,
     pub envelope: PreflightEnvelope,
+    pub report: PreflightReport,
     /// What a hook shows the model for each of EVY's own reasons to deny a check, by its word
     /// ([`Denial`]); `default` for any other.
     pub denials: BTreeMap<String, String>,
@@ -369,19 +347,15 @@ pub struct PreflightEnvelope {
     pub verb: String,
 }
 
+/// What the result text of a report holds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightReport {
+    /// The field with an MCP server's structured content, when the call has any.
+    pub structured_content: String,
+}
+
 impl PreflightContract {
-    /// What a hook may ask, in order: when a session opens, before a tool runs and after it.
-    #[cfg(feature = "test-support")]
-    pub fn verbs(&self) -> [&'static str; 3] {
-        Verb::ALL.map(Verb::as_str)
-    }
-
-    /// How a report says an allowed call ended: completed, failed.
-    #[cfg(feature = "test-support")]
-    pub fn outcomes(&self) -> [&'static str; 2] {
-        Outcome::ALL.map(Outcome::as_str)
-    }
-
     fn validate(&self) -> Result<()> {
         ensure!(
             self.denials.contains_key("default")
@@ -409,7 +383,7 @@ impl PreflightContract {
 wire_enum! {
     /// What a hook asks the route for.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Verb {
+    pub enum Verb {
         Attach => "attach",
         Check => "check",
         Report => "report",
@@ -419,7 +393,7 @@ wire_enum! {
 wire_enum! {
     /// How a hook reports that an allowed call ended.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Outcome {
+    pub enum Outcome {
         Completed => "completed",
         Failed => "failed",
     }
@@ -523,7 +497,7 @@ pub static SESSIONS: SessionsContract = SessionsContract {
 };
 
 #[derive(Debug)]
-pub struct RecordsContract {
+pub(crate) struct RecordsContract {
     /// A record body above this size (serialized JSON bytes) is rejected, so every stored record
     /// fits in one sync frame.
     pub max_body_bytes: usize,
@@ -533,7 +507,7 @@ pub struct RecordsContract {
     pub truncation_marker: char,
 }
 
-pub static RECORDS: RecordsContract = RecordsContract {
+pub(crate) static RECORDS: RecordsContract = RecordsContract {
     max_body_bytes: 4 * 1024 * 1024,
     untitled: "New chat",
     truncation_marker: '…',
@@ -759,7 +733,13 @@ mod tests {
 
     #[test]
     fn contracts_parse_and_validate() {
-        force_all();
+        LazyLock::force(&MCP);
+        LazyLock::force(&PREFLIGHT);
+        LazyLock::force(&STORAGE);
+        LazyLock::force(&PI_SESSION);
+        LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&runtime_names::RUNTIMES);
+        LazyLock::force(&schedule::SCHEDULES);
     }
 
     fn mcp_json() -> serde_json::Value {

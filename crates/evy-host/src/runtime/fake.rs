@@ -11,24 +11,24 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use evy_contracts::fill;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
-use crate::contracts::fill;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::install::ProgressSink;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
-use crate::runtime_names::RuntimeKind;
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
 
 pub static FAKE: LazyLock<FakeResource> =
-    LazyLock::new(|| crate::contracts::embedded("config/fixtures/host/fake.json", FAKE_JSON));
+    LazyLock::new(|| evy_contracts::embedded("config/fixtures/host/fake.json", FAKE_JSON));
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +43,7 @@ pub struct FakeResource {
     pub permission: FakePermission,
     pub hook: FakeHook,
     /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
-    pub streams: std::collections::BTreeMap<RuntimeKind, crate::runtime_names::StreamFacts>,
+    pub streams: std::collections::BTreeMap<RuntimeKind, evy_contracts::runtime_names::StreamFacts>,
 }
 
 /// What the agent's stand-in hook checks and runs.
@@ -690,7 +690,7 @@ impl RuntimeAdapter for FakeAdapter {
         None
     }
 
-    fn stream(&self) -> &'static crate::runtime_names::StreamFacts {
+    fn stream(&self) -> &'static evy_contracts::runtime_names::StreamFacts {
         &FAKE.streams[&self.kind]
     }
 

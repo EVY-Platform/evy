@@ -29,10 +29,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Test the layers # check: layers
+        run: scripts/layers-test.sh
+
+      - name: Layers # check: layers
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: scripts/layers.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Test the rules # check: rules
+        if: ${{ !cancelled() }}
         run: scripts/rules-test.sh
 
-      # Runs even when the self-test fails, so both results show. The summary shows the violations,
+      # Each step runs even when one before it fails, so every result shows. The summary shows the violations,
       # and the increases the label allowed.
       - name: Rules # check: rules
         if: ${{ !cancelled() }}

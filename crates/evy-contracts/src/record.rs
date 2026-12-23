@@ -1,6 +1,6 @@
 //! Canonical history records: the append-only log that the store keeps and sync exchanges.
 //!
-//! - IDs are UUID v7 strings ([`new_id`]).
+//! - IDs are UUID v7 strings.
 //! - Each conversation or turn record uses its entity ID. Each schedule revision and run
 //!   transition has its own event ID, so independent hosts can append to the same occurrence.
 //! - `origin` is the host ID of the host that created the record; `seq` is per origin, contiguous
@@ -11,13 +11,18 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contracts::RECORDS;
+use crate::RECORDS;
 use crate::runtime_names::RuntimeKind;
 use crate::schedule::{Occurrence, RunEvent, Schedule};
 
 /// A record body above this size (serialized JSON bytes) is rejected.
 pub fn max_body_bytes() -> usize {
     RECORDS.max_body_bytes
+}
+
+/// The start of a host's or a record's ID, for a line people read.
+pub fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,7 +34,7 @@ pub struct Record {
     pub body: Value,
 }
 
-crate::contracts::wire_enum! {
+crate::wire_enum! {
     /// The wire name is the value stored in `records.kind`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum RecordKind {
@@ -148,23 +153,6 @@ impl Record {
     }
 }
 
-/// A fresh UUID v7 string (records, conversations, turns, `evy-<uuid>` session ids).
-pub fn new_id() -> String {
-    uuid::Uuid::now_v7().to_string()
-}
-
-/// A fresh, unpredictable secret (a token, an operation's key, a mark's value). Not
-/// [`new_id`], which is ordered by time.
-pub(crate) fn secret() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
 /// at most `max_chars` characters (ending in the contract's truncation marker). Empty input gives
 /// the contract's untitled name.
@@ -189,7 +177,7 @@ pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
 }
 
 /// A tool call of a turn as the runtime reported it, saved and synced with the turn. The chat
-/// shows a [`crate::api::ToolView`] of it.
+/// shows a view of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolActivity {
     pub id: String,
@@ -211,7 +199,9 @@ mod tests {
     struct Fixture {
         turn: TurnFixture,
         record: RecordFixture,
-        uuid_version: usize,
+        /// Read by the host, which makes the ids.
+        #[serde(rename = "uuid_version")]
+        _uuid_version: serde::de::IgnoredAny,
         titles: Titles,
     }
 
@@ -314,13 +304,6 @@ mod tests {
             ..ok
         };
         assert!(wrong_kind.decode().is_err());
-    }
-
-    #[test]
-    fn ids_are_uuid_v7() {
-        let id = new_id();
-        let parsed = uuid::Uuid::parse_str(&id).unwrap();
-        assert_eq!(parsed.get_version_num(), FX.uuid_version);
     }
 
     #[test]

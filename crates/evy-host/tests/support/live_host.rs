@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, HostSnapshot, RuntimeState};
 use evy_host::config::Settings;
 use evy_host::engine::{Engine, EngineParts};
@@ -15,7 +16,6 @@ use evy_host::model::{OllamaConfig, OllamaManager};
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
-use evy_host::runtime_names::RuntimeKind;
 use evy_host::store::Store;
 use evy_host::sync::SyncConfig;
 use evy_test_support::timing::TIMING;

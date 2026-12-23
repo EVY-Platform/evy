@@ -1,16 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use axum::http::header;
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::{MCP, RPC};
 use serde::de::IgnoredAny;
 
 use super::*;
 use crate::config::Settings;
 use crate::config::timing::millis;
-use crate::contracts::{MCP, RPC};
 use crate::log::LogLine;
 use crate::runtime::endpoints::HookEndpoint;
-use crate::runtime_names::RuntimeKind;
 use crate::tools::{ToolRequest, ToolServer};
 
 /// `config/fixtures/host/tools.json` (the sections these tests read).
@@ -70,6 +70,7 @@ struct Wire {
     environment: BTreeMap<String, String>,
     token: String,
     headers: BTreeMap<String, String>,
+    structured_content: String,
     cases: Vec<WireCase>,
 }
 
@@ -223,6 +224,23 @@ fn the_hooks_speak_this_protocol() {
             ),
         ])
     );
+    assert_eq!(WIRE.structured_content, PREFLIGHT.report.structured_content);
+}
+
+/// Both hook suites compare what their hook sends with these requests, so a word of the contract
+/// that no case sends would be one the hooks could spell differently.
+#[test]
+fn the_wire_fixture_sends_every_word_of_the_contract() {
+    let words = |field: &str| -> BTreeSet<&str> {
+        (WIRE.cases.iter().flat_map(|case| &case.steps))
+            .filter_map(|step| step.request.as_ref()?.get(field)?.as_str())
+            .collect()
+    };
+    assert_eq!(
+        words(&PREFLIGHT.envelope.verb),
+        Verb::ALL.map(Verb::as_str).into()
+    );
+    assert_eq!(words("outcome"), Outcome::ALL.map(Outcome::as_str).into());
 }
 
 /// A hook blocks with the host's own reason, or with the text for `unavailable` when the answer

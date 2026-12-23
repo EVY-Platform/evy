@@ -7,10 +7,10 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use anyhow::{Result, bail};
+use evy_contracts::{MCP, PREFLIGHT};
 use url::{Host, Url};
 
 use super::defaults::MODEL;
-use crate::contracts::{MCP, PREFLIGHT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OllamaManagement {

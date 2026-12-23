@@ -182,7 +182,7 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
         Some(_) => &INTENT.live.split_file,
         None => &INTENT.live.file,
     };
-    let name = evy_host::contracts::fill(
+    let name = evy_contracts::fill(
         template,
         &[
             ("os", std::env::consts::OS),

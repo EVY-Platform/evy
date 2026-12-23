@@ -9,10 +9,9 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail, ensure};
+use evy_contracts::load;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-
-use crate::contracts::load;
 
 /// Feature names in model order.
 pub(super) fn columns() -> impl Iterator<Item = &'static str> {

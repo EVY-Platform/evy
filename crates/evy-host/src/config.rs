@@ -11,7 +11,6 @@ pub mod endpoints;
 pub mod environment;
 pub mod limits;
 pub mod operational;
-pub mod os;
 pub mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,12 +22,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use defaults::{ClassifierSettings, ENV, EnvTarget, HOST, MODEL};
 use endpoints::OllamaOrigin;
+use evy_contracts::os::Os;
+use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
+use evy_contracts::wire_name;
 use url::Url;
 
-use crate::contracts::wire_name;
-use crate::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 pub(crate) use data_dir::create_private_dir;
-pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key, short_id};
+pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key};
 pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
@@ -37,7 +37,6 @@ pub use operational::{
     InstallSettings, IntentSettings, Operational, PageSubjectSettings, PermissionSettings,
     PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
-pub use os::{Os, PerOs};
 pub use timing::{ModelTiming, Timing};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -15,14 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
+use evy_contracts::load;
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::contracts::load;
 use crate::runtime::files::{write_atomic_executable, write_atomic_private};
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::marks;
-use crate::runtime_names::{RuntimeKind, ToolGroup};
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
 /// Starts Pi for pi-acp with the owner's environment.
@@ -320,9 +320,9 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
-    use crate::contracts::PREFLIGHT;
     use crate::runtime::browser::is_server_tool;
     use crate::runtime::endpoints::HookEndpoint;
+    use evy_contracts::PREFLIGHT;
 
     fn layout() -> (tempfile::TempDir, DataLayout) {
         let dir = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 
 use super::support::engine_events::is_thought_chunk;
 use super::support::live::own_stop_error;
-use evy_host::contracts::PREFLIGHT;
+use evy_contracts::Outcome;
 use evy_host::runtime::fake::FakeOpen;
 
 use super::*;
@@ -531,7 +531,7 @@ impl FirstStep {
         assert_eq!(allow["result"], wanted_result(), "{kind} {id}: {allow}");
         let failed = outcome == 1;
         let result = FirstStep::result(kind, failed, text);
-        let outcome = json!(PREFLIGHT.outcomes()[outcome]);
+        let outcome = json!(Outcome::ALL[outcome]);
         let recorded = hook.report_with(&allow, &outcome, Some(&result)).await;
         assert!(recorded.is_some(), "{kind} {id}");
     }

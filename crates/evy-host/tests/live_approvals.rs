@@ -14,12 +14,12 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use evy_contracts::PREFLIGHT;
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
-use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::install;
 use evy_host::runtime::native_tools;
-use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error};
 
@@ -257,7 +257,7 @@ async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
     assert!(
         bench
             .model
-            .saw(&denial(evy_host::contracts::Denial::Unavailable.as_str()))
+            .saw(&denial(evy_contracts::Denial::Unavailable.as_str()))
             > 0
     );
     bench.finish().await;

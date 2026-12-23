@@ -8,14 +8,14 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
-use crate::contracts::fill;
 use crate::engine::facts::Shown;
 use crate::engine::grants::approval_kind;
 use crate::engine::policy::table::{Kind, Risk};
 use crate::engine::policy::{Check, Operation};
 use crate::engine::texts::{QuestionText, TEXT};
-use crate::runtime_names::RuntimeKind;
 use crate::text::head;
+use evy_contracts::fill;
+use evy_contracts::runtime_names::RuntimeKind;
 
 fn file_name(path: &str) -> &str {
     Path::new(path)

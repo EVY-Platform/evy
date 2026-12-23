@@ -1,8 +1,8 @@
 //! Reading turns from the engine's event stream, as the UI sees them. Each harness keeps its own
 //! waits, deadlines and timing; this only says which events count and how a turn reduces to a reply.
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{ChunkKind, Event};
-use evy_host::runtime_names::RuntimeKind;
 
 #[derive(Debug)]
 pub(crate) struct TurnReply {

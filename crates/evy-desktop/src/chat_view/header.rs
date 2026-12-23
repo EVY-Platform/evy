@@ -1,7 +1,7 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{ClassifierStatus, Command, ModelState, RuntimeState, SwitchStep};
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{
     App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,

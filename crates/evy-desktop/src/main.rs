@@ -17,9 +17,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
+use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind};
 use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
-use evy_host::runtime_names::{BrowserTarget, RuntimeKind};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Parser)]

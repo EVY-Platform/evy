@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
+use evy_contracts::OLLAMA;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
@@ -25,7 +26,6 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, ModelTiming, Settings};
-use crate::contracts::OLLAMA;
 use crate::log::LogSink;
 
 #[async_trait]

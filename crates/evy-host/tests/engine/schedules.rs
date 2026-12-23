@@ -1,9 +1,9 @@
 //! Schedules: election, missed runs, restarts and the schedule tools.
 
+use evy_contracts::record::RecordBody;
+use evy_contracts::schedule::{RunState, ScheduleStatus};
 use evy_host::api::ScheduleRank;
 use evy_host::host_rank::Connectivity;
-use evy_host::record::RecordBody;
-use evy_host::schedule::{RunState, ScheduleStatus};
 
 use super::*;
 

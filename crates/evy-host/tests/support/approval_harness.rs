@@ -3,11 +3,11 @@
 //! real runtimes and their hooks, answering each question the owner gets.
 
 use super::support;
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::install::HostEnvironment;
-use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
 use serde::Deserialize;
@@ -251,7 +251,7 @@ pub(super) static WORDING: LazyLock<Wording> = LazyLock::new(|| {
 
 /// What the hook shows the model when EVY denies a call for `reason`.
 pub(super) fn denial(reason: &str) -> String {
-    evy_host::contracts::denial(reason)
+    evy_contracts::denial(reason)
 }
 
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {

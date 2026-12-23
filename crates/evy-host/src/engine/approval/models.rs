@@ -9,12 +9,12 @@ use super::{AbortOnDrop, Intent, OpState};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
-use crate::contracts::wire_name;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::intent::{Candidates, Failure};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier};
+use evy_contracts::wire_name;
 
 impl Core {
     /// Keep what the owner wrote in the interactive turn, to read when its first native step

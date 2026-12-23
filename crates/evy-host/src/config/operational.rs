@@ -7,13 +7,13 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
+use evy_contracts::os::Os;
 
 pub use super::limits::Limits;
 use super::limits::{
     AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PageSubjectLimits, PermissionLimits,
     SchedulerLimits,
 };
-use super::os::Os;
 pub use super::timing::Timing;
 use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
 
@@ -28,9 +28,9 @@ pub struct Operational {
     pub limits: Limits,
 }
 
-crate::contracts::wire_enum! {
+evy_contracts::wire_enum! {
     /// A component that writes to the host log, named by its stable identifier. The runtimes log
-    /// under their own [`RuntimeKind`](crate::runtime_names::RuntimeKind) names.
+    /// under their own [`RuntimeKind`](evy_contracts::runtime_names::RuntimeKind) names.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Component {
         Engine => "engine",

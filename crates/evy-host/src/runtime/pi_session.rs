@@ -15,12 +15,11 @@
 
 use std::collections::HashSet;
 
+use evy_contracts::utc::format_utc_ms;
+use evy_contracts::{PI_SESSION, SESSIONS};
 use serde::Serialize;
 
-use crate::contracts::{PI_SESSION, SESSIONS};
-
 use crate::runtime::HistoryTurn;
-use crate::utc::format_utc_ms;
 
 /// The model a session file records: Pi's provider key and `api` (from
 /// `config/runtimes/pi/models.json`) and the model id from the settings.
@@ -366,9 +365,9 @@ mod tests {
                 let n = i.to_string();
                 let at = [("i", n.as_str())];
                 HistoryTurn {
-                    turn_id: crate::contracts::fill(&c.turn_id, &at),
-                    user_text: crate::contracts::fill(&c.user_text, &at),
-                    assistant_text: crate::contracts::fill(&c.assistant_text, &at),
+                    turn_id: evy_contracts::fill(&c.turn_id, &at),
+                    user_text: evy_contracts::fill(&c.user_text, &at),
+                    assistant_text: evy_contracts::fill(&c.assistant_text, &at),
                     completed_at_ms: c.first_completed_at_ms + i * c.step_ms,
                 }
             })

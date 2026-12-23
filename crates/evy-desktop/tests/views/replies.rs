@@ -1,10 +1,10 @@
 //! Sending a prompt, the reply as it streams, and what is left once it finishes, fails or is
 //! stopped.
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_host::api::{ChunkKind, Command, Event, RuntimeState, SwitchStatus, SwitchStep};
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::sync::mpsc;
 

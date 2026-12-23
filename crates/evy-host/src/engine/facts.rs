@@ -9,211 +9,31 @@
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
 
+pub(crate) mod contract;
 mod observe;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
+use evy_contracts::runtime_names::mcp_tool_name;
+use evy_contracts::{Denial, MCP};
 use serde::Deserialize;
 use serde_json::Value;
 
+use self::contract::{BrowserRules, BrowserStep, TOOL_FACTS, ToolRule};
 use super::intent::PageQuestion;
 use super::policy::{Destination, Effect, Facts, Place, Resource, Route, Scope, Visibility};
-use crate::contracts::{Denial, MCP, load};
-use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
-use crate::runtime_names::{RuntimeKind, mcp_tool_name};
-use anyhow::{Result, ensure};
+use crate::engine::policy::table::{Audience, EffectKind};
 #[cfg(test)]
 pub(crate) use observe::observe;
 pub(crate) use observe::{Look, Observation, PathContext, Target, Version, pin_workspace, within};
-
-/// `config/contracts/tool-facts.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ToolFacts {
-    /// The authenticated owner of a local desktop host.
-    pub owner: String,
-    /// Each runtime's built-in tools, by the runtime's own name. The browser server's tools are
-    /// the same for every runtime ([`BrowserRules::tools`]).
-    pub tools: BTreeMap<RuntimeKind, BTreeMap<String, ToolRule>>,
-    pub files: FileRules,
-    pub shell: ShellRules,
-    pub browser: BrowserRules,
-    pub native_questions: NativeQuestions,
-}
-
-/// The raw input fields of a runtime's own question that EVY compares with a call it allowed.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NativeQuestions {
-    pub command: String,
-    pub tool: String,
-    pub arguments: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "route", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ToolRule {
-    File {
-        effect: EffectKind,
-        /// The argument holding the path.
-        path: String,
-        /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
-        #[serde(default)]
-        unbound: Vec<String>,
-        /// The tool acts only on a file that exists: a missing one establishes nothing.
-        #[serde(default)]
-        needs_existing: bool,
-    },
-    Shell {
-        /// The argument holding the command line.
-        command: String,
-        /// The argument holding the directory it runs in, when the tool takes one.
-        workdir: Option<String>,
-    },
-    Browser {
-        step: BrowserStep,
-        effect: EffectKind,
-        /// The argument holding the address a step opens.
-        address: Option<String>,
-        /// The argument naming the page a step acts on; without it, the selected page.
-        page: Option<String>,
-        /// The server's reply lists every open page ([`Pages::from_listing`]).
-        #[serde(default)]
-        lists_pages: bool,
-    },
-}
-
-/// What a browser tool does: opens an address, reads or acts on a page, or only lists or closes
-/// pages, which is routine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum BrowserStep {
-    Navigate,
-    Page,
-    List,
-    Close,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FileRules {
-    /// What a file a tool resolves to is, as a decision table resource.
-    pub nature: String,
-    pub rules: BTreeMap<RuntimeKind, PathRules>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PathRules {
-    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces).
-    pub characters: Vec<char>,
-    /// Sequences (compared in lower case) after which a read of a missing file tries another
-    /// spelling (Pi: a narrow space before a meridiem, a curly apostrophe).
-    pub missing_read: Vec<String>,
-    /// A read of a missing file with a non-ASCII character also tries its decomposed form.
-    pub missing_read_non_ascii: bool,
-    /// A leading text the runtime drops from a path (Pi: `@`).
-    pub strip_prefix: Option<String>,
-    /// Any other path is refused: the runtime resolves it against a folder EVY does not know
-    /// (Hermes: the terminal's current one, which a `cd` changes).
-    pub absolute_only: bool,
-    /// The runtime removes `..` and the name before it from a path's text, before it follows any
-    /// link (Pi).
-    pub lexical_parents: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ShellRules {
-    /// What the workspace a command runs in is, as a decision table resource.
-    pub nature: String,
-    /// What a command touches when its text does not establish it, as a decision table resource.
-    pub unestablished: String,
-    /// Programs that only read, whatever they are given, in a command without shell syntax.
-    pub read_only: Vec<String>,
-    /// Any of these makes a command line more than one plain program call.
-    pub special_characters: String,
-    pub option_prefix: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BrowserRules {
-    /// The browser server's tools, by name: every runtime names them the same.
-    pub tools: BTreeMap<String, ToolRule>,
-    pub schemes: Vec<String>,
-    /// What listing or closing the owner's pages touches, as a decision table resource.
-    pub nature: String,
-    /// What a step touches when EVY knows no address for its page, or not what its site is
-    /// about, as a decision table resource.
-    pub unestablished: String,
-    /// A site's subject, as the local model names it (a permission category or the unknown
-    /// word) → the decision table resource a page of that subject is.
-    pub subjects: BTreeMap<String, String>,
-}
-
-impl ToolFacts {
-    pub(super) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
-        (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
-            .or_else(|| self.browser.tools.get(tool))
-    }
-
-    /// Every nature the facts give a call is one the decision table rules on, and each page
-    /// subject's rule is of that category.
-    fn validate(&self) -> Result<()> {
-        let resources = &PERMISSIONS.resources;
-        for nature in [
-            &self.files.nature,
-            &self.shell.nature,
-            &self.shell.unestablished,
-            &self.browser.nature,
-            &self.browser.unestablished,
-        ] {
-            ensure!(resources.contains_key(nature), "unknown resource {nature}");
-        }
-        ensure!(
-            self.shell.nature != self.shell.unestablished,
-            "an unestablished command needs a resource of its own"
-        );
-        let vocabulary = &PERMISSIONS.vocabulary;
-        ensure!(
-            self.browser.subjects.keys().eq(&vocabulary.subjects()),
-            "browser.subjects must name every category and the unknown one"
-        );
-        for (subject, nature) in &self.browser.subjects {
-            let fits = if *subject == vocabulary.unknown_category {
-                *nature == self.browser.unestablished
-            } else {
-                (resources.get(nature)).is_some_and(|rule| rule.category == *subject)
-            };
-            ensure!(
-                fits,
-                "the resource {nature} is not of the subject {subject}"
-            );
-        }
-        for runtime in RuntimeKind::ALL {
-            ensure!(self.tools.contains_key(&runtime), "no tools for {runtime}");
-        }
-        Ok(())
-    }
-}
 
 /// The names the runtimes call the tools of EVY's own MCP server by.
 pub(crate) static OWN_TOOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     (MCP.tools.iter())
         .map(|tool| mcp_tool_name(&MCP.server_name, &tool.name))
         .collect()
-});
-
-const TOOL_FACTS_JSON: &str = include_str!("../../../../config/contracts/tool-facts.json");
-
-pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
-    load(
-        ("config/contracts/tool-facts.json", TOOL_FACTS_JSON),
-        ToolFacts::validate,
-    )
 });
 
 #[derive(Clone, PartialEq, Eq)]
@@ -711,7 +531,7 @@ pub(crate) mod fixture {
 
     use super::{Observation, PathContext, Subjects, Version, observe};
     use crate::engine::policy::TurnContext;
-    use crate::runtime_names::RuntimeKind;
+    use evy_contracts::runtime_names::RuntimeKind;
 
     /// The part of `config/fixtures/host/tool-facts.json` every test that derives facts shares.
     #[derive(Deserialize)]

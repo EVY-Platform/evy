@@ -1,0 +1,138 @@
+//! The four heads, what scores them, and why they may not load.
+
+use std::fmt;
+
+evy_contracts::wire_enum! {
+    /// The four heads, in bundle order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum Head {
+        Access => "access",
+        Action => "action",
+        Risk => "risk",
+        Category => "category",
+    }
+}
+
+impl Head {
+    /// Position in [`Head::ALL`].
+    pub(super) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl fmt::Display for Head {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Contract {
+    Features,
+    Policy,
+}
+
+/// Why the classifier is not active. Every variant blocks activation; none affects the rules.
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    /// The bundle has no file of this name.
+    Missing(String),
+    Malformed(String),
+    /// Heads, their classes or their model files belong to another head.
+    SwappedHeads,
+    StaleContract(Contract),
+    FeatureDimension {
+        expected: usize,
+        found: usize,
+    },
+    /// The feature at this position is not the contract's.
+    FeatureOrder(usize),
+    ClassOrder(Head),
+    /// A model scores a different number of classes than its head records.
+    ModelDimension {
+        head: Head,
+        expected: usize,
+        found: usize,
+    },
+    /// A threshold, margin, mode or abstention list is missing or impossible.
+    Policy(Head, String),
+    Checksum(Head),
+    /// A value outside this field's vocabulary.
+    UnknownValue(String),
+    /// The native library is missing, not the pinned build, or lacks a symbol.
+    Library(String),
+    /// The native library refused a model.
+    Native(Head, String),
+    /// Native probabilities drifted beyond the contract's tolerance from the exported ones.
+    Parity {
+        head: Head,
+        drift: f64,
+    },
+    /// Within tolerance, resolving the exported scores with the same function disagreed.
+    Decision {
+        head: Head,
+        id: String,
+    },
+    Worker(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::Missing(name) => write!(f, "the bundle has no {name}"),
+            LoadError::Malformed(e) => write!(f, "malformed bundle manifest: {e}"),
+            LoadError::SwappedHeads => f.write_str("the bundle's heads are swapped"),
+            LoadError::StaleContract(Contract::Features) => {
+                f.write_str("the bundle was exported against another feature contract")
+            }
+            LoadError::StaleContract(Contract::Policy) => {
+                f.write_str("the bundle was exported against another permission policy")
+            }
+            LoadError::FeatureDimension { expected, found } => {
+                write!(f, "{found} features where the contract has {expected}")
+            }
+            LoadError::FeatureOrder(position) => {
+                write!(f, "feature {position} differs from the contract")
+            }
+            LoadError::ClassOrder(head) => {
+                write!(f, "the {head} classes differ from the contract")
+            }
+            LoadError::ModelDimension {
+                head,
+                expected,
+                found,
+            } => write!(
+                f,
+                "the {head} model scores {found} classes where the bundle records {expected}"
+            ),
+            LoadError::Policy(head, reason) => write!(f, "the {head} policy is invalid: {reason}"),
+            LoadError::Checksum(head) => write!(f, "the {head} model's digest differs"),
+            LoadError::UnknownValue(field) => {
+                write!(f, "{field} has a value outside its vocabulary")
+            }
+            LoadError::Library(e) => write!(f, "native classifier library: {e}"),
+            LoadError::Native(head, e) => write!(f, "the {head} model did not load: {e}"),
+            LoadError::Parity { head, drift } => {
+                write!(
+                    f,
+                    "the {head} head drifts {drift:e} from the exported probabilities"
+                )
+            }
+            LoadError::Decision { head, id } => {
+                write!(
+                    f,
+                    "the {head} head decides {id} differently from the exported scores"
+                )
+            }
+            LoadError::Worker(e) => write!(f, "classifier worker: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Raw scores for a batch of checked vectors. Lives on the worker thread only.
+pub(super) trait Scorer {
+    /// Row-major raw scores, one row of the head's class count per vector.
+    fn raw(&mut self, head: Head, batch: &[Vec<String>]) -> Result<Vec<f64>, String>;
+}

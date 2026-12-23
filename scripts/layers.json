@@ -1,0 +1,53 @@
+{
+  "order": [
+    { "module": "fresh", "why": "The time, new ids and secrets: it needs nothing of the host." },
+    { "module": "text", "why": "Cuts and cleans strings, for any module." },
+    { "module": "digest", "why": "SHA-256 in the one form the host stores, for any module." },
+    { "module": "disk", "why": "Syncs a folder and removes a file that may be gone, for any module." },
+    { "module": "channel", "why": "Sends on channels whose receiver may be gone, for any module." },
+    { "module": "log", "why": "Every part with something to report writes to it, so it knows none of them." },
+    { "module": "config", "why": "Settings and the data folder. What it configures reads it, never the reverse." },
+    { "module": "host_rank", "why": "What this machine can do now. Peers and views get it; it asks nobody." },
+    { "module": "acp", "why": "The protocol client. It knows no runtime, so each runtime can use it." },
+    { "module": "runtime", "why": "Starts Pi and Hermes and speaks to them over acp." },
+    { "module": "api", "why": "What the app sees and sends, in terms of the parts below. The parts above fill it in." },
+    { "module": "store", "why": "Keeps the records, and answers with the chats api describes." },
+    { "module": "model", "why": "Watches the local model server and reports the health api describes." },
+    { "module": "sync", "why": "Exchanges the store's records with peers." },
+    { "module": "tools", "why": "The routes the runtimes call. They hand each request to the engine through a channel, without importing it." },
+    { "module": "engine", "why": "Decides, with everything below. Nothing in the host imports it." }
+  ],
+  "cycles": [
+    {
+      "crate": "evy-host",
+      "hub": "engine",
+      "modules": [
+        "engine",
+        "engine::approval",
+        "engine::scheduler",
+        "engine::supervise",
+        "engine::turn"
+      ],
+      "why": "One actor, `Core`, whose steps are in several files: the loop calls each step, and each step changes the loop's state.",
+      "edges": [
+        { "from": "engine::approval", "to": "engine::turn", "why": "A check is decided in the turn it belongs to: its session, its questions and its budget for details." },
+        { "from": "engine::turn", "to": "engine::approval", "why": "The turn owns its approvals, so they end when it does." }
+      ]
+    }
+  ],
+  "desktop": [
+    { "path": "api", "why": "The contract between the app and the host." },
+    { "path": "engine::Engine", "why": "main.rs starts the host in this process." },
+    { "path": "engine::EngineHandle", "why": "The channel ends that starting the host returns, which the views talk through." },
+    { "path": "config::Environment", "why": "main.rs reads the settings from the process environment." },
+    { "path": "config::Settings", "why": "main.rs resolves the settings the host starts with." },
+    { "path": "config::HostConfig", "why": "main.rs puts the command line over those settings." },
+    { "path": "config::parse_peer_addr", "why": "main.rs reads the peer addresses of the command line as the host does." },
+    { "path": "config::host_id", "why": "main.rs prints this host's id without starting it." },
+    { "path": "fresh::now_ms", "why": "The views show ages and time left on the clock that stamped the records." },
+    { "path": "host_rank::Connectivity", "why": "Part of the rank in api::HostSnapshot; host_rank measures it, below api." },
+    { "path": "host_rank::NetworkInterface", "why": "Part of the rank in api::HostSnapshot; host_rank measures it, below api." },
+    { "path": "log::LogLevel", "why": "The level of a line that api::Event::Log carries; every module below api logs." },
+    { "path": "log::LogLine", "why": "The line that api::Event::Log carries; every module below api logs." }
+  ]
+}

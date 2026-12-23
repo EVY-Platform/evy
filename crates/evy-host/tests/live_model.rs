@@ -13,10 +13,11 @@
 use std::sync::LazyLock;
 use std::time::Instant;
 
+use evy_contracts::OLLAMA;
+use evy_contracts::os::{Os, PerOs};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
-use evy_host::config::{DataLayout, Os, PerOs};
-use evy_host::contracts::OLLAMA;
-use evy_host::runtime_names::RuntimeKind;
+use evy_host::config::DataLayout;
 use evy_host::store::InsertOutcome;
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;

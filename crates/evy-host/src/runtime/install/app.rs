@@ -12,12 +12,12 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use evy_contracts::{FILES, fill};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 use serde::Deserialize;
 
 use super::{Installer, TOOLCHAIN, lock, remove_path};
-use crate::contracts::{FILES, fill};
 use crate::digest::sha256_hex;
 use crate::runtime::files::path_text;
 use crate::runtime::install::ProgressSink;

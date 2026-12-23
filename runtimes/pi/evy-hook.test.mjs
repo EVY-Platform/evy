@@ -12,7 +12,7 @@ assert.ok(process.env.EVY_HOOK_FIXTURES, "EVY_HOOK_FIXTURES names config/fixture
 const wire = JSON.parse(fs.readFileSync(join(process.env.EVY_HOOK_FIXTURES, "wire.json"), "utf8"));
 
 const KNOWN = {
-	wire: ["about", "path", "environment", "token", "headers", "cases"],
+	wire: ["about", "path", "environment", "token", "headers", "structured_content", "cases"],
 	case: ["name", "unset", "load", "steps"],
 	step: ["event", "request", "answer", "expect", "stderr"],
 };
@@ -139,12 +139,15 @@ async function run(handlers, step) {
 	}
 }
 
+/** The error of a hook that lacks a variable names both. */
+const needs = ({ url, token }) => new RegExp(` ${url} and ${token}$`);
+
 known("wire", wire);
 for (const scenario of wire.cases) {
 	test(scenario.name, async () => {
 		known("case", scenario);
 		if (scenario.load === "fails") {
-			assert.throws(() => load(scenario.unset ?? []), /EVY_HOOK_URL and EVY_HOOK_TOKEN/);
+			assert.throws(() => load(scenario.unset ?? []), needs(wire.environment));
 			assert.deepEqual(scenario.steps, []);
 			return;
 		}
@@ -161,7 +164,7 @@ test("a completed MCP call reports the server's structured content, and a failed
 	const ctx = { cwd: "/", signal: undefined, sessionManager: { getSessionId: () => "ses-1" } };
 	const text = "1: https://example.test/ [selected]";
 	const structuredContent = { pages: [{ id: 1, url: "https://example.test/", title: "é", selected: true }] };
-	const whole = JSON.stringify({ structuredContent });
+	const whole = JSON.stringify({ [wire.structured_content]: structuredContent });
 	const report = async (isError, limit) => {
 		route.answer = { status: 200, body: { decision: "allow", operation: "op-1", result: limit } };
 		await handlers.get("tool_call")({ toolCallId: "call-1", toolName: "list_pages", input: {} }, ctx);

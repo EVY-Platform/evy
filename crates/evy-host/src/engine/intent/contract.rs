@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail, ensure};
+use evy_contracts::{load, placeholders, wire_name};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{load, placeholders, wire_name};
 use crate::engine::policy::table::{Kind, PERMISSIONS};
 
 /// What a [`Constraint`] limits. `Other` is a condition the host cannot check, which therefore

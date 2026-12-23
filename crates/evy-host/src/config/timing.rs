@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
 
 pub(crate) static PACKAGED: LazyLock<Timing> =
-    LazyLock::new(|| crate::contracts::embedded("config/timing.json", TIMING_JSON));
+    LazyLock::new(|| evy_contracts::embedded("config/timing.json", TIMING_JSON));
 
 /// A duration written as whole milliseconds (fields named `*_ms`).
 mod ms {

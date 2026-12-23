@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::channel;
-use crate::record::now_ms;
+use crate::fresh::now_ms;
 
-crate::contracts::wire_enum! {
+evy_contracts::wire_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum LogLevel {
         Debug => "debug",
@@ -44,7 +44,7 @@ impl fmt::Display for LogLine {
         write!(
             f,
             "{} {:<5} {}: {}",
-            crate::utc::format_utc_ms(self.ts_ms),
+            evy_contracts::utc::format_utc_ms(self.ts_ms),
             self.level.as_str(),
             self.source,
             self.message

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use evy_contracts::load;
 use serde::Deserialize;
 
-use crate::contracts::load;
 use crate::engine::policy::table::PERMISSIONS;
 
 #[derive(Debug, Deserialize)]

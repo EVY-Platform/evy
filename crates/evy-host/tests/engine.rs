@@ -18,6 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
+use evy_contracts::schedule::{Frequency, Recurrence, Schedule};
+use evy_contracts::utc::format_utc_ms;
+use evy_contracts::{Denial, MCP, RPC, fill};
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
@@ -26,24 +31,19 @@ use evy_host::api::{
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
-use evy_host::contracts::{Denial, MCP, RPC, fill};
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
 use evy_host::engine::{
     Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
 };
+use evy_host::fresh::{new_id, now_ms};
 use evy_host::host_rank::HostRank;
 use evy_host::model::{ModelManager, NoopModelManager};
-use evy_host::record::{
-    ConversationBody, Record, RecordKind, ToolActivity, TurnBody, new_id, now_ms,
-};
 use evy_host::runtime::RuntimeAdapter;
+use evy_host::runtime::browser::idle_target;
 use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::fake::{FAKE, FakeAdapter};
-use evy_host::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
-use evy_host::schedule::{Frequency, Recurrence, Schedule};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
-use evy_host::utc::format_utc_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -600,7 +600,7 @@ impl Host {
     }
 
     fn try_start(dir: &Path, fakes: &Fakes, opts: Opts) -> anyhow::Result<Host> {
-        let mut config = HostConfig::new(opts.name, dir, BrowserTarget::idle(dir));
+        let mut config = HostConfig::new(opts.name, dir, idle_target(dir));
         if let Some(settings) = opts.settings {
             config = config.with_settings(settings);
         }
@@ -1223,7 +1223,7 @@ fn allowed(reply: &Value) -> bool {
 /// Denied for the reason word `why`, with the text the hook shows the model for it.
 fn denied(reply: &Value, why: &str) -> bool {
     reply["decision"] == WIRE["replies"]["deny"]["decision"]
-        && reply["reason"] == evy_host::contracts::denial(why)
+        && reply["reason"] == evy_contracts::denial(why)
 }
 
 #[derive(Clone)]

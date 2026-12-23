@@ -57,6 +57,11 @@ rules() {
     scripts/rules.sh --all
 }
 
+layers() {
+    scripts/layers-test.sh
+    scripts/layers.sh
+}
+
 python_env() {
     [ -x "$VENV/bin/python" ] || uv venv --python "$PYTHON_VERSION" "$VENV"
     uv pip install --python "$VENV/bin/python" --require-hashes \
@@ -89,6 +94,7 @@ diff_cover() {
 group_quick() {
     run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
     run rules rules &
+    run layers layers &
     run deny cargo deny --locked check &
     run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &

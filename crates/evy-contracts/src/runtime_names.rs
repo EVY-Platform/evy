@@ -1,6 +1,6 @@
 //! What the whole host calls the agent runtimes, their native tool groups and the browsers those
 //! drive, with what `config/contracts/runtimes.json` says of each runtime. The adapters behind
-//! the names are in [`crate::runtime`].
+//! the names are in `evy_host::runtime`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,9 +10,9 @@ use std::sync::LazyLock;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{fill, load, placeholders};
+use crate::{fill, load, placeholders};
 
-crate::contracts::wire_enum! {
+crate::wire_enum! {
     /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
     /// `--runtime`, install folder prefix.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -36,7 +36,7 @@ impl RuntimeKind {
     }
 
     /// The runtime whose [`RuntimeKind::as_str`] is exactly `word`.
-    pub(crate) fn from_word(word: &str) -> Option<RuntimeKind> {
+    pub fn from_word(word: &str) -> Option<RuntimeKind> {
         (RuntimeKind::ALL.into_iter()).find(|kind| kind.as_str() == word)
     }
 }
@@ -91,7 +91,7 @@ struct McpToolNames {
 
 /// What both runtimes call `tool` of the MCP server `server`. With an empty `tool`: what the names
 /// of all its tools start with.
-pub(crate) fn mcp_tool_name(server: &str, tool: &str) -> String {
+pub fn mcp_tool_name(server: &str, tool: &str) -> String {
     let names = &RUNTIMES.mcp_tools;
     let clean = |text: &str| text.replace(|c: char| !c.is_ascii_alphanumeric(), &names.separator);
     fill(
@@ -101,7 +101,7 @@ pub(crate) fn mcp_tool_name(server: &str, tool: &str) -> String {
 }
 
 /// What a runtime's ACP stream and session open show. The engine reads these, never the
-/// runtime's name; an adapter states its own ([`crate::runtime::RuntimeAdapter::stream`]).
+/// runtime's name; an adapter states its own (`RuntimeAdapter::stream`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamFacts {

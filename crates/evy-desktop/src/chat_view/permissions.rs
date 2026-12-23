@@ -1,14 +1,14 @@
 //! The permissions panel: the permissions EVY remembers on this host, each with Revoke, and the
 //! permission history. Neither is ever added to the transcript.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use evy_host::api::{ApprovalKind, AuditOutcome, AuditView, Command, GrantView, RevokeOutcome};
-use evy_host::record::now_ms;
+use evy_host::fresh::now_ms;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, div, prelude::FluentBuilder as _, relative,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, relative,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -22,30 +22,6 @@ use gpui_kit::component::{
 use super::{ChatView, EngineLink};
 use crate::format::{escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
-
-#[derive(Debug, Default)]
-pub(super) struct Permissions {
-    panel_open: bool,
-    panel_scroll: ScrollHandle,
-    /// Grants whose withdrawal has not been answered yet. A second click sends nothing.
-    /// Cleared when `Event::GrantRevoked` arrives, and dropped if a snapshot no longer lists them.
-    revoking: HashSet<String>,
-    /// A failed withdrawal can be retried on the same row.
-    revoke_error: HashMap<String, String>,
-    /// A successful withdrawal can remove the row before its refresh warning arrives.
-    refresh_error: Option<String>,
-    /// A panel command did not reach EVY.
-    panel_failure: bool,
-    /// The last permission history a current read returned, newest first. Absent until a read
-    /// succeeds. A failed read is [`Self::history_error`], not an empty list.
-    history: Option<Vec<AuditView>>,
-    /// The read in flight failed. Not "nothing has happened".
-    history_error: Option<String>,
-    /// Bumped for each read and when the panel closes, so an older reply is dropped.
-    history_generation: u64,
-    /// Drop the receiver when the panel closes or a newer read replaces it.
-    history_read: Option<Task<()>>,
-}
 
 fn outcome_label(outcome: AuditOutcome) -> &'static str {
     match outcome {

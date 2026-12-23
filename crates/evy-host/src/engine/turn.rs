@@ -14,19 +14,20 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use anyhow::{Context, Result};
+use evy_contracts::record::{ConversationBody, ToolActivity, TurnBody, title_from_prompt};
+use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 
 use super::approval::Approvals;
-use super::hooks::{Launched, ToolCalls};
-use super::scheduler::ScheduledTurn;
+use super::launched::{Launched, ToolCalls};
 use super::texts::TEXT;
+use super::turn_state::{ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, ToolView};
 use crate::config::Component;
+use crate::fresh::new_id;
 use crate::log::LogSink;
-use crate::record::{ConversationBody, ToolActivity, TurnBody, new_id, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter};
-use crate::runtime_names::{RUNTIMES, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
 use crate::tools::permissions::CheckReply;
@@ -53,22 +54,6 @@ pub(super) struct Turn {
     pub approvals: Approvals,
     /// The tool calls the stream showed, to find one no check allowed.
     pub calls: ToolCalls,
-}
-
-pub(super) enum TurnPhase {
-    Session {
-        op: u64,
-    },
-    /// The session is ready; its hook has not attached on this launch yet.
-    /// A hook that does not attach by the deadline (`approvals.attach_wait_ms`) stops the runtime.
-    Attaching {
-        session_id: String,
-        deadline: Instant,
-    },
-    Streaming {
-        session_id: String,
-        stream: PromptStream,
-    },
 }
 
 impl Turn {
@@ -112,11 +97,6 @@ impl Turn {
         };
         (stream, self.approvals.waiting_replies())
     }
-}
-
-pub(super) enum TurnEnd {
-    Committed { turn_id: String },
-    Failed { error: String, cancelled: bool },
 }
 
 /// What to do before prompting, by the native session row of (conversation, runtime):

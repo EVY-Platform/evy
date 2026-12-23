@@ -12,18 +12,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use evy_contracts::fill;
+use evy_contracts::runtime_names::RuntimeKind;
 use tokio::time::Instant;
 
-use super::switch::Switch;
-use super::{Core, TaskMsg, hooks, turn};
-use crate::acp::AcpConnection;
+use super::switch_state::Switch;
+use super::texts::TEXT;
+use super::turn_state::TurnEnd;
+use super::{Core, TaskMsg};
+use crate::acp::{AcpConnection, Stopped};
 use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::runtime::StartedRuntime;
 use crate::runtime::install::ProgressSink;
 use crate::runtime::process::LeftRunning;
-use crate::runtime_names::RuntimeKind;
 
 pub(super) enum Runtime {
     Stopped,
@@ -159,7 +162,7 @@ impl Core {
     pub(super) fn on_stopped(
         &mut self,
         op: u64,
-        stopped: Option<crate::acp::Stopped>,
+        stopped: Option<Stopped>,
         left: &LeftRunning,
         cleanup: Option<String>,
     ) {
@@ -176,7 +179,7 @@ impl Core {
         };
         match then {
             AfterStop::Fail { why } => {
-                let text = self.stopped_text(&why, &hooks::how_it_stopped(stopped, left, cleanup));
+                let text = self.stopped_text(&why, &how_it_stopped(stopped, left, cleanup));
                 self.log.warn(Component::Engine, text.clone());
                 self.runtime = Runtime::Failed { error: text };
             }
@@ -447,7 +450,7 @@ impl Core {
             .info(Component::Engine, format!("restarting {kind} on request"));
         if self.turn.is_some() {
             self.cancel_turn();
-            self.finish_turn(turn::TurnEnd::Failed {
+            self.finish_turn(TurnEnd::Failed {
                 error: "EVY restarted before finishing this reply.".to_owned(),
                 cancelled: true,
             });
@@ -502,6 +505,28 @@ fn preparing(kind: RuntimeKind) -> String {
 
 fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
     hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
+}
+
+/// How a stop went: exited, killed or unknown, what its commands left running, and whether
+/// cleaning up failed.
+fn how_it_stopped(stopped: Option<Stopped>, left: &LeftRunning, cleanup: Option<String>) -> String {
+    let stops = &TEXT.runtime_stops;
+    let mut stop = match stopped {
+        Some(Stopped::Killed) => stops.killed.clone(),
+        Some(Stopped::Exited) => stops.exited.clone(),
+        None => stops.unknown.clone(),
+    };
+    if !left.0.is_empty() {
+        let ids: Vec<String> = left.0.iter().map(u32::to_string).collect();
+        stop = fill(
+            &stops.left_running,
+            &[("stop", &stop), ("ids", &ids.join(", "))],
+        );
+    }
+    if let Some(error) = cleanup {
+        stop = fill(&stops.cleanup_failed, &[("stop", &stop), ("error", &error)]);
+    }
+    stop
 }
 
 #[cfg(test)]

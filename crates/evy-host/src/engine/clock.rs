@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::record;
+use crate::fresh;
 
 #[derive(Clone, Debug)]
 pub struct Clock {
@@ -48,7 +48,7 @@ impl Clock {
     /// Unix time in milliseconds.
     pub(super) fn now_ms(&self) -> i64 {
         let ahead = i64::try_from(self.ahead().as_millis()).unwrap_or(i64::MAX);
-        record::now_ms().saturating_add(ahead)
+        fresh::now_ms().saturating_add(ahead)
     }
 
     /// Unix time in milliseconds at `deadline`: now's once it has passed.

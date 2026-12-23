@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
 
 use super::clock::Clock;
@@ -20,7 +21,6 @@ use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::hermes::HermesAdapter;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::pi::PiAdapter;
-use crate::runtime_names::RuntimeKind;
 #[cfg(feature = "test-support")]
 use crate::store::Store;
 use crate::sync::SyncConfig;

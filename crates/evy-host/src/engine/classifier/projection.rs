@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use evy_contracts::{load, wire_name};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::features;
-use crate::contracts::{load, wire_name};
 use crate::engine::classifier::features::PERMISSION_FEATURES;
 use crate::engine::policy::table::{Audience, EffectKind, PERMISSIONS};
 use crate::engine::policy::{Facts, Place, Recurrence, Resource, Route, Scope, Visibility};
@@ -451,7 +451,7 @@ mod tests {
     use super::*;
     use crate::engine::facts::fixture::{CONTEXT, derived as derived_facts};
     use crate::engine::facts::{Pages, Subjects};
-    use crate::runtime_names::RuntimeKind;
+    use evy_contracts::runtime_names::RuntimeKind;
 
     /// The `projections` of `config/fixtures/host/permission-features.json`, also read by the
     /// Python tests.
@@ -697,7 +697,7 @@ mod tests {
         };
         assert_eq!(
             listing_nature,
-            &crate::engine::facts::TOOL_FACTS.browser.nature
+            &crate::engine::facts::contract::TOOL_FACTS.browser.nature
         );
     }
 }

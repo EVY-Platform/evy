@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::config::Settings;
-use crate::engine::operations::Authority;
+use crate::engine::operations::{Authority, Verdict};
 use crate::engine::policy::{Coverage, Decision, Facts, Operation, TurnContext, assess, decide};
 
 /// `config/fixtures/host/grants.json`.
@@ -54,7 +54,7 @@ pub(crate) struct Said {
     pub operation: String,
     pub kind: Option<Kind>,
     pub source: Source,
-    pub verdict: operations::Verdict,
+    pub verdict: Verdict,
     pub text: String,
     #[serde(default)]
     pub check: Option<CheckSource>,

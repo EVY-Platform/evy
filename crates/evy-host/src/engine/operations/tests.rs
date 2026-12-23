@@ -6,6 +6,7 @@ use evy_test_support::faults::{self, Write, WriteFault};
 use super::*;
 use crate::engine::grants::GrantId;
 use crate::engine::grants::tests::{FX, new_grant, op, open, settings};
+use crate::engine::policy::table::Reason;
 use crate::engine::policy::{Destination, Operation, Place, assess};
 
 fn category(op: &Operation) -> Category {

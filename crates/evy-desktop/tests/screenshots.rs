@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
@@ -21,12 +24,10 @@ use evy_host::api::{
     RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
+use evy_host::fresh::now_ms;
 use evy_host::host_rank::HostRankSample;
 use evy_host::log::{LogLevel, LogLine};
-use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeDescription;
-use evy_host::runtime_names::RuntimeKind;
-use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, Pixels, WindowBounds,
@@ -222,7 +223,7 @@ impl Scene {
             user_text: user.into(),
             runtime,
             scheduled: false,
-            title: evy_host::record::title_from_prompt(
+            title: evy_contracts::record::title_from_prompt(
                 user,
                 evy_host::config::Settings::defaults()
                     .engine()
@@ -676,7 +677,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
         turn_id: format!("{conversation}-scheduled"),
-        title: evy_host::record::title_from_prompt(
+        title: evy_contracts::record::title_from_prompt(
             &prompt,
             evy_host::config::Settings::defaults()
                 .engine()

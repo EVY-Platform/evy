@@ -1,12 +1,12 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness, the
 //! classifier and missed runs.
 
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
     ClassifierStatus, Command, MissedSchedule, RuntimeState, SwitchStatus, SwitchStep,
 };
-use evy_host::runtime_names::RuntimeKind;
-use evy_host::schedule::Occurrence;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 

@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use evy_contracts::os::Os;
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::{AppAction, LayoutSettings, desktop};
 use evy_host::api::{Command, Event, RuntimeState};
-use evy_host::config::Os;
 use evy_host::log::{LogLevel, LogLine};
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{TestAppContext, VisualTestContext, point, px};
 use gpui_kit::base::TextSelection;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};

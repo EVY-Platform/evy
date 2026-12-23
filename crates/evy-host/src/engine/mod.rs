@@ -10,6 +10,7 @@
 //! `approval.rs` and `hooks.rs`.
 
 mod approval;
+pub(crate) mod audit;
 mod classifier;
 mod clock;
 pub(crate) mod facts;
@@ -17,6 +18,7 @@ pub(crate) mod grants;
 mod history;
 mod hooks;
 pub(crate) mod intent;
+mod launched;
 pub(crate) mod operations;
 mod parts;
 mod peers;
@@ -28,8 +30,10 @@ mod scheduler;
 pub mod scripts;
 mod supervise;
 mod switch;
+mod switch_state;
 mod texts;
 mod turn;
+mod turn_state;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -55,6 +59,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
+use evy_contracts::record::Record;
+use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
 use iroh::SecretKey;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -64,21 +70,20 @@ use tokio::time::Instant;
 use crate::acp::{AcpConnection, PromptStream, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
-use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of, short_id};
+use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
-use crate::record::Record;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
-use crate::runtime_names::RuntimeKind;
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
+use evy_contracts::record::short_id;
 
-/// The embedded resources of the engine's private modules, for `contracts::force_all`.
+/// The embedded resources of the engine's private modules, for the test that loads them all.
 #[cfg(test)]
 pub(crate) fn force_contracts() {
     use std::sync::LazyLock;
@@ -86,7 +91,7 @@ pub(crate) fn force_contracts() {
     LazyLock::force(&grants::PERMISSION_STORE);
     LazyLock::force(&intent::contract::INTENT);
     LazyLock::force(&intent::contract::PAGE_SUBJECT);
-    LazyLock::force(&facts::TOOL_FACTS);
+    LazyLock::force(&facts::contract::TOOL_FACTS);
     LazyLock::force(&TEXT);
     classifier::force_contracts();
 }
@@ -96,7 +101,7 @@ use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
 use supervise::{AfterStop, Runtime, StartReason};
-use switch::Switch;
+use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
 
@@ -518,7 +523,7 @@ pub(crate) struct Core {
     permission_requests: PermissionReceiver,
     approvals: approval::Services,
     /// The hook of the launch that is running or starting.
-    launched: Option<hooks::Launched>,
+    launched: Option<launched::Launched>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
@@ -1184,7 +1189,7 @@ mod tests {
         let mut config = HostConfig::new(
             "linked",
             &named,
-            crate::runtime_names::BrowserTarget::idle(&named),
+            crate::runtime::browser::idle_target(&named),
         );
 
         let layout = data_folder(&mut config).unwrap();

@@ -19,7 +19,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 
 use super::bundle::{CONTRACT, HeadPolicy, VerifiedBundle, check_classes};
-use super::{Head, LoadError, Scorer};
+use super::heads::{Head, LoadError, Scorer};
 
 type Handle = *mut c_void;
 

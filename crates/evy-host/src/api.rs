@@ -9,19 +9,19 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use evy_contracts::APP_VERSION;
+use evy_contracts::record::ToolActivity;
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::acp::AgentInfo;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::contracts::APP_VERSION;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
-use crate::record::ToolActivity;
 use crate::runtime::RuntimeDescription;
-use crate::runtime_names::RuntimeKind;
-use crate::schedule::Occurrence;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {

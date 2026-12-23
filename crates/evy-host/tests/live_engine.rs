@@ -16,9 +16,9 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, PeerState, RuntimeState};
 use evy_host::config::timing::millis;
-use evy_host::runtime_names::RuntimeKind;
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
 

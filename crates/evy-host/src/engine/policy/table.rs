@@ -6,11 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use evy_contracts::{load, wire_name};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{load, wire_name};
-
-crate::contracts::wire_enum! {
+evy_contracts::wire_enum! {
     /// The two things an owner permits: gaining access to information, and taking an action.
     /// Access is resolved first. The wire name is used in grant keys and audit records.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

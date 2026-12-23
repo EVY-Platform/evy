@@ -542,7 +542,7 @@ done
 printf 'COVERAGE_FLOOR=90\nPREK_VERSION=2\n' >scripts/versions.env
 change "a floor" "scripts/versions.env"
 for file in clippy.toml rustfmt.toml deny.toml scripts/rules.sh scripts/rules-test.sh scripts/new.sh \
-    scripts/lib/new.awk scripts/check.sh .claude/new new.toml a/b/clippy.toml a/ruff.toml \
+    scripts/lib/new.awk scripts/check.sh scripts/layers.sh scripts/layers.json .claude/new new.toml a/b/clippy.toml a/ruff.toml \
     .claude/settings.json .claude/hooks/a.sh AGENTS.md CLAUDE.md docs/rules.md .github/dependabot.yml \
     ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml; do
     mkdir -p "$(dirname "$file")"

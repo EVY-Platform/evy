@@ -34,7 +34,7 @@ use agent_client_protocol_schema::v1::{
     UsageUpdate,
 };
 use clap::Parser;
-use evy_host::contracts::{ACP, RPC, fill};
+use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::{
     FAKE, FakeOpen, opens_path, prompted_path, reply_release_path, session_hold_path,
     turn_hold_path,

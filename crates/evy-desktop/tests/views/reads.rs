@@ -1,10 +1,10 @@
 //! What the sidebar and the open chat read from history, and replies that come late, stale or not at
 //! all.
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
 use evy_host::api::{Command, Event, RuntimeState};
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use crate::fixture::{me, peer};

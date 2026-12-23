@@ -13,9 +13,9 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
+use evy_contracts::wire_name;
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::wire_name;
 use crate::engine::intent::contract::Term;
 use crate::engine::policy::table::{Kind, PERMISSIONS};
 

@@ -2,10 +2,10 @@
 //! that use it.
 
 use agent_client_protocol_schema::v1::{SessionUpdate, ToolCall, ToolCallContent, ToolCallStatus};
-use evy_host::contracts::PREFLIGHT;
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::{Outcome, PREFLIGHT, Verb};
 use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::fake::{FAKE, FakeHookCall, hook_post};
-use evy_host::runtime_names::RuntimeKind;
 use serde_json::{Value, json};
 
 use crate::wire::{notify_update, text_chunk, tool_started, tool_status};
@@ -27,11 +27,11 @@ pub(crate) struct Hook {
 impl Hook {
     /// One call to the hook route, as a runtime's hook makes it: the status and the answer.
     /// `None` without a runtime or a route.
-    async fn post(&self, verb: &str, mut body: Value) -> Option<(u16, Value)> {
+    async fn post(&self, verb: Verb, mut body: Value) -> Option<(u16, Value)> {
         self.runtime?;
         let url = self.hook_url.as_ref().filter(|url| !url.is_empty())?;
         let token = self.hook_token.as_ref()?;
-        body[&PREFLIGHT.envelope.verb] = verb.into();
+        body[&PREFLIGHT.envelope.verb] = verb.as_str().into();
         (hook_post(&HookEndpoint::new(url, token), &body).await)
             .inspect_err(|e| eprintln!("evy-fake-agent: the hook route did not answer: {e}"))
             .ok()
@@ -39,30 +39,27 @@ impl Hook {
 
     /// Checks `call` under `tool_call_id`: the hook's answer (`Null` when there is none).
     async fn check(&self, session_id: &str, tool_call_id: &str, call: &FakeHookCall) -> Value {
-        let [_, check, _] = PREFLIGHT.verbs();
         let asked = json!({
             "session_id": session_id,
             "tool_call_id": tool_call_id,
             "tool": call.tool,
             "arguments": call.arguments,
         });
-        (self.post(check, asked).await).map_or(Value::Null, |(_, answer)| answer)
+        (self.post(Verb::Check, asked).await).map_or(Value::Null, |(_, answer)| answer)
     }
 
     /// Reports the allowed `operation` completed, with `result` when the allow asked for one.
     async fn report(&self, operation: &str, result: Option<&str>) {
-        let [_, _, report] = PREFLIGHT.verbs();
-        let [completed, _] = PREFLIGHT.outcomes();
-        let mut reported = json!({"operation": operation, "outcome": completed});
+        let mut reported = json!({"operation": operation, "outcome": Outcome::Completed});
         if let Some(result) = result {
             reported["result"] = result.into();
         }
-        let _ = self.post(report, reported).await;
+        let _ = self.post(Verb::Report, reported).await;
     }
 
     pub(crate) async fn attach(&self, session_id: &str) {
-        let [attach, ..] = PREFLIGHT.verbs();
-        self.post(attach, json!({"session_id": session_id})).await;
+        self.post(Verb::Attach, json!({"session_id": session_id}))
+            .await;
     }
 }
 

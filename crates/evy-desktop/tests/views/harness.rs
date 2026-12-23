@@ -4,6 +4,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use evy_contracts::os::Os;
+use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::actions::FitScreen;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
@@ -11,10 +14,7 @@ use evy_desktop::settings::{AppAction, DesktopSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, ModelState, PeerState, PeerStatus, RuntimeState,
 };
-use evy_host::config::Os;
 use evy_host::engine::EngineHandle;
-use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
-use evy_host::runtime_names::RuntimeKind;
 use evy_host::store::Store;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -55,7 +55,7 @@ impl Harness {
             user_text: text.into(),
             runtime,
             scheduled: false,
-            title: evy_host::record::title_from_prompt(
+            title: evy_contracts::record::title_from_prompt(
                 text,
                 evy_host::config::Settings::defaults()
                     .engine()

@@ -13,12 +13,12 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use evy_contracts::fill;
 use evy_host::acp::{
     AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest,
     PromptStream, RequestKey, ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
 };
 use evy_host::config::timing::millis;
-use evy_host::contracts::fill;
 use evy_host::log::{LogLevel, LogLine, LogSink};
 use evy_host::runtime::fake::FAKE;
 use serde::Deserialize;

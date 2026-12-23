@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use evy_contracts::wire_name;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
@@ -16,7 +17,6 @@ use super::ollama::OllamaExtractor;
 pub use super::ollama::Probe;
 use super::{Candidates, PageQuestion};
 use crate::config::Settings;
-use crate::contracts::wire_name;
 use crate::engine::facts;
 pub use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{INTENT, PAGE_SUBJECT};
@@ -62,7 +62,7 @@ pub async fn name_page(settings: &Settings, address: &str, title: Option<&str>) 
 /// Whether reading a page of `subject` asks first: the decision table rates the resource
 /// the subject stands for as protected. `None` for a word the namer never answers.
 pub fn asks_to_read(subject: &str) -> Option<bool> {
-    let nature = facts::TOOL_FACTS.browser.subjects.get(subject)?;
+    let nature = facts::contract::TOOL_FACTS.browser.subjects.get(subject)?;
     let rule = PERMISSIONS.resources.get(nature)?;
     Some(rule.sensitivity > Sensitivity::None)
 }

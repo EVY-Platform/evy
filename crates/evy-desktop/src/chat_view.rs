@@ -10,11 +10,11 @@
 
 use std::collections::HashSet;
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{
     ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
     PeerStatus, RuntimeState, SwitchStep, ToolView,
 };
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled as _,
@@ -34,10 +34,15 @@ use tokio::sync::mpsc::UnboundedSender;
 mod approval;
 mod header;
 mod permissions;
+mod question;
+mod state;
 mod transcript;
 
-pub use approval::{ApprovalPrompt, ApprovalQuestion, choice_id};
-pub use transcript::Row;
+pub use question::{ApprovalPrompt, ApprovalQuestion, choice_id};
+pub use state::Row;
+
+use question::Approvals;
+use state::Permissions;
 
 use crate::chrome::WindowChrome as _;
 use crate::gone;
@@ -129,8 +134,8 @@ pub struct ChatView {
     rows: Vec<Row>,
     /// How many of `rows`, from the start, show saved and pending turns; the active reply's follow.
     saved_rows: usize,
-    approvals: approval::Approvals,
-    permissions: permissions::Permissions,
+    approvals: Approvals,
+    permissions: Permissions,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -186,8 +191,8 @@ impl ChatView {
             debug_open: false,
             rows: Vec::new(),
             saved_rows: 0,
-            approvals: approval::Approvals::default(),
-            permissions: permissions::Permissions::default(),
+            approvals: Approvals::default(),
+            permissions: Permissions::default(),
             scroller,
             composer,
             _subscriptions: subscriptions,
