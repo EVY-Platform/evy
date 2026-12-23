@@ -100,7 +100,7 @@
       "hermes": {
         "tool_call_id": "call-checked",
         "tool": "read_file",
-        "arguments": {"path": "notes/plan.txt"}
+        "arguments": {"path": "/evy-fixture/notes/plan.txt"}
       }
     },
     "commands": {
@@ -115,7 +115,6 @@
         "arguments": {"command": "ls -la notes"}
       }
     },
-    "echo_field": "echo",
     "unchecked": {
       "tool_call_id": "call-unchecked",
       "title": "Run something EVY never saw"

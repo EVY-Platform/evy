@@ -165,8 +165,8 @@ pub struct ToolTiming {
     /// `report`.
     #[serde(rename = "tool_wait_ms", with = "ms")]
     pub tool_wait: Duration,
-    /// How long EVY may read a file for a hook's call: the first look at a check's target, the
-    /// second look before an allowed change commits, and the hash of a reported write.
+    /// How long EVY may read a file for a hook's call: the first look at a check's target and the
+    /// second look before an allowed change commits.
     #[serde(rename = "observe_wait_ms", with = "ms")]
     pub observe_wait: Duration,
 }
@@ -223,6 +223,12 @@ pub struct InstallTiming {
     pub read_timeout: Duration,
     #[serde(rename = "step_timeout_ms", with = "ms")]
     pub step_timeout: Duration,
+    #[serde(rename = "check_timeout_ms", with = "ms")]
+    pub check_timeout: Duration,
+    #[serde(rename = "cleanup_timeout_ms", with = "ms")]
+    pub cleanup_timeout: Duration,
+    #[serde(rename = "default_browser_timeout_ms", with = "ms")]
+    pub default_browser_timeout: Duration,
 }
 
 /// The durations of [`PiLifecycle`](super::operational::PiLifecycle).

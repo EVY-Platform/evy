@@ -1369,7 +1369,6 @@ impl ChatView {
     }
 }
 
-/// What a peer's "from …" tag depends on.
 /// A saved (or pending) turn's two rows: my message and the reply, `from` another host if set.
 fn turn_rows(t: &ConversationTurn, from: Option<SharedString>) -> [Row; 2] {
     [

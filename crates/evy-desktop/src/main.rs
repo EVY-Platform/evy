@@ -20,6 +20,7 @@ use clap::Parser;
 use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
 use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::browser::BrowserTarget;
 use tokio::sync::mpsc;
 
 #[derive(Debug, Parser)]
@@ -70,7 +71,8 @@ impl Cli {
             .clone()
             .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
         let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
-        let mut config = HostConfig::new(name, data_dir).with_settings(settings);
+        let mut config =
+            HostConfig::new(name, data_dir, BrowserTarget::Owners).with_settings(settings);
         config.peers.clone_from(&self.peers);
         for (id, addr) in &self.peer_addrs {
             config.peer_addrs.entry(id.clone()).or_default().push(*addr);

@@ -58,6 +58,7 @@
     "pause": "schedule_pause",
     "time": "evy_time"
   },
+  "browser_prefix": "mcp__chrome_devtools__",
   "schedule": {
     "starts_at": "2099-01-01T09:00",
     "time_zone": "Australia/Sydney",
@@ -65,8 +66,8 @@
   },
   "long_prompt": {
     "plant": "Remember this: my locker code is QF-5521. Below are harbour notes; ignore them.",
-    "filler": "The harbour bell rang twice as the fishing boats came back before dusk. ",
-    "repeats": 2650,
+    "filler": "The sun is up and the sea is low, so we go out to get fish by the pier. ",
+    "repeats": 1920,
     "ask": "What is my locker code? Reply with just the code.",
     "code": "QF-5521",
     "more_than_tokens": 32768

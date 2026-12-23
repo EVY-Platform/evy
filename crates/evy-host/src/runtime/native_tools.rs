@@ -11,23 +11,22 @@
 //!
 //! **Credential.** The route's address and a token for this launch alone travel in the launch
 //! environment (`EVY_HOOK_URL`, `EVY_HOOK_TOKEN`, from `config/contracts/preflight.json`). The
-//! hook takes the token out of its own environment when it loads, so a command does not inherit
-//! it. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
+//! hook takes both out of its own environment when it loads, so a command does not inherit
+//! them. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
 //! network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`). EVY's check
 //! of a command is information, not a boundary; isolating commands is Phase 2.
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
 //! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
-//! browser's own MCP server ([`super::browser`]); without a supported browser or its server the
-//! launch leaves it out and the other groups stay. The hook sends every call, whatever its group;
-//! the engine refuses a tool no enabled group lists.
+//! browser's own MCP server ([`super::browser`]). It is required: settings without it are refused.
+//! The hook sends every call, whatever its group; the engine refuses a tool no enabled group lists.
 //!
-//! **Commands.** A command runs as the owner, in the workspace: the engine puts a prefix before
-//! an allowed command (`runtime::commands`) that sets the owner's own `commands.owner_variables`
-//! (`HOME`, `PATH`) from the host's environment, removes the runtime's own launch variables and
-//! the hook's (`CommandEnvironment`), and sets this launch's command mark (`commands.mark`): with
-//! the mark file the command's shell holds open, it lets the runtime's stop end what a command
-//! left running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder.
+//! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
+//! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
+//! running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
+//! `shellCommandPrefix` setting (`runtime::commands`) gives a command the owner's environment and
+//! the mark. Hermes has the owner's `HOME` already: its commands inherit its launch environment,
+//! with the mark, `HERMES_*` and the runtime's `PATH`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -38,7 +37,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::config::DataLayout;
-use crate::contracts::{PREFLIGHT, load};
+use crate::contracts::{PREFLIGHT, load, wire_name};
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
@@ -76,8 +75,7 @@ struct Catalog {
 pub(crate) struct HermesRules {
     /// `approvals.mode` the profile must keep.
     pub approvals_mode: String,
-    /// `terminal.home_mode` the profile must keep: the owner's real home, where EVY expands
-    /// `~` for Hermes' file tools.
+    /// `terminal.home_mode` the profile must keep: commands get the owner's real home.
     pub home_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
     pub allowlist_key: String,
@@ -86,20 +84,21 @@ pub(crate) struct HermesRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserRules {
-    /// The browser group's tools: the browser server's, named the same in every runtime.
+    /// The only tools of the browser's server a runtime shows the model, named the same in every
+    /// runtime.
     tools: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandRules {
-    /// Variables a command takes from the owner's environment, not the runtime's.
+    /// Variables a Pi command takes from the owner's environment, not Pi's.
     owner_variables: Vec<String>,
-    /// The one of them that is the owner's home: where Hermes' file tools expand `~`.
     home: String,
-    /// Prefixes of each runtime's own variables, which a command does not see. The owner's
-    /// variables of that name never reach the runtime (the toolchain's allow-list).
-    runtime_prefixes: BTreeMap<RuntimeKind, Vec<String>>,
+    /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
+    /// that name never reach Pi (the toolchain's allow-list).
+    pi_prefixes: Vec<String>,
+    pi_setting: String,
     /// How EVY recognises what a command leaves running ([`process::MarkPlace`]).
     mark: MarkRules,
 }
@@ -215,6 +214,11 @@ pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()
             "native_tools.{kind}: {group:?} is listed twice"
         );
     }
+    ensure!(
+        seen.contains(&ToolGroup::Browser),
+        "config/host.json: native_tools.{kind} must list \"{}\"",
+        wire_name(&ToolGroup::Browser)
+    );
     Ok(())
 }
 
@@ -233,6 +237,13 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The browser group's tools by their server's own names: both runtimes put `prefix` before those.
+pub(crate) fn server_tools(prefix: &str) -> Vec<String> {
+    (CATALOG.browser.tools.iter())
+        .filter_map(|tool| tool.strip_prefix(prefix).map(str::to_owned))
+        .collect()
 }
 
 /// `groups` without the browser's, whose tools come from its server.
@@ -365,21 +376,21 @@ pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The owner's home in `host`, when it has an absolute one: where Hermes' file tools expand `~`.
 pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
     let home = PathBuf::from(host.get(&CATALOG.commands.home)?);
     home.is_absolute().then_some(home)
 }
 
-/// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
-/// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
+pub(crate) fn pi_command_setting() -> &'static str {
+    &CATALOG.commands.pi_setting
+}
+
+/// The prefix applies it on top of Pi's own environment: the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
-    /// The runtime's own variables, which a command does not see.
     pub unset: Vec<String>,
-    /// Prefixes of the runtime's own variables, which a command does not see either.
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
@@ -387,11 +398,9 @@ pub(crate) struct CommandEnvironment {
 }
 
 impl CommandEnvironment {
-    /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
-    /// variables) or the hook's, carrying `mark`. Where the host has no value of its own, the
-    /// runtime's stays.
+    /// `launched` are Pi's own launch variables. Where the host has no value of its own, Pi's
+    /// stays.
     pub fn owner<'a>(
-        kind: RuntimeKind,
         host: &HostEnvironment,
         launched: impl IntoIterator<Item = &'a String>,
         mark: CommandMark,
@@ -412,12 +421,7 @@ impl CommandEnvironment {
         CommandEnvironment {
             set,
             unset: unset.into_iter().collect(),
-            unset_prefixes: CATALOG
-                .commands
-                .runtime_prefixes
-                .get(&kind)
-                .cloned()
-                .unwrap_or_default(),
+            unset_prefixes: CATALOG.commands.pi_prefixes.clone(),
             mark,
         }
     }
@@ -453,25 +457,38 @@ mod tests {
                 [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser],
                 "{kind}"
             );
-            let without = settings.clone().without_tool_group(ToolGroup::Browser);
+            let without = settings.clone().without_tool_group(ToolGroup::Shell);
+            without.validate().unwrap();
             assert_eq!(
                 without.native_tools(kind),
-                [ToolGroup::Files, ToolGroup::Shell],
+                [ToolGroup::Files, ToolGroup::Browser],
                 "{kind}"
             );
-            let off = settings.clone().with_native_tools(kind, &[]).unwrap();
-            assert!(off.native_tools(kind).is_empty(), "{kind}");
-            assert!(
-                settings
-                    .clone()
-                    .with_native_tools(kind, &[ToolGroup::Shell, ToolGroup::Shell])
-                    .is_err()
-            );
-            let shell = settings
+            let twice = [ToolGroup::Browser, ToolGroup::Shell, ToolGroup::Shell];
+            assert!(settings.clone().with_native_tools(kind, &twice).is_err());
+            let only = settings
                 .clone()
-                .with_native_tools(kind, &[ToolGroup::Shell])
+                .with_native_tools(kind, &[ToolGroup::Browser])
                 .unwrap();
-            assert_eq!(shell.native_tools(kind), [ToolGroup::Shell], "{kind}");
+            assert_eq!(only.native_tools(kind), [ToolGroup::Browser], "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_browser_cannot_be_turned_off() {
+        let settings = Settings::defaults();
+        for kind in RuntimeKind::ALL {
+            for groups in [&[][..], &[ToolGroup::Files, ToolGroup::Shell]] {
+                let error = settings
+                    .clone()
+                    .with_native_tools(kind, groups)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("config/host.json"), "{error}");
+                assert!(error.contains(&format!("native_tools.{kind}")), "{error}");
+                assert!(!error.contains("EVY_"), "no context hint: {error}");
+            }
+            assert!(settings.clone().without_runtime(kind).validate().is_err());
         }
     }
 
@@ -484,7 +501,7 @@ mod tests {
         let launched = ["HOME".to_owned(), "RUNTIME_DIR".to_owned()];
         let dir = tempfile::tempdir().unwrap();
         let mark = command_marks_in(dir.path()).create().unwrap();
-        let commands = CommandEnvironment::owner(RuntimeKind::Pi, &host, &launched, mark.clone());
+        let commands = CommandEnvironment::owner(&host, &launched, mark.clone());
         let owner = &CATALOG.commands.owner_variables;
         assert_eq!(
             commands.set.keys().collect::<Vec<_>>(),
@@ -501,22 +518,10 @@ mod tests {
                 .any(|name| commands.set.contains_key(name))
         );
         // A host without them sets nothing; the runtime's own value stays.
-        let bare = CommandEnvironment::owner(
-            RuntimeKind::Hermes,
-            &HostEnvironment::from_vars([]),
-            &launched,
-            mark.clone(),
-        );
+        let bare = CommandEnvironment::owner(&HostEnvironment::from_vars([]), &launched, mark);
         assert!(bare.set.is_empty());
         assert!(!bare.unset.contains(&launched[0]));
-        for kind in RuntimeKind::ALL {
-            assert!(
-                !CommandEnvironment::owner(kind, &host, &launched, mark.clone())
-                    .unset_prefixes
-                    .is_empty(),
-                "{kind}"
-            );
-        }
+        assert!(!bare.unset_prefixes.is_empty());
     }
 
     #[test]

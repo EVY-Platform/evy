@@ -2,8 +2,7 @@
 //! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
 //! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
-//! Pi overwrite question, a long Hermes diff, several
-//! choices, a narrow window, a question from a background schedule and the permissions panel) go
+//! Pi new-file question, a long Hermes diff, several choices, a narrow window, a question from a background schedule and the permissions panel) go
 //! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
 //!
@@ -475,7 +474,6 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
         name: "pi-acp".into(),
         version: "0.4.2".into(),
         protocol_version: 1,
-        // `serde_json::Value: FromStr`; inferred, so this test needs no serde_json dependency.
         capabilities:
             r#"{"loadSession":true,"sessionCapabilities":{"close":{},"delete":{},"list":{}}}"#
                 .parse()
@@ -976,7 +974,6 @@ fn asking_in_ferry(
     Ok(())
 }
 
-/// Pi asks before replacing an existing workspace file. This scene shows its details.
 fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
     let details = [
         "Pi · write",
@@ -1284,6 +1281,7 @@ mod live {
     use evy_desktop::app_view::ShutdownState;
     use evy_host::config::{DataLayout, HostConfig, host_id};
     use evy_host::engine::Engine;
+    use evy_host::runtime::browser::BrowserTarget;
     use gpui_kit::component::input::InputEvent;
 
     use crate::processes::RuntimeGuard;
@@ -1516,14 +1514,12 @@ mod live {
         // Both hosts' runtime processes, ended on drop (also when a scene fails).
         let runtimes = RuntimeGuard::new(&dirs);
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        // The machine's own settings, as the app resolves them, so overrides apply. The browser
-        // group is off: the scenes never reach the owner's own browser.
         let settings =
-            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?
-                .without_tool_group(evy_host::runtime::native_tools::ToolGroup::Browser);
+            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
         let config = |me: usize, name: &str, runtime: RuntimeKind| {
             let other = 1 - me;
-            let mut c = HostConfig::new(name, &dirs[me]).with_settings(settings.clone());
+            let mut c = HostConfig::new(name, &dirs[me], BrowserTarget::idle(&dirs[me]))
+                .with_settings(settings.clone());
             c.runtime = Some(runtime);
             c.no_relay = true;
             c.sync_bind = Some(addrs[me]);

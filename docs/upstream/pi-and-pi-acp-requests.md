@@ -23,7 +23,7 @@ pi-acp keeps `session-map.json` in `join(homedir(), ".pi", "pi-acp")` (`dist/ind
 
 ## (b) Command environment: notes only
 
-Commands get Pi's own environment (`getShellEnv`, `dist/utils/shell.js:201-212`). Our host rewrites each `bash` call to `<prefix>\n<command>` from its `tool_call` hook. `shellCommandPrefix` (`docs/settings.md:146`, `docs/shell-aliases.md:38-48`; joined with a newline at `dist/core/tools/bash.js:200`) does the same thing as a setting, applies to `!` commands too, and is the better place for a fixed `HOME`/`PATH` export. Its limits: values are shell text the host must quote, and the shell starts with Pi's environment before the prefix runs. `spawnHook` (`docs/extensions.md:2445-2456`) sets the real spawn environment but only for a `bash` tool an extension re-registers. Given #2088, switch the host to one of these rather than ask again.
+Commands get Pi's own environment (`getShellEnv`, `dist/utils/shell.js:201-212`). Our host sets the owner's `HOME` and `PATH` with `shellCommandPrefix` (`docs/settings.md:146`, `docs/shell-aliases.md:38-48`; joined with a newline at `dist/core/tools/bash.js:200`), which applies to `!` commands too. Its limits: values are shell text the host must quote, and the shell starts with Pi's environment before the prefix runs. `spawnHook` (`docs/extensions.md:2445-2456`) sets the real spawn environment but only for a `bash` tool an extension re-registers. Given #2088, do not ask again.
 
 ## (c) Pi: new issue, "Contribution Proposal" (What / Why / How)
 
@@ -51,7 +51,7 @@ Each command runs in its own process group (`dist/core/tools/bash.js:78-82`), tr
 ## Before posting (for the owner)
 
 - [ ] Write any Pi issue yourself, in your own words, from these notes; do not paste this text. Use the Contribution Proposal or Bug template, keep it to one screen, and avoid posting on a Friday to Sunday.
-- [ ] Test `"!extensions/**"` (item e) and decide between `shellCommandPrefix` and per-call rewriting (item b) before anything else.
+- [ ] Test `"!extensions/**"` (item e) before anything else.
 - [ ] Re-check on the latest releases: Pi is at v1.10.0 (11 December) and `main` is about 5,100 commits past our 1.8.0; pi-acp's latest release is v0.0.36 (9 December) and `main` is 84 commits past our pin.
 - [ ] Line numbers are for the published `dist/` files; cite the TypeScript sources in the repository when posting.
 - [ ] Not verified: (c) is from source only; the `-e` missing-path error and the `!extensions/**` exclusion were not run.

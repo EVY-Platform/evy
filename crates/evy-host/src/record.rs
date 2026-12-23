@@ -191,7 +191,7 @@ pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
 }
 
 /// `ms` since the epoch as RFC 3339 UTC with milliseconds, e.g. `2026-12-11T09:30:05.042Z`
-/// (Pi session files, logs). No date crate needed.
+/// (Pi session files, logs).
 pub fn format_utc_ms(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let milli = ms.rem_euclid(1000);

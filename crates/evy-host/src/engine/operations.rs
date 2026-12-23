@@ -93,8 +93,8 @@ pub(crate) enum Code {
 pub(crate) enum AuditReason {
     Policy(Reason),
     Store(Code),
-    /// A change to EVY's own folder, which never runs.
-    Protected,
+    /// A file tool's call refused before any rule.
+    Refused(crate::tools::permissions::Denial),
 }
 
 impl AuditReason {
@@ -102,9 +102,7 @@ impl AuditReason {
         match self {
             AuditReason::Policy(reason) => word(&reason),
             AuditReason::Store(code) => word(&code),
-            AuditReason::Protected => crate::tools::permissions::Denial::Protected
-                .as_str()
-                .to_owned(),
+            AuditReason::Refused(denial) => denial.as_str().to_owned(),
         }
     }
 }

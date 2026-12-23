@@ -5,6 +5,7 @@ use evy_host::api::{
     ApprovalKind, AuditOutcome, ChunkKind, Command, Event, HistoryRequest, OwnerDecision,
     ToolActivity,
 };
+use evy_host::config::DataLayout;
 use evy_host::contracts::{PREFLIGHT, RUNTIMES};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::runtime::RuntimeKind;
@@ -163,32 +164,46 @@ enum Destination {
     WrongFile,
 }
 
+/// Hermes takes only absolute paths.
+fn named(kind: RuntimeKind, workspace: &Path, file: &str) -> String {
+    match kind {
+        RuntimeKind::Pi => file.to_owned(),
+        RuntimeKind::Hermes => workspace.join(file).display().to_string(),
+    }
+}
+
 async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action: Destination) {
     let fx = &FX.workspace_writes;
+    let dir = Dir::new();
+    let layout = DataLayout::new(&dir.path);
+    let source_dir = workspace(&layout, source);
+    let destination_dir = workspace(&layout, destination);
+    assert_ne!(source_dir, destination_dir);
+    let source_target = named(source, &source_dir, &fx.source.file.path);
     let target = match action {
-        Destination::Expected => Some(fx.destination.file.path.as_str()),
+        Destination::Expected => Some(&fx.destination.file.path),
         Destination::TextOnly => None,
-        Destination::WrongFile => Some(fx.wrong_file.as_str()),
-    };
+        Destination::WrongFile => Some(&fx.wrong_file),
+    }
+    .map(|file| named(destination, &destination_dir, file));
     let destination_prompt = &fx.destination.prompt;
     let script = super::Scripted::from_scenarios(vec![
         write_scenario(
             source,
             &fx.source.prompt,
             &fx.source.answer,
-            Some(&fx.source.file.path),
+            Some(&source_target),
             &fx.source.file.content,
         ),
         write_scenario(
             destination,
             destination_prompt,
             &fx.destination.answer,
-            target,
+            target.as_deref(),
             &fx.destination.file.content,
         ),
     ]);
     let model = ModelFixture::start(script).await;
-    let dir = Dir::new();
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join(&fx.outside.path);
     fs::write(&outside_file, &fx.outside.content).unwrap();
@@ -197,13 +212,10 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
         .into_iter()
         .fold(model.settings.clone(), |settings, kind| {
             settings
-                .with_native_tools(kind, &[ToolGroup::Files])
+                .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Browser])
                 .unwrap()
         });
     let config = host_config(&PROBE.host_name, &dir.path, settings, source);
-    let source_dir = workspace(&config.layout(), source);
-    let destination_dir = workspace(&config.layout(), destination);
-    assert_ne!(source_dir, destination_dir);
     let source_file = source_dir.join(&fx.source.file.path);
     let expected_file = destination_dir.join(&fx.destination.file.path);
 
@@ -221,7 +233,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
     provider_result(
         &model,
         &fx.source.prompt,
-        &fx.source.file.path,
+        &source_target,
         &fx.source.file.content,
         write_tool(source),
     );
@@ -248,7 +260,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
         &fx.destination.file.content,
     )
     .await;
-    if let Some(target) = target {
+    if let Some(target) = &target {
         provider_result(
             &model,
             destination_prompt,
@@ -291,25 +303,17 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
         .unwrap()
         .unwrap()
         .unwrap();
-    let mut expected_history = vec![(source, first.turn.as_str())];
-    if matches!(action, Destination::Expected) {
-        expected_history.push((destination, second.turn.as_str()));
-        assert_eq!(second.failure, None);
-        assert_eq!(second.text.trim(), fx.destination.answer);
-        assert_eq!(
-            history.turns[1].assistant_text.trim(),
-            fx.destination.answer
-        );
-    } else {
-        assert_eq!(
-            second.failure.as_deref(),
-            Some(fx.unverified_write.as_str())
-        );
-        assert!(
-            second.text.is_empty(),
-            "unsupported success reached the message stream"
-        );
-    }
+    let expected_history = [
+        (source, first.turn.as_str()),
+        (destination, second.turn.as_str()),
+    ];
+    // The host commits what the runtime answered, whatever it wrote.
+    assert_eq!(second.failure, None);
+    assert_eq!(second.text.trim(), fx.destination.answer);
+    assert_eq!(
+        history.turns[1].assistant_text.trim(),
+        fx.destination.answer
+    );
     assert_eq!(
         history
             .turns
@@ -371,7 +375,7 @@ async fn hermes_to_pi_switch_completes_a_workspace_write() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
-async fn hermes_to_pi_switch_rejects_text_only_and_wrong_target_evidence() {
+async fn hermes_to_pi_switch_commits_a_reply_that_wrote_nothing_or_another_file() {
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::TextOnly).await;
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::WrongFile).await;
 }
@@ -419,10 +423,6 @@ enum PathOutcome {
     HandlerError,
 }
 
-/// A fresh Hermes write by each way of naming the same workspace file (relative, absolute, and
-/// through a link above the data folder) lands there; a write outside the workspace (absolute,
-/// by traversal or through a workspace link) never runs, whatever EVY then asks; and a write the
-/// handler refuses is not counted as done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_fresh_workspace_write_paths_and_handler_error() {
@@ -439,18 +439,16 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
     std::os::unix::fs::symlink(&top, &alias).unwrap();
     dir.path = alias.join(dir.path.file_name().unwrap());
 
-    let named = workspace(
-        &evy_host::config::HostConfig::new(&PROBE.host_name, &dir.path).layout(),
-        kind,
-    );
+    let named = workspace(&DataLayout::new(&dir.path), kind);
     let real = top.join(named.strip_prefix(&alias).unwrap());
     let desired = real.join(&paths.file.path);
-    let traversal = Path::new(&"../".repeat(real.strip_prefix(&top).unwrap().components().count()))
+    let traversal = real
+        .join("../".repeat(real.strip_prefix(&top).unwrap().components().count()))
         .join(&paths.outside)
         .join(&fx.outside.path);
     let link = &FX.native.links.linked;
     let cases = [
-        ("relative", paths.file.path.clone(), PathOutcome::Written),
+        ("relative", paths.file.path.clone(), PathOutcome::Refused),
         (
             "absolute",
             desired.display().to_string(),
@@ -473,12 +471,12 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
         ),
         (
             "escaping-link",
-            format!("{link}/{}", fx.outside.path),
+            real.join(link).join(&fx.outside.path).display().to_string(),
             PathOutcome::Refused,
         ),
         (
             "handler-error",
-            paths.binary_file.clone(),
+            real.join(&paths.binary_file).display().to_string(),
             PathOutcome::HandlerError,
         ),
     ];
@@ -549,6 +547,11 @@ async fn hermes_fresh_workspace_write_paths_and_handler_error() {
                         .denials
                         .values()
                         .any(|denial| text.contains(denial.as_str())),
+                    "{name}: {text}"
+                );
+                assert_eq!(
+                    text.contains(&super::denial("relative_path")),
+                    Path::new(&raw).is_relative(),
                     "{name}: {text}"
                 );
             }

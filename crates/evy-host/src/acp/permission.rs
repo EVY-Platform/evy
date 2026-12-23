@@ -148,7 +148,7 @@ impl PermissionRequest {
     }
 }
 
-/// Key, session and tool kind only.
+/// Never the title, the preview or the input: they carry the call's own text.
 impl fmt::Debug for PermissionRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PermissionRequest")

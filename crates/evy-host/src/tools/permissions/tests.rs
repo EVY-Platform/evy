@@ -639,20 +639,14 @@ async fn the_route_replays_the_hooks_wire_fixture() {
     );
 }
 
-/// The fixture's check answer, when it is one the host can give: an allow with a key, the
-/// result length and object arguments, or a denial with a reason.
+/// `None` when the fixture's check answer is not one the host can give.
 fn host_answer(body: &Value) -> Option<CheckReply> {
     match body["decision"].as_str()? {
-        "allow" => Some(CheckReply::Allow {
+        "allow" if body.get("arguments").is_none() => Some(CheckReply::Allow {
             operation: body["operation"]
                 .as_str()
                 .filter(|o| !o.is_empty())?
                 .to_owned(),
-            arguments: match body.get("arguments") {
-                None => None,
-                Some(Value::Object(map)) => Some(map.clone()),
-                Some(_) => return None,
-            },
             result: usize::try_from(body["result"].as_u64()?).ok()?,
         }),
         "deny" => Some(CheckReply::Deny {
@@ -680,16 +674,7 @@ fn payloads_stay_out_of_debug_output() {
         result: Some(secret.into()),
         truncated: false,
     };
-    let allow = CheckReply::Allow {
-        operation: "o".into(),
-        arguments: json!({"command": secret}).as_object().cloned(),
-        result: 0,
-    };
-    for shown in [
-        format!("{check:?}"),
-        format!("{report:?}"),
-        format!("{allow:?}"),
-    ] {
+    for shown in [format!("{check:?}"), format!("{report:?}")] {
         assert!(!shown.contains(secret), "{shown}");
     }
 }

@@ -23,9 +23,8 @@
 //! the enabled groups (`native_tools.pi` in the settings, packaged with `files`, `shell` and
 //! `browser`) and no other; the managed `mcp.json` supplies EVY's tools and the browser's server.
 //! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
-//! address and token. Pi's own `HOME` stays in EVY's data folder; an allowed command runs with the
-//! owner's `HOME` and `PATH` instead, through the prefix the engine puts before it (see
-//! `native_tools::CommandEnvironment`).
+//! address and token. Pi's own `HOME` stays in EVY's data folder; a command runs with the owner's
+//! instead (see `runtime::commands`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -77,8 +76,7 @@ struct PiLaunch {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     spec: LaunchSpec,
-    command_prefix: String,
-    first_step: Option<FirstStep>,
+    first_step: FirstStep,
 }
 
 static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
@@ -107,9 +105,13 @@ pub struct PiAdapter {
 impl PiAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
+        Self::for_owner(config, install::HostEnvironment::from_process())
+    }
+
+    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
         let layout = config.layout();
         PiAdapter {
-            installer: Installer::new(layout.installs_dir(), &config.settings),
+            installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
@@ -123,14 +125,6 @@ impl PiAdapter {
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
-        self
-    }
-
-    /// The same adapter with another host environment: what the runtime inherits and the owner's
-    /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
-    #[must_use]
-    pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
-        self.installer = self.installer.with_host(host);
         self
     }
 
@@ -153,11 +147,10 @@ impl PiAdapter {
         let command_prefix = (self.command_environment())
             .and_then(|commands| super::commands::prefix(&commands))
             .context("preparing EVY's command prefix")?;
-        self.write_config(groups)?;
+        self.write_config(groups, Some(&command_prefix))?;
         Ok(Launch {
             spec: self.spec(installed, Some(hook))?,
-            command_prefix,
-            first_step: groups.first_step(),
+            first_step: groups.browser.first_step.clone(),
         })
     }
 
@@ -165,12 +158,7 @@ impl PiAdapter {
     fn command_environment(&self) -> Result<CommandEnvironment> {
         let host = self.installer.host();
         let mark = self.command_marks().create()?;
-        Ok(CommandEnvironment::owner(
-            RuntimeKind::Pi,
-            host,
-            LAUNCH.env.keys(),
-            mark,
-        ))
+        Ok(CommandEnvironment::owner(host, LAUNCH.env.keys(), mark))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -238,7 +226,6 @@ impl PiAdapter {
             .await
     }
 
-    /// Where `import_history` writes `session_id`.
     /// Finds the files of a session to discard: the imported file, or else the native file whose
     /// header names it. An id no import could have used finds nothing (`None`).
     fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {
@@ -274,8 +261,7 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch`.
-    fn write_config(&self, launch: &LaunchGroups) -> Result<()> {
+    fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -286,7 +272,13 @@ impl PiAdapter {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let hook = native_tools::write_pi_hook(&self.layout)?;
-        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), launch, &hook)?;
+        let profile = profiles::render_pi(
+            &self.model,
+            self.tools.as_ref(),
+            launch,
+            &hook,
+            command_prefix,
+        )?;
         write_atomic(
             &agent.join(&PI_SESSION.layout.models),
             profile.models_json.as_bytes(),
@@ -395,11 +387,9 @@ impl RuntimeAdapter for PiAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
-        // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = self.native.ensure(&self.installer, progress).await;
+        let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Pi settings…");
-        let groups = self.native.resolve(&self.installer, &self.log()).await?;
-        self.write_config(&groups)?;
+        self.write_config(&groups, None)?;
         self.native.keep(groups);
         Ok(())
     }
@@ -413,7 +403,7 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installed()?;
-        let groups = self.native.for_start(&self.installer, &log).await?;
+        let groups = self.native.for_start(&self.installer).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let launch = self.launch_from(&installed, &hook, &groups)?;
         log.info(
@@ -441,7 +431,6 @@ impl RuntimeAdapter for PiAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: launch.command_prefix,
             first_step: launch.first_step,
         })
     }
@@ -535,6 +524,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::runtime::browser::BrowserTarget;
     use crate::runtime::native_tools::ToolGroup;
     use serde_json::json;
 
@@ -661,13 +651,17 @@ mod tests {
         serde_json::from_str(include_str!("../../../../config/fixtures/host/pi.json")).unwrap()
     });
 
+    fn config_in(root: &Path) -> HostConfig {
+        HostConfig::new(&FX.host.name, root, BrowserTarget::idle(root))
+    }
+
     fn adapter() -> PiAdapter {
         let h = &FX.host;
-        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir))
+        PiAdapter::new(&config_in(Path::new(&h.data_dir)))
     }
 
     fn adapter_in(root: &Path) -> PiAdapter {
-        PiAdapter::new(&HostConfig::new(&FX.host.name, root))
+        PiAdapter::new(&config_in(root))
     }
 
     #[test]
@@ -698,9 +692,12 @@ mod tests {
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
         vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-        let config = HostConfig::new(&FX.host.name, root);
-        let installer = Installer::new(config.layout().installs_dir(), &config.settings)
-            .with_host(install::HostEnvironment::from_vars(vars));
+        let config = config_in(root);
+        let installer = Installer::new(
+            config.layout().installs_dir(),
+            &config.settings,
+            install::HostEnvironment::from_vars(vars),
+        );
         let a = PiAdapter::new(&config).with_installer(installer);
         let plan = install::packaged(RuntimeKind::Pi).unwrap();
         let installed =
@@ -777,13 +774,11 @@ mod tests {
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        // No browser server is installed here, so EVY's is the only one.
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
         let expected =
-            profiles::render_pi(&a.model, Some(&endpoint), &LaunchGroups::default(), &hook)
-                .unwrap();
+            profiles::render_pi(&a.model, Some(&endpoint), &a.launch_now(), &hook, None).unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -797,24 +792,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.layout;
         let a = adapter_in(tmp.path());
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
-        // No browser server is installed here: the browser group stays off.
-        let launch = LaunchGroups {
-            groups: native_tools::builtin_groups(&a.native.groups),
-            browser: None,
-        };
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(&a.model, None, &launch, &hook).unwrap();
+        let expected = profiles::render_pi(&a.model, None, &a.launch_now(), &hook, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
@@ -835,7 +825,7 @@ mod tests {
                 o.model.as_str(),
             )]))
             .unwrap();
-        let a = PiAdapter::new(&HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings));
+        let a = PiAdapter::new(&config_in(tmp.path()).with_settings(settings));
         a.import_history(&o.session_id, &[]).await.unwrap();
         let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
         let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
@@ -921,7 +911,7 @@ mod tests {
         let settings = crate::config::Settings::defaults()
             .with_native_tools(RuntimeKind::Pi, groups)
             .unwrap();
-        let config = HostConfig::new(&FX.host.name, root).with_settings(settings);
+        let config = config_in(root).with_settings(settings);
         PiAdapter::new(&config).with_installer(plain.installer.clone())
     }
 
@@ -936,7 +926,8 @@ mod tests {
                 .unwrap()
         };
         let hook = HookEndpoint::fixture();
-        for groups in [&[ToolGroup::Files, ToolGroup::Shell][..], &[]] {
+        let all = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
+        for groups in [&all[..], &[ToolGroup::Browser]] {
             let a = with_groups(tmp.path(), &plain, groups);
             let Launch { spec, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
             for (name, value) in hook.env() {
@@ -945,9 +936,24 @@ mod tests {
             let settings = read(&PI_SESSION.layout.settings);
             assert_eq!(
                 settings["defaultTools"],
-                json!(native_tools::tools(RuntimeKind::Pi, groups))
+                json!(native_tools::builtin_tools(RuntimeKind::Pi, groups))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_start_without_the_browser_server_runs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, _) = launching(tmp.path());
+        a.installer
+            .seed(install::packaged(RuntimeKind::Pi).unwrap());
+        let error = a
+            .start(LogSink::discard(), HookEndpoint::fixture())
+            .await
+            .unwrap_err();
+        let missing = a.native.for_start(&a.installer).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), format!("{missing:#}"));
+        assert!(a.group.lock().unwrap().is_none());
     }
 
     /// A hook that cannot be written fails the launch: nothing is started without it.
@@ -986,8 +992,6 @@ mod tests {
         );
     }
 
-    /// A command's prefix sets the owner's `HOME` and `PATH`, removes what the launch set for
-    /// Pi and the hook's variables, and marks it with this launch's mark.
     #[test]
     fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
         let tmp = tempfile::tempdir().unwrap();
@@ -995,23 +999,34 @@ mod tests {
         let launch = a
             .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
             .unwrap();
-        let commands = a.command_environment().unwrap();
-        assert_eq!(
-            commands.set.get("HOME").map(String::as_str),
-            FX.launch.host_env.get("HOME").map(String::as_str)
-        );
-        for (name, _) in &launch.spec.env {
-            let name = name.to_str().unwrap();
-            let launched = LAUNCH.env.contains_key(name)
-                || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
-            if launched && !commands.set.contains_key(name) {
-                assert!(commands.unset.iter().any(|u| u == name), "{name}");
-            }
+        let path = a.agent_dir().join(&PI_SESSION.layout.settings);
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let prefix = settings[native_tools::pi_command_setting()]
+            .as_str()
+            .unwrap();
+        assert!(!prefix.ends_with('\n'));
+        let mark = a.command_marks();
+        let command = format!("printf '%s|' \"$HOME\" \"${}\"; printenv", mark.variable);
+        let ran = std::process::Command::new("/bin/bash")
+            .args(["-c", &format!("{prefix}\n{command}")])
+            .env_clear()
+            .envs(launch.spec.env.iter().map(|(k, v)| (k, v)))
+            .env("PI_SET_BY_PI_ITSELF", "1")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let ran = String::from_utf8(ran.stdout).unwrap();
+        let value = std::fs::read_to_string(&mark.path).unwrap();
+        let owner = &FX.launch.host_env["HOME"];
+        assert!(ran.starts_with(&format!("{owner}|{value}|")), "{ran}");
+        assert!(!ran.contains("PI_"), "{ran}");
+        let hook = HookEndpoint::fixture().env();
+        let launched = LAUNCH.env.keys().chain(hook.iter().map(|(name, _)| name));
+        for name in launched.filter(|name| *name != "HOME") {
+            let set = format!("{name}=");
+            assert!(!ran.lines().any(|line| line.starts_with(&set)), "{name}");
         }
-        assert!(commands.unset.iter().any(|u| u == "PI_CODING_AGENT_DIR"));
-        assert!(commands.unset.iter().any(|u| u == "PI_OFFLINE"));
-        assert!(!commands.unset_prefixes.is_empty());
-        let mark = &commands.mark;
-        assert_eq!(mark.variable, a.command_marks().variable);
+        assert!(!ran.contains(HookEndpoint::fixture().token()), "{ran}");
     }
 }

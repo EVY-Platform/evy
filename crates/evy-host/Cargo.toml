@@ -24,6 +24,7 @@ iroh-mdns-address-lookup.workspace = true
 libc.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 # Correctly rounded float parsing: classifier thresholds and golden vectors written by Python must

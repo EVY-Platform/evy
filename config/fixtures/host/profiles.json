@@ -34,7 +34,8 @@
       }
     },
     "hermes_acp": [
-      "evy-schedule"
+      "evy-schedule",
+      "chrome-devtools"
     ],
     "hermes_mcp_servers": {
       "evy-schedule": {
@@ -63,7 +64,8 @@
     ],
     "hermes_acp": [
       "file",
-      "evy-schedule"
+      "evy-schedule",
+      "chrome-devtools"
     ]
   }
 }

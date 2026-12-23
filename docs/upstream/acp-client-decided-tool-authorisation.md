@@ -63,7 +63,7 @@ Worked example: the wire our host uses today between its hooks and itself, and t
 | --- | --- |
 | `{"verb": "attach", "session_id"}` once per session start; `200 {}` | Not needed: the capability is negotiated at `initialize` and sessions are known from `session/new` and `session/load`. Today the hook attaches while `session/new` is still in flight, before the Client has the session id, so the Client can only match an attach to its open by order |
 | `{"verb": "check", "session_id", "tool_call_id", "tool", "arguments"}` | Agent to Client request `session/authorize_tool_call` |
-| `200 {"decision": "allow", "operation", "arguments"?, "result": bool}` or `200 {"decision": "deny", "reason"}` | Response `{"outcome": "allow", "rawInput"?}` or `{"outcome": "deny", "reason"}` |
+| `200 {"decision": "allow", "operation", "result": <most bytes of result text to report>}` or `200 {"decision": "deny", "reason"}` | Response `{"outcome": "allow", "rawInput"?}` or `{"outcome": "deny", "reason"}` |
 | `{"verb": "report", "operation", "outcome": "completed" \| "failed", "result"?}` | The terminal `tool_call_update` the Agent already sends, made mandatory |
 
 ```json
@@ -82,7 +82,7 @@ Field notes:
 - `toolCallId` MUST be non-empty and unique within the session; the Agent sends the same id on its `tool_call` updates. Our probes saw models emit empty and repeated ids, so the Agent has to mint its own when the model's is unusable.
 - `name` is the programmatic tool name (`docs/rfds/tool-call-name.mdx`). `rawInput` is the full argument object the tool will receive.
 - `cwd` is the absolute directory relative paths in `rawInput` resolve against for this call. Without it a Client cannot know which file a relative path names after a `cd` in an earlier command. This matches the absolute `cwd` that #2853 proposes for command permission subjects.
-- Replacement keys are shallow-merged into `rawInput`. Pi (assign onto `event.input`) and Hermes (`{"action": "modify", "args"}`) already support this natively. Our host uses it to pin a checked file path to an absolute path, and to prefix commands with an environment.
+- Replacement keys are shallow-merged into `rawInput`. Pi (assign onto `event.input`) and Hermes (`{"action": "modify", "args"}`) already support this natively. Our host does not use it: a call runs as the model wrote it or not at all.
 - The Agent SHOULD emit the `tool_call` (pending) before the request, so the Client can show it.
 
 Plan: land as a Draft behind an `unstable` feature flag; prototype in pi-acp and Hermes' ACP adapter (both already have the hook points); decide v1 backport versus v2 only before Preview.

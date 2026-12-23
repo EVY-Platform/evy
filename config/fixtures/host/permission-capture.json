@@ -1467,6 +1467,33 @@
       "suite": "live_browser",
       "test": "hermes_browser_steps_follow_page_subjects_on_chrome",
       "runtime": "hermes",
+      "tool": "mcp__chrome_devtools__hover",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "browser",
+        "run",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "hermes_browser_steps_follow_page_subjects_on_chrome",
+      "runtime": "hermes",
       "tool": "mcp__chrome_devtools__click",
       "decided": [
         "allowed",
@@ -1484,33 +1511,6 @@
         "unknown",
         "unknown",
         "unknown",
-        "unknown",
-        "single",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "hermes_browser_steps_follow_page_subjects_on_chrome",
-      "runtime": "hermes",
-      "tool": "mcp__chrome_devtools__evaluate_script",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "browser",
-        "run",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "unknown",
-        "unknown",
-        "unknown",
-        "execute",
         "unknown",
         "single",
         "unknown",
@@ -1765,6 +1765,33 @@
       "suite": "live_browser",
       "test": "hermes_browser_steps_follow_page_subjects_on_edge",
       "runtime": "hermes",
+      "tool": "mcp__chrome_devtools__hover",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "browser",
+        "run",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "hermes_browser_steps_follow_page_subjects_on_edge",
+      "runtime": "hermes",
       "tool": "mcp__chrome_devtools__click",
       "decided": [
         "allowed",
@@ -1782,33 +1809,6 @@
         "unknown",
         "unknown",
         "unknown",
-        "unknown",
-        "single",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "hermes_browser_steps_follow_page_subjects_on_edge",
-      "runtime": "hermes",
-      "tool": "mcp__chrome_devtools__evaluate_script",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "browser",
-        "run",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "unknown",
-        "unknown",
-        "unknown",
-        "execute",
         "unknown",
         "single",
         "unknown",
@@ -2063,6 +2063,33 @@
       "suite": "live_browser",
       "test": "pi_browser_steps_follow_page_subjects_on_chrome",
       "runtime": "pi",
+      "tool": "mcp__chrome_devtools__hover",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "browser",
+        "run",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "pi_browser_steps_follow_page_subjects_on_chrome",
+      "runtime": "pi",
       "tool": "mcp__chrome_devtools__click",
       "decided": [
         "allowed",
@@ -2080,33 +2107,6 @@
         "unknown",
         "unknown",
         "unknown",
-        "unknown",
-        "single",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "pi_browser_steps_follow_page_subjects_on_chrome",
-      "runtime": "pi",
-      "tool": "mcp__chrome_devtools__evaluate_script",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "browser",
-        "run",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "unknown",
-        "unknown",
-        "unknown",
-        "execute",
         "unknown",
         "single",
         "unknown",
@@ -2334,6 +2334,33 @@
       "suite": "live_browser",
       "test": "pi_browser_steps_follow_page_subjects_on_edge",
       "runtime": "pi",
+      "tool": "mcp__chrome_devtools__hover",
+      "decided": [
+        "allowed",
+        "dispatched",
+        "completed"
+      ],
+      "features": [
+        "browser",
+        "run",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "suite": "live_browser",
+      "test": "pi_browser_steps_follow_page_subjects_on_edge",
+      "runtime": "pi",
       "tool": "mcp__chrome_devtools__click",
       "decided": [
         "allowed",
@@ -2351,33 +2378,6 @@
         "unknown",
         "unknown",
         "unknown",
-        "unknown",
-        "single",
-        "unknown",
-        "partial"
-      ]
-    },
-    {
-      "suite": "live_browser",
-      "test": "pi_browser_steps_follow_page_subjects_on_edge",
-      "runtime": "pi",
-      "tool": "mcp__chrome_devtools__evaluate_script",
-      "decided": [
-        "allowed",
-        "dispatched",
-        "completed"
-      ],
-      "features": [
-        "browser",
-        "run",
-        "page",
-        "unknown",
-        "none",
-        "unknown",
-        "unknown",
-        "unknown",
-        "unknown",
-        "execute",
         "unknown",
         "single",
         "unknown",

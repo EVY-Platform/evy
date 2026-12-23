@@ -5,15 +5,16 @@
 //! and the environment a runtime child may inherit. `config/runtimes/<kind>/install.json` is one
 //! runtime's recipe: its `inputs` (pins and paths; a string may name another input, a toolchain
 //! value or `{root}` as `{NAME}`), its own `archives`, the environment of its install `steps`,
-//! the `checks` made before every activation, the `install_checks` made once after building, the
-//! `versions` the debug panel shows (`{NAME|short}` keeps the first `short_chars` characters) and
-//! a `launch` section the adapter reads.
+//! the `checks` made before every activation, the `install_checks`, which run what was installed
+//! after building it and each time a runtime prepares, the `versions` the debug panel shows
+//! (`{NAME|short}` keeps the first `short_chars` characters) and a `launch` section the adapter
+//! reads.
 //!
 //! | step | what happens |
 //! | --- | --- |
 //! | identity | SHA-256 over the recipe (without `launch` and `versions`), the toolchain archives and values it uses, and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
 //! | lock | `<installs>/install.lock` is held for the whole check-and-build, so two host processes never build or remove the same install at once |
-//! | reuse | a folder whose marker names this identity and folder, and whose checks pass, is used as is |
+//! | reuse | a folder whose marker names this identity and folder, and whose checks and install checks pass, is used as is |
 //! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
 //! | verify | the install checks, then the checks |
 //! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
@@ -35,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
+
+pub(crate) mod app;
 
 use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
@@ -294,7 +297,16 @@ enum Check {
         equals: String,
     },
     /// A text file, trimmed, is `equals`.
-    Text { text: String, equals: String },
+    Text {
+        text: String,
+        equals: String,
+    },
+    File {
+        file: String,
+    },
+    Program {
+        program: String,
+    },
 }
 
 /// A command prints a dotted version of at least `at_least`.
@@ -316,7 +328,7 @@ struct Marker {
 
 #[derive(Debug)]
 pub struct Plan {
-    /// Folder prefix and the name in messages (`pi`, `hermes`).
+    /// Folder prefix (`pi`, `hermes`).
     name: String,
     /// Shown in messages (`Pi`, `Hermes`).
     label: String,
@@ -567,7 +579,8 @@ impl Installed {
     }
 }
 
-/// The host environment a child may inherit, filtered by the toolchain's allow-list.
+/// The host's whole environment. [`HostEnvironment::child`] passes on only what the toolchain's
+/// allow-list or the recipe names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostEnvironment {
     vars: Vec<(OsString, OsString)>,
@@ -644,18 +657,16 @@ pub struct Installer {
 }
 
 impl Installer {
-    pub fn new(installs: impl Into<PathBuf>, settings: &Settings) -> Installer {
+    pub fn new(
+        installs: impl Into<PathBuf>,
+        settings: &Settings,
+        host: HostEnvironment,
+    ) -> Installer {
         Installer {
             installs: installs.into(),
             settings: *settings.install(),
-            host: HostEnvironment::from_process(),
+            host,
         }
-    }
-
-    #[must_use]
-    pub fn with_host(mut self, host: HostEnvironment) -> Installer {
-        self.host = host;
-        self
     }
 
     pub(crate) fn host(&self) -> &HostEnvironment {
@@ -685,8 +696,15 @@ impl Installer {
                 Check::Text { text, equals } => {
                     (values.fill(text).unwrap(), values.fill(equals).unwrap())
                 }
+                Check::File { file } => (values.fill(file).unwrap(), String::new()),
+                Check::Program { program } => (values.fill(program).unwrap(), String::new()),
             };
             write_atomic(Path::new(&path), text.as_bytes()).unwrap();
+            if matches!(check, Check::Program { .. }) {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = crate::contracts::FILES.private_dir_mode;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
         }
         let marker = Marker {
             identity: plan.identity.clone(),
@@ -735,17 +753,26 @@ impl Installer {
         Ok(Installed { dir, values })
     }
 
-    pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
+    fn absolute(&self) -> Result<Installer> {
         std::fs::create_dir_all(&self.installs)
             .with_context(|| format!("creating {}", self.installs.display()))?;
         let installs = std::path::absolute(&self.installs)
             .with_context(|| format!("resolving {}", self.installs.display()))?;
-        let this = Installer {
+        Ok(Installer {
             installs,
             ..self.clone()
-        };
+        })
+    }
+
+    pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
+        let this = self.absolute()?;
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        if let Ok(installed) = this.locate(plan) {
+        if let Ok(installed) = this.locate(plan)
+            && (this
+                .install_checks(plan, &installed.values, &installed.dir)
+                .await)
+                .is_ok()
+        {
             return Ok(installed);
         }
         let dir = plan.dir(&this.installs);
@@ -824,9 +851,7 @@ impl Installer {
             }
         }
         remove_path(&dir.join(&TOOLCHAIN.layout.downloads))?;
-        for check in &plan.recipe.install_checks {
-            self.install_check(plan, &values, check, &env, dir).await?;
-        }
+        self.install_checks(plan, &values, dir).await?;
         for check in &plan.recipe.checks {
             run_check(plan, &values, check)?;
         }
@@ -858,6 +883,24 @@ impl Installer {
     }
 
     async fn download(&self, name: &str, url: &str, sha256: &str, file: &Path) -> Result<()> {
+        let actual = self.fetch(name, url, file, None).await?;
+        if !actual.eq_ignore_ascii_case(sha256) {
+            let _ = std::fs::remove_file(file);
+            bail!(
+                "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns the SHA-256 of what arrived.
+    async fn fetch(
+        &self,
+        name: &str,
+        url: &str,
+        file: &Path,
+        max_bytes: Option<u64>,
+    ) -> Result<String> {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
@@ -878,11 +921,19 @@ impl Installer {
                 .await
                 .with_context(|| format!("creating {}", file.display()))?;
             let mut hasher = Sha256::new();
+            let mut left = max_bytes;
             while let Some(chunk) = response
                 .chunk()
                 .await
                 .with_context(|| format!("downloading {name} from {url}"))?
             {
+                if let Some(left) = &mut left {
+                    *left = left
+                        .checked_sub(u64::try_from(chunk.len())?)
+                        .with_context(|| {
+                            format!("the download of {name} is larger than allowed")
+                        })?;
+                }
                 hasher.update(&chunk);
                 out.write_all(&chunk)
                     .await
@@ -891,21 +942,14 @@ impl Installer {
             out.flush().await?;
             anyhow::Ok(HEXLOWER.encode(&hasher.finalize()))
         };
-        let actual = tokio::time::timeout(self.settings.step_timeout, fetch)
+        tokio::time::timeout(self.settings.step_timeout, fetch)
             .await
             .map_err(|_elapsed| {
                 anyhow!(
                     "downloading {name} took longer than {:?}",
                     self.settings.step_timeout
                 )
-            })??;
-        if !actual.eq_ignore_ascii_case(sha256) {
-            let _ = std::fs::remove_file(file);
-            bail!(
-                "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
-            );
-        }
-        Ok(())
+            })?
     }
 
     async fn unpack(&self, file: &Path, into: &Path, strip: u32) -> Result<()> {
@@ -921,6 +965,16 @@ impl Installer {
         ];
         let env = self.host.child(&[], &[], &[])?;
         self.run(&argv, into, &env).await
+    }
+
+    /// `argv` gets the owner's whole environment, not the allow-list.
+    pub(crate) async fn default_browser(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+    ) -> Result<std::process::Output> {
+        let limit = self.settings.default_browser_timeout;
+        command_output(argv, cwd, self.host.vars(), limit).await
     }
 
     async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
@@ -1010,11 +1064,35 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
                 text.trim()
             );
         }
+        Check::File { file } => {
+            let path = values.fill(file)?;
+            ensure!(Path::new(&path).is_file(), "{label}: {path} is missing");
+        }
+        Check::Program { program } => {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = values.fill(program)?;
+            let mode = std::fs::metadata(&path)
+                .with_context(|| format!("{label}: reading {path}"))?
+                .permissions()
+                .mode();
+            ensure!(
+                Path::new(&path).is_file() && mode & crate::contracts::FILES.executable_bits != 0,
+                "{label}: {path} cannot be executed"
+            );
+        }
     }
     Ok(())
 }
 
 impl Installer {
+    async fn install_checks(&self, plan: &Plan, values: &Values, dir: &Path) -> Result<()> {
+        let env = self.step_environment(plan, values)?;
+        for check in &plan.recipe.install_checks {
+            self.install_check(plan, values, check, &env, dir).await?;
+        }
+        Ok(())
+    }
+
     async fn install_check(
         &self,
         plan: &Plan,
@@ -1029,7 +1107,7 @@ impl Installer {
             .iter()
             .map(|a| values.fill(a))
             .collect::<Result<Vec<_>>>()?;
-        let output = command_output(&argv, cwd, env, self.settings.step_timeout).await?;
+        let output = command_output(&argv, cwd, env, self.settings.check_timeout).await?;
         ensure!(
             output.status.success(),
             "{label}: checking {} failed ({})",

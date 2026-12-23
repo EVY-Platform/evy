@@ -36,7 +36,7 @@ pub(crate) struct HostResource {
     pub data_dir: DataDirResource,
     pub runtime_fallback: RuntimeKind,
     /// The native tool groups each managed runtime may use, each call checked by EVY. Packaged with
-    /// `files`, `shell` and `browser` for both. An empty list turns a runtime's native tools off.
+    /// `files`, `shell` and `browser` for both. `browser` is required.
     pub native_tools:
         std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::native_tools::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.

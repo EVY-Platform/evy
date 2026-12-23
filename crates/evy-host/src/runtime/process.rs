@@ -6,12 +6,14 @@
 //! **What commands leave running.** A command EVY allows may leave processes behind (a
 //! server started with `&`, Hermes' background option). They keep running while the runtime
 //! runs, and end when it stops: on a switch, when EVY quits, and at cleanup after a crash. Each
-//! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]); the
-//! prefix EVY puts before every command (`runtime::commands`) gives it two signs of it, which
-//! every process the command starts inherits, whatever group or parent it ends up with:
+//! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]). A Pi
+//! command gets two signs of it from Pi's `shellCommandPrefix` setting (`runtime::commands`), a
+//! Hermes command only the first, from the launch environment. Every process the command starts
+//! inherits them, whatever group or parent it ends up with:
 //!
 //! - an environment variable holding the mark's value. macOS does not show the environment of
-//!   its own system programs (`sleep`, `sh`) to other processes, so this sign alone is not enough;
+//!   its own system programs (`sleep`, `sh`) to other processes, so one of those that a Hermes
+//!   command orphaned may survive a stop;
 //! - the mark file held open on a fixed descriptor (the command's shell opens it first). Open
 //!   files are visible for every process of the same user, on macOS through `proc_pidinfo`, on
 //!   Linux through `/proc/<pid>/fd`. A file that is still open keeps its inode, so the file of an
@@ -308,9 +310,9 @@ pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
-    /// Shell text EVY's prefix runs before every command, after `variable` is set: it opens the mark
-    /// file on the descriptor and reads it there, and the command does not run unless the file
-    /// holds exactly this launch's value (`read` fails at the end of a file with no newline).
+    /// Shell text that opens the mark file on the descriptor and reads it there: the command does
+    /// not run unless the file holds exactly this launch's value (`read` fails at the end of a
+    /// file with no newline).
     pub prefix: String,
 }
 

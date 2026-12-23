@@ -17,7 +17,7 @@ pi-acp starts one `pi --mode rpc --no-themes` per session (`dist/index.js:176-18
 - Echo `agentCapabilities.toolAuthorization` only once the bundled extension has reported in for the session. If the extension fails to load, `pi` exits (probed), which pi-acp already surfaces as an error on `session/new`.
 - Emit exactly one terminal `tool_call_update` per allowed call (see section 3).
 
-We have not built this; it is a sketch from reading the source and from our own hook, which does the same thing over HTTP in about 110 lines.
+We have not built this; it is a sketch from reading the source and from our own hook, which asks over HTTP in about 110 lines and allows or blocks a call without replacing its arguments.
 
 ## 2. Hermes ACP adapter: implementation note
 

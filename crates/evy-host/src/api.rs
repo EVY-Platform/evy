@@ -403,7 +403,8 @@ crate::contracts::wire_enum! {
 pub struct LogLine {
     pub ts_ms: i64,
     pub level: LogLevel,
-    /// Component, e.g. "engine", "acp", "pi", "hermes", "sync", "model", "store".
+    /// A [`Component`](crate::config::Component) name ("engine", "scheduler", "acp", "agent",
+    /// "model", "sync") or a runtime's ("pi", "hermes").
     pub source: String,
     pub message: String,
 }

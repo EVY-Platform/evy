@@ -187,7 +187,6 @@ impl PermissionStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Run `f` in one immediate transaction and commit what it wrote, whatever it returns.
     pub(super) fn transact<T>(
         &self,
         f: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
@@ -495,7 +494,7 @@ struct StoredGrant {
 }
 
 impl StoredGrant {
-    /// The row's first ten columns: id, owner, host, account, `account_label`, category, kind,
+    /// The row's first eleven columns: id, owner, host, account, `account_label`, category, kind,
     /// selector, operation, `issued_at_ms` and `expires_at_ms`, in that order.
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredGrant> {
         Ok(StoredGrant {

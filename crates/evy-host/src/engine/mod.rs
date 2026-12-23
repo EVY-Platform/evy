@@ -55,7 +55,6 @@ mod records;
 mod scheduler;
 mod switch;
 mod turn;
-mod write_verification;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -99,6 +98,7 @@ use crate::config::{
 use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::Record;
+use crate::runtime::install::HostEnvironment;
 #[cfg(feature = "test-support")]
 use crate::runtime::native_tools::HookEndpoint;
 use crate::runtime::{
@@ -261,8 +261,6 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<Gate>,
-    /// Each hash of a reported write first waits at this gate, the way a history read does.
-    pub write_hash_gate: Option<Gate>,
     /// Receives the classifier inputs of every operation a hook asks about, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
@@ -388,11 +386,28 @@ impl Engine {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn start_observed_as(
+        config: HostConfig,
+        owner: &HostEnvironment,
+    ) -> Result<(EngineHandle, Observed)> {
+        observed(config, |config, tools| {
+            Self::parts_for(config, tools, owner)
+        })
+    }
+
     fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        let pi: Arc<dyn RuntimeAdapter> =
-            Arc::new(PiAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Pi)));
-        let hermes: Arc<dyn RuntimeAdapter> =
-            Arc::new(HermesAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Hermes)));
+        Self::parts_for(config, tools, &HostEnvironment::from_process())
+    }
+
+    fn parts_for(config: &HostConfig, tools: &ToolServer, owner: &HostEnvironment) -> EngineParts {
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
+        );
+        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+            HermesAdapter::for_owner(config, owner.clone())
+                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
+        );
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         EngineParts::new(
             adapters,
@@ -720,12 +735,6 @@ enum TaskMsg {
         generation: u64,
         operation: String,
         unchanged: bool,
-    },
-    /// EVY's own hash of a reported write equals the hash of the content it checked.
-    WriteHashed {
-        generation: u64,
-        key: String,
-        verified: bool,
     },
     /// The stop `op` ([`Core::stop`]) ended.
     Stopped {
@@ -1087,11 +1096,6 @@ impl Core {
                 operation,
                 unchanged,
             } => self.on_reobserved(generation, &operation, unchanged),
-            TaskMsg::WriteHashed {
-                generation,
-                key,
-                verified,
-            } => self.on_write_hashed(generation, &key, verified),
             TaskMsg::Stopped {
                 op,
                 stopped,
@@ -1425,12 +1429,10 @@ impl Core {
         let StartedRuntime {
             conn,
             info,
-            command_prefix,
             first_step,
         } = started;
         if let Some(launched) = self.launched.as_mut() {
-            launched.command_prefix = Some(command_prefix);
-            launched.first_step = first_step;
+            launched.first_step = Some(first_step);
         }
         self.log.info(
             Component::Engine,
@@ -1861,7 +1863,11 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, top.join(name("link"))).unwrap();
         let named = top.join(name("link")).join(name("data_dir"));
-        let mut config = HostConfig::new("linked", &named);
+        let mut config = HostConfig::new(
+            "linked",
+            &named,
+            crate::runtime::browser::BrowserTarget::idle(&named),
+        );
 
         let layout = data_folder(&mut config).unwrap();
         let data = real.join(name("data_dir"));

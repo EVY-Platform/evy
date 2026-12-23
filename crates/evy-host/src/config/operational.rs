@@ -1,6 +1,6 @@
 //! Operational settings: the timing (`config/timing.json`) and limits (`config/limits.json`),
 //! with the host's probes and discovery names (`config/host.json`). Each component receives a small
-//! read-only view of its own section, filled from these inputs whenever they change.
+//! read-only view of its own section, filled from these inputs when the settings are resolved.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;
@@ -217,8 +217,14 @@ pub struct InstallSettings {
     pub read_timeout: Duration,
     /// One step (a download, an unpack or a command) fails after this long.
     pub step_timeout: Duration,
+    /// A check that runs what was installed fails after this long.
+    pub check_timeout: Duration,
+    /// Detaching an app's disk image fails after this long.
+    pub cleanup_timeout: Duration,
+    pub default_browser_timeout: Duration,
     /// Lines of a failed command's output kept for its error.
     pub output_tail_lines: usize,
+    pub max_app_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,7 +355,11 @@ impl Operational {
                 connect_timeout: t.install.connect_timeout,
                 read_timeout: t.install.read_timeout,
                 step_timeout: t.install.step_timeout,
+                check_timeout: t.install.check_timeout,
+                cleanup_timeout: t.install.cleanup_timeout,
+                default_browser_timeout: t.install.default_browser_timeout,
                 output_tail_lines: l.install.output_tail_lines,
+                max_app_bytes: l.install.max_app_bytes,
             },
         }
     }
@@ -453,6 +463,10 @@ mod tests {
         assert_eq!(
             s.install().output_tail_lines,
             count("install_output_tail_lines")
+        );
+        assert_eq!(
+            s.install().max_app_bytes as usize,
+            count("install_max_app_bytes")
         );
         let approvals = s.engine().approvals.limits;
         assert_eq!(approvals.max_pending, count("approval_max_pending"));

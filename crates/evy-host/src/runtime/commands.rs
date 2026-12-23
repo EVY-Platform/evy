@@ -1,26 +1,23 @@
-//! The text EVY puts before a command it allows: the hook overwrites the command with it, so the
-//! runtime's own shell runs the owner's command with the owner's `HOME` and `PATH`, without the
-//! runtime's own variables, and carrying this launch's mark ([`super::process`]), which lets
-//! the runtime's stop end what the command leaves running.
+//! The text of Pi's `shellCommandPrefix` setting (`commands.pi_setting`), which Pi's bash tool
+//! puts before every command, joined by one newline: the command then runs with the owner's
+//! `HOME` and `PATH`, without Pi's own variables, and carrying this launch's mark
+//! ([`super::process`]), which lets Pi's stop end what the command leaves running. Pi applies it
+//! after EVY's hook and the ACP event, so those only ever carry the model's own command.
 //!
 //! Every value is one shell word, and every step ends the command (status 126) when it fails,
 //! including when the mark file the descriptor holds does not hold this launch's value. The
 //! steps are POSIX `sh` but one: unsetting variables by prefix needs bash's `${!PREFIX@}` or
 //! zsh's `unset -m`, since POSIX `sh` can only list names by parsing `set` or `export -p`, whose
 //! values may span lines. So a prefix to unset makes the shell having to be bash or zsh a step of
-//! its own: Hermes runs a background command in the owner's login shell, zsh by default on macOS.
-//! Each shell's form is behind `eval`, so the other shell never parses it. A variable name that
-//! is not a plain name gives no prefix, and a launch without one does not start. The original
-//! command follows the prefix unchanged after a newline. The facts, the digest, the audit and
-//! what the owner is shown are the original command's; [`shown`] strips exactly the prefix issued
-//! for a call and nothing that only looks like it.
+//! its own. Each shell's form is behind `eval`, so the other shell never parses it. A variable
+//! name that is not a plain name gives no prefix, and a launch without one does not start.
 
 use anyhow::{Result, ensure};
 
 use super::native_tools::CommandEnvironment;
 use super::process::shell_word;
 
-/// What goes before a command under `environment`, ending with a newline.
+/// What goes before a command under `environment`, without the newline Pi puts after it.
 pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
     let mark = &environment.mark;
     let names = (environment.unset.iter())
@@ -51,32 +48,8 @@ pub(crate) fn prefix(environment: &CommandEnvironment) -> Result<String> {
     let lines: Vec<String> = (steps.iter())
         .map(|step| format!("{step} || exit 126\n"))
         .collect();
-    Ok(format!("{}{}", lines.concat(), mark.prefix))
-}
-
-/// `command` as the runtime runs it after `prefix`.
-pub(crate) fn prefixed(prefix: &str, command: &str) -> String {
-    format!("{prefix}{command}")
-}
-
-/// The command the model wrote, of `sent`, the command run after `prefix`.
-pub(crate) fn original<'a>(sent: &'a str, prefix: &str) -> &'a str {
-    sent.strip_prefix(prefix).unwrap_or(sent)
-}
-
-/// What the owner is shown of `text`, which may show `sent`, the command run after `prefix`:
-/// without `prefix` where it starts with exactly it, and with the command the model wrote
-/// wherever it quotes `sent` exactly. `None` when it does neither.
-pub(crate) fn shown(text: &str, prefix: &str, sent: &str) -> Option<String> {
-    let stripped = text.strip_prefix(prefix);
-    if stripped.is_none() && !text.contains(sent) {
-        return None;
-    }
-    Some(
-        stripped
-            .unwrap_or(text)
-            .replace(sent, original(sent, prefix)),
-    )
+    let text = format!("{}{}", lines.concat(), mark.prefix);
+    Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
 
 fn plain_name(name: &str) -> bool {
@@ -114,6 +87,10 @@ mod tests {
             unset_prefixes: vec!["PI_".to_owned()],
             mark,
         }
+    }
+
+    fn prefixed(prefix: &str, command: &str) -> String {
+        format!("{prefix}\n{command}")
     }
 
     /// Runs `script` in bash with the runtime's variables, and no program to find on `PATH`.
@@ -218,8 +195,6 @@ mod tests {
         runs_with_the_owners_environment_and_the_mark("/bin/bash");
     }
 
-    /// zsh is the owner's login shell by default on macOS, where Hermes runs a background
-    /// command in it.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_prefixed_command_runs_with_the_owners_environment_and_the_mark_in_zsh() {

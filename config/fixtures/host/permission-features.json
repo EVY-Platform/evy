@@ -1168,16 +1168,16 @@
       ]
     },
     {
-      "name": "a script on a page",
+      "name": "hovering on a page",
       "call": {
         "runtime": "pi",
         "request": {
           "session_id": "session-1",
           "tool_call_id": "call-1",
-          "tool": "mcp__chrome_devtools__evaluate_script",
+          "tool": "mcp__chrome_devtools__hover",
           "arguments": {
             "pageId": 2,
-            "function": "() => document.title"
+            "uid": "2_2"
           }
         }
       },

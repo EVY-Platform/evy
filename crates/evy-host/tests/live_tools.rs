@@ -10,12 +10,14 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use evy_host::acp::TurnOutcome;
 use evy_host::api::{Command, Event, LogLevel, LogSink};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
+use evy_host::runtime::native_tools::{self, ToolGroup};
 use evy_host::runtime::{PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, profiles};
 use evy_host::schedule::{RunState, ScheduleStatus};
 use evy_host::store::Store;
@@ -31,7 +33,7 @@ use support::live::{
     wait_until_ready,
 };
 use support::processes::RuntimeGuard;
-use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
+use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
 #[derive(Deserialize)]
@@ -47,6 +49,7 @@ struct Fixture {
     blocked_mutation: String,
     tool_status: String,
     tools: Tools,
+    browser_prefix: String,
     schedule: Value,
     long_prompt: LongPrompt,
 }
@@ -54,6 +57,8 @@ struct Fixture {
 /// One prompt longer than 32,768 tokens: a code, filler, then the question.
 /// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
 /// Pi would compact instead of sending it whole.
+/// Pi counts 3.5 characters as a token and adds the definitions of all its tools, the browser's
+/// included, before it caps the reply. So the filler is short words: many tokens, few characters.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LongPrompt {
@@ -190,6 +195,15 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
             turn_id: finished.id
         }
     );
+
+    let offered = script.offered.lock().unwrap().clone();
+    for kind in RuntimeKind::ALL {
+        let group = native_tools::tools(kind, &[ToolGroup::Browser]);
+        assert_eq!(
+            offered,
+            BTreeSet::from([group.into_iter().collect::<BTreeSet<_>>()])
+        );
+    }
 
     shut_down(host).await;
     runtimes.assert_none_left().await;
@@ -395,10 +409,19 @@ fn assert_tool(turn: &TurnBody, name: &str) {
 struct ScheduleScript {
     /// The schedule the create prompt made, once the test has read it from the store.
     schedule_id: Mutex<Option<String>>,
+    offered: Mutex<BTreeSet<BTreeSet<String>>>,
 }
 
 impl Script for ScheduleScript {
     fn reply(&self, turn: &Turn<'_>) -> Reply {
+        let offered = scripted_model::offered(turn.request);
+        if !offered.is_empty() {
+            let browser = (offered.into_iter())
+                .filter(|tool| tool.starts_with(&FX.browser_prefix))
+                .map(str::to_owned)
+                .collect();
+            self.offered.lock().unwrap().insert(browser);
+        }
         let schedule_id = &self.schedule_id;
         let prompt = &turn.prompt;
         let mut results = turn.results.iter();

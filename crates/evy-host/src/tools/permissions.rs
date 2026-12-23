@@ -12,9 +12,9 @@
 //!   1. `attach` when a session opens, with its id. EVY prompts a session only once its hook has
 //!      attached on this launch.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
-//!      model wrote them. The answer is allow (with the operation's key, the arguments to
-//!      overwrite and how much of the result text to report) or deny with a sentence for the
-//!      model. The owner may be answering a question meanwhile, so the call stays open for up to
+//!      model wrote them. The answer is allow (with the operation's key and how much of the
+//!      result text to report) or deny with a sentence for the model. The owner may be
+//!      answering a question meanwhile, so the call stays open for up to
 //!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
 //!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
 //!      not recorded, never with silence.
@@ -168,12 +168,10 @@ pub(crate) enum AttachReply {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub(crate) enum CheckReply {
-    /// The tool may run once, with `arguments` overwriting the keys they name.
+    /// The tool may run once, on the arguments the model wrote.
     Allow {
         /// The operation's key, for `report`. Fresh and unpredictable for every allow.
         operation: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        arguments: Option<Map<String, Value>>,
         /// How many bytes of the tool's result text the report carries (none for 0).
         result: usize,
     },
@@ -211,12 +209,16 @@ crate::contracts::wire_enum! {
         UnknownSession => "unknown_session",
         /// An empty tool call id, or one already checked this turn.
         RepeatedCall => "repeated_call",
-        /// The target changed between the decision and the commit.
+        /// The path no longer leads to the target EVY checked, or the target changed.
         Changed => "changed",
         /// A change to EVY's own folder.
         Protected => "protected",
         /// An argument no checked path binds.
         Unbound => "unbound",
+        /// A path that is not absolute, on a runtime whose folder for it EVY does not know.
+        RelativePath => "relative_path",
+        /// A path the runtime and the file system resolve to different files.
+        AmbiguousPath => "ambiguous_path",
         StoreUnavailable => "store_unavailable",
     }
 }
@@ -270,13 +272,11 @@ pub fn denial(reason: &str) -> String {
 impl fmt::Debug for CheckReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CheckReply::Allow {
-                operation, result, ..
-            } => f
+            CheckReply::Allow { operation, result } => f
                 .debug_struct("Allow")
                 .field("operation", operation)
                 .field("result", result)
-                .finish_non_exhaustive(),
+                .finish(),
             CheckReply::Deny { reason } => f.debug_struct("Deny").field("reason", reason).finish(),
         }
     }

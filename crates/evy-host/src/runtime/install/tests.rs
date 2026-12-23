@@ -10,6 +10,8 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 
+use evy_test_support::timing::TIMING;
+
 use super::*;
 use crate::contracts::fill;
 
@@ -33,6 +35,17 @@ struct Fixture {
     changed_version: String,
     versions: Vec<VersionCase>,
     packaged: Packaged,
+    cleanup: Cleanup,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cleanup {
+    ends: String,
+    fails: String,
+    endless: String,
+    /// Longer than `endless` takes to write its process id, however busy the machine.
+    limit_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +218,11 @@ fn installer(installs: &Path) -> Installer {
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
     vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-    Installer::new(installs, &Settings::defaults()).with_host(HostEnvironment::from_vars(vars))
+    Installer::new(
+        installs,
+        &Settings::defaults(),
+        HostEnvironment::from_vars(vars),
+    )
 }
 
 fn set_env(recipe: &mut Value, name: &str, value: &str) {
@@ -319,6 +336,72 @@ async fn a_hash_mismatch_installs_nothing() {
 }
 
 #[tokio::test]
+async fn a_download_over_its_limit_fails() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut installer = installer(dir.path());
+    let url = format!("{}/extra.tar.gz", server.url);
+    let file = dir.path().join("extra");
+    app::Machine::download(&installer, "extra", &url, &file)
+        .await
+        .unwrap();
+    let size = file.metadata().unwrap().len();
+    installer.settings.max_app_bytes = size - 1;
+    let error = app::Machine::download(&installer, "extra", &url, &file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(message("too_large")), "{error}");
+}
+
+#[test]
+fn a_cleanup_command_is_waited_for_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut installer = installer(dir.path());
+    let pid = dir.path().join("pid");
+    let run = |installer: &Installer, script: &str| {
+        let script = fill(script, &[("pid", pid.to_str().unwrap())]);
+        app::Machine::run_now(installer, &["/bin/sh", "-c", &script].map(str::to_owned))
+    };
+    let case = &F.cleanup;
+    run(&installer, &case.ends).unwrap();
+    assert!(pid.is_file());
+    run(&installer, &case.fails).unwrap_err();
+
+    installer.settings.cleanup_timeout = Duration::from_millis(case.limit_ms);
+    run(&installer, &case.endless).unwrap_err();
+    let group: u32 = (std::fs::read_to_string(&pid).unwrap().trim())
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + TIMING.timeout();
+    while crate::runtime::process::group_alive(group) {
+        assert!(std::time::Instant::now() < deadline, "it still runs");
+        std::thread::sleep(TIMING.poll());
+    }
+}
+
+#[tokio::test]
+async fn an_install_that_no_longer_runs_is_rebuilt() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = server().await;
+    let installs = tempfile::tempdir().unwrap();
+    let installer = installer(installs.path());
+    let plan = server.plan(|_| {});
+    let progress = ProgressSink::discard();
+    let installed = installer.ensure(&plan, &progress).await.unwrap();
+    let tool = installed.dir().join("tool/bin/tool");
+    let whole = std::fs::read(&tool).unwrap();
+    std::fs::write(&tool, "").unwrap();
+    let mode = u32::from_str_radix(&F.executable_mode, 8).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(mode)).unwrap();
+    installer.locate(&plan).unwrap();
+    installer.ensure(&plan, &progress).await.unwrap();
+    assert_eq!(std::fs::read(&tool).unwrap(), whole);
+    assert_eq!(server.served(), 2 * F.expected.downloads);
+}
+
+#[tokio::test]
 async fn an_interrupted_or_failed_install_is_rebuilt() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
@@ -391,6 +474,8 @@ async fn a_new_identity_installs_beside_the_others() {
 
 #[tokio::test]
 async fn a_changed_install_is_refused_before_activation() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
     let installer = installer(installs.path());
@@ -416,6 +501,22 @@ async fn a_changed_install_is_refused_before_activation() {
     std::fs::write(dir.join("stamp.json"), stamp).unwrap();
     let error = installer.locate(&plan).unwrap_err().to_string();
     assert!(error.contains(message("pins")), "{error}");
+
+    installer
+        .ensure(&plan, &ProgressSink::discard())
+        .await
+        .unwrap();
+    let plain = std::fs::Permissions::from_mode(crate::contracts::FILES.private_mode);
+    std::fs::set_permissions(dir.join("tool/bin/tool"), plain).unwrap();
+    let error = installer.locate(&plan).unwrap_err().to_string();
+    assert!(error.contains(message("not_executable")), "{error}");
+    installer
+        .ensure(&plan, &ProgressSink::discard())
+        .await
+        .unwrap();
+    std::fs::remove_file(dir.join("extra/kept.txt")).unwrap();
+    let error = installer.locate(&plan).unwrap_err().to_string();
+    assert!(error.contains(message("missing")), "{error}");
 
     installer
         .ensure(&plan, &ProgressSink::discard())

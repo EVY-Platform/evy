@@ -1,6 +1,5 @@
-//! EVY desktop app (GPUI). The views depend only on `evy_host::api` types and the channel ends of
-//! an [`EngineHandle`]; saved chats arrive as replies to history requests. Tests drive them with a
-//! fake engine and never need a database.
+//! EVY desktop app (GPUI). The views talk to the engine only through the channel ends of an
+//! [`EngineHandle`]; saved chats arrive as replies to history requests.
 //!
 //! Entry points for the binary:
 //!

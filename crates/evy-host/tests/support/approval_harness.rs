@@ -9,6 +9,7 @@ use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime::native_tools::ToolGroup;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -68,10 +69,9 @@ pub(super) struct Files {
     pub(super) marker: File,
     /// A directory a flagged command deletes, with a file in it.
     pub(super) flagged: Flagged,
-    /// What Hermes writes by relative path after the model changed folder.
     pub(super) after_cd: File,
-    /// What Hermes writes by a `~/` path: in the owner's home the launch passes.
     pub(super) home: File,
+    pub(super) owner_home: String,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +120,6 @@ pub(super) struct WorkspaceWrites {
     pub(super) source: WriteTurn,
     pub(super) destination: WriteTurn,
     pub(super) wrong_file: String,
-    pub(super) unverified_write: String,
     pub(super) outside: File,
     pub(super) hermes_paths: HermesPaths,
 }
@@ -189,10 +188,7 @@ pub(super) struct Commands {
     pub(super) pid: String,
     /// What `command_background` and `command_left_running` write.
     pub(super) background: Background,
-    /// Prefixes of each runtime's own variables, which a command must not see.
-    pub(super) runtime_prefixes: BTreeMap<String, Vec<String>>,
-    /// The runtime's own variables its command wrapper sets itself, which EVY cannot remove.
-    pub(super) runtime_markers: BTreeMap<String, Vec<String>>,
+    pub(super) pi_prefixes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -275,7 +271,8 @@ type BeforeStep = Box<dyn Fn(&str, usize) + Send + Sync>;
 /// The fixture's scripted model: finds the scenario by its prompt and plays its steps.
 pub(super) struct Scripted {
     pub(super) scenarios: Vec<Scenario>,
-    /// `{name}` placeholders in tool arguments (the browser fixture site's address).
+    /// `{name}` placeholders in tool arguments: the bench's own `workspace`, and what a test
+    /// sets (the browser fixture site's address).
     pub(super) values: Mutex<Vec<(String, String)>>,
     before_step: Mutex<Option<BeforeStep>>,
 }
@@ -353,8 +350,24 @@ impl Script for Scripted {
 pub(super) enum Launch {
     /// Exactly as the app does.
     Production,
+    /// As the app does for an owner whose home is an empty folder of the test's own: for every
+    /// test that runs commands, which can read the owner's shell startup files.
+    OwnHome,
     /// With [`Fault`] applied to every launch.
     Faulted(Fault),
+}
+
+pub(super) fn own_home(dir: &Dir) -> PathBuf {
+    dir.path.with_file_name(&FX.files.owner_home)
+}
+
+pub(super) fn own_owner(dir: &Dir) -> HostEnvironment {
+    let home = own_home(dir);
+    std::fs::create_dir_all(&home).unwrap();
+    HostEnvironment::from_vars(
+        (std::env::vars_os().filter(|(name, _)| name != "HOME"))
+            .chain([("HOME".into(), home.into_os_string())]),
+    )
 }
 
 /// The real engine on one runtime with `groups` on, the scripted model, the planted files, and
@@ -396,12 +409,19 @@ impl Bench {
         let settings = model
             .settings
             .clone()
-            .with_native_tools(kind, groups)
+            .with_native_tools(kind, &[groups, &[ToolGroup::Browser]].concat())
             .unwrap();
         let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
+        let folder = workspace(&config.layout(), kind);
+        script.set("workspace", folder.display().to_string());
         let (host, observed, proxy) = match launch {
             Launch::Production => {
                 let (host, observed) = Engine::start_observed(config.clone()).unwrap();
+                (host, observed, ProxySlot::default())
+            }
+            Launch::OwnHome => {
+                let owner = own_owner(&dir);
+                let (host, observed) = Engine::start_observed_as(config.clone(), &owner).unwrap();
                 (host, observed, ProxySlot::default())
             }
             Launch::Faulted(fault) => {

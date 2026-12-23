@@ -20,7 +20,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::config::{Environment, Settings};
-use evy_host::runtime::native_tools::ToolGroup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -111,7 +110,7 @@ impl Turn<'_> {
 }
 
 /// The names of the tools `request` offers the model.
-fn offered(request: &Value) -> Vec<&str> {
+pub fn offered(request: &Value) -> Vec<&str> {
     (request["tools"].as_array().into_iter().flatten())
         .filter_map(|definition| definition["function"]["name"].as_str())
         .collect()
@@ -190,11 +189,7 @@ impl ModelFixture {
         }
         let origin = SERVER.origin.replace("{addr}", &addr.to_string());
         let env = env.with(env_name(&SERVER.origin_target), origin);
-        // The owner's browser is never a test's: `live_browser` turns the group on with a
-        // throwaway one.
-        let settings = Settings::resolve(&env)
-            .expect("fixture settings")
-            .without_tool_group(ToolGroup::Browser);
+        let settings = Settings::resolve(&env).expect("fixture settings");
         let sentinel = Self::hold_default_port().await;
         let state = Arc::new(FixtureState {
             model: settings.model().id().to_owned(),

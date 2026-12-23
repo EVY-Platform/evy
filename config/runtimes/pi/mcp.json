@@ -1,3 +1,9 @@
 {
-  "exposure": "direct"
+  "evy": {
+    "exposure": "direct"
+  },
+  "browser": {
+    "exposure": "hidden"
+  },
+  "browser_tool": "direct"
 }

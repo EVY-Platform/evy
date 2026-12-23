@@ -1,7 +1,6 @@
 //! Pi session JSONL writer: turns canonical history into a Pi v3 session file.
 //!
-//! Format (verified against Pi 1.8.0 + pi-acp `69377cb5`, reference writer
-//! `$S/pi-spike/driver/pi_session.py`):
+//! Format (verified against Pi 1.8.0 + pi-acp `69377cb5`):
 //!
 //! - One header line `{"type":"session","version":3,"id":<session_id>,"timestamp":..,"cwd":..}`.
 //!   `cwd` must exist (the runtime's workspace). pi-acp finds the file by the `id` in this

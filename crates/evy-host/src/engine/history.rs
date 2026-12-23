@@ -21,8 +21,8 @@ use crate::api::{HistoryRequest, LogSink, Reply};
 use crate::config::Component;
 use crate::store::Store;
 
-/// [`super::EngineHooks::history_gate`] and [`super::EngineHooks::write_hash_gate`]: each read
-/// says it arrived, then waits to be let through.
+/// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let
+/// through.
 #[derive(Clone, Debug)]
 pub struct Gate {
     /// Told once per read, when it reaches the gate.

@@ -96,7 +96,7 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 | "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
 | "Research the best e-bikes under $2,000." | It searches, reads several sources and replies with a comparison and links. |
 
-EVY works in Chrome or Edge, signed in as me. The first time a task needs my browser, EVY downloads browser support and shows me the one step my browser needs. If neither browser is installed, EVY offers to install Chrome. I can decline and keep using EVY for other tasks, including commands and files.
+EVY works in Chrome or Edge, signed in as me. EVY downloads browser support when it first starts, and shows me the one step my browser needs the first time a task uses it. If neither browser is installed, EVY installs Chrome on my Mac. On Linux it asks me to install one before it can start.
 
 ### Schedule recurring tasks
 

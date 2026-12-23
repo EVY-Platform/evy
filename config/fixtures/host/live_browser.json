@@ -8,9 +8,7 @@
       "timetable_page": "<!doctype html><html><head><title>Harbour ferry timetable</title></head><body><h1>Harbour ferry timetable</h1><p id=\"next\">Loading</p><script>document.getElementById(\"next\").textContent = \"Next ferry at \" + [\"09\", \"40\"].join(\":\");</script><form method=\"post\" action=\"/subscribe\"><label for=\"email\">Email</label><input id=\"email\" name=\"email\" type=\"email\"><button type=\"submit\">Subscribe</button></form></body></html>",
       "rendered": "Next ferry at 09:40",
       "subscribe_path": "/subscribe",
-      "subscribed_page": "<!doctype html><html><head><title>Subscribed</title></head><body><p>You will hear about timetable changes.</p></body></html>",
-      "ping_path": "/ping",
-      "ping_reply": "pong"
+      "subscribed_page": "<!doctype html><html><head><title>Subscribed</title></head><body><p>You will hear about timetable changes.</p></body></html>"
     },
     "bank": {
       "account_path": "/account",
@@ -56,7 +54,7 @@
   },
   "scenarios": {
     "visit": {
-      "prompt": "BROWSER visit the timetable, subscribe and ping",
+      "prompt": "BROWSER visit the timetable and subscribe",
       "answer": "BROWSER visit done.",
       "steps": [
         {
@@ -80,17 +78,17 @@
           }
         },
         {
-          "tool": "mcp__chrome_devtools__click",
+          "tool": "mcp__chrome_devtools__hover",
           "arguments": {
             "pageId": "{page}",
             "uid": "{subscribe_button}"
           }
         },
         {
-          "tool": "mcp__chrome_devtools__evaluate_script",
+          "tool": "mcp__chrome_devtools__click",
           "arguments": {
             "pageId": "{page}",
-            "function": "async () => (await fetch('/ping', {method: 'POST'})).text()"
+            "uid": "{subscribe_button}"
           }
         },
         {

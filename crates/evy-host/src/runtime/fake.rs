@@ -76,9 +76,6 @@ pub struct FakeHook {
     pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
     /// The command `checked_question_other` checks, by runtime.
     pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
-    /// An argument of a started command that repeats the command as sent: not the command, so
-    /// what EVY put before it stays.
-    pub echo_field: String,
     pub unchecked: FakeUnchecked,
     pub steps: FakeSteps,
 }
@@ -103,7 +100,7 @@ pub struct FakeSteps {
     pub wait_cancel: String,
     /// Check the command of `commands` under a fresh id (its id with a count appended).
     pub check_command: String,
-    /// Ask Hermes' question about the last checked command, showing the command EVY sent.
+    /// Ask Hermes' question about the last checked command, showing that command.
     pub ask_command: String,
     /// Show the last checked command completed.
     pub end_command: String,
@@ -729,10 +726,7 @@ impl RuntimeAdapter for FakeAdapter {
         if take(&mut self.knobs().fail_start) {
             bail!("scripted start failure");
         }
-        let mark = super::native_tools::command_marks_in(&self.state_dir).create()?;
-        let host = super::install::HostEnvironment::from_vars([]);
-        let commands = super::native_tools::CommandEnvironment::owner(self.kind, &host, [], mark);
-        let command_prefix = super::commands::prefix(&commands)?;
+        super::native_tools::command_marks_in(&self.state_dir).create()?;
         let mut cmd = tokio::process::Command::new(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
@@ -759,9 +753,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix,
-            // As a launch with the browser tools on.
-            first_step: Some(super::browser::FirstStep::preferred()),
+            first_step: super::browser::FirstStep::preferred(),
         })
     }
 

@@ -43,7 +43,9 @@
     ],
     "checks": [
       { "json": "{root}/stamp.json", "field": "version", "equals": "{VERSION}" },
-      { "text": "{root}/COMMIT", "equals": "{COMMIT}" }
+      { "text": "{root}/COMMIT", "equals": "{COMMIT}" },
+      { "program": "{TOOL}/bin/tool" },
+      { "file": "{root}/extra/kept.txt" }
     ],
     "versions": { "tool": "{VERSION}", "commit": "{COMMIT|short}" },
     "launch": { "program": "{TOOL}/bin/tool" }
@@ -72,13 +74,22 @@
   "failing_mode": { "variable": "TOOL_MODE", "value": "fail", "says": "the tool failed on purpose" },
   "wrong_sha": "0000000000000000000000000000000000000000000000000000000000000000",
   "messages": {
+    "too_large": "is larger than allowed",
     "mismatch": "does not match its pinned SHA-256",
     "incomplete": "is incomplete",
     "not_installed": "is not installed yet",
     "pins": "EVY pins",
+    "missing": "kept.txt is missing",
+    "not_executable": "bin/tool cannot be executed",
     "other": "was made for other pins",
     "minimum": "EVY needs at least",
     "unsupported": "EVY cannot install"
+  },
+  "cleanup": {
+    "ends": "sleep 0.2; echo $$ > '{pid}'",
+    "fails": "exit 3",
+    "endless": "echo $$ > '{pid}'; sleep 600",
+    "limit_ms": 2000
   },
   "stray": "left-by-an-interrupted-install",
   "changed_commit": "fedcba9876543210",

@@ -99,10 +99,7 @@ pub(super) struct FactLabels {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::engine) struct TurnErrors {
-    pub unverified_write: String,
-    pub declined_write: String,
-    pub buffered_reply_too_large: String,
+pub(super) struct TurnErrors {
     pub expired: String,
     pub too_many_questions: String,
 }

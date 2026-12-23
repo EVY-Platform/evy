@@ -10,16 +10,13 @@
 //!   counts for the open in flight when the route stamped it after that open started. An open
 //!   that is abandoned or fails admits nothing.
 //! - **Calls.** Each allowed call has one record ([`Call`]) until its report: it is all that
-//!   accepts the report, shapes what the owner is shown of the call in its own session and
-//!   turn, and lets a runtime question use the allow. A check of a call id whose record in the
-//!   same session still waits for its report is refused, whatever the turn.
+//!   accepts the report and lets a runtime question of its own session and turn use the allow. A
+//!   check of a call id whose record in the same session still waits for its report is refused,
+//!   whatever the turn.
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
 //!   whether the browser server could not reach the browser (the owner is then shown the one
-//!   step that fixes it, once in a turn), the open pages from the session's latest listing, and
-//!   whether the turn's latest write of the requested file holds its content, which EVY hashes
-//!   itself off the loop. The report is answered at once; the turn does not end before the hash
-//!   is known.
+//!   step that fixes it, once in a turn) and the open pages from the session's latest listing.
 //! - **Unchecked calls.** A tool call the stream shows in a live turn with no allowed check
 //!   stops the runtime: Hermes starts only calls its hook let through, and Pi reports every
 //!   call completed. Pi hides the end of a call with an empty id, so one still open when the
@@ -37,15 +34,14 @@ use super::approval::{OwnStop, own_stops, runtime_stops};
 use super::facts::{self, ToolRule};
 use super::grants::NewGrant;
 use super::operations;
-use super::policy::Operation;
-use super::{AfterStop, Core, TaskMsg};
-use crate::acp::{PermissionRequest, Stopped};
+use super::{AfterStop, Core};
+use crate::acp::Stopped;
 use crate::api::ToolActivity;
 use crate::config::Component;
 use crate::config::limits::ToolLimits;
 use crate::contracts::{Ran, ResultEnvelope, StreamFacts, fill, wire_name};
 use crate::runtime::browser::FirstStep;
-use crate::runtime::{LeftRunning, RuntimeKind, commands};
+use crate::runtime::{LeftRunning, RuntimeKind};
 use crate::tools::permissions::{AttachReply, Outcome, ReportReply, ReportRequest, Stamp};
 
 /// The launch whose runtime is running or starting, as its hook sees it.
@@ -67,9 +63,8 @@ pub(super) struct Launched {
     /// `tools.max_unreported_calls`.
     calls: Vec<Call>,
     limits: ToolLimits,
-    /// What goes before a command of this launch. `None` until the runtime started.
-    pub command_prefix: Option<String>,
-    /// What the owner does once so this launch's browser server can attach.
+    /// What the owner does once so this launch's browser server can attach; `None` until the
+    /// launch is up.
     pub first_step: Option<FirstStep>,
 }
 
@@ -216,47 +211,12 @@ pub(super) struct Allowed {
     pub detail: Option<Detail>,
 }
 
-/// What the turn of an allowed call uses of it: to show it, to let a runtime question use its
-/// allow and to verify a write.
+/// What a runtime question about an allowed call is compared with, to use its allow.
 pub(super) struct Detail {
     pub tool: String,
-    /// The arguments the call runs with: the model's, with EVY's replacements.
     pub arguments: Value,
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
-    pub sent: Sent,
-    /// The hash of the content of the turn's expected write, when it is that write.
-    pub writes: Option<String>,
-}
-
-/// What EVY sent in place of what the model wrote.
-pub(super) enum Sent {
-    /// A command with EVY's prefix before it: the argument holding it, the prefix and the
-    /// command as sent.
-    Command {
-        field: String,
-        prefix: String,
-        sent: String,
-    },
-    /// A file tool's path, as the file EVY checked: the argument holding it and that path.
-    File { field: String, path: String },
-    /// The arguments as the model wrote them.
-    AsWritten,
-}
-
-impl Sent {
-    /// The arguments the allow overwrites.
-    pub(super) fn arguments(&self) -> Option<serde_json::Map<String, Value>> {
-        let (field, value) = match self {
-            Sent::Command { field, sent, .. } => (field, sent),
-            Sent::File { field, path } => (field, path),
-            Sent::AsWritten => return None,
-        };
-        Some(serde_json::Map::from_iter([(
-            field.clone(),
-            Value::String(value.clone()),
-        )]))
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -266,63 +226,6 @@ pub(super) enum CallState {
     Questioned,
     /// The stream showed it end.
     Ended,
-}
-
-impl Detail {
-    /// For a command EVY put its prefix before: the prefix and the command as sent.
-    pub(super) fn command(&self) -> Option<(&str, &str)> {
-        match &self.sent {
-            Sent::Command { prefix, sent, .. } => Some((prefix, sent)),
-            _ => None,
-        }
-    }
-
-    /// What the owner is shown of `activity`, an update of this call: its command without the
-    /// prefix EVY put before it ([`commands::shown`], and where a text shows it, also as its
-    /// title), and the file a file tool acts on as EVY checked it, without a change shown for
-    /// another path.
-    fn shown(&self, mut activity: ToolActivity) -> ToolActivity {
-        match &self.sent {
-            Sent::Command {
-                field,
-                prefix,
-                sent,
-            } => {
-                let mut quoted = None;
-                if let Some(Value::String(text)) =
-                    activity.input.as_mut().and_then(|i| i.get_mut(field))
-                    && let Some(own) = commands::shown(text, prefix, sent)
-                {
-                    *text = own;
-                    quoted = Some(text.clone());
-                }
-                let items = activity.output.as_mut().and_then(Value::as_array_mut);
-                for item in items.into_iter().flatten() {
-                    if let Some(Value::String(text)) = item.pointer_mut("/content/text")
-                        && let Some(own) = commands::shown(text, prefix, sent)
-                    {
-                        *text = own;
-                        quoted.get_or_insert_with(|| commands::original(sent, prefix).to_owned());
-                    }
-                }
-                if activity.title.is_some() && quoted.is_some() {
-                    activity.title = quoted;
-                }
-            }
-            Sent::File { field, path } => {
-                if let Some(named) = activity.input.as_mut().and_then(|i| i.get_mut(field))
-                    && named.is_string()
-                {
-                    *named = path.clone().into();
-                }
-                if let Some(items) = activity.output.as_mut().and_then(Value::as_array_mut) {
-                    items.retain(|item| item.get("path").is_none_or(|p| *p == **path));
-                }
-            }
-            Sent::AsWritten => {}
-        }
-        activity
-    }
 }
 
 /// Each tool call id of a turn: the checks its hook asked for and the occurrences the stream
@@ -381,19 +284,6 @@ impl ToolCalls {
     }
 }
 
-/// The hash of the whole content of `op`, a write of a tool under `rule`.
-pub(super) fn written(op: &Operation, rule: Option<&ToolRule>) -> Option<String> {
-    let Some(ToolRule::File {
-        content: Some(content),
-        ..
-    }) = rule
-    else {
-        return None;
-    };
-    let text = op.parameters().get(content)?.as_str()?;
-    Some(crate::runtime::install::sha256_hex(text.as_bytes()))
-}
-
 /// The status of a tool call on the ACP stream.
 fn status(activity: &ToolActivity) -> Option<ToolCallStatus> {
     serde_json::from_value(Value::String(activity.status.clone()?)).ok()
@@ -430,7 +320,6 @@ impl Core {
             opening: None,
             calls: Vec::new(),
             limits,
-            command_prefix: None,
             first_step: None,
         });
         self.tool_server.issue_hook(number)
@@ -480,8 +369,11 @@ impl Core {
         }
     }
 
-    /// The calls the live turn allowed in its session: tool call id, state and detail.
-    pub(super) fn turn_calls(&mut self) -> impl Iterator<Item = (&str, &mut CallState, &Detail)> {
+    /// The calls the live turn allowed in its session: tool call id, state, the command line of a
+    /// command, and detail.
+    pub(super) fn turn_calls(
+        &mut self,
+    ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
         let live = (self.turn.as_ref())
             .and_then(|turn| Some((turn.generation, turn.streaming_session()?.to_owned())));
         (self
@@ -496,7 +388,9 @@ impl Core {
         .filter_map(|call| {
             let allowed = call.allowed.as_mut()?;
             let detail = allowed.detail.as_ref()?;
-            Some((call.tool_call_id.as_str(), &mut allowed.state, detail))
+            let command = facts::command(allowed.rule, &detail.arguments);
+            let id = call.tool_call_id.as_str();
+            Some((id, &mut allowed.state, command, detail))
         })
     }
 
@@ -603,20 +497,12 @@ impl Core {
                 self.show_first_step(call.generation, text.as_deref());
             }
         }
-        let expected = (self.turn.as_mut())
-            .filter(|turn| turn.generation == call.generation)
-            .and_then(|turn| turn.write_verification.as_mut())
-            .is_some_and(|write| completed && write.expected.reported(&call.key));
         let _ = reply.send(ReportReply::Recorded);
-        let written = (allowed.detail).and_then(|detail| detail.target.zip(detail.writes));
-        if let Some((target, sha)) = written.filter(|_| expected) {
-            self.hash_write(call.generation, call.key, target, sha);
-        }
     }
 
     /// Records the outcome the hook reported for the operation `operation`: whether it was
     /// recorded.
-    fn record_outcome(&self, operation: &str, completed: bool) -> bool {
+    pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
         let outcome = if completed {
             operations::Outcome::Completed { provider_ref: None }
         } else {
@@ -664,40 +550,6 @@ impl Core {
         });
     }
 
-    /// EVY hashes the file of the turn's expected write itself, off the loop, within
-    /// `tools.observe_wait`: a file it cannot read in that time is not verified.
-    fn hash_write(&mut self, generation: u64, key: String, target: facts::Target, sha: String) {
-        let Some(paths) = self.path_context() else {
-            return self.on_write_hashed(generation, &key, false);
-        };
-        let gate = self.hooks.write_hash_gate.clone();
-        self.spawn_read(
-            move || {
-                if let Some(gate) = gate {
-                    gate.pass();
-                }
-                facts::written_digest(&target, &paths)
-            },
-            move |found| TaskMsg::WriteHashed {
-                generation,
-                key,
-                verified: found.flatten().is_some_and(|found| found == sha),
-            },
-        );
-    }
-
-    /// The hash of the expected write `key` is known, or ran out of time: the turn learns
-    /// whether the file holds its content.
-    pub(super) fn on_write_hashed(&mut self, generation: u64, key: &str, verified: bool) {
-        if let Some(turn) = self.turn.as_mut()
-            && turn.generation == generation
-            && let Some(write) = &mut turn.write_verification
-        {
-            write.expected.settle(key, verified);
-        }
-        self.settle_turn(generation);
-    }
-
     /// A tool call on the stream of the live turn, cancelling or not: started (`started`) or
     /// updated. The owner is shown what [`Self::shown_activity`] makes of it.
     pub(super) fn on_tool_activity(&mut self, activity: ToolActivity, started: bool) {
@@ -706,7 +558,7 @@ impl Core {
             end,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
         ) {
-            for (_, state, _) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
+            for (_, state, ..) in self.turn_calls().filter(|(id, ..)| *id == activity.id) {
                 *state = CallState::Ended;
             }
         }
@@ -720,39 +572,16 @@ impl Core {
         self.show_tool_activity(shown);
     }
 
-    /// What the owner is shown of a tool call update of the live turn ([`Detail::shown`]),
-    /// bounded.
-    fn shown_activity(&mut self, activity: ToolActivity) -> ToolActivity {
+    fn shown_activity(&self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;
-        let shaped = match self.turn_calls().find(|(id, ..)| *id == activity.id) {
-            Some((.., detail)) => detail.shown(activity),
-            None => activity,
-        };
         let clip = |text: String| crate::acp::clip(&text, limits.clip_bytes);
         ToolActivity {
-            id: shaped.id,
-            title: shaped.title.map(clip),
-            status: shaped.status.map(clip),
-            input: crate::acp::tool_payload(shaped.input, limits.tool_payload_bytes),
-            output: crate::acp::tool_payload(shaped.output, limits.tool_payload_bytes),
+            id: activity.id,
+            title: activity.title.map(clip),
+            status: activity.status.map(clip),
+            input: crate::acp::tool_payload(activity.input, limits.tool_payload_bytes),
+            output: crate::acp::tool_payload(activity.output, limits.tool_payload_bytes),
         }
-    }
-
-    /// What the owner is shown of a runtime question: each command the live turn allowed in
-    /// its session, where the question quotes it as sent, without the prefix EVY put before it.
-    pub(super) fn shown_question(&mut self, mut request: PermissionRequest) -> PermissionRequest {
-        let sent: Vec<(String, String)> = (self.turn_calls())
-            .filter_map(|(.., detail)| {
-                let (prefix, sent) = detail.command()?;
-                Some((prefix.to_owned(), sent.to_owned()))
-            })
-            .collect();
-        for (prefix, sent) in sent {
-            let shown = |text: String| commands::shown(&text, &prefix, &sent).unwrap_or(text);
-            request.title = request.title.map(shown);
-            request.preview = shown(request.preview);
-        }
-        request
     }
 
     /// A turn that ends normally with a call still open that was never checked, on a stream
@@ -865,93 +694,7 @@ fn failure_text(envelope: Option<&ResultEnvelope>, result: &str) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    fn detail(tool: &str, arguments: Value, sent: Sent) -> Detail {
-        Detail {
-            tool: tool.to_owned(),
-            arguments,
-            target: None,
-            sent,
-            writes: None,
-        }
-    }
-
-    fn activity(title: &str, input: Value, output: Value) -> ToolActivity {
-        ToolActivity {
-            id: String::new(),
-            title: Some(title.to_owned()),
-            status: None,
-            input: Some(input),
-            output: Some(output),
-        }
-    }
-
-    fn text(text: &str) -> Value {
-        json!({"type": "content", "content": {"type": "text", "text": text}})
-    }
-
-    /// Only a leading prefix is removed from the command, and a text loses it
-    /// only where it quotes the exact command sent: output that merely contains the prefix is
-    /// shown as it is.
-    #[test]
-    fn a_command_is_shown_without_the_prefix_only_where_it_was_put() {
-        let prefix = "export EVY=1; ";
-        let sent = format!("{prefix}ls notes");
-        let call = detail(
-            "bash",
-            json!({"command": sent}),
-            Sent::Command {
-                field: "command".to_owned(),
-                prefix: prefix.to_owned(),
-                sent: sent.clone(),
-            },
-        );
-        let literal = format!("echo '{prefix}' said {prefix}");
-        let shown = call.shown(activity(
-            &format!("bash: {sent}"),
-            json!({"command": sent}),
-            json!([text(&format!("$ {sent}")), text(&literal)]),
-        ));
-        assert_eq!(shown.title.as_deref(), Some("ls notes"));
-        assert_eq!(shown.input.unwrap()["command"], "ls notes");
-        assert_eq!(
-            shown.output.unwrap(),
-            json!([text("$ ls notes"), text(&literal)])
-        );
-
-        let inside = json!({"command": literal});
-        let untouched = call.shown(activity("bash", inside.clone(), json!([text(&literal)])));
-        assert_eq!(untouched.title.as_deref(), Some("bash"));
-        assert_eq!(untouched.input, Some(inside));
-        assert_eq!(untouched.output, Some(json!([text(&literal)])));
-    }
-
-    /// A file tool is shown acting on the path EVY checked, not the model's
-    /// spelling of it, and with no change for another path.
-    #[test]
-    fn a_file_tool_is_shown_with_the_path_evy_checked() {
-        let checked = "/workspace/notes/plan.txt";
-        let spelled = "notes/../notes/plan.txt";
-        let call = detail(
-            "write",
-            json!({"path": checked, "content": "plan"}),
-            Sent::File {
-                field: "path".to_owned(),
-                path: checked.to_owned(),
-            },
-        );
-        let diff = |path: &str| json!({"type": "diff", "path": path, "newText": "plan"});
-        let shown = call.shown(activity(
-            spelled,
-            json!({"path": spelled, "content": "plan"}),
-            json!([diff(checked), diff("/elsewhere/plan.txt")]),
-        ));
-        assert_eq!(shown.input.unwrap()["path"], checked);
-        assert_eq!(shown.output.unwrap(), json!([diff(checked)]));
-    }
 
     #[test]
     fn a_listing_is_read_from_inside_an_envelope_only() {

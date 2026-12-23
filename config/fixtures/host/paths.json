@@ -1,13 +1,12 @@
 {
-  "about": "How the host resolves a file tool's path (crates/evy-host/src/engine/facts/observe.rs). The layout is built in a fresh folder: {root} is that folder, canonical. The data folder is {root}/data and each runtime's workspace and home are inside it, as on a real host. A case names the runtime, the tool (by role, through tools) and the arguments; it expects the checked path relative to {root}, whether it is outside the workspace or protected, and for a change the file whose content's digest it reads (or missing); or that the target is unresolved, or that an argument is unbound. Only the plain forms are resolved: a relative or absolute path, ~ or ~/ against the runtime's effective home, and Pi's leading @; the rest are unresolved (see observe.rs). Hard links cannot be written here; observe.rs's own tests cover them.",
+  "about": "How the host resolves a file tool's path (crates/evy-host/src/engine/facts/observe.rs). The layout is built in a fresh folder: {root} is that folder, canonical. The data folder is {root}/data and each runtime's workspace and home are inside it, as on a real host. A case names the runtime, the tool (by role, through tools) and the arguments; it expects the checked path relative to {root}, whether it is outside the workspace or protected, and for a change the file whose content's digest it reads (or missing); or that the target is unresolved, or the reason the call is refused. From Pi only the plain forms are resolved: a relative or absolute path, ~ or ~/ against Pi's home, and a leading @; from Hermes only an absolute path (see observe.rs). Hard links cannot be written here; observe.rs's own tests cover them.",
   "data": "data",
   "workspaces": {
     "pi": "data/runtimes/pi/workspace",
     "hermes": "data/runtimes/hermes/workspace"
   },
   "homes": {
-    "pi": "data/runtimes/pi/home",
-    "hermes": "owner"
+    "pi": "data/runtimes/pi/home"
   },
   "files": {
     "data/runtimes/pi/workspace/notes.txt": "notes\n",
@@ -216,35 +215,35 @@
     },
     {
       "name": "surrounding whitespace is unresolved",
-      "runtime": "hermes",
+      "runtime": "pi",
       "tool": "read",
       "arguments": {
-        "path": "  ~/doc.txt "
+        "path": "  notes.txt "
       },
       "expect": {
         "unresolved": true
       }
     },
     {
-      "name": "a Hermes search without a path searches the session's folder",
+      "name": "a Hermes search without a path is refused",
       "runtime": "hermes",
       "tool": "search",
       "arguments": {
         "pattern": "ferry"
       },
       "expect": {
-        "path": "data/runtimes/hermes/workspace"
+        "refused": "relative_path"
       }
     },
     {
-      "name": "a climb out of a missing folder is unresolved",
+      "name": "a climb out of a missing folder is refused: Pi would drop the folder's name",
       "runtime": "pi",
       "tool": "read",
       "arguments": {
         "path": "nowhere/../notes.txt"
       },
       "expect": {
-        "unresolved": true
+        "refused": "ambiguous_path"
       }
     },
     {
@@ -288,7 +287,7 @@
       "runtime": "hermes",
       "tool": "write",
       "arguments": {
-        "path": "drafts/plan.txt",
+        "path": "{root}/data/runtimes/hermes/workspace/drafts/plan.txt",
         "content": "plan\n"
       },
       "expect": {
@@ -360,7 +359,7 @@
       "runtime": "hermes",
       "tool": "write",
       "arguments": {
-        "path": "pi/notes.txt",
+        "path": "{root}/data/runtimes/hermes/workspace/pi/notes.txt",
         "content": "x"
       },
       "expect": {
@@ -430,7 +429,7 @@
         "patch": "*** Begin Patch"
       },
       "expect": {
-        "unbound": true
+        "refused": "unbound"
       }
     },
     {
@@ -443,7 +442,7 @@
         "cross_profile": true
       },
       "expect": {
-        "unbound": true
+        "refused": "unbound"
       }
     },
     {
@@ -458,7 +457,7 @@
       }
     },
     {
-      "name": "a link into a name with a character Pi rewrites is unresolved",
+      "name": "a link into a name with a character Pi rewrites is followed: Pi is given the link's own name",
       "runtime": "pi",
       "tool": "write",
       "arguments": {
@@ -466,7 +465,9 @@
         "content": "x"
       },
       "expect": {
-        "unresolved": true
+        "path": "outside/a\u00a0dir/new.txt",
+        "outside": true,
+        "version": "missing"
       }
     },
     {
@@ -474,7 +475,7 @@
       "runtime": "hermes",
       "tool": "read",
       "arguments": {
-        "path": "pi/../notes.txt"
+        "path": "{root}/data/runtimes/hermes/workspace/pi/../notes.txt"
       },
       "expect": {
         "path": "data/runtimes/pi/notes.txt",
@@ -490,6 +491,89 @@
       },
       "expect": {
         "path": "data/runtimes/pi/workspace/it’s.txt"
+      }
+    },
+    {
+      "name": "a Hermes relative path is refused",
+      "runtime": "hermes",
+      "tool": "search",
+      "arguments": {
+        "pattern": "ferry",
+        "path": "notes.txt"
+      },
+      "expect": {
+        "refused": "relative_path"
+      }
+    },
+    {
+      "name": "a Hermes ~/ path is refused",
+      "runtime": "hermes",
+      "tool": "search",
+      "arguments": {
+        "pattern": "ferry",
+        "path": "~/doc.txt"
+      },
+      "expect": {
+        "refused": "relative_path"
+      }
+    },
+    {
+      "name": "a Hermes absolute path after a space is refused",
+      "runtime": "hermes",
+      "tool": "search",
+      "arguments": {
+        "pattern": "ferry",
+        "path": " /etc/hosts"
+      },
+      "expect": {
+        "refused": "relative_path"
+      }
+    },
+    {
+      "name": "a relative Hermes write is refused",
+      "runtime": "hermes",
+      "tool": "write",
+      "arguments": {
+        "path": "drafts/plan.txt",
+        "content": "plan\n"
+      },
+      "expect": {
+        "refused": "relative_path"
+      }
+    },
+    {
+      "name": "an absolute Hermes search of a folder",
+      "runtime": "hermes",
+      "tool": "search",
+      "arguments": {
+        "pattern": "ferry",
+        "path": "{root}/data/runtimes/hermes/workspace"
+      },
+      "expect": {
+        "path": "data/runtimes/hermes/workspace"
+      }
+    },
+    {
+      "name": "a Pi read that climbs after a link is refused: Pi would stay beside the link",
+      "runtime": "pi",
+      "tool": "read",
+      "arguments": {
+        "path": "out/../notes.txt"
+      },
+      "expect": {
+        "refused": "ambiguous_path"
+      }
+    },
+    {
+      "name": "a Pi write that climbs after a link is refused: Pi would stay beside the link",
+      "runtime": "pi",
+      "tool": "write",
+      "arguments": {
+        "path": "out/../notes.txt",
+        "content": "x"
+      },
+      "expect": {
+        "refused": "ambiguous_path"
       }
     }
   ]

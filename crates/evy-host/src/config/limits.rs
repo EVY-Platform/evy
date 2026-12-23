@@ -37,10 +37,6 @@ pub struct EngineLimits {
     pub max_tool_activities: usize,
     /// Characters of a conversation title derived from its first prompt.
     pub title_chars: usize,
-    /// Largest owner prompt considered for write verification.
-    pub write_request_bytes: usize,
-    /// Byte budget for an interactive reply held for verification.
-    pub buffered_reply_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -155,6 +151,8 @@ pub struct PageSubjectLimits {
 pub struct InstallLimits {
     /// Lines of a failed install command's output kept for its error message.
     pub output_tail_lines: usize,
+    /// The largest app EVY downloads for the owner (a browser's disk image).
+    pub max_app_bytes: u64,
 }
 
 impl Limits {
@@ -171,11 +169,6 @@ impl Limits {
                 self.engine.max_tool_activities,
             ),
             ("conversation title length", self.engine.title_chars),
-            (
-                "write verification request limit",
-                self.engine.write_request_bytes,
-            ),
-            ("buffered reply limit", self.engine.buffered_reply_bytes),
             ("missed run listing limit", self.scheduler.missed_listed),
             ("ACP list page limit", self.acp.list_pages),
             ("ACP tool payload limit", self.acp.tool_payload_bytes),
@@ -231,6 +224,9 @@ impl Limits {
             if value == 0 {
                 bail!("the {what} must be positive");
             }
+        }
+        if self.install.max_app_bytes == 0 {
+            bail!("the largest app download must be positive");
         }
         let low = self.low_memory_bytes();
         if low == 0 || low >= self.host_rank.enough_memory_bytes {
