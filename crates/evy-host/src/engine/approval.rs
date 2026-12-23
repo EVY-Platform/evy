@@ -10,9 +10,9 @@
 //!   is consumed once), looks up saved grants and decides. Each (session, call id) is checked
 //!   once per turn. Before an allow is answered, one store transaction checks its saved
 //!   grants again and records it as dispatched; routine work with no authority to record stays
-//!   in memory. A mutation's target is observed again just before that, and a changed file is
-//!   denied. A deny is recorded and answered at once; a question holds the check until the
-//!   owner answers, the question expires, the hook hangs up, or the turn is stopped, switched
+//!   in memory. A file call's path is resolved again just before that: one that leads to
+//!   another file, or to a changed one, is denied. A deny is recorded and answered at
+//!   once; a question holds the check until the owner answers, the question expires, the hook hangs up, or the turn is stopped, switched
 //!   or shut down. The hook's `report` records the outcome once, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
 //!   operation; Remember (offered only when the decision table allows remembering) stages a
@@ -21,11 +21,11 @@
 //!   A command is decided like any other call, by what it touches: it never asks for being a
 //!   command. One whose text establishes nothing proceeds (Phase 1 does not isolate the shell),
 //!   and the audit records that with the `unestablished_resource` reason; a scheduled turn runs
-//!   none. An allowed command runs behind the launch's prefix. Questions are display data
-//!   ([`ApprovalView`]); the reply handles stay here. At most the configured number wait at
+//!   none. An allow never changes the call: it runs on the arguments the model wrote.
+//!   Questions are display data ([`ApprovalView`]); the reply handles stay here. At most the configured number wait at
 //!   once: one more stops the turn and denies everything still waiting, granting nothing.
 //! - **Native challenges.** A runtime may still ask through ACP about a call its hook was
-//!   allowed. When the request names exactly that call (the same command as sent, or the same
+//!   allowed. When the request names exactly that call (the same command, or the same
 //!   tool, arguments and single diff), the allow answers it. Any other native request needs its
 //!   own decision, and approval selects only the allow-once option.
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
@@ -46,7 +46,7 @@ use tokio::time::Instant;
 use super::Core;
 use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
 use super::grants::{GrantId, NewGrant, PermissionStore};
-use super::hooks::{Allowed, CallState, Detail, Sent};
+use super::hooks::{Allowed, CallState, Detail};
 use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
 use super::operations::{
@@ -204,8 +204,6 @@ struct CheckedOp {
     rule: Option<&'static ToolRule>,
     /// The file a file tool acts on, as the host read it before deciding.
     target: Option<facts::Target>,
-    /// What the allow sends in place of the model's arguments.
-    sent: Sent,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
@@ -230,7 +228,7 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Allowed on `authority`: a changed file is read again first, then the allow is sent.
+    /// Allowed on `authority`: a file call's path is resolved again first, then the allow is sent.
     Committing {
         authority: Vec<(Kind, Authority)>,
         store_ok: bool,
@@ -661,7 +659,8 @@ impl Core {
             pages,
             &self.page_subjects,
         );
-        let sent = self.sent(rule, &request.arguments, target.as_ref());
+        let no_command = matches!(rule, Some(ToolRule::Shell { .. }))
+            && facts::command(rule, &request.arguments).is_none();
         let outside = target.as_ref().is_some_and(|target| target.outside);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op.located_outside(outside),
@@ -675,13 +674,13 @@ impl Core {
         };
         let assessment = policy::assess(&op);
         if let Some(reason) = refusal {
-            let refused = Audit::denied(assessment.category, AuditReason::Protected);
+            let refused = Audit::denied(assessment.category, AuditReason::Refused(reason));
             self.audit(&op, &refused);
             return deny(reply, reason);
         }
-        let Some(sent) = sent else {
+        if no_command {
             return deny(reply, Denial::Unavailable);
-        };
+        }
         let id = op.id().to_owned();
         let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
         let Some(turn) = self.turn.as_mut() else {
@@ -699,7 +698,6 @@ impl Core {
             shown,
             rule,
             target,
-            sent,
             deadline,
             expires_at_ms: self.clock.ms_at(deadline),
             reply,
@@ -710,33 +708,6 @@ impl Core {
         }
         self.start_naming();
         self.decide_if_ready(&id);
-    }
-
-    /// What an allow sends in place of the model's arguments: the checked absolute path, the
-    /// command after this launch's prefix. `None` for a command call whose arguments hold no
-    /// command text.
-    fn sent(
-        &self,
-        rule: Option<&ToolRule>,
-        arguments: &serde_json::Value,
-        target: Option<&facts::Target>,
-    ) -> Option<Sent> {
-        match (rule, target) {
-            (Some(ToolRule::File { path, .. }), Some(target)) => Some(Sent::File {
-                field: path.clone(),
-                path: target.path.clone(),
-            }),
-            (Some(ToolRule::Shell { command, .. }), _) => {
-                let text = arguments.get(command).and_then(serde_json::Value::as_str)?;
-                let prefix = self.launched.as_ref()?.command_prefix.clone()?;
-                Some(Sent::Command {
-                    field: command.clone(),
-                    sent: crate::runtime::commands::prefixed(&prefix, text),
-                    prefix,
-                })
-            }
-            _ => Some(Sent::AsWritten),
-        }
     }
 
     fn decide_if_ready(&mut self, id: &str) {
@@ -979,9 +950,9 @@ impl Core {
         self.drop_questions_of(id);
     }
 
-    /// Let `id` run on `authority`. A change to a file resolves its checked path again first,
-    /// off the loop and within `tools.observe_wait`: unless it finds the same target in that
-    /// time, nothing is dispatched.
+    /// Let `id` run on `authority`. A file call's own path argument is resolved again first, off
+    /// the loop and within `tools.observe_wait`: unless it still finds the target that was
+    /// checked, in that time, nothing is dispatched.
     fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
         if !self.check_waiting(id) {
             return;
@@ -997,13 +968,16 @@ impl Core {
             authority,
             store_ok,
         };
-        let Some(target) = entry.target.clone().filter(|t| t.version.is_some()) else {
+        let Some(target) = entry.target.clone() else {
             return self.commit_operation(id);
+        };
+        let Ok(look) = facts::Look::of(entry.rule, entry.op.parameters()) else {
+            return self.close_operation(id, Denial::Unavailable, None);
         };
         self.drop_questions_of(id);
         let operation = id.to_owned();
         self.spawn_read(
-            move || facts::reobserve(&target, &paths),
+            move || look.finds(&target, &paths),
             move |unchanged| super::TaskMsg::Reobserved {
                 generation,
                 operation,
@@ -1121,20 +1095,14 @@ impl Core {
         } else {
             0
         };
-        let replaced = entry.sent.arguments();
         let allow = CheckReply::Allow {
             operation: key.clone(),
-            arguments: replaced.clone(),
             result: wanted,
         };
         let (generation, session) = {
             let context = entry.op.context();
             (context.generation, context.session.clone())
         };
-        let mut arguments = entry.op.into_parameters();
-        if let (Some(fields), Some(replaced)) = (arguments.as_object_mut(), replaced) {
-            fields.extend(replaced);
-        }
         let call = super::hooks::Call {
             key,
             generation,
@@ -1147,9 +1115,8 @@ impl Core {
                 state: CallState::Running,
                 detail: Some(Detail {
                     tool: entry.tool,
-                    arguments,
+                    arguments: entry.op.into_parameters(),
                     target: entry.target,
-                    sent: entry.sent,
                 }),
             }),
         };
@@ -1178,7 +1145,6 @@ impl Core {
         self.remember_call(call);
         let _ = reply.send(CheckReply::Allow {
             operation: key,
-            arguments: None,
             result: 0,
         });
     }
@@ -1267,7 +1233,6 @@ impl Core {
         {
             return answer(PermissionReply::Selected(option));
         }
-        let request = self.shown_question(request);
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
@@ -1295,8 +1260,8 @@ impl Core {
     /// turn, still running, that no question used yet: its allow then
     /// answers it, once. Every call still running counts, questioned or not, so the question
     /// binds only when it can name no other: a command must be the only command running and
-    /// read exactly as EVY sent it; an edit must be the only running call with the checked tool,
-    /// arguments and path that replaces the text EVY read. Anything else is the owner's question.
+    /// read exactly as the model wrote it; an edit must be the only running call with the checked
+    /// tool, arguments and path that replaces the text EVY read. Anything else is the owner's question.
     fn question_uses_an_allow(&mut self, request: &PermissionRequest) -> bool {
         let words = &TOOL_FACTS.native_questions;
         let Some(raw) = request.raw_input.as_ref() else {
@@ -1307,28 +1272,23 @@ impl Core {
             .zip(raw.get(&words.arguments));
         let running = self
             .turn_calls()
-            .map(|(_, state, detail)| (state, detail))
-            .filter(|(state, _)| **state != CallState::Ended);
-        let mut candidates: Vec<(&mut CallState, &Detail)> =
+            .map(|(_, state, line, detail)| (state, line, detail))
+            .filter(|(state, ..)| **state != CallState::Ended);
+        let mut candidates: Vec<(&mut CallState, Option<&str>, &Detail)> =
             match (command, edit, request.diffs.as_slice()) {
                 (Some(command), _, _) => {
-                    let commands: Vec<_> = running
-                        .filter(|(_, call)| call.command().is_some())
-                        .collect();
-                    let [(_, only)] = commands.as_slice() else {
-                        return false;
-                    };
-                    if only.command().is_none_or(|(_, sent)| sent != command) {
+                    let commands: Vec<_> = running.filter(|(_, line, _)| line.is_some()).collect();
+                    if !matches!(commands.as_slice(), [(_, Some(only), _)] if *only == command) {
                         return false;
                     }
                     commands
                 }
                 (None, Some((tool, arguments)), [diff]) => running
-                    .filter(|(_, call)| edit_asked_about(call, tool, arguments, diff))
+                    .filter(|(.., call)| edit_asked_about(call, tool, arguments, diff))
                     .collect(),
                 _ => return false,
             };
-        let [(state, _)] = candidates.as_mut_slice() else {
+        let [(state, ..)] = candidates.as_mut_slice() else {
             return false;
         };
         if **state != CallState::Running {

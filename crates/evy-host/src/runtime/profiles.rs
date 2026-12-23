@@ -151,7 +151,11 @@ impl Templates {
         if !pi_settings["extensions"].is_array() {
             bail!("pi/settings.json: extensions must be a list");
         }
-        reject_owned(&pi_settings, &["defaultTools"], "pi/settings.json")?;
+        reject_owned(
+            &pi_settings,
+            &["defaultTools", native_tools::pi_command_setting()],
+            "pi/settings.json",
+        )?;
         Ok(Templates {
             pi_provider: pi_provider.clone(),
             hermes_provider: hermes_provider.to_owned(),
@@ -295,12 +299,14 @@ pub(crate) fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
     Ok(())
 }
 
-/// Pi's profile, loading the hook at `hook`.
+/// Pi's profile, loading the hook at `hook` and running every command after `command_prefix`
+/// (`None` until a launch has one: no Pi runs on that profile).
 pub(crate) fn render_pi(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
     launch: &LaunchGroups,
     hook: &std::path::Path,
+    command_prefix: Option<&str>,
 ) -> Result<PiProfile> {
     let t = &*TEMPLATES;
     let mut models = t.pi_models.clone();
@@ -320,6 +326,9 @@ pub(crate) fn render_pi(
         .as_array_mut()
         .expect("checked at load")
         .push(json!(hook.to_string_lossy()));
+    if let Some(prefix) = command_prefix {
+        settings[native_tools::pi_command_setting()] = json!(prefix);
+    }
 
     let mut servers: Map<String, Value> = tools
         .map(|tools| {
@@ -479,7 +488,13 @@ mod tests {
 
     /// The profiles with no native tool group on.
     fn plain_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiProfile> {
-        render_pi(model, tools, &LaunchGroups::default(), &fixture().hook)
+        render_pi(
+            model,
+            tools,
+            &LaunchGroups::default(),
+            &fixture().hook,
+            None,
+        )
     }
 
     fn plain_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<String> {
@@ -636,7 +651,7 @@ mod tests {
         assert_eq!(entry["env"], json!(server.env));
         assert!(hermes["mcp_servers"][tools.server_name()].is_object());
 
-        let pi = render_pi(settings.model(), Some(&tools), &on, &hook).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), &on, &hook, None).unwrap();
         let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
         let entry = &mcp["mcpServers"][&server.name];
         assert_eq!(entry["command"], json!(server.command));
@@ -658,7 +673,7 @@ mod tests {
                 .unwrap()
                 .contains(&json!(server.name))
         );
-        let pi = render_pi(settings.model(), Some(&tools), &off, &hook).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), &off, &hook, None).unwrap();
         assert!(!pi.mcp_json.contains(&server.name));
     }
 
@@ -676,7 +691,7 @@ mod tests {
             browser: None,
         };
         for launch in [&LaunchGroups::default(), &on] {
-            let pi = render_pi(settings.model(), Some(&tools), launch, &f.hook).unwrap();
+            let pi = render_pi(settings.model(), Some(&tools), launch, &f.hook, None).unwrap();
             let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
             let extensions = pi_settings["extensions"].as_array().unwrap();
             assert_eq!(extensions.last().unwrap(), &json!(f.hook.to_str().unwrap()));
@@ -697,7 +712,7 @@ mod tests {
             );
             assert_eq!(hermes[&native_tools::hermes().allowlist_key], json!([]));
         }
-        let pi = render_pi(settings.model(), Some(&tools), &on, &f.hook).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), &on, &f.hook, None).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         assert_eq!(pi_settings["defaultTools"], f.native_tools.pi_default_tools);
         assert_eq!(

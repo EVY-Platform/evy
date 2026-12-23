@@ -274,26 +274,13 @@ impl fmt::Debug for ProgressSink {
     }
 }
 
+#[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
-    /// What goes before an allowed command of this launch, for the environment it runs with
-    /// ([`commands::prefix`]).
-    pub(crate) command_prefix: String,
     /// What the owner does once so this launch's browser server can attach; `None` without the
     /// browser tools.
     pub(crate) first_step: Option<browser::FirstStep>,
-}
-
-/// Without the command prefix, which holds the launch's mark and the owner's `HOME` and `PATH`.
-impl fmt::Debug for StartedRuntime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StartedRuntime")
-            .field("conn", &self.conn)
-            .field("info", &self.info)
-            .field("first_step", &self.first_step)
-            .finish_non_exhaustive()
-    }
 }
 
 /// What a stop left running: processes a command started that no longer carry EVY's mark, or
@@ -474,25 +461,5 @@ mod tests {
         ProgressSink::discard().report(p.discarded.clone());
         assert_eq!(rx.try_recv().unwrap(), p.reported);
         assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn a_started_runtimes_debug_hides_the_command_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let mark = native_tools::command_marks_in(dir.path()).create().unwrap();
-        let started = StartedRuntime {
-            conn: crate::acp::tests::unconnected(),
-            info: AgentInfo {
-                name: String::new(),
-                version: String::new(),
-                protocol_version: 0,
-                capabilities: serde_json::Value::Null,
-            },
-            command_prefix: mark.prefix.clone(),
-            first_step: None,
-        };
-        let debug = format!("{started:?}");
-        assert!(!debug.contains(&mark.value), "{debug}");
-        assert!(!debug.contains("command_prefix"), "{debug}");
     }
 }

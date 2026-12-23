@@ -23,8 +23,7 @@ approvals:
   timeout: 300
 # Saved "always allow" command exceptions: emptied on every start, and never consulted by EVY.
 command_allowlist: []
-# Commands and file tools get the real HOME the launch passes, never a home folder of Hermes'
-# own, so EVY knows where `~` expands.
+# Commands get the real HOME the launch passes, never a home folder of Hermes' own.
 terminal:
   home_mode: real
 tools:

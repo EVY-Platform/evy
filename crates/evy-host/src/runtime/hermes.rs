@@ -5,7 +5,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); write EVY's hook plugin to `<hermes-data>/profiles/evy/plugins/evy/` and render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address and token, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); write the plugin and the profile again; start `hermes gateway run` in its own process group with `HERMES_HOME=<hermes-data>`, its lock folder in the data folder and this launch's hook address, token and command mark, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
@@ -60,8 +60,8 @@ use crate::config::{
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::native_tools::{CommandEnvironment, HookEndpoint};
-use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
+use crate::runtime::native_tools::HookEndpoint;
+use crate::runtime::process::{self, CommandMark, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     native_tools, path_text, profiles, valid_session_id, write_atomic, write_atomic_private,
@@ -135,7 +135,6 @@ struct HermesLaunchSpecs {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     specs: HermesLaunchSpecs,
-    command_prefix: String,
     first_step: Option<FirstStep>,
 }
 
@@ -212,39 +211,26 @@ impl HermesAdapter {
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
-        let command_prefix = (self.command_environment())
-            .and_then(|commands| super::commands::prefix(&commands))
-            .context("preparing EVY's command prefix")?;
+        let mark = (native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create())
+            .context("preparing EVY's command mark")?;
         self.write_files(groups)?;
         Ok(Launch {
-            specs: self.specs(installed, Some(hook))?,
-            command_prefix,
+            specs: self.specs(installed, Some((hook, &mark)))?,
             first_step: groups.first_step(),
         })
     }
 
-    /// What a command of one launch runs with, under a mark of its own.
-    fn command_environment(&self) -> Result<CommandEnvironment> {
-        let host = self.installer.host();
-        let mark = native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create()?;
-        Ok(CommandEnvironment::owner(
-            RuntimeKind::Hermes,
-            host,
-            LAUNCH.env.keys(),
-            mark,
-        ))
-    }
-
-    /// `hermes gateway run` and `hermes -p evy acp`, both with `hook`'s address and token (`None`
-    /// only to describe them).
+    /// `hermes gateway run` and `hermes -p evy acp`, both with the hook's address and token
+    /// and the mark their commands inherit (`None` only to describe them).
     fn specs(
         &self,
         installed: &Installed,
-        hook: Option<&HookEndpoint>,
+        launch: Option<(&HookEndpoint, &CommandMark)>,
     ) -> Result<HermesLaunchSpecs> {
         let hermes = hermes_program(installed)?;
         let mut env = self.environment(installed)?;
-        env.extend(HookEndpoint::launch_env(hook));
+        env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
+        env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         let spec = |args: Vec<String>| LaunchSpec {
             program: hermes.clone(),
             args,
@@ -563,10 +549,9 @@ impl RuntimeAdapter for HermesAdapter {
         RuntimeKind::Hermes
     }
 
-    /// The real `HOME` the launch passes: the profile's `terminal.home_mode` is `real`, so
-    /// Hermes' backend shell expands `~` there (`hermes_constants.get_subprocess_home`).
+    /// EVY takes only absolute paths from Hermes (`files.rules` in the tool facts).
     fn file_home(&self) -> Option<PathBuf> {
-        native_tools::owner_home(self.installer.host())
+        None
     }
 
     fn describe(&self) -> RuntimeDescription {
@@ -656,7 +641,6 @@ impl RuntimeAdapter for HermesAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: launch.command_prefix,
             first_step: launch.first_step,
         })
     }
@@ -1049,15 +1033,6 @@ mod tests {
         let installer = Installer::new(config.layout().installs_dir(), &config.settings)
             .with_host(install::HostEnvironment::from_vars(vars));
         HermesAdapter::new(&config).with_installer(installer)
-    }
-
-    /// Hermes' file tools expand `~` in the real `HOME` the launch passes.
-    #[test]
-    fn tilde_is_the_owners_home() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
-        let owner = PathBuf::from(&FX.launch.host_env["HOME"]);
-        assert_eq!(a.file_home(), Some(owner));
     }
 
     /// A seeded install whose `hermes` and `python` are the given shell scripts.
@@ -1610,9 +1585,9 @@ mod tests {
         assert!(!a.record_path().exists());
     }
 
-    /// A launch whose command prefix cannot be prepared (no mark can be written) starts nothing.
+    /// A launch whose command mark cannot be written starts nothing.
     #[tokio::test]
-    async fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
+    async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         seeded(&a, &FX.fake_bin.gateway, "");
@@ -1624,50 +1599,48 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            format!("{error:#}").contains("preparing EVY's command prefix"),
+            format!("{error:#}").contains("preparing EVY's command mark"),
             "{error:#}"
         );
         assert!(a.gateway.lock().await.is_none());
     }
 
-    /// A command's prefix sets the owner's `HOME` and `PATH`, removes Hermes' own variables and
-    /// the hook's, and marks it with this launch's mark.
+    /// Every process of a launch carries its mark, which its commands inherit in the foreground
+    /// and in the background; another launch's mark is another value. An import carries none.
     #[test]
-    fn a_command_runs_without_hermes_variables_and_with_the_mark() {
+    fn a_command_inherits_the_mark_and_the_owners_home() {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
-        let launch = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
-            .unwrap();
-        let commands = a.command_environment().unwrap();
-        assert_eq!(
-            commands.set.get(&FX.launch.kept_home),
-            FX.launch.host_env.get(&FX.launch.kept_home)
-        );
-        for (name, _) in &launch.specs.gateway.env {
-            let name = name.to_str().unwrap();
-            let launched = LAUNCH.env.contains_key(name)
-                || HookEndpoint::fixture().env().iter().any(|(n, _)| n == name);
-            if launched && !commands.set.contains_key(name) {
-                assert!(
-                    commands.unset.iter().any(|u| u == name)
-                        || commands
-                            .unset_prefixes
-                            .iter()
-                            .any(|p| name.starts_with(p.as_str())),
-                    "{name}"
+        let place = native_tools::command_marks(&a.layout, RuntimeKind::Hermes);
+        let mut values = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let launch = a
+                .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+                .unwrap();
+            let value = std::fs::read_to_string(&place.path).unwrap();
+            let owner = &FX.launch.host_env[&FX.launch.kept_home];
+            for spec in [&launch.specs.gateway, &launch.specs.acp] {
+                let show = format!(
+                    "printf '%s|%s ' \"${}\" \"${}\"",
+                    place.variable, FX.launch.kept_home
                 );
+                let ran = std::process::Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        &format!("sh -c '{}' & wait; {show}", show.replace('\'', r"'\''")),
+                    ])
+                    .env_clear()
+                    .envs(spec.env.iter().map(|(k, v)| (k, v)))
+                    .output()
+                    .unwrap();
+                let expected = format!("{value}|{owner} ").repeat(2);
+                assert_eq!(String::from_utf8(ran.stdout).unwrap(), expected);
             }
+            values.insert(value);
         }
-        assert!(
-            (commands.unset_prefixes.iter())
-                .any(|p| FX.launch.home_variable.starts_with(p.as_str()))
-        );
-        let mark = &commands.mark;
-        assert_eq!(
-            mark.variable,
-            native_tools::command_marks(&a.layout, RuntimeKind::Hermes).variable
-        );
+        assert_eq!(values.len(), 2);
+        let import = a.import_launch(&installed, tmp.path()).unwrap();
+        assert_eq!(import.env_value(&place.variable), None);
     }
 }

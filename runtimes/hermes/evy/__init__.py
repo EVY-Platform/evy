@@ -1,9 +1,9 @@
 """EVY's hook for Hermes (examples in ``config/fixtures/hooks/wire.json``).
 
 It tells EVY when a session opens, asks EVY before every tool call and obeys the answer, and reports
-how an allowed call ended. Hermes runs the tools itself. The hook knows no tool names, paths or
-rules: EVY decides, and sends any replacement arguments. The hooks fire in the gateway; each
-``hermes acp`` process imports the plugin too, unused.
+how an allowed call ended. Hermes runs the tools itself, on the arguments the model wrote. The hook
+knows no tool names, paths or rules: EVY decides. The hooks fire in the gateway; each ``hermes acp``
+process imports the plugin too, unused.
 Standard library only, as it runs in Hermes' own environment.
 """
 
@@ -16,8 +16,8 @@ import urllib.request
 # Model-facing. The Pi hook and wire.json carry the same text.
 FAILED = "EVY could not check this step, so it did not run."
 
-_URL = os.environ.get("EVY_HOOK_URL")
-# Before anything else: no command Hermes starts may inherit the token.
+# Before anything else: no command Hermes starts may inherit them.
+_URL = os.environ.pop("EVY_HOOK_URL", None)
 _TOKEN = os.environ.pop("EVY_HOOK_TOKEN", None)
 if not _URL or not _TOKEN:
     raise RuntimeError("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN")
@@ -64,8 +64,7 @@ def _ruling(status, raw):
         return None
     if not isinstance(answer, dict):
         return None
-    reason, operation, replaced = answer.get("reason"), answer.get("operation"), answer.get("arguments")
-    wanted = answer.get("result")
+    reason, operation, wanted = answer.get("reason"), answer.get("operation"), answer.get("result")
     if answer.get("decision") == "deny" and isinstance(reason, str) and reason:
         return answer
     if (
@@ -74,7 +73,7 @@ def _ruling(status, raw):
         and operation
         and type(wanted) is int
         and wanted >= 0
-        and (replaced is None or isinstance(replaced, dict))
+        and "arguments" not in answer
     ):
         return answer
     return None
@@ -105,8 +104,7 @@ def pre_tool_call(tool_name, args, session_id, tool_call_id, **_):
     if answer["decision"] == "deny":
         return {"action": "block", "message": answer["reason"]}
     _allowed[(session_id, tool_call_id)] = (answer["operation"], answer["result"])
-    # Hermes merges these keys over the call's own arguments.
-    return {"action": "modify", "args": answer["arguments"]} if answer.get("arguments") else None
+    return None
 
 
 def post_tool_call(session_id, tool_call_id, status, result, **_):

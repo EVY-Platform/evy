@@ -516,14 +516,8 @@ impl Agent {
         let Some(operation) = answer["operation"].as_str() else {
             return FAKE.replies.checked(&decision);
         };
-        let mut arguments = call.arguments.clone();
-        if let (Some(fields), Some(replaced)) =
-            (arguments.as_object_mut(), answer["arguments"].as_object())
-        {
-            fields.extend(replaced.clone());
-        }
         let started = ToolCall::new(call.tool_call_id.as_str(), call.tool.as_str());
-        tool_started(session_id, started.raw_input(arguments));
+        tool_started(session_id, started.raw_input(call.arguments.clone()));
         tool_status(session_id, &call.tool_call_id, ToolCallStatus::Completed);
         let wanted = answer["result"].as_u64().is_some_and(|wanted| wanted > 0);
         let result = wanted.then_some(FAKE.replies.hook_result.as_str());
@@ -563,7 +557,7 @@ impl Agent {
         let mut answers = Vec::new();
         // Each checked command gets its own id; the last one's is the one asked about or ended.
         let mut commands = 0;
-        let mut sent = String::new();
+        let line = command.arguments["command"].as_str().unwrap_or_default();
         for word in words {
             let command_id = format!("{}-{commands}", command.tool_call_id);
             if *word == steps.check_command {
@@ -572,26 +566,22 @@ impl Agent {
                 let answer = self.check(session_id, &id, command).await;
                 if let Some(operation) = answer["operation"].as_str() {
                     allowed.push_back(operation.to_owned());
-                    (answer["arguments"]["command"].as_str())
-                        .unwrap_or_default()
-                        .clone_into(&mut sent);
                     // Titled and described as Hermes does: a title of its own rendering of the
                     // command run, on one line, and the command run as text.
-                    let rendered = sent.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let rendered = line.split_whitespace().collect::<Vec<_>>().join(" ");
                     tool_started(
                         session_id,
                         ToolCall::new(id, format!("{}: {rendered}", command.tool))
-                            .content(vec![ToolCallContent::from(format!("$ {sent}"))])
+                            .content(vec![ToolCallContent::from(format!("$ {line}"))])
                             .raw_input(json!({
-                                "command": sent,
-                                &FAKE.hook.echo_field: sent,
+                                "command": line,
                             })),
                     );
                 }
                 continue;
             }
             if *word == steps.ask_command {
-                answers.push(self.command_question(session_id, &command_id, &sent).await);
+                answers.push(self.command_question(session_id, &command_id, line).await);
                 continue;
             }
             if *word == steps.end_command {

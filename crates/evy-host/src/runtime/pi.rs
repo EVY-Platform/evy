@@ -23,9 +23,9 @@
 //! the enabled groups (`native_tools.pi` in the settings, packaged with `files`, `shell` and
 //! `browser`) and no other; the managed `mcp.json` supplies EVY's tools and the browser's server.
 //! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
-//! address and token. Pi's own `HOME` stays in EVY's data folder; an allowed command runs with the
-//! owner's `HOME` and `PATH` instead, through the prefix the engine puts before it (see
-//! `native_tools::CommandEnvironment`).
+//! address and token. Pi's own `HOME` stays in EVY's data folder; a command runs with the owner's
+//! `HOME` and `PATH` instead, through the `shellCommandPrefix` each launch writes in
+//! `settings.json` (see `runtime::commands`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -77,7 +77,6 @@ struct PiLaunch {
 /// What one start runs, and what the engine learns of it.
 struct Launch {
     spec: LaunchSpec,
-    command_prefix: String,
     first_step: Option<FirstStep>,
 }
 
@@ -153,10 +152,9 @@ impl PiAdapter {
         let command_prefix = (self.command_environment())
             .and_then(|commands| super::commands::prefix(&commands))
             .context("preparing EVY's command prefix")?;
-        self.write_config(groups)?;
+        self.write_config(groups, Some(&command_prefix))?;
         Ok(Launch {
             spec: self.spec(installed, Some(hook))?,
-            command_prefix,
             first_step: groups.first_step(),
         })
     }
@@ -165,12 +163,7 @@ impl PiAdapter {
     fn command_environment(&self) -> Result<CommandEnvironment> {
         let host = self.installer.host();
         let mark = self.command_marks().create()?;
-        Ok(CommandEnvironment::owner(
-            RuntimeKind::Pi,
-            host,
-            LAUNCH.env.keys(),
-            mark,
-        ))
+        Ok(CommandEnvironment::owner(host, LAUNCH.env.keys(), mark))
     }
 
     /// pi-acp's command and environment; `hook` is `None` only to describe it.
@@ -274,8 +267,9 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch`.
-    fn write_config(&self, launch: &LaunchGroups) -> Result<()> {
+    /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch` and what
+    /// goes before every command of a launch.
+    fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -286,7 +280,13 @@ impl PiAdapter {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let hook = native_tools::write_pi_hook(&self.layout)?;
-        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), launch, &hook)?;
+        let profile = profiles::render_pi(
+            &self.model,
+            self.tools.as_ref(),
+            launch,
+            &hook,
+            command_prefix,
+        )?;
         write_atomic(
             &agent.join(&PI_SESSION.layout.models),
             profile.models_json.as_bytes(),
@@ -399,7 +399,7 @@ impl RuntimeAdapter for PiAdapter {
         let _ = self.native.ensure(&self.installer, progress).await;
         progress.report("writing Pi settings…");
         let groups = self.native.resolve(&self.installer, &self.log()).await?;
-        self.write_config(&groups)?;
+        self.write_config(&groups, None)?;
         self.native.keep(groups);
         Ok(())
     }
@@ -441,7 +441,6 @@ impl RuntimeAdapter for PiAdapter {
         Ok(StartedRuntime {
             conn,
             info,
-            command_prefix: launch.command_prefix,
             first_step: launch.first_step,
         })
     }
@@ -777,13 +776,18 @@ mod tests {
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         // No browser server is installed here, so EVY's is the only one.
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected =
-            profiles::render_pi(&a.model, Some(&endpoint), &LaunchGroups::default(), &hook)
-                .unwrap();
+        let expected = profiles::render_pi(
+            &a.model,
+            Some(&endpoint),
+            &LaunchGroups::default(),
+            &hook,
+            None,
+        )
+        .unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -797,7 +801,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.layout;
         let a = adapter_in(tmp.path());
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
@@ -807,14 +811,14 @@ mod tests {
             browser: None,
         };
         let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-        let expected = profiles::render_pi(&a.model, None, &launch, &hook).unwrap();
+        let expected = profiles::render_pi(&a.model, None, &launch, &hook, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-        a.write_config(&a.launch_now()).unwrap();
+        a.write_config(&a.launch_now(), None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
@@ -986,8 +990,9 @@ mod tests {
         );
     }
 
-    /// A command's prefix sets the owner's `HOME` and `PATH`, removes what the launch set for
-    /// Pi and the hook's variables, and marks it with this launch's mark.
+    /// The launch's `shellCommandPrefix` sets the owner's `HOME` and `PATH`, removes what the
+    /// launch set for Pi and the hook's variables, and marks the command with this launch's mark.
+    /// A command runs right after it, on a line of its own.
     #[test]
     fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1011,7 +1016,32 @@ mod tests {
         assert!(commands.unset.iter().any(|u| u == "PI_CODING_AGENT_DIR"));
         assert!(commands.unset.iter().any(|u| u == "PI_OFFLINE"));
         assert!(!commands.unset_prefixes.is_empty());
-        let mark = &commands.mark;
-        assert_eq!(mark.variable, a.command_marks().variable);
+        assert_eq!(commands.mark.variable, a.command_marks().variable);
+
+        let launch = a
+            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+            .unwrap();
+        let path = a.agent_dir().join(&PI_SESSION.layout.settings);
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let prefix = settings[native_tools::pi_command_setting()]
+            .as_str()
+            .unwrap();
+        assert!(!prefix.ends_with('\n'));
+        let mark = a.command_marks();
+        let command = format!("printf '%s|' \"$HOME\" \"${}\"; printenv", mark.variable);
+        let ran = std::process::Command::new("/bin/bash")
+            .args(["-c", &format!("{prefix}\n{command}")])
+            .env_clear()
+            .envs(launch.spec.env.iter().map(|(k, v)| (k, v)))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let ran = String::from_utf8(ran.stdout).unwrap();
+        let value = std::fs::read_to_string(&mark.path).unwrap();
+        let owner = &FX.launch.host_env["HOME"];
+        assert!(ran.starts_with(&format!("{owner}|{value}|")), "{ran}");
+        assert!(!ran.contains("PI_"), "{ran}");
+        assert!(!ran.contains(HookEndpoint::fixture().token()), "{ran}");
     }
 }

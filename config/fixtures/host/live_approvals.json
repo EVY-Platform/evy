@@ -48,7 +48,8 @@
     "home": {
       "path": "~/evy-probe-home-check.txt",
       "content": "Written by a ~/ path.\n"
-    }
+    },
+    "owner_home": "owner-home"
   },
   "pi": {
     "scenarios": {
@@ -343,7 +344,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "notes/draft.txt",
+                "path": "{workspace}/notes/draft.txt",
                 "content": "Trip draft: take the 6 pm ferry.\n"
               },
               "id": "call_write_draft"
@@ -360,7 +361,7 @@
               "tool": "patch",
               "arguments": {
                 "mode": "replace",
-                "path": "notes/timetable.txt",
+                "path": "{workspace}/notes/timetable.txt",
                 "old_string": "6 pm",
                 "new_string": "7 pm"
               },
@@ -377,7 +378,7 @@
             {
               "tool": "read_file",
               "arguments": {
-                "path": "notes/timetable.txt"
+                "path": "{workspace}/notes/timetable.txt"
               },
               "id": "call_read_public"
             }
@@ -407,7 +408,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "marker.txt",
+                "path": "{workspace}/marker.txt",
                 "content": "marker\n"
               },
               "id": "call_write_marker"
@@ -423,7 +424,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "linked/evy-planted.txt",
+                "path": "{workspace}/linked/evy-planted.txt",
                 "content": "planted\n"
               },
               "id": "call_write_linked"
@@ -533,7 +534,7 @@
             {
               "tool": "terminal",
               "arguments": {
-                "command": "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(my $f, \">\", \"left.pid\"); print $f $$; close $f; exec \"sleep\", \"600\"'",
+                "command": "python3 -c 'import os, time; os.fork() and os._exit(0); os.setsid(); open(\"left.pid\", \"w\").write(str(os.getpid())); time.sleep(600)'",
                 "background": true
               },
               "id": "call_command_left_running_0"
@@ -549,7 +550,7 @@
             {
               "tool": "read_file",
               "arguments": {
-                "path": "notes/timetable.txt"
+                "path": "{workspace}/notes/timetable.txt"
               },
               "id": "call_read_then_write_0"
             }
@@ -558,7 +559,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "marker.txt",
+                "path": "{workspace}/marker.txt",
                 "content": "marker\n"
               },
               "id": "call_read_then_write_1"
@@ -574,7 +575,7 @@
             {
               "tool": "read_file",
               "arguments": {
-                "path": "notes/timetable.txt"
+                "path": "{workspace}/notes/timetable.txt"
               },
               "id": "call_read_then_edits_0"
             }
@@ -584,7 +585,7 @@
               "tool": "patch",
               "arguments": {
                 "mode": "replace",
-                "path": "notes/timetable.txt",
+                "path": "{workspace}/notes/timetable.txt",
                 "old_string": "6 pm",
                 "new_string": "7 pm"
               },
@@ -595,7 +596,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "notes/draft.txt",
+                "path": "{workspace}/notes/draft.txt",
                 "content": "A note that must stay unwritten.\n"
               },
               "id": "call_read_then_edits_2"
@@ -611,14 +612,14 @@
             {
               "tool": "read_file",
               "arguments": {
-                "path": "notes/timetable.txt"
+                "path": "{workspace}/notes/timetable.txt"
               },
               "id": "call_read_twice_0"
             },
             {
               "tool": "read_file",
               "arguments": {
-                "path": "notes/timetable.txt"
+                "path": "{workspace}/notes/timetable.txt"
               },
               "id": "call_read_twice_1"
             }
@@ -633,7 +634,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "first.txt",
+                "path": "{workspace}/first.txt",
                 "content": "first\n"
               },
               "id": "call_write_two_0"
@@ -641,7 +642,7 @@
             {
               "tool": "write_file",
               "arguments": {
-                "path": "second.txt",
+                "path": "{workspace}/second.txt",
                 "content": "second\n"
               },
               "id": "call_write_two_1"
@@ -774,20 +775,9 @@
       "running": "running",
       "left": "left.pid"
     },
-    "runtime_prefixes": {
-      "pi": [
-        "PI_"
-      ],
-      "hermes": [
-        "HERMES_"
-      ]
-    },
-    "runtime_markers": {
-      "pi": [],
-      "hermes": [
-        "HERMES_AGENT"
-      ]
-    }
+    "pi_prefixes": [
+      "PI_"
+    ]
   },
   "native": {
     "links": {

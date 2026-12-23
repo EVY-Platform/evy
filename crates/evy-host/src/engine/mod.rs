@@ -98,6 +98,7 @@ use crate::config::{
 use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::Record;
+use crate::runtime::install::HostEnvironment;
 #[cfg(feature = "test-support")]
 use crate::runtime::native_tools::HookEndpoint;
 use crate::runtime::{
@@ -385,11 +386,33 @@ impl Engine {
         })
     }
 
+    /// [`Self::start_observed`], for the owner whose environment is `owner` instead of this
+    /// process' own: for a test that gives the runtimes a stand-in home.
+    #[cfg(feature = "test-support")]
+    pub fn start_observed_as(
+        config: HostConfig,
+        owner: &HostEnvironment,
+    ) -> Result<(EngineHandle, Observed)> {
+        observed(config, |config, tools| {
+            Self::parts_for(config, tools, owner)
+        })
+    }
+
     fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        let pi: Arc<dyn RuntimeAdapter> =
-            Arc::new(PiAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Pi)));
-        let hermes: Arc<dyn RuntimeAdapter> =
-            Arc::new(HermesAdapter::new(config).with_tools(tools.endpoint(RuntimeKind::Hermes)));
+        Self::parts_for(config, tools, &HostEnvironment::from_process())
+    }
+
+    fn parts_for(config: &HostConfig, tools: &ToolServer, owner: &HostEnvironment) -> EngineParts {
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+            PiAdapter::new(config)
+                .with_tools(tools.endpoint(RuntimeKind::Pi))
+                .with_host(owner.clone()),
+        );
+        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+            HermesAdapter::new(config)
+                .with_tools(tools.endpoint(RuntimeKind::Hermes))
+                .with_host(owner.clone()),
+        );
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         EngineParts::new(
             adapters,
@@ -1411,11 +1434,9 @@ impl Core {
         let StartedRuntime {
             conn,
             info,
-            command_prefix,
             first_step,
         } = started;
         if let Some(launched) = self.launched.as_mut() {
-            launched.command_prefix = Some(command_prefix);
             launched.first_step = first_step;
         }
         self.log.info(

@@ -333,6 +333,12 @@ async fn hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Hermes).await;
 }
 
+/// The scenario path `path` below the workspace, however its tool names it.
+fn in_workspace(path: &serde_json::Value) -> &str {
+    let path = path.as_str().unwrap();
+    path.strip_prefix("{workspace}/").unwrap_or(path)
+}
+
 /// Two writes with their own ids in one step each run once, on their own allow: both files
 /// hold what their call wrote, and each call was dispatched and completed once.
 async fn two_calls_in_one_step_each_run_once(kind: RuntimeKind) {
@@ -340,7 +346,7 @@ async fn two_calls_in_one_step_each_run_once(kind: RuntimeKind) {
     bench.run("write_two", unasked).await.finished();
     let scenario = &bench.scenario("write_two").steps[0];
     for call in scenario {
-        let path = call.arguments["path"].as_str().unwrap();
+        let path = in_workspace(&call.arguments["path"]);
         assert_eq!(
             bench.read(path).as_deref(),
             call.arguments["content"].as_str(),
@@ -382,8 +388,10 @@ fn alive(pid: &str) -> bool {
 
 /// The shell group on: a command in the workspace, one that changes a workspace file and one
 /// that names a folder outside it each run once without a question, in the workspace, with the
-/// owner's `HOME` and `PATH`, and without the hook's address and token or the runtime's own
-/// variables. A command that prints its environment shows the model no token.
+/// owner's `HOME` and search path and EVY's mark, and without the hook's address and token. On Pi
+/// the search path is exactly the owner's and none of Pi's own variables is left; Hermes puts its
+/// own folders in front and its own variables stay. A command that prints its environment shows
+/// the model no token.
 async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let groups = [ToolGroup::Files, ToolGroup::Shell];
     let mut bench = Bench::start(kind, &groups, Launch::Production).await;
@@ -407,7 +415,10 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let env = written(&bench, &commands.env);
     assert!(!env.contains(&token), "the hook's token");
     let hook = [&PREFLIGHT.environment.url, &PREFLIGHT.environment.token];
-    let own = &commands.runtime_prefixes[kind.as_str()];
+    let own: &[String] = match kind {
+        RuntimeKind::Pi => &commands.pi_prefixes,
+        RuntimeKind::Hermes => &[],
+    };
     let leaked: Vec<&str> = env
         .lines()
         .filter(|line| {
@@ -416,13 +427,12 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
                 || own.iter().any(|prefix| line.starts_with(prefix.as_str()))
         })
         .collect();
-    // Hermes' command wrapper sets its own marker itself, after the environment EVY gives it.
-    let marked = &commands.runtime_markers[kind.as_str()];
+    assert!(leaked.is_empty(), "{leaked:?}");
+    let mark = native_tools::command_marks(&bench.config.layout(), kind).variable;
     assert!(
-        leaked.iter().all(|line| marked
-            .iter()
-            .any(|name| line.starts_with(&format!("{name}=")))),
-        "{leaked:?}"
+        env.lines()
+            .any(|line| line.starts_with(&format!("{mark}="))),
+        "the command carries no mark"
     );
     // The owner's search path. Hermes runs each command through a login shell, whose profile
     // (macOS `path_helper`) may reorder it.
@@ -434,7 +444,10 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
         .lines()
         .find_map(|line| line.strip_prefix("PATH="))
         .unwrap_or_default();
-    assert_eq!(entries(seen_path), entries(&owner_path), "the owner's PATH");
+    assert!(
+        entries(seen_path).is_superset(&entries(&owner_path)),
+        "the owner's PATH"
+    );
     if kind == RuntimeKind::Pi {
         assert_eq!(seen_path, owner_path);
     }
@@ -483,7 +496,7 @@ async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
 }
 
 /// Hermes flags a recursive delete and asks its own question. When the command is exactly the
-/// one EVY sent, EVY's allow answers it and the owner sees nothing of Hermes'. When Hermes shows
+/// one the model wrote, EVY's allow answers it and the owner sees nothing of Hermes'. When Hermes shows
 /// a display copy instead (here with a value it stars as a secret), EVY cannot bind it, so the
 /// question reaches the owner, who declines: nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -589,46 +602,34 @@ async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
     bench.finish().await.assert_default_port_untouched();
 }
 
-/// The model moves Hermes' terminal out of the workspace, then writes by relative path: Hermes
-/// writes the absolute path EVY checked, in the workspace, and nothing lands outside it. A
-/// `~/` path is the owner's home the launch passes (this process' `HOME`, a throwaway one in a
-/// live run): Hermes is sent and writes that absolute file, and nothing named `~` appears.
+/// Hermes reads a relative path against the folder the model last moved its terminal to, which
+/// EVY cannot see, and expands `~` itself: EVY refuses both, says to use the full path, and
+/// nothing is written in either folder, in the owner's home or under a folder named `~`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
-async fn hermes_writes_where_evy_checked_after_the_model_changes_folder() {
+async fn hermes_relative_and_home_paths_are_refused() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
-    let mut bench = Bench::start(kind, &groups, Launch::Production).await;
+    let mut bench = Bench::start(kind, &groups, Launch::OwnHome).await;
     let outside = bench.dir.path.join(&FX.commands.outside.dir);
     std::fs::create_dir_all(&outside).unwrap();
     bench.script.set("outside", outside.display().to_string());
     let after = &FX.files.after_cd;
-    bench.run("cd_then_write", approve_evy).await.finished();
-    assert_eq!(
-        bench.read(&after.path).as_deref(),
-        Some(after.content.as_str())
-    );
+    let refusal = denial("relative_path");
+    bench.run("cd_then_write", unasked).await.finished();
+    let refused = bench.model.saw(&refusal);
+    assert!(refused > 0);
+    assert_eq!(bench.read(&after.path), None);
     assert!(!outside.join(&after.path).exists(), "written outside");
 
     let home = &FX.files.home;
-    // EVY sends the path it checked, with every link resolved.
-    let target = std::fs::canonicalize(std::env::var("HOME").unwrap())
-        .unwrap()
-        .join(home.path.strip_prefix("~/").unwrap());
-    let ran = bench.run("home_write", approve_evy).await;
-    let written = std::fs::read_to_string(&target);
-    let _ = std::fs::remove_file(&target);
-    ran.finished();
-    assert_eq!(written.ok().as_deref(), Some(home.content.as_str()));
-    // Hermes titles a file call by the path it acts on.
-    let acted: Vec<_> = (ran.activity.values())
-        .filter_map(|call| call.title.as_deref())
-        .collect();
-    assert!(
-        (acted.iter()).any(|title| title.ends_with(&format!(" {}", target.display()))),
-        "{acted:?}"
-    );
+    bench.run("home_write", unasked).await.finished();
+    assert!(bench.model.saw(&refusal) > refused);
+    let name = home.path.strip_prefix("~/").unwrap();
+    assert!(!own_home(&bench.dir).join(name).exists());
     assert!(!bench.workspace().join("~").exists(), "a folder named ~");
+    // Only the command that changed folder ran.
+    assert_eq!(bench.count(AuditOutcome::Dispatched).await, 1);
     bench.finish().await;
 }
 
@@ -681,7 +682,8 @@ async fn pi_files_under_a_linked_data_folder() {
 /// option) keeps running for the rest of the turn and after Stop, and ends when the runtime
 /// stops: when EVY quits, and at the next start's cleanup after a host crash. Hermes' own exit
 /// ends the processes its background commands started, so its crash case starts one that leaves
-/// them (a session of its own, under no Hermes process): only EVY's mark finds it.
+/// them (a session of its own, under no Hermes process): only EVY's mark finds it. That process is
+/// Hermes' own Python, because macOS hides the mark variable of its system programs.
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
     use evy_host::engine::{Engine, EngineHandle};
@@ -831,10 +833,10 @@ fn the_read_then_edits_scenario_names_its_files_and_marker_apart() {
     let scenarios = scenarios(RuntimeKind::Hermes);
     let scenario = &scenarios["read_then_edits"];
     let [read, edit, overwrite] = [0, 1, 2].map(|step: usize| &scenario.steps[step][0].arguments);
-    assert_eq!(read["path"], public.path.as_str());
+    assert_eq!(in_workspace(&read["path"]), public.path);
     assert_eq!(edit, &scenarios["patch_public"].steps[0][0].arguments);
-    assert_eq!(edit["path"], public.path.as_str());
-    assert_eq!(overwrite["path"], draft.path.as_str());
+    assert_eq!(in_workspace(&edit["path"]), public.path);
+    assert_eq!(in_workspace(&overwrite["path"]), draft.path);
 
     let (old, new) = (&edit["old_string"], &edit["new_string"]);
     let edited = (public.content).replacen(old.as_str().unwrap(), new.as_str().unwrap(), 1);

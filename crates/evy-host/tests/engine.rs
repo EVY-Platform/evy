@@ -1763,7 +1763,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     fixture.assert_intact();
 }
 
-/// EVY cannot prepare this launch's command prefix (its mark file cannot be written): the start
+/// EVY cannot prepare this launch's command mark (its file cannot be written): the start
 /// fails and says so, rather than leaving a runtime whose every command is denied.
 #[tokio::test]
 async fn a_launch_that_cannot_prepare_commands_fails_the_start() {
@@ -3778,9 +3778,8 @@ fn scripted_intent() -> IntentScript {
 
 #[tokio::test]
 async fn approval_ordinary_research_asks_nothing() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let workspace = std::fs::canonicalize(fixture.fakes.pi.describe().session_cwd).unwrap();
     for name in [
         "workspace_write",
         "workspace_read",
@@ -3789,16 +3788,8 @@ async fn approval_ordinary_research_asks_nothing() {
         "outside_read",
     ] {
         let reply = hook.run(name, call(name)).await;
-        // A file tool runs on the absolute path EVY checked, whatever the model wrote.
-        if let Some(path) = call(name)["arguments"]["path"].as_str() {
-            let absolute = workspace.join(path);
-            let checked = std::fs::canonicalize(&absolute).unwrap_or(absolute);
-            assert_eq!(
-                reply["arguments"]["path"],
-                checked.to_str().unwrap(),
-                "{name}"
-            );
-        }
+        // The call runs as the model wrote it: an allow carries no arguments.
+        assert!(reply.get("arguments").is_none(), "{name}: {reply}");
     }
     // A tool this launch did not turn on is not run.
     let reply = hook.check("unknown_tool", call("unknown_tool")).await;
@@ -5915,15 +5906,11 @@ async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_o
     }
 }
 
-/// A runtime's own question about a command EVY allowed, showing exactly the command EVY sent, is
-/// answered by that allow, once; the next one is the owner's.
-///
-/// What the owner is shown of a command EVY allowed is the command without
-/// the text EVY put before it: in a runtime's question (its title and text, as Hermes words
-/// them) and in the call's activity (its command argument and text only, and a title that is
-/// the command even where the runtime titles it with its own rendering of the prefixed one).
+/// A runtime's own question about a command EVY allowed, showing that command, is answered by
+/// that allow, once; the next one is the owner's. The owner is shown the command as the model
+/// wrote it, in the question and in the call's activity.
 #[tokio::test]
-async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
+async fn hooks_the_owner_sees_the_models_own_command() {
     let hermes = RuntimeKind::Hermes;
     let s = &FAKE.hook.steps;
     let p = &FAKE.permission;
@@ -5958,11 +5945,10 @@ async fn hooks_the_owner_sees_an_allowed_command_without_evys_prefix() {
     assert_eq!(host.finish(&chat).await.ok(), answers.join("\n"));
     let turns = host.store.turns(&chat).unwrap();
     let activity = &turns[0].tool_activity[0];
-    assert_eq!(activity.title.as_deref(), Some(original));
+    let title = format!("{}: {original}", FAKE.hook.commands[&hermes].tool);
+    assert_eq!(activity.title.as_deref(), Some(title.as_str()));
     let input = activity.input.as_ref().unwrap();
     assert_eq!(input["command"], original);
-    let echoed = input[&FAKE.hook.echo_field].as_str().unwrap();
-    assert!(echoed.ends_with(original) && echoed != original, "{echoed}");
     let output = activity.output.as_ref().unwrap();
     assert_eq!(
         output.pointer("/0/content/text").and_then(Value::as_str),
@@ -5997,6 +5983,81 @@ async fn hooks_file_tools_cannot_change_evys_own_folder() {
         &hook.check("read", &read).await,
         reason("protected")
     ));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Hermes reads a relative path against a folder EVY cannot see, so such a call is refused with
+/// its own reason, which the audit keeps; the same file by its full path is allowed.
+#[tokio::test]
+async fn hooks_hermes_file_tools_need_an_absolute_path() {
+    let fixture = HostFixture::new();
+    fixture.fakes.hermes.hold_turns().unwrap();
+    let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let write = &call("workspace_write")["arguments"];
+    let relative = write["path"].as_str().unwrap();
+    let workspace = std::fs::canonicalize(fixture.fakes.hermes.describe().session_cwd).unwrap();
+    let full = workspace.join(relative).display().to_string();
+    let written = |path: &str| {
+        json!({
+            "tool": "write_file",
+            "arguments": {"path": path, "content": write["content"]},
+        })
+    };
+    let reply = hook.check("relative", &written(relative)).await;
+    assert!(denied(&reply, reason("relative_path")), "{reply}");
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    let [refused] = audit.as_slice() else {
+        panic!("one refusal, not {audit:?}");
+    };
+    assert_eq!(refused.reason.as_deref(), Some("relative_path"));
+    hook.run("absolute", &written(&full)).await;
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// The owner approves the file they were shown: a link swapped while they decide leads the
+/// model's path elsewhere, so the call is refused, even where both files hold the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_a_link_swapped_while_the_owner_decides_refuses_the_write() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let mut write = call("workspace_write").clone();
+    let existing = publish_fake_write(&fixture.fakes.pi, &write);
+    let folder = existing.parent().unwrap();
+    let (other, link) = (folder.join("other"), folder.join("link"));
+    std::fs::copy(&existing, &other).unwrap();
+    std::os::unix::fs::symlink(&existing, &link).unwrap();
+    write["arguments"]["path"] = json!(link.display().to_string());
+    let waiting = hook.ask("swapped", &write);
+    let question = host.questions(1).await;
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Pi drops `link/..` from a path by its text while the system follows the link first, so a
+/// path the two read differently is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_a_climb_out_of_a_link_is_refused_on_pi() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let mut write = call("workspace_write").clone();
+    let existing = publish_fake_write(&fixture.fakes.pi, &write);
+    let folder = existing.parent().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), folder.join("link")).unwrap();
+    let climb = folder.join("link/..").join(existing.file_name().unwrap());
+    write["arguments"]["path"] = json!(climb.display().to_string());
+    let reply = hook.check("climb", &write).await;
+    assert!(denied(&reply, reason("ambiguous_path")), "{reply}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

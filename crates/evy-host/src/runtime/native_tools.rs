@@ -11,8 +11,8 @@
 //!
 //! **Credential.** The route's address and a token for this launch alone travel in the launch
 //! environment (`EVY_HOOK_URL`, `EVY_HOOK_TOKEN`, from `config/contracts/preflight.json`). The
-//! hook takes the token out of its own environment when it loads, so a command does not inherit
-//! it. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
+//! hook takes both out of its own environment when it loads, so a command does not inherit
+//! them. A command runs as the owner, so in Phase 1 it can still reach the owner's files, the
 //! network, the runtime's profile and, on macOS, the runtime's environment (`ps -E`). EVY's check
 //! of a command is information, not a boundary; isolating commands is Phase 2.
 //!
@@ -22,12 +22,14 @@
 //! launch leaves it out and the other groups stay. The hook sends every call, whatever its group;
 //! the engine refuses a tool no enabled group lists.
 //!
-//! **Commands.** A command runs as the owner, in the workspace: the engine puts a prefix before
-//! an allowed command (`runtime::commands`) that sets the owner's own `commands.owner_variables`
-//! (`HOME`, `PATH`) from the host's environment, removes the runtime's own launch variables and
-//! the hook's (`CommandEnvironment`), and sets this launch's command mark (`commands.mark`): with
-//! the mark file the command's shell holds open, it lets the runtime's stop end what a command
-//! left running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder.
+//! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
+//! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
+//! running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
+//! `shellCommandPrefix` setting (`runtime::commands`) sets the owner's `commands.owner_variables`
+//! (`HOME`, `PATH`) from the host's environment, removes Pi's own launch variables and the hook's
+//! (`CommandEnvironment`), and sets the mark. Hermes has the owner's `HOME` already: its launch
+//! environment carries the mark, and its commands inherit that environment, `HERMES_*` and the
+//! runtime's `PATH` included.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -76,8 +78,7 @@ struct Catalog {
 pub(crate) struct HermesRules {
     /// `approvals.mode` the profile must keep.
     pub approvals_mode: String,
-    /// `terminal.home_mode` the profile must keep: the owner's real home, where EVY expands
-    /// `~` for Hermes' file tools.
+    /// `terminal.home_mode` the profile must keep: commands get the owner's real home.
     pub home_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
     pub allowlist_key: String,
@@ -93,13 +94,15 @@ struct BrowserRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandRules {
-    /// Variables a command takes from the owner's environment, not the runtime's.
+    /// Variables a Pi command takes from the owner's environment, not Pi's.
     owner_variables: Vec<String>,
-    /// The one of them that is the owner's home: where Hermes' file tools expand `~`.
+    /// The one of them that is the owner's home.
     home: String,
-    /// Prefixes of each runtime's own variables, which a command does not see. The owner's
-    /// variables of that name never reach the runtime (the toolchain's allow-list).
-    runtime_prefixes: BTreeMap<RuntimeKind, Vec<String>>,
+    /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
+    /// that name never reach Pi (the toolchain's allow-list).
+    pi_prefixes: Vec<String>,
+    /// The key of Pi's settings that holds what goes before every command.
+    pi_setting: String,
     /// How EVY recognises what a command leaves running ([`process::MarkPlace`]).
     mark: MarkRules,
 }
@@ -365,21 +368,26 @@ pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The owner's home in `host`, when it has an absolute one: where Hermes' file tools expand `~`.
+/// The owner's home in `host`, when it has an absolute one.
 pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
     let home = PathBuf::from(host.get(&CATALOG.commands.home)?);
     home.is_absolute().then_some(home)
 }
 
-/// The environment a command runs with: the owner's, not the runtime's. The prefix applies it
-/// on top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
+/// The key of Pi's settings that holds what goes before every command.
+pub(crate) fn pi_command_setting() -> &'static str {
+    &CATALOG.commands.pi_setting
+}
+
+/// The environment a Pi command runs with: the owner's, not Pi's. The prefix applies it on top of
+/// Pi's own environment, which is the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
-    /// The runtime's own variables, which a command does not see.
+    /// Pi's own variables, which a command does not see.
     pub unset: Vec<String>,
-    /// Prefixes of the runtime's own variables, which a command does not see either.
+    /// Prefixes of Pi's own variables, which a command does not see either.
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
@@ -387,11 +395,9 @@ pub(crate) struct CommandEnvironment {
 }
 
 impl CommandEnvironment {
-    /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
-    /// variables) or the hook's, carrying `mark`. Where the host has no value of its own, the
-    /// runtime's stays.
+    /// The owner's `HOME` and `PATH` from `host`, without `launched` (Pi's own launch variables)
+    /// or the hook's, carrying `mark`. Where the host has no value of its own, Pi's stays.
     pub fn owner<'a>(
-        kind: RuntimeKind,
         host: &HostEnvironment,
         launched: impl IntoIterator<Item = &'a String>,
         mark: CommandMark,
@@ -412,12 +418,7 @@ impl CommandEnvironment {
         CommandEnvironment {
             set,
             unset: unset.into_iter().collect(),
-            unset_prefixes: CATALOG
-                .commands
-                .runtime_prefixes
-                .get(&kind)
-                .cloned()
-                .unwrap_or_default(),
+            unset_prefixes: CATALOG.commands.pi_prefixes.clone(),
             mark,
         }
     }
@@ -484,7 +485,7 @@ mod tests {
         let launched = ["HOME".to_owned(), "RUNTIME_DIR".to_owned()];
         let dir = tempfile::tempdir().unwrap();
         let mark = command_marks_in(dir.path()).create().unwrap();
-        let commands = CommandEnvironment::owner(RuntimeKind::Pi, &host, &launched, mark.clone());
+        let commands = CommandEnvironment::owner(&host, &launched, mark.clone());
         let owner = &CATALOG.commands.owner_variables;
         assert_eq!(
             commands.set.keys().collect::<Vec<_>>(),
@@ -501,22 +502,10 @@ mod tests {
                 .any(|name| commands.set.contains_key(name))
         );
         // A host without them sets nothing; the runtime's own value stays.
-        let bare = CommandEnvironment::owner(
-            RuntimeKind::Hermes,
-            &HostEnvironment::from_vars([]),
-            &launched,
-            mark.clone(),
-        );
+        let bare = CommandEnvironment::owner(&HostEnvironment::from_vars([]), &launched, mark);
         assert!(bare.set.is_empty());
         assert!(!bare.unset.contains(&launched[0]));
-        for kind in RuntimeKind::ALL {
-            assert!(
-                !CommandEnvironment::owner(kind, &host, &launched, mark.clone())
-                    .unset_prefixes
-                    .is_empty(),
-                "{kind}"
-            );
-        }
+        assert!(!bare.unset_prefixes.is_empty());
     }
 
     #[test]

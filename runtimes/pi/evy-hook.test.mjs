@@ -58,7 +58,8 @@ function load(unset) {
 		assert.deepEqual([...handlers.keys()].sort(), ["session_start", "tool_call", "tool_result"]);
 		return handlers;
 	} finally {
-		assert.equal(process.env[wire.environment.token], undefined, "the token is still in the environment");
+		for (const name of Object.values(wire.environment))
+			assert.equal(process.env[name], undefined, `${name} is still in the environment`);
 	}
 }
 

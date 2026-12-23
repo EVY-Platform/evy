@@ -1681,10 +1681,6 @@ pub(crate) mod tests {
         closed: watch::Sender<Option<String>>,
     }
 
-    pub(crate) fn unconnected() -> AcpConnection {
-        wire().conn
-    }
-
     fn wire() -> Wire {
         wire_with(|_| {})
     }

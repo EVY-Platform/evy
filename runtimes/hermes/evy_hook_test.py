@@ -83,7 +83,8 @@ def load(unset):
     try:
         spec.loader.exec_module(module)
     finally:
-        assert WIRE["environment"]["token"] not in os.environ, "the token is still in the environment"
+        for name in WIRE["environment"].values():
+            assert name not in os.environ, f"{name} is still in the environment"
     ctx = Context()
     module.register(ctx)
     assert sorted(ctx.hooks) == ["on_session_open", "post_tool_call", "pre_tool_call"], ctx.hooks
@@ -91,14 +92,12 @@ def load(unset):
 
 
 def obeyed(arguments, returned):
-    """What Hermes does with a pre_tool_call return: a block needs a message, a modify merges."""
+    """What Hermes does with a pre_tool_call return: nothing lets the call run, a block needs a message."""
     if returned is None:
         return "pass", arguments
-    if returned.get("action") == "block":
-        assert set(returned) == {"action", "message"} and returned["message"], returned
-        return "block", returned["message"]
-    assert set(returned) == {"action", "args"} and returned["action"] == "modify", returned
-    return "pass", {**arguments, **returned["args"]}
+    assert set(returned) == {"action", "message"} and returned["action"] == "block", returned
+    assert returned["message"], returned
+    return "block", returned["message"]
 
 
 ROUTE = Route()

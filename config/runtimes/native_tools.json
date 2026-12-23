@@ -68,14 +68,10 @@
       "HOME",
       "PATH"
     ],
-    "runtime_prefixes": {
-      "pi": [
-        "PI_"
-      ],
-      "hermes": [
-        "HERMES_"
-      ]
-    },
+    "pi_prefixes": [
+      "PI_"
+    ],
+    "pi_setting": "shellCommandPrefix",
     "mark": {
       "variable": "EVY_COMMAND_MARK",
       "file": "commands.mark"

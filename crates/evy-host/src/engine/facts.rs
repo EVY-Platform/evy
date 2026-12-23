@@ -7,7 +7,7 @@
 //!
 //! | Route | Facts |
 //! | --- | --- |
-//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, or a Hermes argument no checked path binds, is refused. |
+//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path the host resolved and judged after links ([`observe`]). Inside the workspace or outside it, it is an ordinary file of the owner's, named by its absolute path. A change records the target version the host read: the digest of an existing file, which makes a write an edit, or that the file is new. A path the host cannot establish establishes nothing, so the operation pauses. A change to EVY's own folder outside the workspace, a Hermes argument no checked path binds, a Hermes path that is not absolute, or a Pi path whose `..` could mean another file is refused. |
 //! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
 //! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the address the latest tab list the server printed gives it ([`Pages`]), and a page id that is not a whole number names none. With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
 //! | Any other tool | Nothing is established: the operation pauses. |
@@ -34,9 +34,7 @@ use crate::runtime::RuntimeKind;
 use crate::tools::permissions::Denial;
 #[cfg(test)]
 pub(crate) use observe::observe;
-pub(crate) use observe::{
-    Look, Observation, PathContext, Target, Version, pin_workspace, reobserve, within,
-};
+pub(crate) use observe::{Look, Observation, PathContext, Target, Version, pin_workspace, within};
 
 /// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
@@ -80,8 +78,6 @@ pub(crate) enum ToolRule {
         effect: EffectKind,
         /// The argument holding the path.
         path: String,
-        /// The path the tool uses when the call names none.
-        default_path: Option<String>,
         /// Arguments that reach past the one path EVY checks: a call that sets one is refused.
         #[serde(default)]
         unbound: Vec<String>,
@@ -122,15 +118,15 @@ pub(crate) enum BrowserStep {
 pub(crate) struct FileRules {
     /// What a file a tool resolves to is, as a decision table resource.
     pub nature: String,
-    /// What each runtime's path resolver changes in a path it is given.
-    pub rewrites: BTreeMap<RuntimeKind, PathRewrites>,
+    /// How each runtime resolves a path it is given.
+    pub rules: BTreeMap<RuntimeKind, PathRules>,
 }
 
-/// A path containing any of these is one the runtime would not act on as given.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PathRewrites {
-    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces).
+pub(crate) struct PathRules {
+    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces): it
+    /// would not act on a path with one as given.
     pub characters: Vec<char>,
     /// Sequences (compared in lower case) after which a read of a missing file tries another
     /// spelling (Pi: a narrow space before a meridiem, a curly apostrophe).
@@ -139,6 +135,12 @@ pub(crate) struct PathRewrites {
     pub missing_read_non_ascii: bool,
     /// A leading text the runtime drops from a path (Pi: `@`).
     pub strip_prefix: Option<String>,
+    /// Any path but an absolute one is refused: the runtime resolves it against a folder EVY does
+    /// not know (Hermes: the terminal's current one, which a `cd` changes).
+    pub absolute_only: bool,
+    /// The runtime removes `..` and the name before it from the text of a path, before it follows
+    /// any link (Pi).
+    pub lexical_parents: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,8 +307,8 @@ pub(crate) fn derive(
             needs_existing,
             ..
         }) => file(*effect, *needs_existing, observed),
-        Some(ToolRule::Shell { command, workdir }) => {
-            let Some(command) = text(command) else {
+        Some(ToolRule::Shell { workdir, .. }) => {
+            let Some(command) = command(rule, arguments) else {
                 return unresolved(Route::Shell, Shown::Unknown);
             };
             // A command's words are judged as text, against the workspace root as configured.
@@ -338,6 +340,14 @@ pub(crate) fn derive(
             page_facts(*effect, target, subjects)
         }
         None => unresolved(Route::Api, Shown::Unknown),
+    }
+}
+
+/// The command line a call under `rule` with `arguments` runs, when it is a command.
+pub(crate) fn command<'a>(rule: Option<&ToolRule>, arguments: &'a Value) -> Option<&'a str> {
+    match rule {
+        Some(ToolRule::Shell { command, .. }) => arguments.get(command)?.as_str(),
+        _ => None,
     }
 }
 
@@ -396,10 +406,13 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
 fn file(effect: EffectKind, needs_existing: bool, observed: &Observation) -> Derived {
     let target = match observed {
         Observation::File(target) => target,
-        Observation::Unbound => {
+        Observation::Refused { why, shown } => {
+            let shown = Shown::File {
+                path: shown.clone(),
+            };
             return Derived {
-                refusal: Some(Denial::Unbound),
-                ..unresolved(Route::File, Shown::Unknown)
+                refusal: Some(*why),
+                ..unresolved(Route::File, shown)
             };
         }
         Observation::Unresolved { shown } => {

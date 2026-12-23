@@ -1,13 +1,13 @@
 // EVY's hook for Pi (examples in config/fixtures/hooks/wire.json). It tells EVY when a session
 // starts, asks EVY before every tool call and obeys the answer, and reports how an allowed call
-// ended. Pi runs the tools itself. The hook knows no tool names, paths or rules: EVY
-// decides, and sends any replacement arguments.
+// ended. Pi runs the tools itself, on the arguments the model wrote. The hook knows no tool names,
+// paths or rules: EVY decides.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Model-facing. The Hermes hook and wire.json carry the same text.
 const FAILED = "EVY could not check this step, so it did not run.";
 
-type Allowed = { operation: string; result: number; arguments?: Record<string, unknown> };
+type Allowed = { operation: string; result: number };
 type Ruling = Allowed | { reason: string };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -24,7 +24,7 @@ function ruling(status: number, text: string): Ruling | undefined {
 		return undefined;
 	}
 	if (!isObject(answer)) return undefined;
-	const { decision, reason, operation, result, arguments: replaced } = answer;
+	const { decision, reason, operation, result } = answer;
 	if (decision === "deny" && typeof reason === "string" && reason !== "") return { reason };
 	if (
 		decision === "allow" &&
@@ -33,9 +33,9 @@ function ruling(status: number, text: string): Ruling | undefined {
 		typeof result === "number" &&
 		Number.isInteger(result) &&
 		result >= 0 &&
-		(replaced === undefined || isObject(replaced))
+		!("arguments" in answer)
 	) {
-		return replaced === undefined ? { operation, result } : { operation, result, arguments: replaced };
+		return { operation, result };
 	}
 	return undefined;
 }
@@ -56,7 +56,8 @@ function cut(text: string, limit: number): { result: string; truncated?: true } 
 export default function (pi: ExtensionAPI) {
 	const url = process.env.EVY_HOOK_URL;
 	const token = process.env.EVY_HOOK_TOKEN;
-	// Before anything else: no command Pi starts may inherit the token.
+	// Before anything else: no command Pi starts may inherit them.
+	delete process.env.EVY_HOOK_URL;
 	delete process.env.EVY_HOOK_TOKEN;
 	// Throwing here is what makes `pi` exit instead of running without the hook.
 	if (!url || !token) throw new Error("EVY's hook needs EVY_HOOK_URL and EVY_HOOK_TOKEN");
@@ -113,7 +114,6 @@ export default function (pi: ExtensionAPI) {
 		// A returned block rather than a throw, so the model sees the same text on both runtimes.
 		if (answer === undefined) return { block: true, reason: FAILED };
 		if ("reason" in answer) return { block: true, reason: answer.reason };
-		if (answer.arguments) Object.assign(event.input, answer.arguments);
 		allowed.set(key(ctx.sessionManager.getSessionId(), event.toolCallId), {
 			operation: answer.operation,
 			result: answer.result,

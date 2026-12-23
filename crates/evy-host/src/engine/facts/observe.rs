@@ -1,19 +1,19 @@
 //! What a file tool's call names on disk, read by the host off the engine loop.
 //!
-//! EVY hands the runtime back the canonical absolute path it checked, so it accepts only the
-//! plain forms both runtimes resolve the same way: a relative path (against the session's
-//! folder), an absolute one, `~` or `~/…` against the runtime's effective home when it is known,
-//! and Pi's leading `@`. Everything else is unresolved: file URLs, `~name`, `~//…`, surrounding
-//! whitespace, and any path, given or canonical, with a character the runtime rewrites
-//! (`files.rewrites` in the tool facts), or that a Pi read of a missing file would respell.
-//! Links are resolved as the OS resolves them, before `..`. The checked path has every existing
-//! ancestor's links resolved.
+//! The runtime acts on the path the model wrote, so EVY accepts only the forms it is sure the
+//! runtime resolves as it does itself (`files.rules` in the tool facts). From Pi: a relative path
+//! (against the session's folder), an absolute one, `~` or `~/…` against Pi's own home, and a
+//! leading `@`. From Hermes: an absolute path; any other is refused with a reason that asks for
+//! one. Everything else is unresolved: file URLs, `~name`, `~//…`, surrounding whitespace, any
+//! path with a character the runtime rewrites, or that a Pi read of a missing file would respell.
+//! Links are resolved as the OS resolves them, before `..`. Pi removes `..` from the text first:
+//! a path where the two differ (`link/../file`) is refused.
 //!
 //! A change reads the target's existence and SHA-256, bounded; a target that is not a regular
 //! file, has more than one hard link, is too large or cannot be read is unresolved. A change
 //! inside EVY's data folder but not inside the runtime's own workspace is protected (a write
-//! into Pi's extensions folder runs as code in the next session). Before a change
-//! is committed, the checked path is resolved again and must give the same target.
+//! into Pi's extensions folder runs as code in the next session). Before an allow is sent, the
+//! model's path is resolved again and must find the same target ([`Look::finds`]).
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -26,6 +26,7 @@ use super::{TOOL_FACTS, ToolRule};
 use crate::engine::policy::EffectKind;
 use crate::runtime::RuntimeKind;
 use crate::runtime::install::sha256_hex_read;
+use crate::tools::permissions::Denial;
 
 /// What one launch's file tools resolve paths against.
 #[derive(Clone, Debug)]
@@ -46,9 +47,12 @@ pub(crate) struct PathContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Observation {
-    /// An argument Hermes would act on that no checked path binds (a V4A patch body, another
-    /// profile's files).
-    Unbound,
+    /// The call is refused: an argument Hermes would act on that no checked path binds (a V4A
+    /// patch body, another profile's files), or a path that could mean another file.
+    Refused {
+        why: Denial,
+        shown: String,
+    },
     /// No target is established: what the call named, as given, and nothing for a tool that is
     /// not a file tool.
     Unresolved {
@@ -107,7 +111,6 @@ impl Look {
         let Some(ToolRule::File {
             effect,
             path,
-            default_path,
             unbound,
             ..
         }) = rule
@@ -115,12 +118,12 @@ impl Look {
             return Err(unresolved(""));
         };
         if (unbound.iter()).any(|name| arguments.get(name).is_some_and(|v| !v.is_null())) {
-            return Err(Observation::Unbound);
+            return Err(refused(Denial::Unbound, ""));
         }
-        let raw = match (arguments.get(path), default_path) {
-            (Some(Value::String(raw)), _) => raw.as_str(),
-            (None | Some(Value::Null), Some(default)) => default,
-            _ => return Err(unresolved("")),
+        let raw = match arguments.get(path) {
+            Some(Value::String(raw)) => raw.as_str(),
+            None | Some(Value::Null) => "",
+            Some(_) => return Err(unresolved("")),
         };
         Ok(Look {
             raw: raw.to_owned(),
@@ -130,12 +133,26 @@ impl Look {
 
     /// Reads the file system: call it off the engine loop.
     pub(crate) fn observe(&self, paths: &PathContext) -> Observation {
-        let resolved =
-            absolute(&self.raw, paths).and_then(|path| resolve(&path, self.change, paths));
-        match resolved {
+        let rules = &TOOL_FACTS.files.rules[&paths.runtime];
+        if rules.absolute_only && !self.raw.starts_with('/') {
+            return refused(Denial::RelativePath, &self.raw);
+        }
+        let Some(path) = absolute(&self.raw, paths) else {
+            return unresolved(&self.raw);
+        };
+        if rules.lexical_parents && !same_without_parents(&path) {
+            return refused(Denial::AmbiguousPath, &self.raw);
+        }
+        match resolve(&path, self.change, paths) {
             Some(target) => Observation::File(target),
             None => unresolved(&self.raw),
         }
+    }
+
+    /// Whether the path still finds exactly `target`: the same canonical path and protection,
+    /// and for a change the same version. Reads the file system.
+    pub(crate) fn finds(&self, target: &Target, paths: &PathContext) -> bool {
+        matches!(self.observe(paths), Observation::File(found) if found == *target)
     }
 }
 
@@ -158,10 +175,11 @@ pub(crate) async fn within<T: Send + 'static>(
     }
 }
 
-/// Whether the change `target` was checked for still finds exactly what it found then: the same
-/// canonical path, protection and version.
-pub(crate) fn reobserve(target: &Target, paths: &PathContext) -> bool {
-    resolve(Path::new(&target.path), true, paths).as_ref() == Some(target)
+fn refused(why: Denial, raw: &str) -> Observation {
+    Observation::Refused {
+        why,
+        shown: raw.to_owned(),
+    }
 }
 
 fn unresolved(raw: &str) -> Observation {
@@ -175,7 +193,7 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     if raw.is_empty() || raw.trim() != raw || rewritten(paths.runtime, raw) {
         return None;
     }
-    let dropped = TOOL_FACTS.files.rewrites[&paths.runtime]
+    let dropped = TOOL_FACTS.files.rules[&paths.runtime]
         .strip_prefix
         .as_deref();
     let bare = (dropped.and_then(|prefix| raw.strip_prefix(prefix))).unwrap_or(raw);
@@ -197,22 +215,39 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// Whether the absolute `path` leads to the same file when each `..` is removed from its text with
+/// the name before it.
+fn same_without_parents(path: &Path) -> bool {
+    if !(path.components()).any(|part| part == Component::ParentDir) {
+        return true;
+    }
+    let mut lexical = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            lexical.pop();
+        } else {
+            lexical.push(part);
+        }
+    }
+    canonical(path) == canonical(&lexical)
+}
+
 /// Whether the runtime replaces a character of `text` in every path it is given.
 fn rewritten(runtime: RuntimeKind, text: &str) -> bool {
-    let rewrites = &TOOL_FACTS.files.rewrites[&runtime];
-    text.chars().any(|c| rewrites.characters.contains(&c))
+    let rules = &TOOL_FACTS.files.rules[&runtime];
+    text.chars().any(|c| rules.characters.contains(&c))
 }
 
 /// Whether a read of the missing `text` would try another spelling.
 fn respelled(runtime: RuntimeKind, text: &str) -> bool {
-    let rewrites = &TOOL_FACTS.files.rewrites[&runtime];
+    let rules = &TOOL_FACTS.files.rules[&runtime];
     let lower = text.to_lowercase();
-    (rewrites.missing_read.iter()).any(|sequence| lower.contains(sequence.as_str()))
-        || (rewrites.missing_read_non_ascii && !text.is_ascii())
+    (rules.missing_read.iter()).any(|sequence| lower.contains(sequence.as_str()))
+        || (rules.missing_read_non_ascii && !text.is_ascii())
 }
 
-/// The target at the absolute `path`, judged after links: `None` when the runtime would not
-/// act on exactly the canonical path.
+/// The target at the absolute `path`, judged after links: `None` when EVY cannot tell what the
+/// runtime would act on.
 fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     // A workspace root that leads elsewhere than where the launch pinned it resolves nothing.
     let workspace = &paths.workspace;
@@ -221,10 +256,10 @@ fn resolve(path: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     }
     let canonical = canonical(path)?;
     let text = canonical.to_str()?;
-    if text.trim() != text || rewritten(paths.runtime, text) {
-        return None;
-    }
-    if !change && fs::symlink_metadata(&canonical).is_err() && respelled(paths.runtime, text) {
+    if !change
+        && fs::symlink_metadata(&canonical).is_err()
+        && respelled(paths.runtime, path.to_str()?)
+    {
         return None;
     }
     let version = if change {
@@ -324,7 +359,6 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    #[expect(clippy::struct_excessive_bools, reason = "one flag per fixture field")]
     struct Expect {
         path: Option<String>,
         #[serde(default)]
@@ -335,8 +369,8 @@ mod tests {
         version: Option<String>,
         #[serde(default)]
         unresolved: bool,
-        #[serde(default)]
-        unbound: bool,
+        /// The reason the call is refused.
+        refused: Option<String>,
     }
 
     fn fill(text: &str, root: &Path) -> String {
@@ -395,14 +429,17 @@ mod tests {
             let name = &case.name;
             let workspace = root.join(&fx.workspaces[&case.runtime]);
             let paths = PathContext {
-                home: Some(root.join(&fx.homes[&case.runtime])),
+                home: fx.homes.get(&case.runtime).map(|home| root.join(home)),
                 ..launch(case.runtime, &workspace, root.join(&fx.data))
             };
             let tool = &fx.tools[&case.runtime][&case.tool];
             let observed = observe(tool, &filled(&case.arguments, &root), &paths);
             let expect = &case.expect;
-            if expect.unbound {
-                assert_eq!(observed, Observation::Unbound, "{name}");
+            if let Some(refused) = &expect.refused {
+                assert!(
+                    matches!(&observed, Observation::Refused { why, .. } if why.as_str() == refused),
+                    "{name}: {observed:?}"
+                );
                 continue;
             }
             if expect.unresolved {
@@ -497,19 +534,20 @@ mod tests {
     fn an_unknown_home_leaves_tilde_unresolved() {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        let paths = launch(RuntimeKind::Hermes, &root, root.join("data"));
+        let paths = launch(RuntimeKind::Pi, &root, root.join("data"));
         for path in ["~", "~/notes.txt"] {
             assert!(matches!(
-                observe("read_file", &serde_json::json!({"path": path}), &paths),
+                observe("read", &serde_json::json!({"path": path}), &paths),
                 Observation::Unresolved { .. }
             ));
         }
     }
 
-    /// A change is committed only while the checked path still finds the same target. Swapping a parent for a link into EVY's folder
-    /// with an identical file, or a missing leaf, is a different target.
+    /// A call is allowed only while the model's own path still finds the target that was checked.
+    /// Swapping a parent, or the link the path itself names, for a link to an identical file or
+    /// to a missing leaf is a different target.
     #[test]
-    fn a_change_counts_only_while_its_checked_path_finds_the_same_target() {
+    fn a_call_counts_only_while_its_own_path_finds_the_same_target() {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let (workspace, private) = (root.join("ws"), root.join("data/private"));
@@ -519,26 +557,42 @@ mod tests {
         fs::write(workspace.join("sub/a"), "same").unwrap();
         fs::write(private.join("a"), "same").unwrap();
         let paths = launch(RuntimeKind::Pi, &workspace, root.join("data"));
-        let target = |path: &str| match observe(
-            "write",
-            &serde_json::json!({"path": path, "content": "x"}),
-            &paths,
-        ) {
+        let look = |tool: &str, path: &str| {
+            let arguments = serde_json::json!({"path": path, "content": "x"});
+            Look::of(TOOL_FACTS.rule(paths.runtime, tool), &arguments).unwrap()
+        };
+        let target = |tool: &str, path: &str| match look(tool, path).observe(&paths) {
             Observation::File(target) => target,
             other => panic!("{path}: {other:?}"),
         };
-        let (existing, missing) = (target("sub/a"), target("sub/b"));
-        assert!(reobserve(&existing, &paths) && reobserve(&missing, &paths));
+        let finds =
+            |tool: &str, path: &str, target: &Target| look(tool, path).finds(target, &paths);
+        let existing = target("write", "sub/a");
+        let missing = target("write", "sub/b");
+        assert!(finds("write", "sub/a", &existing) && finds("write", "sub/b", &missing));
         fs::write(workspace.join("sub/a"), "else").unwrap();
-        assert!(!reobserve(&existing, &paths));
+        assert!(!finds("write", "sub/a", &existing));
         fs::write(workspace.join("sub/a"), "same").unwrap();
-        assert!(reobserve(&existing, &paths));
+        assert!(finds("write", "sub/a", &existing));
+
+        let link = workspace.join("link");
+        fs::write(workspace.join("other"), "same").unwrap();
+        std::os::unix::fs::symlink(workspace.join("sub/a"), &link).unwrap();
+        for tool in ["read", "write"] {
+            let checked = target(tool, "link");
+            assert!(finds(tool, "link", &checked), "{tool}");
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(workspace.join("other"), &link).unwrap();
+            assert!(!finds(tool, "link", &checked), "{tool}");
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(workspace.join("sub/a"), &link).unwrap();
+        }
 
         fs::rename(workspace.join("sub"), workspace.join("old")).unwrap();
         std::os::unix::fs::symlink(&private, workspace.join("sub")).unwrap();
-        assert!(!reobserve(&existing, &paths));
-        assert!(!reobserve(&missing, &paths));
-        let swapped = target("sub/a");
+        assert!(!finds("write", "sub/a", &existing));
+        assert!(!finds("write", "sub/b", &missing));
+        let swapped = target("write", "sub/a");
         assert!(swapped.protected, "{swapped:?}");
 
         // Pi writes in place: another name for the file may be anywhere.

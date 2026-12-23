@@ -32,8 +32,7 @@
       "search_files": {
         "route": "file",
         "effect": "read",
-        "path": "path",
-        "default_path": "."
+        "path": "path"
       },
       "write_file": {
         "route": "file",
@@ -56,18 +55,22 @@
   },
   "files": {
     "nature": "workspace",
-    "rewrites": {
+    "rules": {
       "pi": {
         "characters": ["\u00a0", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000"],
         "missing_read": [" am.", " pm.", "'"],
         "missing_read_non_ascii": true,
-        "strip_prefix": "@"
+        "strip_prefix": "@",
+        "absolute_only": false,
+        "lexical_parents": true
       },
       "hermes": {
         "characters": [],
         "missing_read": [],
         "missing_read_non_ascii": false,
-        "strip_prefix": null
+        "strip_prefix": null,
+        "absolute_only": true,
+        "lexical_parents": false
       }
     }
   },
