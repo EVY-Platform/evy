@@ -259,8 +259,8 @@ struct Manifest {
     golden: Vec<Golden>,
     heads: Vec<ManifestHead>,
     /// The frozen split the models were trained on. Training provenance only.
-    #[allow(dead_code, reason = "training provenance, never read by the host")]
-    split_manifest_sha256: String,
+    #[serde(rename = "split_manifest_sha256")]
+    _split_manifest_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,8 +302,9 @@ struct ManifestHead {
 pub(super) struct Golden {
     pub id: String,
     pub probabilities: BTreeMap<String, Vec<f64>>,
-    #[allow(dead_code, reason = "which development split or fixture it came from")]
-    pub source: String,
+    /// Which development split or fixture it came from.
+    #[serde(rename = "source")]
+    _source: String,
     pub vector: Vec<String>,
 }
 

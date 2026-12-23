@@ -37,15 +37,15 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-#[allow(dead_code, reason = "each test binary uses a different part")]
+#[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
+use evy_test_support::processes::{RuntimeGuard, kill, processes_under};
+use evy_test_support::timing::TIMING;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
     ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, live_config, live_settings,
     refuse_approval_log, workspace,
 };
-use support::processes::{RuntimeGuard, processes_under};
-use support::timing::TIMING;
 
 /// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
 /// ([`TIMING`]): startup, switches and turns get the live bound (the first turn after a switch may
@@ -784,13 +784,11 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
     guard.assert_none_left().await;
 }
 
-#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_runtime(dir: &Dir) {
     let processes = processes_under(std::slice::from_ref(&dir.path));
     assert!(!processes.is_empty(), "no runtime process to kill");
     for (pid, _) in &processes {
-        // SAFETY: `kill` signals one process; no memory is involved.
-        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+        kill(*pid);
     }
     eprintln!("killed {processes:?}");
 }
@@ -805,7 +803,6 @@ fn runtime_processes(dir: &Dir) -> String {
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
 /// running the turn).
-#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_hermes_acp(dir: &Dir) {
     let acp: Vec<_> = processes_under(std::slice::from_ref(&dir.path))
         .into_iter()
@@ -813,8 +810,7 @@ fn kill_hermes_acp(dir: &Dir) {
         .collect();
     assert!(!acp.is_empty(), "no Hermes ACP process to kill");
     for (pid, _) in &acp {
-        // SAFETY: `kill` signals one process; no memory is involved.
-        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+        kill(*pid);
     }
     eprintln!("killed the ACP process(es) {acp:?}");
 }

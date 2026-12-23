@@ -22,17 +22,17 @@ use serde_json::Value;
 mod browser_fixture;
 use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, ThrowawayBrowser};
 
-#[allow(
+#[expect(
     dead_code,
     reason = "each binary uses a different part of the test helpers"
 )]
 mod support;
+use evy_test_support::processes::RuntimeGuard;
+use evy_test_support::timing::TIMING;
 use support::live::{
     Dir, assert_audited, host_config, run_turn, send_prompt, shut_down, wait_until_ready,
 };
-use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
-use support::timing::TIMING;
 
 /// Plays one scenario per prompt, one call per completion. `{public}`, `{bank}`, `{vault}`,
 /// `{page}` and the fixture's elements are filled from the sites' addresses and the replies so far.
@@ -46,10 +46,6 @@ struct BrowserScript {
 
 /// Each tool result's text, as the runtime gave it to the model (Hermes wraps it in JSON, inside
 /// a block that marks it as untrusted data).
-#[expect(
-    clippy::string_slice,
-    reason = "both indices are find results for ASCII braces"
-)]
 fn result_texts(turn: &Turn<'_>) -> Vec<String> {
     turn.results
         .iter()
@@ -64,9 +60,10 @@ fn result_texts(turn: &Turn<'_>) -> Vec<String> {
                 other => other.to_string(),
             };
             let wrapped = match (content.find('{'), content.rfind('}')) {
-                (Some(start), Some(end)) if start < end => &content[start..=end],
-                _ => content.as_str(),
-            };
+                (Some(start), Some(end)) => content.get(start..=end),
+                _ => None,
+            }
+            .unwrap_or(&content);
             match serde_json::from_str::<Value>(wrapped) {
                 Ok(Value::Object(wrapped)) => wrapped
                     .values()
@@ -110,7 +107,6 @@ impl BrowserScript {
     }
 
     /// `arguments` with every placeholder filled; `None` while a reply it needs is missing.
-    #[expect(clippy::string_slice, reason = "the index ends a whole find match")]
     fn fill(&self, arguments: &Value, texts: &[String]) -> Option<Value> {
         let mut text = self.text(&arguments.to_string());
         if text.contains("\"{page}\"") {
@@ -130,8 +126,8 @@ impl BrowserScript {
             }
             let uid = texts.iter().rev().find_map(|reply| {
                 let line = reply.lines().find(|line| line.contains(element.as_str()))?;
-                let at = line.find(&BROWSER.uid_prefix)? + BROWSER.uid_prefix.len();
-                line[at..].split_whitespace().next().map(str::to_owned)
+                let (_, uid) = line.split_once(&BROWSER.uid_prefix)?;
+                uid.split_whitespace().next().map(str::to_owned)
             })?;
             text = text.replace(&placeholder, &uid);
         }

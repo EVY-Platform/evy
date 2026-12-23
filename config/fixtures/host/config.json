@@ -1,46 +1,4 @@
 {
-  "layout": {
-    "data_dir": "/d",
-    "host_name": "A",
-    "paths": {
-      "lock_file": "/d/host.lock",
-      "secret_key": "/d/secret.key",
-      "db": "/d/evy.db",
-      "sync_addr": "/d/sync.addr",
-      "host_log": "/d/logs/host.log",
-      "ollama_log": "/d/logs/ollama.log",
-      "pi_home": "/d/runtimes/pi/home",
-      "pi_workspace": "/d/runtimes/pi/workspace",
-      "hermes_data": "/d/runtimes/hermes/data",
-      "hermes_workspace": "/d/runtimes/hermes/workspace",
-      "permissions_dir": "/d/permissions",
-      "permissions_db": "/d/permissions/permissions.sqlite3"
-    },
-    "created_root": "host",
-    "private_dir_mode": "700",
-    "loose_dir_mode": "755"
-  },
-  "secret_key": {
-    "created_root": "nested",
-    "file": "secret.key",
-    "hex_chars": 64,
-    "mode": "600",
-    "short_id_chars": 8,
-    "interrupted": {
-      "file": ".secret.key.interrupted.tmp",
-      "content": "4f"
-    },
-    "stale": {
-      "file": ".secret.key.deadbeef.tmp",
-      "content": "abababababababababababababababababababababababababababababababab"
-    },
-    "rounds": 20,
-    "launchers": 8,
-    "invalid": [
-      "not hex",
-      "abcd"
-    ]
-  },
   "peer_addrs": {
     "valid": {
       "input": "abc=127.0.0.1:4000",

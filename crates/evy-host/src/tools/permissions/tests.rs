@@ -13,7 +13,7 @@ use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime_names::RuntimeKind;
 use crate::tools::{ToolRequest, ToolServer};
 
-/// `config/fixtures/host/tools.json`.
+/// `config/fixtures/host/tools.json` (the sections these tests read).
 #[derive(Deserialize)]
 struct ToolsFixture {
     foreign_origin: String,
@@ -53,22 +53,10 @@ struct Fixture {
 }
 
 static TOOLS: LazyLock<ToolsFixture> = LazyLock::new(|| {
-    #[derive(Deserialize)]
-    struct Checked {
-        #[serde(flatten)]
-        fixture: ToolsFixture,
-        #[serde(flatten)]
-        #[expect(
-            clippy::zero_sized_map_values,
-            reason = "serde flatten sink that accepts the fixture's other keys"
-        )]
-        _rest: BTreeMap<String, IgnoredAny>,
-    }
-    let checked: Checked = serde_json::from_str(include_str!(
+    serde_json::from_str(include_str!(
         "../../../../../config/fixtures/host/tools.json"
     ))
-    .unwrap();
-    checked.fixture
+    .unwrap()
 });
 
 fn fx() -> &'static Fixture {

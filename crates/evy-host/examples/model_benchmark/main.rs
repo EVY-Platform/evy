@@ -24,7 +24,7 @@ use evy_host::intent_benchmark as bench;
 use serde::Serialize;
 use serde_json::json;
 
-#[allow(dead_code, reason = "tests/benchmark_cases.rs reads the rest")]
+#[expect(dead_code, reason = "tests/benchmark_cases.rs reads the rest")]
 mod cases;
 use cases::{INTENT, Op, PAGES, Site, cases, critical, root, verify};
 

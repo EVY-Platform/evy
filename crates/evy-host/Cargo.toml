@@ -59,7 +59,7 @@ path = "src/lib.rs"
 # Scriptable ACP agent used by acp/engine tests (`env!("CARGO_BIN_EXE_evy-fake-agent")`).
 [[bin]]
 name = "evy-fake-agent"
-path = "src/bin/evy-fake-agent.rs"
+path = "src/bin/evy-fake-agent/main.rs"
 required-features = ["test-support"]
 
 # The host's classifier and decision logic over JSON lines, for the training scripts

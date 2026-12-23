@@ -252,9 +252,8 @@ enum Step {
     /// what it holds.
     WriteJson {
         write_json: String,
-        #[serde(default)]
-        #[allow(dead_code, reason = "documentation inside the resource")]
-        why: Option<String>,
+        #[serde(default, rename = "why")]
+        _why: Option<String>,
         value: Value,
     },
 }
@@ -1022,7 +1021,7 @@ async fn command_output(
         output.with_context(|| format!("running {program}"))
     } else {
         if let Some(group) = group {
-            super::process::signal_group(group, libc::SIGKILL);
+            super::process::signal_group(group, rustix::process::Signal::KILL);
         }
         bail!("{} took longer than {timeout:?}", argv.join(" "))
     }

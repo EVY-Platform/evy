@@ -52,15 +52,16 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-#[allow(dead_code, reason = "each test binary uses a different part")]
+#[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use evy_test_support::faults::{self, Write, WriteFault};
+use evy_test_support::processes::alive;
+use evy_test_support::timing::TIMING;
 use support::engine_events::{
     TurnReply, is_admission, is_message_chunk, is_thought_chunk, is_turn_end,
 };
 use support::integrity;
 use support::live::{APPROVAL_TEXT, own_stop_error};
-use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -1056,12 +1057,6 @@ fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
     let addrs: Vec<SocketAddr> = text.lines().map(|l| l.parse().unwrap()).collect();
     assert!(!addrs.is_empty(), "no sync address in {}", dir.display());
     addrs
-}
-
-#[expect(unsafe_code, reason = "libc::kill FFI call")]
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 /// The stopped host no longer holds its data dir. Tests share one process: a child that another

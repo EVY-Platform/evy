@@ -1,0 +1,512 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::config::Environment;
+use crate::config::defaults::EnvTarget;
+use crate::config::environment::name;
+use crate::config::timing::millis;
+
+/// `config/fixtures/host/intent.json`.
+#[derive(Deserialize)]
+struct Fixture {
+    fake: FakeSettings,
+    input: Input,
+    replies: Replies,
+    page: PageFixture,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageFixture {
+    address: String,
+    title: String,
+    subject: String,
+    replies: PageReplies,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageReplies {
+    valid: String,
+    /// Not exactly one word the schema offers.
+    outside: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FakeSettings {
+    bind: String,
+    /// `{addr}` is the bound address.
+    endpoint: String,
+    /// The same address as an agent origin EVY does not manage (`EVY_OLLAMA_URL` over
+    /// https), as a remote one is.
+    remote_endpoint: String,
+    version: String,
+    requires: String,
+    /// A least version no Ollama has yet.
+    newer_requires: String,
+    digest: String,
+    agent_model: String,
+    /// A `/api/chat` reply whose `message.content` each test fills.
+    envelope: Value,
+    #[serde(rename = "timeout_ms", deserialize_with = "millis")]
+    timeout: Duration,
+    /// Longer than the timeout.
+    #[serde(rename = "delay_ms", deserialize_with = "millis")]
+    delay: Duration,
+    filler: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    text: String,
+    /// The part of `text` inside quotation marks.
+    quoted: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replies {
+    valid: Value,
+    malformed: String,
+    schema_violating: Value,
+    foreign_evidence: Value,
+    quoted_evidence: Value,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../../config/fixtures/host/intent.json"
+    ))
+    .unwrap()
+});
+
+/// What the fixture Ollama answers on `/api/chat`.
+#[derive(Clone)]
+enum Reply {
+    /// The envelope with this `message.content`.
+    Content(String),
+    Body(Value),
+    Status(StatusCode),
+    /// `Content` after a delay.
+    Late(Duration, String),
+}
+
+struct Fake {
+    reply: Mutex<Reply>,
+    installed: bool,
+    requires: String,
+    chats: Mutex<Vec<Value>>,
+    /// Every request on any path.
+    hits: AtomicUsize,
+}
+
+impl Fake {
+    fn new(reply: Reply) -> Arc<Fake> {
+        Arc::new(Fake {
+            reply: Mutex::new(reply),
+            installed: true,
+            requires: FX.fake.requires.clone(),
+            chats: Mutex::default(),
+            hits: AtomicUsize::default(),
+        })
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+fn envelope(content: &str) -> Value {
+    let mut body = FX.fake.envelope.clone();
+    body["message"]["content"] = content.into();
+    body
+}
+
+async fn chat(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -> Response {
+    f.hits.fetch_add(1, Ordering::SeqCst);
+    f.chats.lock().unwrap().push(body);
+    let reply = f.reply.lock().unwrap().clone();
+    match reply {
+        Reply::Content(content) => axum::Json(envelope(&content)).into_response(),
+        Reply::Body(body) => axum::Json(body).into_response(),
+        Reply::Status(status) => status.into_response(),
+        Reply::Late(delay, content) => {
+            tokio::time::sleep(delay).await;
+            axum::Json(envelope(&content)).into_response()
+        }
+    }
+}
+
+async fn version(State(f): State<Arc<Fake>>) -> Response {
+    f.hits.fetch_add(1, Ordering::SeqCst);
+    axum::Json(json!({ "version": FX.fake.version })).into_response()
+}
+
+async fn tags(State(f): State<Arc<Fake>>) -> Response {
+    f.hits.fetch_add(1, Ordering::SeqCst);
+    let model = FX.fake.agent_model.clone();
+    let models: Vec<Value> = (f.installed.then_some(model).into_iter())
+        .map(|m| json!({ "name": m, "model": m, "digest": FX.fake.digest }))
+        .collect();
+    axum::Json(json!({ "models": models })).into_response()
+}
+
+async fn show(State(f): State<Arc<Fake>>) -> Response {
+    f.hits.fetch_add(1, Ordering::SeqCst);
+    if !f.installed {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    axum::Json(json!({ "requires": f.requires })).into_response()
+}
+
+async fn other(State(f): State<Arc<Fake>>) -> Response {
+    f.hits.fetch_add(1, Ordering::SeqCst);
+    StatusCode::NOT_FOUND.into_response()
+}
+
+/// Serve `fake` on a loopback port; returns its origin URL.
+async fn serve(fake: Arc<Fake>) -> String {
+    let paths = &OLLAMA.paths;
+    let app = Router::new()
+        .route(paths.chat, post(chat))
+        .route(paths.version, get(version))
+        .route(paths.tags, get(tags))
+        .route(paths.show, post(show))
+        .fallback(other)
+        .with_state(fake);
+    let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
+}
+
+fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
+    let env = Environment::empty()
+        .with(name(EnvTarget::OllamaUrl), endpoint)
+        .with(name(EnvTarget::Model), &FX.fake.agent_model);
+    Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
+        if let Some(timeout) = timeout {
+            o.timing.intent.timeout = timeout;
+            o.timing.page_subject.timeout = timeout;
+        }
+    })
+    .unwrap()
+}
+
+async fn extract_with(reply: Reply) -> (Result<Candidates, Failure>, Arc<Fake>) {
+    let fake = Fake::new(reply);
+    let endpoint = serve(fake.clone()).await;
+    let result = OllamaExtractor::new(&settings(&endpoint, None))
+        .run(&FX.input.text)
+        .await;
+    (result, fake)
+}
+
+fn page() -> PageQuestion {
+    PageQuestion {
+        address: FX.page.address.clone(),
+        title: Some(FX.page.title.clone()),
+    }
+}
+
+async fn name_with(
+    reply: Reply,
+    page: &PageQuestion,
+    timeout: Option<Duration>,
+) -> (Result<String, Failure>, Arc<Fake>) {
+    let fake = Fake::new(reply);
+    let endpoint = serve(fake.clone()).await;
+    let result = OllamaExtractor::new(&settings(&endpoint, timeout))
+        .name_page(page)
+        .await;
+    (result, fake)
+}
+
+#[tokio::test]
+async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
+    let reply = Reply::Content(FX.page.replies.valid.clone());
+    let (result, fake) = name_with(reply, &page(), None).await;
+    assert_eq!(result.unwrap(), FX.page.subject);
+    let chats = fake.chats.lock().unwrap();
+    let [body] = chats.as_slice() else {
+        panic!("one call: {chats:?}");
+    };
+    let contract = &*PAGE_SUBJECT;
+    assert_eq!(body["model"], FX.fake.agent_model.as_str());
+    assert_eq!(body["format"], contract.schema);
+    assert_eq!(body["stream"], json!(false));
+    assert!(body.get("tools").is_none());
+    assert_eq!(body["options"], json!(contract.options));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["content"], contract.system.join("\n"));
+    let user = messages[1]["content"].as_str().unwrap();
+    assert!(user.contains(&FX.page.address) && user.contains(&FX.page.title));
+}
+
+#[tokio::test]
+async fn page_subject_a_word_outside_the_schema_gives_nothing() {
+    for reply in &FX.page.replies.outside {
+        let (result, _) = name_with(Reply::Content(reply.clone()), &page(), None).await;
+        assert_eq!(result, Err(Failure::InvalidReply), "{reply}");
+    }
+    let (result, _) = name_with(Reply::Status(StatusCode::NOT_FOUND), &page(), None).await;
+    assert_eq!(result, Err(Failure::MissingWeights));
+}
+
+#[tokio::test]
+async fn page_subject_is_bounded_in_size_and_time() {
+    let limits = Settings::defaults().engine().page_subject.limits;
+    let long = PageQuestion {
+        address: format!(
+            "{}{}",
+            FX.page.address,
+            FX.fake.filler.repeat(limits.max_field_bytes)
+        ),
+        title: Some(FX.fake.filler.repeat(limits.max_field_bytes)),
+    };
+    let reply = Reply::Content(FX.page.replies.valid.clone());
+    let (result, fake) = name_with(reply, &long, None).await;
+    assert!(result.is_ok());
+    let sent = fake.chats.lock().unwrap()[0].to_string();
+    assert!(sent.len() <= limits.max_request_bytes);
+    assert!(!sent.contains(long.title.as_deref().unwrap()));
+
+    let mut body = envelope(&FX.page.replies.valid);
+    body["padding"] = FX.fake.filler.repeat(limits.max_response_bytes).into();
+    let (result, _) = name_with(Reply::Body(body), &page(), None).await;
+    assert_eq!(result, Err(Failure::OversizedReply));
+
+    let late = Reply::Late(FX.fake.delay, FX.page.replies.valid.clone());
+    let (result, _) = name_with(late, &page(), Some(FX.fake.timeout)).await;
+    assert_eq!(result, Err(Failure::Timeout));
+}
+
+#[tokio::test]
+async fn page_subject_a_remote_origin_receives_nothing() {
+    let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
+    let endpoint = serve(fake.clone()).await;
+    let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
+    let settings = settings(&endpoint, None);
+    let extractor = OllamaExtractor::with(
+        remote,
+        settings.model().id(),
+        &settings.engine().intent,
+        &settings.engine().page_subject,
+        settings.model().timing(),
+    );
+    assert_eq!(
+        extractor.name_page(&page()).await,
+        Err(Failure::NotLoopback)
+    );
+    assert_eq!(fake.hits(), 0);
+}
+
+#[tokio::test]
+async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
+    let reply = FX.replies.valid.to_string();
+    let fake = Fake::new(Reply::Content(reply.clone()));
+    let settings = settings(&serve(fake.clone()).await, None);
+    let result = OllamaExtractor::new(&settings).run(&FX.input.text).await;
+    assert_eq!(result.unwrap(), Candidates::parse(&reply).unwrap());
+    let chats = fake.chats.lock().unwrap();
+    let [body] = chats.as_slice() else {
+        panic!("one call: {chats:?}");
+    };
+    assert_eq!(settings.model().id(), FX.fake.agent_model);
+    assert_eq!(body["model"], json!(settings.model().id()));
+    assert_eq!(body["stream"], json!(false));
+    assert_eq!(body["think"], json!(INTENT.think));
+    assert_eq!(body["format"], INTENT.schema);
+    assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
+    assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
+    for absent in ["tools", "keep_alive", "context"] {
+        assert!(body.get(absent).is_none(), "{absent}");
+    }
+    let messages = body["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, [&INTENT.roles.system, &INTENT.roles.user]);
+    assert_eq!(messages[0]["content"], json!(INTENT.system.join("\n")));
+    let user = messages[1]["content"].as_str().unwrap();
+    let sections: Vec<&str> = user.split(&INTENT.user.separator).collect();
+    assert_eq!(sections.len(), 3, "message, quoted text, no selections");
+    assert!(
+        sections[0].contains(&FX.input.text),
+        "the message, verbatim"
+    );
+    assert!(
+        sections[1].contains(&fill(
+            &INTENT.user.quoted_item,
+            &[("text", &FX.input.quoted)]
+        )),
+        "the quoted text, apart"
+    );
+    assert!(!sections[1].contains(&FX.input.text));
+    assert_eq!(sections[2], INTENT.user.no_selections);
+}
+
+#[tokio::test]
+async fn intent_malformed_and_schema_violating_replies_give_nothing() {
+    let (result, _) = extract_with(Reply::Content(FX.replies.malformed.clone())).await;
+    assert_eq!(result, Err(Failure::InvalidReply));
+    let violating = FX.replies.schema_violating.to_string();
+    let (result, _) = extract_with(Reply::Content(violating)).await;
+    assert_eq!(result, Err(Failure::InvalidReply));
+    let (result, _) = extract_with(Reply::Body(json!({ "done": true }))).await;
+    assert_eq!(result, Err(Failure::InvalidReply));
+}
+
+#[tokio::test]
+async fn intent_evidence_outside_the_owners_words_gives_nothing() {
+    for reply in [&FX.replies.foreign_evidence, &FX.replies.quoted_evidence] {
+        let (result, _) = extract_with(Reply::Content(reply.to_string())).await;
+        assert_eq!(result, Err(Failure::InvalidEvidence));
+    }
+}
+
+#[tokio::test]
+async fn intent_oversized_reply_gives_nothing() {
+    let limit = Settings::defaults()
+        .engine()
+        .intent
+        .limits
+        .max_response_bytes;
+    let mut reply: Candidates = serde_json::from_value(FX.replies.valid.clone()).unwrap();
+    let filler = &FX.fake.filler;
+    reply.unresolved = vec![filler.repeat(limit / filler.len() + 1)];
+    let content = serde_json::to_string(&reply).unwrap();
+    let (result, _) = extract_with(Reply::Content(content)).await;
+    assert_eq!(result, Err(Failure::OversizedReply));
+}
+
+#[tokio::test]
+async fn intent_late_reply_times_out() {
+    let fake = Fake::new(Reply::Late(FX.fake.delay, FX.replies.valid.to_string()));
+    let endpoint = serve(fake).await;
+    let extractor = OllamaExtractor::new(&settings(&endpoint, Some(FX.fake.timeout)));
+    let started = tokio::time::Instant::now();
+    assert_eq!(extractor.run(&FX.input.text).await, Err(Failure::Timeout));
+    assert!(started.elapsed() < FX.fake.delay);
+}
+
+#[tokio::test]
+async fn intent_http_errors_give_nothing() {
+    let (result, _) = extract_with(Reply::Status(StatusCode::NOT_FOUND)).await;
+    assert_eq!(result, Err(Failure::MissingWeights));
+    let (result, _) = extract_with(Reply::Status(StatusCode::INTERNAL_SERVER_ERROR)).await;
+    assert_eq!(result, Err(Failure::Unsupported));
+    let (result, _) = extract_with(Reply::Status(StatusCode::TEMPORARY_REDIRECT)).await;
+    assert_eq!(result, Err(Failure::Unreachable));
+}
+
+#[tokio::test]
+async fn intent_a_reply_that_filled_the_context_gives_nothing() {
+    let mut body = envelope(&FX.replies.valid.to_string());
+    body["prompt_eval_count"] = json!(INTENT.options.num_ctx);
+    let (result, _) = extract_with(Reply::Body(body)).await;
+    assert_eq!(result, Err(Failure::Truncated));
+}
+
+#[tokio::test]
+async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
+    let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let remote = fill(&FX.fake.remote_endpoint, &[("addr", &addr)]);
+    let settings = settings(&remote, None);
+    assert_eq!(
+        settings.model().ollama().management(),
+        OllamaManagement::External
+    );
+    let extractor = OllamaExtractor::new(&settings);
+    assert_eq!(
+        extractor.run(&FX.input.text).await,
+        Err(Failure::NotLoopback)
+    );
+    assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
+    assert!(
+        futures::FutureExt::now_or_never(listener.accept()).is_none(),
+        "nothing connected to the agent's origin"
+    );
+}
+
+#[tokio::test]
+async fn intent_a_message_over_budget_is_unresolved_and_never_sent() {
+    let fake = Fake::new(Reply::Content(FX.replies.valid.to_string()));
+    let endpoint = serve(fake.clone()).await;
+    let settings = settings(&endpoint, None);
+    let limit = settings.engine().intent.limits.max_request_bytes;
+    let filler = &FX.fake.filler;
+    // The decisive request comes last, after the budget.
+    let message = format!("{}{}", filler.repeat(limit / filler.len()), FX.input.text);
+    let candidates = OllamaExtractor::new(&settings).run(&message).await.unwrap();
+    assert!(candidates.requests.is_empty());
+    assert_eq!(
+        candidates.unresolved,
+        std::slice::from_ref(&INTENT.over_budget)
+    );
+    assert_eq!(fake.hits(), 0);
+}
+
+#[tokio::test]
+async fn intent_probe_tells_missing_weights_from_an_unsupported_build() {
+    let ready = Fake::new(Reply::Status(StatusCode::NOT_FOUND));
+    let endpoint = serve(ready.clone()).await;
+    let probe = OllamaExtractor::new(&settings(&endpoint, None))
+        .probe()
+        .await;
+    assert_eq!(probe.failure, None);
+    assert_eq!(probe.version.as_deref(), Some(FX.fake.version.as_str()));
+    assert_eq!(probe.digest.as_deref(), Some(FX.fake.digest.as_str()));
+    assert!(
+        ready.chats.lock().unwrap().is_empty(),
+        "a probe loads nothing"
+    );
+
+    let missing = Arc::new(Fake {
+        installed: false,
+        ..Arc::into_inner(Fake::new(Reply::Status(StatusCode::NOT_FOUND))).unwrap()
+    });
+    let endpoint = serve(missing).await;
+    let probe = OllamaExtractor::new(&settings(&endpoint, None))
+        .probe()
+        .await;
+    assert_eq!(probe.failure, Some(Failure::MissingWeights));
+
+    let old = Arc::new(Fake {
+        requires: FX.fake.newer_requires.clone(),
+        ..Arc::into_inner(Fake::new(Reply::Status(StatusCode::NOT_FOUND))).unwrap()
+    });
+    let endpoint = serve(old).await;
+    let probe = OllamaExtractor::new(&settings(&endpoint, None))
+        .probe()
+        .await;
+    assert_eq!(probe.failure, Some(Failure::Unsupported));
+    assert!(probe.digest.is_some());
+}
+
+#[tokio::test]
+async fn intent_unreachable_ollama_gives_nothing() {
+    let addr = std::net::TcpListener::bind(&FX.fake.bind)
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let endpoint = fill(&FX.fake.endpoint, &[("addr", &addr.to_string())]);
+    let extractor = OllamaExtractor::new(&settings(&endpoint, None));
+    assert_eq!(
+        extractor.run(&FX.input.text).await,
+        Err(Failure::Unreachable)
+    );
+    assert_eq!(extractor.probe().await.failure, Some(Failure::Unreachable));
+}

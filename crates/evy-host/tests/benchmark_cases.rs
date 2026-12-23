@@ -7,7 +7,7 @@ use evy_host::intent_benchmark as bench;
 use serde_json::{Value, json};
 
 #[path = "../examples/model_benchmark/cases.rs"]
-#[allow(dead_code, reason = "the benchmark uses the rest")]
+#[expect(dead_code, reason = "the benchmark uses the rest")]
 mod cases;
 use cases::{Expected, PAGES, cases, critical, verify};
 

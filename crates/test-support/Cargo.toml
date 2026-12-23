@@ -11,8 +11,8 @@ rust-version.workspace = true
 # feature (the fake runtime, the engine hooks), so no production build has them.
 [dependencies]
 evy-host = { workspace = true, features = ["test-support"] }
-libc.workspace = true
 rusqlite.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true

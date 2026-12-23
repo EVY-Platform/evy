@@ -77,8 +77,9 @@ pub(super) struct FeatureField {
     /// Every input is categorical; deserialising rejects any other type.
     #[serde(rename = "type")]
     pub kind: FeatureKind,
-    #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
-    pub producer: String,
+    /// Provenance, audited by the training pipeline.
+    #[serde(rename = "producer")]
+    _producer: String,
     pub values: Vec<String>,
     /// The value an absent fact takes. Absent evidence is never the same as verified absence.
     pub missing: String,
@@ -149,9 +150,8 @@ mod tests {
         features: Map<String, Value>,
         vector: Vec<String>,
         /// Grant state is not a feature: examples that differ only here encode identically.
-        #[serde(default)]
-        #[allow(dead_code, reason = "deserialized only to accept the fixture field")]
-        grant: Option<String>,
+        #[serde(default, rename = "grant")]
+        _grant: Option<String>,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {

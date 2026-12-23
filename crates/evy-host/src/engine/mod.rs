@@ -8,16 +8,13 @@
 //! - **The loop never waits.** Long work (prepare, start, stop, import, load) runs in spawned
 //!   tasks that report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always
 //!   handled promptly and a late answer for an abandoned operation is recognised and dropped.
-//! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
-//!   connection in `Runtime::Running`; a planned stop moves it out of that state first), fail any
-//!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
-//!   `Failed`. `RestartRuntime` resets the counter.
 //! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
 //!   cursors, peers and `Event::StoreChanged` are refreshed at most every
 //!   [`EngineSettings::refresh_interval`], so a sync backlog of thousands of records does not
 //!   rebuild the snapshot per record.
-//! - **Elsewhere:** runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and
-//!   permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! - **Elsewhere:** starting, stopping and restarting the runtime in `supervise.rs`, runtime
+//!   switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
+//!   `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 //! - **Shutdown:** cancel the active turn and wait up to [`EngineSettings::shutdown_turn_wait`] →
 //!   shut down the ACP connection → `stop()` both adapters → close sync → stop the history worker
 //!   → release the lock → resolve `done`. Ollama keeps running.
@@ -25,6 +22,9 @@
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
 //!   resolves. After `Shutdown` the graceful stop carries on with no sender left.
+//!
+//! [`EngineSettings::refresh_interval`]: crate::config::EngineSettings::refresh_interval
+//! [`EngineSettings::shutdown_turn_wait`]: crate::config::EngineSettings::shutdown_turn_wait
 
 mod approval;
 mod classifier;
@@ -35,6 +35,7 @@ mod history;
 mod hooks;
 pub(crate) mod intent;
 pub(crate) mod operations;
+mod parts;
 mod peers;
 pub(crate) mod policy;
 #[cfg(feature = "test-support")]
@@ -42,6 +43,7 @@ mod records;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;
+mod supervise;
 mod switch;
 mod texts;
 mod turn;
@@ -54,6 +56,9 @@ pub use clock::Clock;
 #[cfg(feature = "test-support")]
 pub use clock::ClockHand;
 pub use history::Gate;
+pub use parts::{EngineHooks, EngineParts, Projected};
+#[cfg(feature = "test-support")]
+pub use parts::{HookWatch, Observed};
 #[cfg(feature = "test-support")]
 pub use records::{AuditRecord, PermissionRecords};
 
@@ -66,9 +71,8 @@ use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use futures::FutureExt as _;
 use iroh::SecretKey;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -76,19 +80,13 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, TurnEvent};
-use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot, RuntimeState};
-use crate::config::{
-    Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
-};
-use crate::host_rank::{self, HostRank, HostRankSample};
+use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
+use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of, short_id};
+use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
-use crate::model::{ModelManager, OllamaConfig, OllamaManager};
+use crate::model::ModelManager;
 use crate::record::Record;
-#[cfg(feature = "test-support")]
-use crate::runtime::endpoints::HookEndpoint;
-use crate::runtime::hermes::HermesAdapter;
-use crate::runtime::install::{HostEnvironment, ProgressSink};
-use crate::runtime::pi::PiAdapter;
+use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
 use crate::runtime_names::RuntimeKind;
@@ -111,9 +109,10 @@ pub(crate) fn force_contracts() {
 }
 
 use history::HistoryWorker;
-use intent::{IntentExtractor, PageNamer};
+use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
+use supervise::{AfterStop, Runtime, StartReason};
 use switch::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
@@ -130,173 +129,6 @@ pub struct EngineHandle {
     pub history: mpsc::UnboundedSender<HistoryRequest>,
     /// Resolves when shutdown has fully finished (also if the engine loop ends for any reason).
     pub done: oneshot::Receiver<()>,
-}
-
-#[expect(
-    missing_debug_implementations,
-    reason = "a bag of injected trait objects"
-)]
-pub struct EngineParts {
-    /// One adapter per runtime kind (both kinds are required).
-    pub adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
-    /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
-    pub model: Arc<dyn ModelManager>,
-    pub sync: SyncConfig,
-    #[cfg(feature = "test-support")]
-    pub hooks: EngineHooks,
-    #[cfg(not(feature = "test-support"))]
-    hooks: EngineHooks,
-    /// The system's, unless a test moves time itself.
-    pub clock: Clock,
-    intent: Arc<dyn IntentExtractor>,
-    /// Names what a web page is about, once per site.
-    pages: Arc<dyn PageNamer>,
-    classifier: ClassifierSource,
-}
-
-enum ClassifierSource {
-    /// No classifier was given: steps are decided without one.
-    Absent,
-    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
-    Packaged,
-    #[cfg(feature = "test-support")]
-    Ready(Arc<dyn classifier::Score>),
-}
-
-impl EngineParts {
-    pub fn new(
-        adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
-        model: Arc<dyn ModelManager>,
-        sync: SyncConfig,
-    ) -> Self {
-        EngineParts {
-            adapters,
-            model,
-            sync,
-            hooks: EngineHooks::default(),
-            clock: Clock::system(),
-            intent: Arc::new(intent::Unavailable),
-            pages: Arc::new(intent::Unavailable),
-            classifier: ClassifierSource::Absent,
-        }
-    }
-
-    /// Load the packaged classifier at startup, as [`Engine::start`] does. The library comes
-    /// from `HostConfig::classifier_library`, else the data directory.
-    #[must_use]
-    pub fn with_packaged_classifier(mut self) -> Self {
-        self.classifier = ClassifierSource::Packaged;
-        self
-    }
-
-    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
-        self.pages = pages;
-        self
-    }
-
-    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
-        self.with_intent(local.clone()).with_page_namer(local)
-    }
-
-    pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
-        self.intent = intent;
-        self
-    }
-}
-
-/// Test-only knobs. The defaults change nothing.
-#[derive(Clone, Debug, Default)]
-pub struct EngineHooks {
-    /// Supply a fixed rank instead of sampling the machine running the test.
-    pub host_rank: Option<HostRank>,
-    /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
-    /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
-    pub die_before_commit: Arc<AtomicBool>,
-    /// Supervised restart delays instead of [`EngineSettings::restart_backoff`] (the attempt count is the length).
-    pub restart_backoff: Option<Vec<Duration>>,
-    /// Each history read first waits for one message on this gate (or for its sender to be
-    /// dropped), so a test can hold a read open.
-    pub history_gate: Option<Gate>,
-    /// Receives every operation whose classifier inputs the engine projected, whether or not
-    /// the classifier is running. An observed start sets it, replacing any other.
-    pub projected: Option<mpsc::UnboundedSender<Projected>>,
-}
-
-/// One operation whose classifier inputs the engine projected.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Projected {
-    pub operation: String,
-    pub tool: String,
-}
-
-/// What a test reads of a started engine besides its handle
-/// ([`Engine::start_observed`], [`Engine::start_with_observed`]).
-#[cfg(feature = "test-support")]
-#[derive(Debug)]
-pub struct Observed {
-    /// The engine's own store: reads see its state and writes reach its commit feed.
-    pub store: Arc<Store>,
-    /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
-    /// the way a runtime does.
-    pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
-    /// The private permission route of the launch that runs now, to call it the way that
-    /// launch's hook does.
-    pub hook: HookWatch,
-    projected: mpsc::UnboundedReceiver<Projected>,
-}
-
-#[cfg(feature = "test-support")]
-impl Observed {
-    /// The next operation the engine projects for the classifier (`None`: the engine is gone).
-    pub async fn next_projected(&mut self) -> Option<Projected> {
-        self.projected.recv().await
-    }
-
-    /// Every operation the engine projected for the classifier since the last call.
-    pub fn take_projected(&mut self) -> Vec<Projected> {
-        std::iter::from_fn(|| self.projected.try_recv().ok()).collect()
-    }
-
-    fn of(
-        store: &Arc<Store>,
-        tools: &ToolServer,
-        projected: mpsc::UnboundedReceiver<Projected>,
-    ) -> Observed {
-        let all = |endpoint: &dyn Fn(RuntimeKind) -> (String, String)| {
-            RuntimeKind::ALL
-                .into_iter()
-                .map(|kind| (kind, endpoint(kind)))
-                .collect()
-        };
-        Observed {
-            projected,
-            store: store.clone(),
-            tool_endpoints: all(&|kind| {
-                let endpoint = tools.endpoint(kind);
-                (endpoint.url().to_owned(), endpoint.authorization())
-            }),
-            hook: HookWatch(tools.hook_watch()),
-        }
-    }
-}
-
-/// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
-#[cfg(feature = "test-support")]
-pub struct HookWatch(Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>);
-
-#[cfg(feature = "test-support")]
-impl HookWatch {
-    /// `None` while no launch holds a token.
-    pub fn current(&self) -> Option<HookEndpoint> {
-        (self.0)()
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl std::fmt::Debug for HookWatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HookWatch").finish_non_exhaustive()
-    }
 }
 
 #[derive(Debug)]
@@ -345,38 +177,12 @@ impl Engine {
         owner: &HostEnvironment,
     ) -> Result<(EngineHandle, Observed)> {
         observed(config, |config, tools| {
-            Self::parts_for(config, tools, owner)
+            EngineParts::for_owner(config, tools, owner)
         })
     }
 
     fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        Self::parts_for(config, tools, &HostEnvironment::from_process())
-    }
-
-    fn parts_for(config: &HostConfig, tools: &ToolServer, owner: &HostEnvironment) -> EngineParts {
-        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
-        );
-        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-            HermesAdapter::for_owner(config, owner.clone())
-                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
-        );
-        let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
-        EngineParts::new(
-            adapters,
-            Arc::new(OllamaManager::new(OllamaConfig::for_host(
-                &config.settings,
-                &config.layout(),
-            ))),
-            SyncConfig::from_host_config(config),
-        )
-        // The one place the intent extractor and the page namer are chosen: the agent's
-        // model on the Ollama on this machine only. Extraction runs once per interactive turn
-        // that uses a native tool; naming once per site a browser step opens.
-        .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
-            &config.settings,
-        )))
-        .with_packaged_classifier()
+        EngineParts::for_owner(config, tools, &HostEnvironment::from_process())
     }
 
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
@@ -416,6 +222,27 @@ fn saved_runtime(store: &Store) -> Result<Option<RuntimeKind>> {
     Ok(Some(kind))
 }
 
+/// Records each runtime's model identity. A change marks its cached sessions dirty, so its chats
+/// are imported again.
+fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Result<()> {
+    for kind in RuntimeKind::ALL {
+        let current = profiles::identity(kind, config.settings.model());
+        let invalidated = store
+            .reconcile_runtime_identity(kind, &profiles::identity_key(kind), &current.digest(kind))
+            .with_context(|| format!("recording the {kind} model identity"))?;
+        if invalidated {
+            log.info(
+                Component::Engine,
+                format!(
+                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                    current.model, current.provider
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Starts the engine on the parts `make_parts` builds, and returns what else it built.
 fn start_inner<T>(
     mut config: HostConfig,
@@ -448,21 +275,7 @@ fn start_inner<T>(
         .or(saved)
         .unwrap_or(config.settings.host().runtime_fallback());
 
-    for kind in RuntimeKind::ALL {
-        let current = profiles::identity(kind, config.settings.model());
-        let invalidated = store
-            .reconcile_runtime_identity(kind, &profiles::identity_key(kind), &current.digest(kind))
-            .with_context(|| format!("recording the {kind} model identity"))?;
-        if invalidated {
-            log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    current.model, current.provider
-                ),
-            );
-        }
-    }
+    reconcile_identities(&store, &config, &log)?;
     if let Some(kind) = config.runtime
         && saved != Some(kind)
         && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
@@ -564,61 +377,6 @@ fn start_inner<T>(
     Ok((handle, extra))
 }
 
-enum Runtime {
-    Stopped,
-    /// `op`'s task ends a connection and stops the runtime `kind` ([`Core::stop`]); `then`
-    /// follows once it ended. Nothing starts before.
-    Stopping {
-        op: u64,
-        kind: RuntimeKind,
-        then: AfterStop,
-    },
-    /// A launch task is running (optionally stopping a previous connection, then preparing
-    /// and/or starting). `step` is `Some` while preparing.
-    Starting {
-        op: u64,
-        why: StartReason,
-        step: Option<String>,
-    },
-    Running(Arc<AcpConnection>),
-    Backoff {
-        until: Instant,
-    },
-    Failed {
-        error: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StartReason {
-    Initial,
-    /// `RestartRuntime`.
-    Manual,
-    /// After an unplanned exit.
-    Supervised,
-    Switch,
-    /// Restarting the previous runtime after a failed switch.
-    RollBack,
-}
-
-/// What follows a stop.
-enum AfterStop {
-    /// The runtime stays failed for a reason of EVY's own ([`Core::stop_runtime_itself`]), told
-    /// with how the stop went.
-    Fail { why: String },
-    /// `kind` starts, prepared first when `prepare`. A stop that failed starts nothing in a
-    /// switch: the old runtime may still be running.
-    Start {
-        kind: RuntimeKind,
-        reason: StartReason,
-        prepare: bool,
-    },
-}
-
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a handful per turn or switch; boxing buys nothing"
-)]
 enum TaskMsg {
     Progress {
         op: u64,
@@ -688,10 +446,6 @@ enum TaskMsg {
     },
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "built and consumed once per loop iteration"
-)]
 enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
@@ -984,27 +738,8 @@ impl Core {
 
     fn on_task(&mut self, msg: TaskMsg) {
         match msg {
-            TaskMsg::Progress { op, step } => {
-                self.log.info(Component::Engine, step.clone());
-                if let Runtime::Starting {
-                    op: current,
-                    step: Some(s),
-                    ..
-                } = &mut self.runtime
-                    && *current == op
-                {
-                    *s = step;
-                }
-            }
-            TaskMsg::Prepared { op } => {
-                if let Runtime::Starting {
-                    op: current, step, ..
-                } = &mut self.runtime
-                    && *current == op
-                {
-                    *step = None;
-                }
-            }
+            TaskMsg::Progress { op, step } => self.on_progress(op, step),
+            TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
@@ -1088,16 +823,7 @@ impl Core {
             self.refresh_at = None;
             self.refresh();
         }
-        if let Runtime::Backoff { until } = self.runtime
-            && until <= now
-        {
-            self.snap.runtime.restart_count += 1;
-            self.log.info(
-                Component::Engine,
-                format!("restarting {} after it stopped", self.kind),
-            );
-            self.launch(self.kind, StartReason::Supervised, false);
-        }
+        self.end_backoff(now);
         if let Some(deadline) = self.closing
             && deadline <= now
             && self.turn.is_some()
@@ -1148,172 +874,9 @@ impl Core {
         self.adapters[&kind].clone()
     }
 
-    /// The connection in `Running`.
-    fn conn(&self) -> Option<&Arc<AcpConnection>> {
-        match &self.runtime {
-            Runtime::Running(conn) => Some(conn),
-            _ => None,
-        }
-    }
-
     fn next_op(&mut self) -> u64 {
         self.last_op += 1;
         self.last_op
-    }
-
-    /// Take the current connection out of `Running` (a planned stop: its exit is never
-    /// supervised). The runtime becomes `Stopped` until the caller sets something else.
-    fn take_conn(&mut self) -> Option<Arc<AcpConnection>> {
-        self.forget_hook();
-        match std::mem::replace(&mut self.runtime, Runtime::Stopped) {
-            Runtime::Running(conn) => Some(conn),
-            _ => None,
-        }
-    }
-
-    /// The snapshot shows `kind` about to start, with nothing known of its run yet.
-    fn show_starting(&mut self, kind: RuntimeKind) {
-        if kind != self.kind {
-            self.kind = kind;
-            self.snap.runtime.description = Some(self.adapter(kind).describe());
-        }
-        let status = &mut self.snap.runtime;
-        status.agent = None;
-        status.session_id = None;
-        status.context_used = None;
-        status.context_size = None;
-        status.started_at_ms = None;
-    }
-
-    /// Ends `conn` (when there is one) and stops `kind`'s adapter in a task of its own; `then`
-    /// follows once that ended ([`Core::on_stopped`]).
-    fn stop(&mut self, conn: Option<Arc<AcpConnection>>, kind: RuntimeKind, then: AfterStop) {
-        self.forget_hook();
-        let op = self.next_op();
-        match &then {
-            AfterStop::Start { kind, .. } => self.show_starting(*kind),
-            AfterStop::Fail { .. } => {
-                self.snap.runtime.agent = None;
-                self.snap.runtime.started_at_ms = None;
-            }
-        }
-        self.runtime = Runtime::Stopping { op, kind, then };
-        let adapter = self.adapter(kind);
-        let grace = self.config.settings.engine().stop_grace;
-        self.spawn_task(
-            async move {
-                let stopped = match conn {
-                    Some(conn) => Some(conn.shutdown(grace).await),
-                    None => None,
-                };
-                let (left, cleanup) = match adapter.stop().await {
-                    Ok(left) => (left, None),
-                    Err(e) => (LeftRunning::default(), Some(format!("{e:#}"))),
-                };
-                TaskMsg::Stopped {
-                    op,
-                    stopped,
-                    left,
-                    cleanup,
-                }
-            },
-            move |panic| TaskMsg::Stopped {
-                op,
-                stopped: None,
-                left: LeftRunning::default(),
-                cleanup: Some(panic),
-            },
-        );
-    }
-
-    /// The stop `op` ended: what was to follow it does.
-    fn on_stopped(
-        &mut self,
-        op: u64,
-        stopped: Option<crate::acp::Stopped>,
-        left: &LeftRunning,
-        cleanup: Option<String>,
-    ) {
-        if !matches!(self.runtime, Runtime::Stopping { op: current, .. } if current == op) {
-            return;
-        }
-        let Runtime::Stopping {
-            kind: stopped_kind,
-            then,
-            ..
-        } = std::mem::replace(&mut self.runtime, Runtime::Stopped)
-        else {
-            return;
-        };
-        match then {
-            AfterStop::Fail { why } => {
-                let text = self.stopped_text(&why, &hooks::how_it_stopped(stopped, left, cleanup));
-                self.log.warn(Component::Engine, text.clone());
-                self.runtime = Runtime::Failed { error: text };
-            }
-            AfterStop::Start {
-                kind,
-                reason,
-                prepare,
-            } => match cleanup {
-                // A switch must not start the target while the old runtime may still be
-                // running: the selection would move to the target and quitting would stop only
-                // the target.
-                Some(e) if reason == StartReason::Switch => {
-                    self.on_switch_started(Err(anyhow!("stopping {stopped_kind}: {e}")));
-                }
-                cleanup => {
-                    if let Some(e) = cleanup {
-                        let line = format!("stopping {stopped_kind}: {e}");
-                        self.log.warn(Component::Engine, line);
-                    }
-                    self.launch(kind, reason, prepare);
-                }
-            },
-        }
-    }
-
-    /// Starts `kind` (prepared first when `prepare`) in a task of its own.
-    fn launch(&mut self, kind: RuntimeKind, why: StartReason, prepare: bool) {
-        let op = self.next_op();
-        self.show_starting(kind);
-        self.runtime = Runtime::Starting {
-            op,
-            why,
-            step: prepare.then(|| preparing(kind)),
-        };
-
-        let target = self.adapter(kind);
-        let hook = self.issue_hook(kind);
-        let tx = self.tasks_tx.clone();
-        let log = self.log.clone();
-        let work = async move {
-            // Every start passes here, a rollback to a runtime that never ran included.
-            if let Err(e) = target.check_settings() {
-                let result = Err(e.context(format!("preparing {kind}")));
-                return TaskMsg::Started { op, result };
-            }
-            if prepare {
-                let progress_tx = tx.clone();
-                let progress = ProgressSink::new(move |step| {
-                    let _ = progress_tx.send(TaskMsg::Progress { op, step });
-                });
-                if let Err(e) = target.prepare(&progress).await {
-                    let result = Err(e.context(format!("preparing {kind}")));
-                    return TaskMsg::Started { op, result };
-                }
-                let _ = tx.send(TaskMsg::Prepared { op });
-            }
-            let result = target
-                .start(log, hook)
-                .await
-                .with_context(|| format!("starting {kind}"));
-            TaskMsg::Started { op, result }
-        };
-        self.spawn_task(work, move |panic| TaskMsg::Started {
-            op,
-            result: Err(anyhow!("starting {kind} panicked: {panic}")),
-        });
     }
 
     /// Spawn `work` and send its message to the loop; if it panics, send `on_panic(message)`
@@ -1353,216 +916,6 @@ impl Core {
                 failed(None)
             },
         )
-    }
-
-    fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
-        let why = match &self.runtime {
-            Runtime::Starting {
-                op: current, why, ..
-            } if *current == op => *why,
-            _ => {
-                if result.is_ok() {
-                    // Dropping it kills the child.
-                    self.log.warn(
-                        Component::Engine,
-                        "discarding a runtime that started after it was abandoned",
-                    );
-                }
-                return;
-            }
-        };
-        if result.is_err() {
-            self.forget_hook();
-        }
-        match why {
-            StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
-                Ok(started) => {
-                    self.restart_failures = 0;
-                    self.set_running(started);
-                }
-                Err(e) if why == StartReason::Supervised => {
-                    self.restart_failures += 1;
-                    self.log.warn(Component::Engine, format!("{e:#}"));
-                    self.schedule_restart(&format!("{e:#}"));
-                }
-                Err(e) => {
-                    self.log.error(Component::Engine, format!("{e:#}"));
-                    self.runtime = Runtime::Failed {
-                        error: format!("{e:#}"),
-                    };
-                }
-            },
-            StartReason::Switch => self.on_switch_started(result),
-            StartReason::RollBack => self.on_rollback_started(result),
-        }
-    }
-
-    fn set_running(&mut self, started: StartedRuntime) {
-        let StartedRuntime {
-            conn,
-            info,
-            first_step,
-        } = started;
-        if let Some(launched) = self.launched.as_mut() {
-            launched.first_step = Some(first_step);
-        }
-        self.log.info(
-            Component::Engine,
-            format!(
-                "{} is ready ({} {}, connection {})",
-                self.kind,
-                info.name,
-                info.version,
-                conn.id()
-            ),
-        );
-        self.snap.runtime.agent = Some(info);
-        self.snap.runtime.started_at_ms = Some(self.clock.now_ms());
-        self.runtime = Runtime::Running(Arc::new(conn));
-    }
-
-    /// The current connection exited. Only the connection in `Running` is watched, so this is
-    /// never a planned stop.
-    fn on_conn_closed(&mut self, conn_id: u64, reason: &str) {
-        if self.conn().is_none_or(|conn| conn.id() != conn_id) {
-            return;
-        }
-        let kind = self.kind;
-        self.log.warn(
-            Component::Engine,
-            format!("{kind} stopped unexpectedly: {reason}"),
-        );
-        self.forget_hook();
-        self.snap.runtime.agent = None;
-        self.snap.runtime.started_at_ms = None;
-        if self.closing.is_some() {
-            self.runtime = Runtime::Stopped;
-        } else {
-            self.schedule_restart(reason);
-        }
-        if self.turn.is_some() {
-            self.fail_turn(format!(
-                "EVY stopped unexpectedly while answering ({reason})."
-            ));
-        }
-    }
-
-    fn backoff(&self) -> Vec<Duration> {
-        restart_delays(
-            self.hooks.restart_backoff.as_deref(),
-            self.config.settings.engine(),
-        )
-    }
-
-    fn schedule_restart(&mut self, error: &str) {
-        let delays = self.backoff();
-        let kind = self.kind;
-        if let Some(delay) = delays.get(self.restart_failures) {
-            self.log.info(
-                Component::Engine,
-                format!(
-                    "restarting {kind} in {} ms (attempt {} of {})",
-                    delay.as_millis(),
-                    self.restart_failures + 1,
-                    delays.len()
-                ),
-            );
-            self.runtime = Runtime::Backoff {
-                until: self.clock.now() + *delay,
-            };
-        } else {
-            self.log.error(
-                Component::Engine,
-                format!(
-                    "{kind} could not be restarted after {} attempts",
-                    delays.len()
-                ),
-            );
-            self.runtime = Runtime::Failed {
-                error: format!("{kind} keeps stopping: {error}"),
-            };
-        }
-    }
-
-    fn restart_runtime(&mut self) {
-        if self.closing.is_some() {
-            return;
-        }
-        if self.switch.is_some() {
-            self.log.warn(
-                Component::Engine,
-                "restart refused: a runtime switch is running",
-            );
-            return;
-        }
-        if matches!(self.runtime, Runtime::Starting { .. }) {
-            self.log.info(
-                Component::Engine,
-                format!("{} is already starting", self.kind),
-            );
-            return;
-        }
-        let kind = self.kind;
-        let restart = AfterStop::Start {
-            kind,
-            reason: StartReason::Manual,
-            prepare: true,
-        };
-        self.restart_failures = 0;
-        self.snap.runtime.restart_count = 0;
-        if let Runtime::Stopping { then, .. } = &mut self.runtime {
-            *then = restart;
-            return;
-        }
-        self.log
-            .info(Component::Engine, format!("restarting {kind} on request"));
-        if self.turn.is_some() {
-            self.cancel_turn();
-            self.finish_turn(turn::TurnEnd::Failed {
-                error: "EVY restarted before finishing this reply.".to_owned(),
-                cancelled: true,
-            });
-        }
-        let conn = self.take_conn();
-        self.stop(conn, kind, restart);
-    }
-
-    fn runtime_state(&self) -> RuntimeState {
-        match &self.runtime {
-            Runtime::Stopped
-            | Runtime::Stopping {
-                then: AfterStop::Fail { .. },
-                ..
-            } => RuntimeState::Stopped,
-            Runtime::Stopping {
-                then:
-                    AfterStop::Start {
-                        kind,
-                        prepare: true,
-                        ..
-                    },
-                ..
-            } => RuntimeState::Preparing {
-                step: preparing(*kind),
-            },
-            Runtime::Stopping { .. } => RuntimeState::Starting,
-            Runtime::Starting { step: Some(s), .. } => RuntimeState::Preparing { step: s.clone() },
-            Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
-                RuntimeState::Starting
-            }
-            Runtime::Failed { error } => RuntimeState::Failed {
-                error: error.clone(),
-            },
-            Runtime::Running(_) => {
-                if self.switch.as_ref().is_some_and(Switch::draining) {
-                    RuntimeState::Draining
-                } else if self.turn.is_some() {
-                    RuntimeState::Busy
-                } else {
-                    RuntimeState::Ready
-                }
-            }
-        }
     }
 
     fn publish(&mut self) {
@@ -1778,11 +1131,6 @@ async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
     }
 }
 
-/// The step the owner is shown until `kind`'s own preparation names one.
-fn preparing(kind: RuntimeKind) -> String {
-    format!("preparing {kind}…")
-}
-
 fn panic_message(panic: &(dyn Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -1810,36 +1158,17 @@ fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
     Ok(config.layout())
 }
 
-fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
-    hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::hermes::HermesAdapter;
+    use crate::runtime::pi::PiAdapter;
 
     fn fixture() -> serde_json::Value {
         serde_json::from_str(include_str!(
             "../../../../config/fixtures/host/operational.json"
         ))
         .unwrap()
-    }
-
-    fn millis(key: &str) -> Vec<Duration> {
-        serde_json::from_value::<Vec<u64>>(fixture()[key].clone())
-            .unwrap()
-            .into_iter()
-            .map(Duration::from_millis)
-            .collect()
-    }
-
-    #[test]
-    fn hook_delays_take_precedence_over_derived_ones() {
-        let settings = crate::config::Settings::defaults();
-        let engine = settings.engine();
-        assert_eq!(restart_delays(None, engine), millis("restart_delays_ms"));
-        let hook = millis("hook_restart_delays_ms");
-        assert_eq!(restart_delays(Some(&hook), engine), hook);
     }
 
     #[test]

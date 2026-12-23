@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
@@ -88,54 +88,51 @@ impl Cli {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let settings = match Settings::resolve(&Environment::from_process()) {
-        Ok(settings) => settings,
+    match run(&Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("evy: invalid configuration: {e:#}");
-            return ExitCode::FAILURE;
+            eprintln!("evy: {e:#}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
+
+fn run(cli: &Cli) -> Result<()> {
+    let settings =
+        Settings::resolve(&Environment::from_process()).context("invalid configuration")?;
     let config = cli.host_config(settings);
     let desktop = evy_desktop::settings::desktop();
     if cli.print_id {
-        return match config.layout().load_or_create_secret_key() {
-            Ok(key) => {
-                println!("{}", host_id(&key));
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("evy: cannot read the host key: {e:#}");
-                ExitCode::FAILURE
-            }
-        };
+        let key = config
+            .layout()
+            .load_or_create_secret_key()
+            .context("cannot read the host key")?;
+        println!("{}", host_id(&key));
+        return Ok(());
     }
 
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(desktop.engine_runtime.worker_threads)
         .thread_name(desktop.engine_runtime.thread_name.as_str())
         .enable_all()
         .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("evy: cannot start the async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+        .context("cannot start the async runtime")?;
 
-    let handle = {
+    let started = {
         let _enter = runtime.enter();
-        match Engine::start(config.clone()) {
-            Ok(handle) => handle,
-            Err(e) => {
-                eprintln!(
-                    "evy: could not start host {:?} in {}: {e:#}",
-                    config.name,
-                    config.data_dir.display()
-                );
-                return ExitCode::FAILURE;
-            }
+        Engine::start(config.clone())
+    };
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(e) => {
+            // Dropping the runtime waits for its blocking work without limit; `main` has yet to
+            // print the error.
+            runtime.shutdown_background();
+            return Err(e.context(format!(
+                "could not start host {:?} in {}",
+                config.name,
+                config.data_dir.display()
+            )));
         }
     };
     eprintln!(
@@ -145,25 +142,7 @@ fn main() -> ExitCode {
         config.layout().host_log().display()
     );
     let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
-    runtime.spawn(async move {
-        use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut int), Ok(mut term)) = (
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-        ) else {
-            eprintln!("evy: cannot install signal handlers");
-            return;
-        };
-        loop {
-            let name = tokio::select! {
-                _ = int.recv() => "SIGINT",
-                _ = term.recv() => "SIGTERM",
-            };
-            if signal_tx.send(name).is_err() {
-                break;
-            }
-        }
-    });
+    runtime.spawn(forward_signals(signal_tx));
 
     let name = config.name;
     let fullscreen = cli.fullscreen;
@@ -194,7 +173,28 @@ fn main() -> ExitCode {
 
     // Only reached if GPUI returns from its loop instead of exiting the process.
     runtime.shutdown_timeout(desktop.engine_runtime.shutdown_timeout);
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+/// Sends the name of each SIGINT and SIGTERM until the receiver is gone.
+async fn forward_signals(signals: mpsc::UnboundedSender<&'static str>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut int), Ok(mut term)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        eprintln!("evy: cannot install signal handlers");
+        return;
+    };
+    loop {
+        let name = tokio::select! {
+            _ = int.recv() => "SIGINT",
+            _ = term.recv() => "SIGTERM",
+        };
+        if signals.send(name).is_err() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

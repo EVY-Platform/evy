@@ -9,6 +9,8 @@ use evy_host::config::DataLayout;
 use evy_host::contracts::PREFLIGHT;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::runtime_names::{RUNTIMES, RuntimeKind, ToolGroup};
+use evy_test_support::processes::RuntimeGuard;
+use evy_test_support::timing::TIMING;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,9 +19,7 @@ use support::approval_probe::PROBE;
 use support::live::{
     Dir, host_config, permission_history, send_prompt, shut_down, wait_until_ready, workspace,
 };
-use support::processes::RuntimeGuard;
 use support::scripted_model::ModelFixture;
-use support::timing::TIMING;
 
 struct Finished {
     runtime: RuntimeKind,
@@ -171,6 +171,120 @@ fn named(kind: RuntimeKind, workspace: &Path, file: &str) -> String {
     }
 }
 
+/// The model of a switch: each runtime writes its file, the destination as `target` says.
+async fn switch_model(
+    (source, source_target): (RuntimeKind, &str),
+    (destination, target): (RuntimeKind, Option<&str>),
+) -> ModelFixture {
+    let fx = &FX.workspace_writes;
+    ModelFixture::start(super::Scripted::from_scenarios(vec![
+        write_scenario(
+            source,
+            &fx.source.prompt,
+            &fx.source.answer,
+            Some(source_target),
+            &fx.source.file.content,
+        ),
+        write_scenario(
+            destination,
+            &fx.destination.prompt,
+            &fx.destination.answer,
+            target,
+            &fx.destination.file.content,
+        ),
+    ]))
+    .await
+}
+
+/// The destination's workspace holds what `action` says.
+fn assert_wrote(
+    action: Destination,
+    destination_dir: &Path,
+    turn: &Finished,
+    outcomes: &[AuditOutcome],
+) {
+    let fx = &FX.workspace_writes;
+    let written = |file: &str| {
+        verified_write(
+            &destination_dir.join(file),
+            &fx.destination.file.content,
+            turn,
+            outcomes,
+        )
+    };
+    let proof = written(&fx.destination.file.path);
+    match action {
+        Destination::Expected => proof.unwrap(),
+        Destination::TextOnly => {
+            assert_eq!(proof, Err("target bytes differ"));
+            assert!(!outcomes.contains(&AuditOutcome::Completed));
+            assert_eq!(fs::read_dir(destination_dir).unwrap().count(), 0);
+        }
+        Destination::WrongFile => {
+            assert_eq!(proof, Err("target bytes differ"));
+            written(&fx.wrong_file).unwrap();
+        }
+    }
+}
+
+/// The host commits what the runtime answered, whatever it wrote.
+async fn assert_committed(host: &EngineHandle, first: &Finished, second: &Finished) {
+    let answer = &FX.workspace_writes.destination.answer;
+    let (reply, history) = tokio::sync::oneshot::channel();
+    host.history
+        .send(HistoryRequest::Open {
+            conversation_id: first.conversation.clone(),
+            reply,
+        })
+        .unwrap();
+    let history = tokio::time::timeout(TIMING.live(), history)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.failure, None);
+    assert_eq!(second.text.trim(), answer);
+    assert_eq!(history.turns[1].assistant_text.trim(), answer);
+    assert_eq!(
+        history
+            .turns
+            .iter()
+            .map(|turn| (turn.runtime, turn.id.as_str()))
+            .collect::<Vec<_>>(),
+        [first, second].map(|turn| (turn.runtime, turn.turn.as_str()))
+    );
+}
+
+/// The destination's model was given the chat `source` had, with its tool step.
+fn assert_history_imported(model: &ModelFixture, source: RuntimeKind) {
+    let fx = &FX.workspace_writes;
+    let traced = model.messages_for(&fx.destination.prompt);
+    assert!(!traced.is_empty(), "destination never called the provider");
+    let note = RUNTIMES
+        .tool_history
+        .note
+        .split("{calls}")
+        .next()
+        .unwrap()
+        .replace("{runtime}", source.display_name());
+    assert!(
+        traced[0].iter().any(|message| message["role"] == "user"
+            && message["content"].to_string().contains(&fx.source.prompt)
+            && message["content"]
+                .to_string()
+                .contains(note.trim().lines().next().unwrap())
+            && message["content"].to_string().contains("(completed)")),
+        "missing imported tool history"
+    );
+    assert!(
+        traced[0]
+            .iter()
+            .any(|message| message["role"] == "assistant"
+                && message["content"].to_string().contains(&fx.source.answer)),
+        "missing imported assistant reply"
+    );
+}
+
 async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action: Destination) {
     let fx = &FX.workspace_writes;
     let dir = Dir::new();
@@ -186,23 +300,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
     }
     .map(|file| named(destination, &destination_dir, file));
     let destination_prompt = &fx.destination.prompt;
-    let script = super::Scripted::from_scenarios(vec![
-        write_scenario(
-            source,
-            &fx.source.prompt,
-            &fx.source.answer,
-            Some(&source_target),
-            &fx.source.file.content,
-        ),
-        write_scenario(
-            destination,
-            destination_prompt,
-            &fx.destination.answer,
-            target.as_deref(),
-            &fx.destination.file.content,
-        ),
-    ]);
-    let model = ModelFixture::start(script).await;
+    let model = switch_model((source, &source_target), (destination, target.as_deref())).await;
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join(&fx.outside.path);
     fs::write(&outside_file, &fx.outside.content).unwrap();
@@ -270,82 +368,9 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
     }
     let after = audit(&host).await;
     let delta = &after[..after.len() - before.len()];
-    let proof = verified_write(&expected_file, &fx.destination.file.content, &second, delta);
-    match action {
-        Destination::Expected => proof.unwrap(),
-        Destination::TextOnly => {
-            assert_eq!(proof, Err("target bytes differ"));
-            assert!(!delta.contains(&AuditOutcome::Completed));
-            assert_eq!(fs::read_dir(&destination_dir).unwrap().count(), 0);
-        }
-        Destination::WrongFile => {
-            assert_eq!(proof, Err("target bytes differ"));
-            verified_write(
-                &destination_dir.join(&fx.wrong_file),
-                &fx.destination.file.content,
-                &second,
-                delta,
-            )
-            .unwrap();
-        }
-    }
-
-    let (reply, history) = tokio::sync::oneshot::channel();
-    host.history
-        .send(HistoryRequest::Open {
-            conversation_id: first.conversation,
-            reply,
-        })
-        .unwrap();
-    let history = tokio::time::timeout(TIMING.live(), history)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let expected_history = [
-        (source, first.turn.as_str()),
-        (destination, second.turn.as_str()),
-    ];
-    // The host commits what the runtime answered, whatever it wrote.
-    assert_eq!(second.failure, None);
-    assert_eq!(second.text.trim(), fx.destination.answer);
-    assert_eq!(
-        history.turns[1].assistant_text.trim(),
-        fx.destination.answer
-    );
-    assert_eq!(
-        history
-            .turns
-            .iter()
-            .map(|turn| (turn.runtime, turn.id.as_str()))
-            .collect::<Vec<_>>(),
-        expected_history
-    );
-    let traced = model.messages_for(destination_prompt);
-    assert!(!traced.is_empty(), "destination never called the provider");
-    let note = RUNTIMES
-        .tool_history
-        .note
-        .split("{calls}")
-        .next()
-        .unwrap()
-        .replace("{runtime}", source.display_name());
-    assert!(
-        traced[0].iter().any(|message| message["role"] == "user"
-            && message["content"].to_string().contains(&fx.source.prompt)
-            && message["content"]
-                .to_string()
-                .contains(note.trim().lines().next().unwrap())
-            && message["content"].to_string().contains("(completed)")),
-        "missing imported tool history"
-    );
-    assert!(
-        traced[0]
-            .iter()
-            .any(|message| message["role"] == "assistant"
-                && message["content"].to_string().contains(&fx.source.answer)),
-        "missing imported assistant reply"
-    );
+    assert_wrote(action, &destination_dir, &second, delta);
+    assert_committed(&host, &first, &second).await;
+    assert_history_imported(&model, source);
     assert_eq!(
         fs::read(source_file).unwrap(),
         fx.source.file.content.as_bytes()

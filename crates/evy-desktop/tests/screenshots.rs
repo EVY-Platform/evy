@@ -459,7 +459,7 @@ fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: i64)
         .expect("append conversation");
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "a test helper that spells out every column of a turn"
 )]

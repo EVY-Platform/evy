@@ -1,0 +1,226 @@
+//! What an engine is started with: the injected parts, the test-only knobs, and what a test reads
+//! of a started engine.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use super::clock::Clock;
+use super::history::Gate;
+use super::intent::{self, IntentExtractor, PageNamer};
+use crate::config::HostConfig;
+use crate::host_rank::HostRank;
+use crate::model::{ModelManager, OllamaConfig, OllamaManager};
+use crate::runtime::RuntimeAdapter;
+#[cfg(feature = "test-support")]
+use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::hermes::HermesAdapter;
+use crate::runtime::install::HostEnvironment;
+use crate::runtime::pi::PiAdapter;
+use crate::runtime_names::RuntimeKind;
+#[cfg(feature = "test-support")]
+use crate::store::Store;
+use crate::sync::SyncConfig;
+use crate::tools::ToolServer;
+
+#[expect(
+    missing_debug_implementations,
+    reason = "a bag of injected trait objects"
+)]
+pub struct EngineParts {
+    /// One adapter per runtime kind (both kinds are required).
+    pub adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+    /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
+    pub model: Arc<dyn ModelManager>,
+    pub sync: SyncConfig,
+    #[cfg(feature = "test-support")]
+    pub hooks: EngineHooks,
+    #[cfg(not(feature = "test-support"))]
+    pub(super) hooks: EngineHooks,
+    /// The system's, unless a test moves time itself.
+    pub clock: Clock,
+    pub(super) intent: Arc<dyn IntentExtractor>,
+    /// Names what a web page is about, once per site.
+    pub(super) pages: Arc<dyn PageNamer>,
+    pub(super) classifier: ClassifierSource,
+}
+
+pub(super) enum ClassifierSource {
+    /// No classifier was given: steps are decided without one.
+    Absent,
+    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
+    Packaged,
+    #[cfg(feature = "test-support")]
+    Ready(Arc<dyn super::classifier::Score>),
+}
+
+impl EngineParts {
+    pub fn new(
+        adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+        model: Arc<dyn ModelManager>,
+        sync: SyncConfig,
+    ) -> Self {
+        EngineParts {
+            adapters,
+            model,
+            sync,
+            hooks: EngineHooks::default(),
+            clock: Clock::system(),
+            intent: Arc::new(intent::Unavailable),
+            pages: Arc::new(intent::Unavailable),
+            classifier: ClassifierSource::Absent,
+        }
+    }
+
+    /// The real parts, whose adapters run the runtimes installed for `owner`.
+    pub(super) fn for_owner(
+        config: &HostConfig,
+        tools: &ToolServer,
+        owner: &HostEnvironment,
+    ) -> Self {
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
+        );
+        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+            HermesAdapter::for_owner(config, owner.clone())
+                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
+        );
+        let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
+        EngineParts::new(
+            adapters,
+            Arc::new(OllamaManager::new(OllamaConfig::for_host(
+                &config.settings,
+                &config.layout(),
+            ))),
+            SyncConfig::from_host_config(config),
+        )
+        // The one place the intent extractor and the page namer are chosen: the agent's
+        // model on the Ollama on this machine only. Extraction runs once per interactive turn
+        // that uses a native tool; naming once per site a browser step opens.
+        .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
+            &config.settings,
+        )))
+        .with_packaged_classifier()
+    }
+
+    /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes
+    /// from `HostConfig::classifier_library`, else the data directory.
+    #[must_use]
+    pub fn with_packaged_classifier(mut self) -> Self {
+        self.classifier = ClassifierSource::Packaged;
+        self
+    }
+
+    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
+        self.pages = pages;
+        self
+    }
+
+    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
+        self.with_intent(local.clone()).with_page_namer(local)
+    }
+
+    pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
+        self.intent = intent;
+        self
+    }
+}
+
+/// Test-only knobs. The defaults change nothing.
+#[derive(Clone, Debug, Default)]
+pub struct EngineHooks {
+    /// Supply a fixed rank instead of sampling the machine running the test.
+    pub host_rank: Option<HostRank>,
+    /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
+    /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
+    pub die_before_commit: Arc<AtomicBool>,
+    /// Supervised restart delays instead of [`crate::config::EngineSettings::restart_backoff`]
+    /// (the attempt count is the length).
+    pub restart_backoff: Option<Vec<Duration>>,
+    /// Each history read first waits for one message on this gate (or for its sender to be
+    /// dropped), so a test can hold a read open.
+    pub history_gate: Option<Gate>,
+    /// Receives every operation whose classifier inputs the engine projected, whether or not
+    /// the classifier is running. An observed start sets it, replacing any other.
+    pub projected: Option<mpsc::UnboundedSender<Projected>>,
+}
+
+/// One operation whose classifier inputs the engine projected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projected {
+    pub operation: String,
+    pub tool: String,
+}
+
+/// What a test reads of a started engine besides its handle
+/// ([`super::Engine::start_observed`], [`super::Engine::start_with_observed`]).
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+pub struct Observed {
+    /// The engine's own store: reads see its state and writes reach its commit feed.
+    pub store: Arc<Store>,
+    /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
+    /// the way a runtime does.
+    pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
+    /// The private permission route of the launch that runs now, to call it the way that
+    /// launch's hook does.
+    pub hook: HookWatch,
+    projected: mpsc::UnboundedReceiver<Projected>,
+}
+
+#[cfg(feature = "test-support")]
+impl Observed {
+    /// The next operation the engine projects for the classifier (`None`: the engine is gone).
+    pub async fn next_projected(&mut self) -> Option<Projected> {
+        self.projected.recv().await
+    }
+
+    /// Every operation the engine projected for the classifier since the last call.
+    pub fn take_projected(&mut self) -> Vec<Projected> {
+        std::iter::from_fn(|| self.projected.try_recv().ok()).collect()
+    }
+
+    pub(super) fn of(
+        store: &Arc<Store>,
+        tools: &ToolServer,
+        projected: mpsc::UnboundedReceiver<Projected>,
+    ) -> Observed {
+        let all = |endpoint: &dyn Fn(RuntimeKind) -> (String, String)| {
+            RuntimeKind::ALL
+                .into_iter()
+                .map(|kind| (kind, endpoint(kind)))
+                .collect()
+        };
+        Observed {
+            projected,
+            store: store.clone(),
+            tool_endpoints: all(&|kind| {
+                let endpoint = tools.endpoint(kind);
+                (endpoint.url().to_owned(), endpoint.authorization())
+            }),
+            hook: HookWatch(tools.hook_watch()),
+        }
+    }
+}
+
+/// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
+#[cfg(feature = "test-support")]
+pub struct HookWatch(Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>);
+
+#[cfg(feature = "test-support")]
+impl HookWatch {
+    /// `None` while no launch holds a token.
+    pub fn current(&self) -> Option<HookEndpoint> {
+        (self.0)()
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl std::fmt::Debug for HookWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookWatch").finish_non_exhaustive()
+    }
+}

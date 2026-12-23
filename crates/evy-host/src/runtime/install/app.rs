@@ -132,7 +132,7 @@ impl Machine for Installer {
         });
         let limit = self.settings.cleanup_timeout;
         let Ok(status) = end.recv_timeout(limit) else {
-            process::signal_group(group, libc::SIGKILL);
+            process::signal_group(group, rustix::process::Signal::KILL);
             bail!("{} took longer than {limit:?}", argv.join(" "));
         };
         let status = status.with_context(|| format!("running {program}"))?;

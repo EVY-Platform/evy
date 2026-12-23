@@ -336,8 +336,8 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
-        #[allow(dead_code, reason = "documentation inside the fixture")]
-        about: String,
+        #[serde(rename = "about")]
+        _about: String,
         data: String,
         workspaces: BTreeMap<RuntimeKind, String>,
         homes: BTreeMap<RuntimeKind, String>,

@@ -1,8 +1,6 @@
 //! Data dirs, engine helpers and the shared fixtures of the tests that start the real
 //! runtimes (`config/fixtures/host/{live,recall,live-adapters}.json`).
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -23,7 +21,7 @@ use evy_host::runtime_names::{BrowserTarget, RUNTIMES, RuntimeKind};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::timing::TIMING;
+use evy_test_support::timing::TIMING;
 
 /// A stand-in for the engine's permission route, for a test that drives an adapter without the
 /// engine: it accepts each attach on its token and refuses every check, as the engine does when

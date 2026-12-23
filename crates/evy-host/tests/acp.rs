@@ -25,6 +25,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use evy_test_support::processes::alive;
 use evy_test_support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -153,11 +154,8 @@ struct Deaf {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    #[allow(
-        dead_code,
-        reason = "deserialized only to accept the other test's data"
-    )]
-    unit: serde::de::IgnoredAny,
+    #[serde(rename = "unit")]
+    _unit: serde::de::IgnoredAny,
     connection: Fixture,
 }
 
@@ -906,17 +904,10 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     a.conn.shutdown(t()).await;
 }
 
-#[expect(unsafe_code, reason = "libc::kill FFI call")]
-fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks for existence; a zombie still exists, so this also proves
-    // the child was reaped.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
-/// Waits for the child to be gone; `what` names the end it must not outlive.
-async fn assert_exits(pid: i32, what: &str) {
+/// Waits for the child to be gone and reaped; `what` names the end it must not outlive.
+async fn assert_exits(pid: u32, what: &str) {
     timeout(FX.timeouts.exit_bound, async {
-        while process_exists(pid) {
+        while alive(pid) {
             tokio::time::sleep(TIMING.poll()).await;
         }
     })
@@ -924,11 +915,11 @@ async fn assert_exits(pid: i32, what: &str) {
     .unwrap_or_else(|_| panic!("child {pid} outlived {what}"));
 }
 
-fn read_pid(state_dir: &Path) -> i32 {
+fn read_pid(state_dir: &Path) -> u32 {
     read_pid_file(&state_dir.join(&FAKE.session_files.pid_file))
 }
 
-fn read_pid_file(file: &Path) -> i32 {
+fn read_pid_file(file: &Path) -> u32 {
     std::fs::read_to_string(file)
         .unwrap()
         .trim()
@@ -947,7 +938,7 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
         a.conn.shutdown(FX.timeouts.kill_grace).await,
         Stopped::Killed
     );
-    assert!(!process_exists(pid), "child {pid} still exists");
+    assert!(!alive(pid), "child {pid} still exists");
     let (_, outcome) = collect(rx).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
 }
@@ -961,7 +952,7 @@ async fn shutdown_stops_a_connection_that_is_still_shared() {
     let held = conn.clone();
     let pid = read_pid(dir.path());
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
-    assert!(!process_exists(pid), "child {pid} still exists");
+    assert!(!alive(pid), "child {pid} still exists");
     assert!(held.new_session(&FX.cwd).await.is_err());
 }
 
@@ -1126,8 +1117,8 @@ async fn write_to_a_deaf_agent(then: &str) -> (AcpConnection, String) {
 #[tokio::test]
 async fn failed_write_closes_the_connection_of_an_agent_that_runs_on() {
     let (conn, reason) = write_to_a_deaf_agent(&FX.deaf.stays).await;
-    let pid = i32::try_from(conn.pid().unwrap()).unwrap();
-    assert!(process_exists(pid), "the agent was meant to stay alive");
+    let pid = conn.pid().unwrap();
+    assert!(alive(pid), "the agent was meant to stay alive");
     assert!(reason.contains("writing to the agent failed"), "{reason}");
     assert!(conn.new_session(&FX.cwd).await.is_err());
     drop(conn);

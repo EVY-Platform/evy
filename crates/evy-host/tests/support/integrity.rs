@@ -1,8 +1,6 @@
 //! SQLite's own checks on a database file a test wrote, through a second connection: the
 //! `store`, `sync` and `engine` tests call it once they have written records.
 
-#![expect(clippy::unwrap_used, reason = "test code")]
-
 use std::path::Path;
 
 use rusqlite::types::Value;

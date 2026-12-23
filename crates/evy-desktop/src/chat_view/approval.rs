@@ -1,4 +1,4 @@
-//! Permission questions and the permissions panel of the chat.
+//! The permission question of the chat.
 //!
 //! **The question.** The chat shows the oldest unanswered question above the composer when its chat
 //! is open; the composer's background-chat link opens it otherwise. Every string from the engine is
@@ -14,16 +14,12 @@
 //! question says my answer did not reach EVY and offers no retry. Enter in the composer never
 //! answers. Stop stays in the composer. Withdrawal and timeout (the key leaves the snapshot),
 //! the engine stopping and the window closing all clear the question.
-//!
-//! **Permissions panel.** The permissions EVY remembers on this host, each with Revoke, and the
-//! permission history. Neither is ever added to the transcript.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use evy_host::api::{
-    ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
-    GrantView, OwnerDecision, RevokeOutcome,
+    ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, Command, OwnerDecision,
 };
 use evy_host::record::now_ms;
 use gpui::{
@@ -42,8 +38,8 @@ use gpui_kit::component::{
 };
 
 use super::{ChatView, EngineLink, content_max_width};
-use crate::format::{countdown, escape_controls, relative_time, short_date};
-use crate::settings::ThemeSettings;
+use crate::format::{countdown, escape_controls};
+use crate::settings::{DesktopSettings, ThemeSettings};
 
 #[derive(Debug)]
 struct Answer {
@@ -63,26 +59,6 @@ pub(super) struct Approvals {
     body_scroll: ScrollHandle,
     /// Redraws the remaining time while any question waits.
     tick: Option<Task<()>>,
-    panel_open: bool,
-    panel_scroll: ScrollHandle,
-    /// Grants whose withdrawal has not been answered yet. A second click sends nothing.
-    /// Cleared when `Event::GrantRevoked` arrives, and dropped if a snapshot no longer lists them.
-    revoking: HashSet<String>,
-    /// A failed withdrawal can be retried on the same row.
-    revoke_error: HashMap<String, String>,
-    /// A successful withdrawal can remove the row before its refresh warning arrives.
-    refresh_error: Option<String>,
-    /// A panel command did not reach EVY.
-    panel_failure: bool,
-    /// The last permission history a current read returned, newest first. Absent until a read
-    /// succeeds. A failed read is [`Self::history_error`], not an empty list.
-    history: Option<Vec<AuditView>>,
-    /// The read in flight failed. Not "nothing has happened".
-    history_error: Option<String>,
-    /// Bumped for each read and when the panel closes, so an older reply is dropped.
-    history_generation: u64,
-    /// Drop the receiver when the panel closes or a newer read replaces it.
-    history_read: Option<Task<()>>,
     /// The question on screen.
     asked: Option<Rc<ApprovalQuestion>>,
 }
@@ -185,41 +161,6 @@ pub fn choice_id(request: &ApprovalKey, decision: OwnerDecision) -> String {
     format!("approval-{}-{}", decision_id(decision), request.0)
 }
 
-fn outcome_label(outcome: AuditOutcome) -> &'static str {
-    match outcome {
-        AuditOutcome::Requested => "Asked",
-        AuditOutcome::Allowed => "Allowed",
-        AuditOutcome::Denied => "Declined",
-        AuditOutcome::Revoked => "Withdrawn",
-        AuditOutcome::Dispatched => "Started",
-        AuditOutcome::Completed => "Done",
-        AuditOutcome::Failed => "Failed",
-        AuditOutcome::Unknown => "Not sure it happened",
-    }
-}
-
-fn outcome_color(t: &ThemeSettings, outcome: AuditOutcome) -> Hsla {
-    match outcome {
-        AuditOutcome::Allowed | AuditOutcome::Completed => t.palette.green,
-        AuditOutcome::Failed => t.palette.red,
-        AuditOutcome::Unknown | AuditOutcome::Dispatched => t.palette.yellow,
-        AuditOutcome::Requested | AuditOutcome::Denied | AuditOutcome::Revoked => {
-            t.palette.muted_foreground
-        }
-    }
-}
-
-fn grant_text(grant: &GrantView) -> String {
-    let category = escape_controls(&grant.category);
-    let mut parts = vec![match grant.kind {
-        ApprovalKind::Access => format!("EVY can see {category}"),
-        ApprovalKind::Action => format!("EVY can take {category} actions"),
-    }];
-    parts.extend(grant.account.as_deref().map(escape_controls));
-    parts.extend(grant.scope.as_deref().map(escape_controls));
-    parts.join(" · ")
-}
-
 fn prepare(view: &ApprovalView) -> ApprovalQuestion {
     ApprovalQuestion {
         request: view.request.clone(),
@@ -264,14 +205,6 @@ impl ChatView {
             .map(|q| q.conversation_id.as_str())
     }
 
-    pub fn permissions_open(&self) -> bool {
-        self.approvals.panel_open
-    }
-
-    pub fn permission_history(&self) -> Option<&[AuditView]> {
-        self.approvals.history.as_deref()
-    }
-
     fn oldest_question(&self) -> Option<&ApprovalView> {
         if self.engine != EngineLink::Open {
             return None;
@@ -284,10 +217,9 @@ impl ChatView {
             .filter(|q| self.open.as_deref() == Some(q.conversation_id.as_str()))
     }
 
-    /// After a snapshot, opening a chat, the engine stopping or the window closing: forget what
-    /// no longer applies, re-arm a newly shown question and keep the countdown running while
-    /// any question waits.
-    pub(super) fn sync_approvals(&mut self, cx: &mut Context<Self>) {
+    /// Forget what no longer applies, re-arm a newly shown question and keep the countdown
+    /// running while any question waits.
+    pub(super) fn sync_question(&mut self, cx: &mut Context<Self>) {
         let live = self.engine == EngineLink::Open;
         let pending: HashSet<&ApprovalKey> = if live {
             self.snapshot
@@ -301,15 +233,6 @@ impl ChatView {
         let a = &mut self.approvals;
         a.answers.retain(|key, _| pending.contains(key));
         a.details_open.retain(|key| pending.contains(key));
-        let grants: HashSet<&str> = self.snapshot.grants.iter().map(|g| g.id.as_str()).collect();
-        a.revoking.retain(|id| grants.contains(id.as_str()));
-        a.revoke_error.retain(|id, _| grants.contains(id.as_str()));
-        if !live {
-            a.panel_open = false;
-            a.history = None;
-            a.history_error = None;
-            a.history_generation = a.history_generation.wrapping_add(1);
-        }
 
         let shown = self.shown_question().map(|q| q.request.clone());
         if shown != self.approvals.shown {
@@ -344,7 +267,6 @@ impl ChatView {
             }));
         }
         self.approvals.asked = self.shown_question().map(prepare).map(Rc::new);
-        cx.notify();
     }
 
     fn answer(&mut self, request: &ApprovalKey, decision: OwnerDecision, cx: &mut Context<Self>) {
@@ -383,148 +305,169 @@ impl ChatView {
         cx.notify();
     }
 
-    pub(super) fn toggle_permissions(&mut self, cx: &mut Context<Self>) {
-        self.approvals.panel_open = !self.approvals.panel_open;
-        self.approvals.panel_failure = false;
-        if !self.approvals.panel_open {
-            self.approvals.history_generation = self.approvals.history_generation.wrapping_add(1);
-            self.approvals.history_error = None;
-            self.approvals.history_read = None;
-        }
-        cx.notify();
-    }
-
-    fn revoke(&mut self, grant: &str, cx: &mut Context<Self>) {
-        if self.approvals.revoking.contains(grant)
-            || !self.snapshot.grants.iter().any(|g| g.id == grant)
-        {
-            return;
-        }
-        let sent = self.commands.send(Command::RevokeGrant {
-            grant: grant.to_string(),
-        });
-        match sent {
-            Ok(()) => {
-                self.approvals.revoke_error.remove(grant);
-                self.approvals.revoking.insert(grant.to_string());
-            }
-            Err(_) => self.approvals.panel_failure = true,
-        }
-        cx.notify();
-    }
-
-    /// `Event::GrantRevoked`: the withdrawal is no longer in flight. The grant stays listed
-    /// until a snapshot drops it. A failed write can be retried; a failed refresh means it
-    /// committed.
-    pub(super) fn grant_revoked(
-        &mut self,
-        grant: &str,
-        outcome: &RevokeOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        self.approvals.revoking.remove(grant);
-        match outcome {
-            RevokeOutcome::RefreshFailed { message } => {
-                self.approvals.refresh_error = Some(message.clone());
-            }
-            RevokeOutcome::Failed { message } => {
-                self.approvals
-                    .revoke_error
-                    .insert(grant.to_string(), message.clone());
-            }
-            RevokeOutcome::Revoked | RevokeOutcome::Absent => {
-                self.approvals.refresh_error = None;
-                self.approvals.revoke_error.remove(grant);
-            }
-        }
-        cx.notify();
-    }
-
-    fn request_history(&mut self, cx: &mut Context<Self>) {
-        if self.engine != EngineLink::Open {
-            self.approvals.panel_failure = true;
-            cx.notify();
-            return;
-        }
-        self.approvals.history_generation = self.approvals.history_generation.wrapping_add(1);
-        let generation = self.approvals.history_generation;
-        self.approvals.history_error = None;
-        let history = self.history.clone();
-        self.approvals.history_read = Some(cx.spawn(async move |this, cx| {
-            let reply = crate::history::permissions(&history).await;
-            let _ = this.update(cx, |this, cx| {
-                this.apply_permission_history(generation, reply, cx);
-            });
-        }));
-        cx.notify();
-    }
-
-    fn apply_permission_history(
-        &mut self,
-        generation: u64,
-        reply: Result<Vec<AuditView>, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if generation != self.approvals.history_generation || !self.approvals.panel_open {
-            return;
-        }
-        match reply {
-            Ok(rows) => {
-                self.approvals.history = Some(rows);
-                self.approvals.history_error = None;
-            }
-            Err(message) => self.approvals.history_error = Some(message),
-        }
-        cx.notify();
-    }
-
     pub(super) fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.approval_prompt()?;
-        let asked = &prompt.asked;
         let settings = self.settings;
         let t = &settings.theme;
         let a = &settings.chat.approval;
-        let key = asked.request.clone();
+        let card = v_flex()
+            .id("approval")
+            .test_support()
+            .block_mouse_except_scroll()
+            .w_full()
+            .max_w(content_max_width(settings))
+            .min_h_0()
+            .p(t.spacing.lg)
+            .gap(t.spacing.lg)
+            .rounded(t.radii.large)
+            .bg(t.palette.panel)
+            .border(t.border_width)
+            .border_color(t.palette.accent)
+            .text_size(t.text.normal)
+            .child(self.render_question_body(&prompt, cx))
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap(t.spacing.md)
+                    .child(self.render_choices(&prompt, cx))
+                    .children(answer_status(t, &prompt).map(|(text, color)| {
+                        div()
+                            .id("approval-status")
+                            .test_support()
+                            .text_size(t.text.small)
+                            .text_color(color)
+                            .child(text)
+                    })),
+            );
+
+        Some(
+            v_flex()
+                .id("approval-pad")
+                .flex_none()
+                .w_full()
+                .max_h(relative(a.max_height_fraction))
+                .items_center()
+                .px(t.spacing.xxxl)
+                .pt(t.spacing.md)
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// The buttons, disabled once I answered or the time ran out.
+    fn render_choices(
+        &self,
+        prompt: &ApprovalPrompt,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let asked = &prompt.asked;
+        let key = &asked.request;
         let inert = prompt.answered.is_some() || prompt.expired;
-        let details_open = prompt.details_open;
-
-        let mut marks: Vec<String> = vec![asked.subject.clone()];
-        if asked.scheduled {
-            marks.push("Started by a schedule".into());
-        }
-        marks.push(prompt.remaining.clone());
-        if prompt.more > 0 {
-            marks.push(match prompt.more {
-                1 => "1 more question waiting".to_string(),
-                n => format!("{n} more questions waiting"),
-            });
-        }
-
-        let facts = asked.facts.iter().enumerate().map(|(i, (label, value))| {
-            h_flex()
-                .items_start()
-                .gap(t.spacing.lg)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(a.fact_label_width)
-                        .text_color(t.palette.muted_foreground)
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(t.palette.foreground)
-                        .child(SelectableText::new(
-                            SharedString::from(format!("approval-fact-{i}-{}", key.0)),
-                            value.clone(),
-                        )),
-                )
+        let buttons = asked.choices.iter().map(|(decision, label)| {
+            let decision = *decision;
+            let request = key.clone();
+            Button::new(SharedString::from(choice_id(key, decision)))
+                .small()
+                .label(label.clone())
+                .when(decision == OwnerDecision::Approve, ButtonVariants::primary)
+                .disabled(inert)
+                .on_click(cx.listener(move |this, _, _, cx| this.answer(&request, decision, cx)))
         });
+        h_flex()
+            .id("approval-choices")
+            .test_support()
+            .flex_wrap()
+            .gap(self.settings.theme.spacing.md)
+            .children(buttons)
+    }
 
-        let details = asked.details.as_ref().map(|details| {
-            let toggle_key = key.clone();
+    /// What EVY asks, in the scrolling part of the card.
+    fn render_question_body(
+        &self,
+        prompt: &ApprovalPrompt,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let asked = &prompt.asked;
+        let settings = self.settings;
+        let t = &settings.theme;
+        let key = &asked.request;
+        v_flex()
+            .id("approval-body")
+            .test_support()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.approvals.body_scroll)
+            .gap(t.spacing.md)
+            .child(
+                div()
+                    .text_size(t.text.small)
+                    .text_color(t.palette.muted_foreground)
+                    .child(question_caption(prompt)),
+            )
+            .child(
+                div()
+                    .text_size(t.text.message)
+                    .line_height(t.line_heights.message)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.palette.foreground)
+                    .child(SelectableText::new(
+                        SharedString::from(format!("approval-question-{}", key.0)),
+                        asked.question.clone(),
+                    )),
+            )
+            .when(!asked.explanation.is_empty(), |el| {
+                el.child(div().text_color(t.palette.secondary_foreground).child(
+                    SelectableText::new(
+                        SharedString::from(format!("approval-explanation-{}", key.0)),
+                        asked.explanation.clone(),
+                    ),
+                ))
+            })
+            .when(!asked.facts.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .id("approval-effect")
+                        .test_support()
+                        .gap(t.spacing.xs)
+                        .p(t.spacing.md)
+                        .rounded(t.radii.small)
+                        .bg(t.palette.elevated)
+                        .children(asked.facts.iter().enumerate().map(|(i, (label, value))| {
+                            fact_row(
+                                settings,
+                                SharedString::from(format!("approval-fact-{i}-{}", key.0)),
+                                label,
+                                value,
+                            )
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .text_size(t.text.small)
+                    .text_color(if asked.clipped {
+                        t.palette.yellow
+                    } else {
+                        t.palette.muted_foreground
+                    })
+                    .child(asked.covers.clone()),
+            )
+            .children(self.render_details(prompt, cx))
+            .vertical_scrollbar(&self.approvals.body_scroll)
+    }
+
+    /// The runtime name, command or diff, behind its toggle.
+    fn render_details(
+        &self,
+        prompt: &ApprovalPrompt,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let details = prompt.asked.details.as_ref()?;
+        let t = &self.settings.theme;
+        let key = &prompt.asked.request;
+        let details_open = prompt.details_open;
+        let toggle_key = key.clone();
+        Some(
             v_flex()
                 .gap(t.spacing.md)
                 .child(
@@ -561,371 +504,78 @@ impl ChatView {
                                 details.clone(),
                             )),
                     )
-                })
-        });
-
-        let status: Option<(SharedString, Hsla)> = if prompt.undelivered {
-            Some((
-                "EVY didn't get my answer because it isn't running, so nothing was allowed.".into(),
-                t.palette.red,
-            ))
-        } else if let Some(decision) = prompt.answered {
-            let label = asked
-                .choices
-                .iter()
-                .find(|(d, _)| *d == decision)
-                .map_or_default(|(_, label)| label.clone());
-            Some((
-                format!("Sent “{label}”. Waiting for EVY…").into(),
-                t.palette.muted_foreground,
-            ))
-        } else if prompt.expired {
-            Some((
-                "Time ran out, so nothing was allowed.".into(),
-                t.palette.yellow,
-            ))
-        } else {
-            None
-        };
-
-        let buttons = asked.choices.iter().map(|(decision, label)| {
-            let decision = *decision;
-            let request = key.clone();
-            Button::new(SharedString::from(choice_id(&key, decision)))
-                .small()
-                .label(label.clone())
-                .when(decision == OwnerDecision::Approve, ButtonVariants::primary)
-                .disabled(inert)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer(&request, decision, cx)))
-        });
-
-        let body = v_flex()
-            .id("approval-body")
-            .test_support()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.approvals.body_scroll)
-            .gap(t.spacing.md)
-            .child(
-                div()
-                    .text_size(t.text.small)
-                    .text_color(t.palette.muted_foreground)
-                    .child(marks.join(" · ")),
-            )
-            .child(
-                div()
-                    .text_size(t.text.message)
-                    .line_height(t.line_heights.message)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.palette.foreground)
-                    .child(SelectableText::new(
-                        SharedString::from(format!("approval-question-{}", key.0)),
-                        asked.question.clone(),
-                    )),
-            )
-            .when(!asked.explanation.is_empty(), |el| {
-                el.child(div().text_color(t.palette.secondary_foreground).child(
-                    SelectableText::new(
-                        SharedString::from(format!("approval-explanation-{}", key.0)),
-                        asked.explanation.clone(),
-                    ),
-                ))
-            })
-            .when(!asked.facts.is_empty(), |el| {
-                el.child(
-                    v_flex()
-                        .id("approval-effect")
-                        .test_support()
-                        .gap(t.spacing.xs)
-                        .p(t.spacing.md)
-                        .rounded(t.radii.small)
-                        .bg(t.palette.elevated)
-                        .children(facts),
-                )
-            })
-            .child(
-                div()
-                    .text_size(t.text.small)
-                    .text_color(if asked.clipped {
-                        t.palette.yellow
-                    } else {
-                        t.palette.muted_foreground
-                    })
-                    .child(asked.covers.clone()),
-            )
-            .children(details)
-            .vertical_scrollbar(&self.approvals.body_scroll);
-
-        let card = v_flex()
-            .id("approval")
-            .test_support()
-            .block_mouse_except_scroll()
-            .w_full()
-            .max_w(content_max_width(settings))
-            .min_h_0()
-            .p(t.spacing.lg)
-            .gap(t.spacing.lg)
-            .rounded(t.radii.large)
-            .bg(t.palette.panel)
-            .border(t.border_width)
-            .border_color(t.palette.accent)
-            .text_size(t.text.normal)
-            .child(body)
-            .child(
-                v_flex()
-                    .flex_none()
-                    .gap(t.spacing.md)
-                    .child(
-                        h_flex()
-                            .id("approval-choices")
-                            .test_support()
-                            .flex_wrap()
-                            .gap(t.spacing.md)
-                            .children(buttons),
-                    )
-                    .children(status.map(|(text, color)| {
-                        div()
-                            .id("approval-status")
-                            .test_support()
-                            .text_size(t.text.small)
-                            .text_color(color)
-                            .child(text)
-                    })),
-            );
-
-        Some(
-            v_flex()
-                .id("approval-pad")
-                .flex_none()
-                .w_full()
-                .max_h(relative(a.max_height_fraction))
-                .items_center()
-                .px(t.spacing.xxxl)
-                .pt(t.spacing.md)
-                .child(card)
-                .into_any_element(),
+                }),
         )
     }
+}
 
-    pub(super) fn render_permissions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.approvals.panel_open {
-            return None;
-        }
-        let settings = self.settings;
-        let t = &settings.theme;
-        let now = now_ms();
-        let grants = &self.snapshot.grants;
-
-        let grant_rows = grants.iter().enumerate().map(|(i, grant)| {
-            let text = grant_text(grant);
-            let revoking = self.approvals.revoking.contains(&grant.id);
-            let error = self.approvals.revoke_error.get(&grant.id).cloned();
-            let id = grant.id.clone();
-            let error_id = id.clone();
-            h_flex()
-                .id(SharedString::from(format!("grant-{i}")))
-                .test_support()
-                .aria_label(text.clone())
-                .gap(t.spacing.lg)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_color(t.palette.foreground).child(text))
-                        .child(
-                            div()
-                                .text_size(t.text.small)
-                                .text_color(t.palette.muted_foreground)
-                                .child(format!("Expires {}", short_date(grant.expires_at_ms))),
-                        )
-                        .when_some(error, |el, message| {
-                            el.child(
-                                div()
-                                    .id(SharedString::from(format!("revoke-error-{error_id}")))
-                                    .test_support()
-                                    .aria_label(message.clone())
-                                    .text_size(t.text.small)
-                                    .text_color(t.palette.red)
-                                    .child(message),
-                            )
-                        }),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("revoke-{}", grant.id)))
-                        .small()
-                        .label(if revoking { "Revoking…" } else { "Revoke" })
-                        .disabled(revoking)
-                        .on_click(cx.listener(move |this, _, _, cx| this.revoke(&id, cx))),
-                )
+/// The line above the question: its subject, where it came from, the time left and the queue.
+fn question_caption(prompt: &ApprovalPrompt) -> String {
+    let asked = &prompt.asked;
+    let mut parts = vec![asked.subject.clone()];
+    if asked.scheduled {
+        parts.push("Started by a schedule".into());
+    }
+    parts.push(prompt.remaining.clone());
+    if prompt.more > 0 {
+        parts.push(match prompt.more {
+            1 => "1 more question waiting".to_string(),
+            n => format!("{n} more questions waiting"),
         });
+    }
+    parts.join(" · ")
+}
 
-        let history = if let Some(message) = self.approvals.history_error.clone() {
-            Some(
-                div()
-                    .id("permission-history-error")
-                    .test_support()
-                    .aria_label(message.clone())
-                    .text_size(t.text.small)
-                    .text_color(t.palette.red)
-                    .child(message)
-                    .into_any_element(),
-            )
-        } else {
-            self.approvals.history.as_ref().map(|history| {
-                v_flex()
-                    .gap(t.spacing.sm)
-                    .when(history.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .id("permission-history-empty")
-                                .test_support()
-                                .aria_label("EVY hasn't asked for anything yet.")
-                                .text_color(t.palette.muted_foreground)
-                                .child("EVY hasn't asked for anything yet."),
-                        )
-                    })
-                    .children(history.iter().enumerate().map(|(i, line)| {
-                        let label = outcome_label(line.outcome);
-                        let summary = escape_controls(&line.summary);
-                        h_flex()
-                            .id(SharedString::from(format!("history-{i}")))
-                            .test_support()
-                            .aria_label(format!("{label}: {summary}"))
-                            .items_start()
-                            .gap(t.spacing.md)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(t.spacing.sm)
-                                    .rounded(t.radii.small)
-                                    .bg(t.palette.elevated)
-                                    .text_size(t.text.small)
-                                    .text_color(outcome_color(t, line.outcome))
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(t.palette.secondary_foreground)
-                                    .child(summary),
-                            )
-                            // The decision table alone would not have asked: EVY's own check did.
-                            .when(line.added_by_evy, |el| {
-                                let added = "EVY added this check";
-                                el.child(
-                                    div()
-                                        .id(SharedString::from(format!("history-{i}-added")))
-                                        .test_support()
-                                        .aria_label(added)
-                                        .flex_none()
-                                        .px(t.spacing.sm)
-                                        .rounded(t.radii.small)
-                                        .bg(t.palette.elevated)
-                                        .text_size(t.text.small)
-                                        .text_color(t.palette.muted_foreground)
-                                        .child(added),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(t.text.small)
-                                    .text_color(t.palette.subtle_foreground)
-                                    .child(relative_time(line.ts_ms, now)),
-                            )
-                    }))
-                    .into_any_element()
-            })
-        };
-
-        let heading = |text: &'static str| {
+fn fact_row(
+    settings: &DesktopSettings,
+    text_id: SharedString,
+    label: &str,
+    value: &str,
+) -> impl IntoElement + use<> {
+    let t = &settings.theme;
+    h_flex()
+        .items_start()
+        .gap(t.spacing.lg)
+        .child(
             div()
-                .text_size(t.text.small)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.palette.muted_foreground)
-                .child(text)
-        };
-
-        Some(
-            v_flex()
-                .id("permissions")
-                .test_support()
-                .block_mouse_except_scroll()
                 .flex_none()
-                .max_h(relative(settings.chat.approval.panel_max_height_fraction))
-                .overflow_y_scroll()
-                .track_scroll(&self.approvals.panel_scroll)
-                .mx(t.spacing.xxxl)
-                .my(t.spacing.md)
-                .p(t.spacing.lg)
-                .gap(t.spacing.lg)
-                .rounded(t.radii.medium)
-                .bg(t.palette.panel)
-                .border(t.border_width)
-                .border_color(t.palette.border_strong)
-                .text_size(t.text.normal)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.palette.foreground)
-                                .child("Permissions"),
-                        )
-                        .child(
-                            Button::new("close-permissions")
-                                .ghost()
-                                .small()
-                                .label("Close")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.toggle_permissions(cx)),
-                                ),
-                        ),
-                )
-                .child(heading("What EVY may do without asking"))
-                .when(grants.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_color(t.palette.muted_foreground)
-                            .child("EVY isn't remembering any permissions."),
-                    )
-                })
-                .when_some(self.approvals.refresh_error.clone(), |el, message| {
-                    el.child(
-                        div()
-                            .id("grants-refresh-error")
-                            .test_support()
-                            .aria_label(message.clone())
-                            .text_size(t.text.small)
-                            .text_color(t.palette.red)
-                            .child(message),
-                    )
-                })
-                .children(grant_rows)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(heading("What EVY did"))
-                        .child(
-                            Button::new("show-history")
-                                .small()
-                                .label("What did EVY do?")
-                                .on_click(cx.listener(|this, _, _, cx| this.request_history(cx))),
-                        ),
-                )
-                .children(history)
-                .when(self.approvals.panel_failure, |el| {
-                    el.child(
-                        div()
-                            .text_size(t.text.small)
-                            .text_color(t.palette.red)
-                            .child("EVY isn't running, so nothing changed."),
-                    )
-                })
-                .vertical_scrollbar(&self.approvals.panel_scroll)
-                .into_any_element(),
+                .w(settings.chat.approval.fact_label_width)
+                .text_color(t.palette.muted_foreground)
+                .child(label.to_owned()),
         )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(t.palette.foreground)
+                .child(SelectableText::new(text_id, value.to_owned())),
+        )
+}
+
+/// What became of my answer, or that the time for one ran out.
+fn answer_status(t: &ThemeSettings, prompt: &ApprovalPrompt) -> Option<(SharedString, Hsla)> {
+    if prompt.undelivered {
+        Some((
+            "EVY didn't get my answer because it isn't running, so nothing was allowed.".into(),
+            t.palette.red,
+        ))
+    } else if let Some(decision) = prompt.answered {
+        let label = prompt
+            .asked
+            .choices
+            .iter()
+            .find(|(d, _)| *d == decision)
+            .map_or_default(|(_, label)| label.clone());
+        Some((
+            format!("Sent “{label}”. Waiting for EVY…").into(),
+            t.palette.muted_foreground,
+        ))
+    } else if prompt.expired {
+        Some((
+            "Time ran out, so nothing was allowed.".into(),
+            t.palette.yellow,
+        ))
+    } else {
+        None
     }
 }
