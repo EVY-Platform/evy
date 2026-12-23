@@ -2,8 +2,7 @@
 //! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
 //! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
-//! Pi new-file question, a long Hermes diff, several
-//! choices, a narrow window, a question from a background schedule and the permissions panel) go
+//! Pi new-file question, a long Hermes diff, several choices, a narrow window, a question from a background schedule and the permissions panel) go
 //! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
 //!
@@ -975,7 +974,6 @@ fn asking_in_ferry(
     Ok(())
 }
 
-/// EVY asks before Pi creates a workspace file. The card shows the file's lines.
 fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
     let details = [
         "Pi · write",
@@ -1516,7 +1514,6 @@ mod live {
         // Both hosts' runtime processes, ended on drop (also when a scene fails).
         let runtimes = RuntimeGuard::new(&dirs);
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        // The machine's own settings, as the app resolves them, so overrides apply.
         let settings =
             evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
         let config = |me: usize, name: &str, runtime: RuntimeKind| {

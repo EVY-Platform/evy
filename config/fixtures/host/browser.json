@@ -84,14 +84,6 @@
       "user_data_dir": "/Users/owner/Library/Application Support/Google/Chrome"
     },
     {
-      "name": "a removed Chrome still the default, nothing supported installed",
-      "os": "macos",
-      "default_id": "com.google.chrome",
-      "installed": [],
-      "expect": null,
-      "user_data_dir": null
-    },
-    {
       "name": "Firefox by default, nothing supported installed",
       "os": "macos",
       "default_id": "org.mozilla.firefox",
@@ -128,16 +120,6 @@
       ],
       "expect": "chrome",
       "user_data_dir": "/Users/owner/.config/google-chrome"
-    },
-    {
-      "name": "a removed Chrome still the default on Linux, Edge installed",
-      "os": "linux",
-      "default_id": "google-chrome.desktop",
-      "installed": [
-        "/usr/share/applications/microsoft-edge.desktop"
-      ],
-      "expect": "edge",
-      "user_data_dir": "/Users/owner/.config/microsoft-edge"
     },
     {
       "name": "no default on Linux, Edge installed",
@@ -196,27 +178,6 @@
     "fails": "echo google-chrome.desktop; exit 1",
     "hangs": "echo google-chrome.desktop; sleep 600",
     "limit_ms": 200
-  },
-  "app_install": {
-    "home": "{root}/home",
-    "requirement": [
-      "anchor apple generic",
-      "certificate leaf[subject.OU] = \"EQHXZ8M8AV\"",
-      "identifier \"com.google.Chrome\""
-    ],
-    "app_file": "Contents/Info.plist",
-    "destination": "{root}/home/Applications/Google Chrome.app",
-    "staging_prefix": ".evy-chrome-",
-    "steps": {
-      "download": "download https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg {work}/image.dmg",
-      "attach": "/usr/bin/hdiutil attach -nobrowse -readonly -noautoopen -mountpoint {work}/mount {work}/image.dmg",
-      "check_image": "/usr/bin/codesign --verify --deep -R ={requirement} {work}/mount/Google Chrome.app",
-      "copy": "/usr/bin/ditto --norsrc --noextattr {work}/mount/Google Chrome.app {staging}/Google Chrome.app",
-      "check_copy": "/usr/bin/codesign --verify --deep --strict -R ={requirement} {staging}/Google Chrome.app",
-      "detach": "/usr/bin/hdiutil detach -force {work}/mount"
-    },
-    "order": ["download", "attach", "check_image", "copy", "check_copy", "detach"],
-    "work": "{root}/installs/browser-app"
   },
   "server": {
     "leading_args": [

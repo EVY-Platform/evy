@@ -69,11 +69,8 @@ pub(super) struct Files {
     pub(super) marker: File,
     /// A directory a flagged command deletes, with a file in it.
     pub(super) flagged: Flagged,
-    /// What the model asks Hermes to write by relative path after it changed folder.
     pub(super) after_cd: File,
-    /// What the model asks Hermes to write by a `~/` path.
     pub(super) home: File,
-    /// The stand-in owner's home of [`Launch::OwnHome`], beside the data folder.
     pub(super) owner_home: String,
 }
 
@@ -191,7 +188,6 @@ pub(super) struct Commands {
     pub(super) pid: String,
     /// What `command_background` and `command_left_running` write.
     pub(super) background: Background,
-    /// Prefixes of Pi's own variables, which a command it runs must not see.
     pub(super) pi_prefixes: Vec<String>,
 }
 
@@ -361,12 +357,10 @@ pub(super) enum Launch {
     Faulted(Fault),
 }
 
-/// The owner's home under [`Launch::OwnHome`].
 pub(super) fn own_home(dir: &Dir) -> PathBuf {
     dir.path.with_file_name(&FX.files.owner_home)
 }
 
-/// The owner whose home is [`own_home`], created here.
 pub(super) fn own_owner(dir: &Dir) -> HostEnvironment {
     let home = own_home(dir);
     std::fs::create_dir_all(&home).unwrap();
@@ -403,7 +397,6 @@ impl Bench {
         .await
     }
 
-    /// `kind` with `groups` on beside the browser, whose server attaches to nothing.
     pub(super) async fn start_in(
         kind: RuntimeKind,
         groups: &[ToolGroup],

@@ -634,8 +634,7 @@ impl Operation {
         self.facts.target_version.as_deref()
     }
 
-    /// The call's arguments as the model wrote them: what the owner's preview shows and what a
-    /// runtime's own question about the call is compared with.
+    /// The call's arguments as the model wrote them.
     pub(crate) fn parameters(&self) -> &serde_json::Value {
         &self.parameters
     }
@@ -858,7 +857,7 @@ pub(crate) enum Decision {
     Proceed,
     /// Ask the owner each check, in order: access before action.
     Ask(Vec<Check>),
-    /// A fact the decision needs is missing: the step is refused with that reason. Never a guess.
+    /// A fact the decision needs is missing: the step is refused with that reason.
     Pause(Reason),
     Deny(Reason),
 }

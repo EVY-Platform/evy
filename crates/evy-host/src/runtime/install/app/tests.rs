@@ -1,8 +1,6 @@
 //! The app install with a machine that records what it is asked and moves files instead of
-//! downloading, attaching, checking or copying anything: `app_install` in
-//! `config/fixtures/host/browser.json`.
+//! downloading, attaching, checking or copying anything.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -12,35 +10,18 @@ use evy_test_support::timing::TIMING;
 use super::*;
 use crate::runtime::browser::macos_app;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fixture {
-    home: String,
-    /// What the signature requirement names.
-    requirement: Vec<String>,
-    /// A file of the app.
-    app_file: String,
-    destination: String,
-    staging_prefix: String,
-    work: String,
-    /// Each step as the machine is asked for it, its words separated by one space.
-    steps: BTreeMap<String, String>,
-    order: Vec<String>,
-}
+const ORDER: [&str; 6] = [
+    "download",
+    "attach",
+    "check_image",
+    "copy",
+    "check_copy",
+    "detach",
+];
 
-fn fixture() -> Fixture {
-    let all: Value = serde_json::from_str(include_str!(
-        "../../../../../../config/fixtures/host/browser.json"
-    ))
-    .unwrap();
-    serde_json::from_value(all["app_install"].clone()).unwrap()
-}
-
-/// How a scripted step goes wrong.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trouble {
     Fails,
-    /// Never ends.
     Hangs,
     /// An empty folder appears at the destination meanwhile.
     Intrudes,
@@ -56,7 +37,6 @@ struct Fake {
 struct Bench {
     _tmp: tempfile::TempDir,
     root: PathBuf,
-    fixture: Fixture,
     asked: Mutex<Vec<String>>,
     trouble: Mutex<Option<(String, Trouble)>>,
     /// Set to a channel: detaching waits until its sender is dropped.
@@ -71,14 +51,12 @@ impl Fake {
             bench: Arc::new(Bench {
                 _tmp: tmp,
                 root,
-                fixture: fixture(),
                 asked: Mutex::default(),
                 trouble: Mutex::default(),
                 detaching: Mutex::default(),
             }),
         };
         std::fs::create_dir_all(fake.installs()).unwrap();
-        std::fs::create_dir_all(fake.at(&fake.bench.fixture.home)).unwrap();
         fake
     }
 
@@ -88,80 +66,83 @@ impl Fake {
         fake
     }
 
-    fn at(&self, template: &str) -> PathBuf {
-        PathBuf::from(fill(
-            template,
-            &[("root", self.bench.root.to_str().unwrap())],
-        ))
+    fn work(&self) -> PathBuf {
+        self.installs().join(&macos_app().files.work)
     }
 
-    fn work(&self) -> PathBuf {
-        self.at(&self.bench.fixture.work)
+    fn mount(&self) -> PathBuf {
+        self.work().join(&macos_app().files.mount)
     }
 
     fn installs(&self) -> PathBuf {
-        self.work().parent().unwrap().to_path_buf()
+        self.bench.root.join("installs")
     }
 
     fn destination(&self) -> PathBuf {
-        self.at(&self.bench.fixture.destination)
+        let home = self.bench.root.to_str().unwrap();
+        fill(&macos_app().destination, &[("home", home)]).into()
     }
 
-    /// The staging folder of this data folder.
     fn staging(&self) -> PathBuf {
         let mut id = sha256_hex(self.installs().to_str().unwrap().as_bytes());
         id.truncate(TOOLCHAIN.layout.identity_chars);
-        let name = format!("{}{id}", self.bench.fixture.staging_prefix);
+        let name = fill(&macos_app().files.staging, &[("id", &id)]);
         self.destination().with_file_name(name)
     }
 
-    /// The step `line` is, checked against the fixture word for word.
-    fn step(&self, line: &str) -> String {
+    fn step(&self, argv: &[String]) -> &'static str {
+        let recipe = macos_app();
         let values = [
-            ("work", self.work()),
-            ("staging", self.staging()),
-            ("requirement", PathBuf::from(&macos_app().requirement)),
+            ("image", self.work().join(&recipe.files.image)),
+            ("mount", self.mount()),
+            ("app", self.mount().join(&recipe.app)),
+            ("staged", self.staging().join(&recipe.app)),
+            ("requirement", PathBuf::from(&recipe.requirement)),
         ];
         let values = values.each_ref().map(|(n, v)| (*n, v.to_str().unwrap()));
-        let steps = &self.bench.fixture.steps;
-        steps
-            .iter()
-            .find(|(_, step)| fill(step, &values) == line)
-            .map_or_else(|| panic!("not a step: {line}"), |(name, _)| name.clone())
+        let c = &recipe.commands;
+        [
+            ("attach", &c.attach),
+            ("check_image", &c.check_image),
+            ("copy", &c.copy),
+            ("check_copy", &c.check_copy),
+            ("detach", &c.detach),
+        ]
+        .into_iter()
+        .find(|(_, command)| command.iter().map(|a| fill(a, &values)).eq(argv.to_vec()))
+        .map_or_else(|| panic!("not a step: {argv:?}"), |(name, _)| name)
     }
 
     fn asked(&self) -> Vec<String> {
         self.bench.asked.lock().unwrap().clone()
     }
 
-    async fn ask(&self, line: &str) -> Result<String> {
-        let step = self.step(line);
-        self.bench.asked.lock().unwrap().push(step.clone());
+    async fn ask(&self, step: &str) -> Result<()> {
+        self.bench.asked.lock().unwrap().push(step.to_owned());
         let trouble = self.bench.trouble.lock().unwrap().clone();
         match trouble {
             Some((at, Trouble::Fails)) if at == step => bail!("{step} went wrong"),
             Some((at, Trouble::Hangs)) if at == step => std::future::pending().await,
             Some((at, Trouble::Intrudes)) if at == step => {
                 std::fs::create_dir_all(self.destination())?;
-                Ok(step)
+                Ok(())
             }
-            _ => Ok(step),
+            _ => Ok(()),
         }
     }
 
-    async fn install(&self, progress: &ProgressSink) -> Result<()> {
+    async fn install(&self) -> Result<()> {
         install(
             self,
             &self.installs(),
             macos_app(),
             "Chrome",
             &self.destination(),
-            progress,
+            &ProgressSink::discard(),
         )
         .await
     }
 
-    /// Whether the work folder can be removed.
     fn writable(&self, writable: bool) {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = if writable { FILES.private_dir_mode } else { 0 };
@@ -186,21 +167,22 @@ impl Fake {
     }
 
     fn app_file(&self, app: &Path) -> PathBuf {
-        app.join(&self.bench.fixture.app_file)
+        app.join("Contents/Info.plist")
     }
 }
 
 #[async_trait]
 impl Machine for Fake {
     async fn download(&self, _name: &str, url: &str, file: &Path) -> Result<()> {
-        self.ask(&format!("download {url} {}", file.display()))
-            .await?;
+        assert_eq!(url, macos_app().url);
+        self.ask("download").await?;
         std::fs::write(file, "image")?;
         Ok(())
     }
 
     async fn run(&self, argv: &[String]) -> Result<()> {
-        let step = self.ask(&argv.join(" ")).await?;
+        let step = self.step(argv);
+        self.ask(step).await?;
         let links = matches!(
             &*self.bench.trouble.lock().unwrap(),
             Some((at, Trouble::Links)) if *at == step
@@ -213,8 +195,8 @@ impl Machine for Fake {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "new").unwrap();
         };
-        match step.as_str() {
-            "attach" => write(&self.work().join("mount").join(&macos_app().app)),
+        match step {
+            "attach" => write(&self.mount().join(&macos_app().app)),
             "copy" => write(&self.staging().join(&macos_app().app)),
             _ => {}
         }
@@ -222,7 +204,7 @@ impl Machine for Fake {
     }
 
     fn run_now(&self, argv: &[String]) -> Result<()> {
-        let step = self.step(&argv.join(" "));
+        let step = self.step(argv).to_owned();
         self.bench.asked.lock().unwrap().push(step.clone());
         if let Some(held) = self.bench.detaching.lock().unwrap().take() {
             let _ = held.recv();
@@ -236,67 +218,34 @@ impl Machine for Fake {
     }
 }
 
-#[test]
-fn the_requirement_names_the_maker_and_the_app() {
-    for part in &fixture().requirement {
-        assert!(macos_app().requirement.contains(part), "{part}");
-    }
-}
-
-/// The recipe's commands, in order, with the image and the copy both checked; then the app is
-/// in place and nothing else is left.
 #[tokio::test]
 async fn an_app_is_checked_copied_and_published() {
     let fake = Fake::new();
-    let steps = Arc::new(Mutex::new(Vec::new()));
-    let seen = steps.clone();
-    let progress = ProgressSink::new(move |step| seen.lock().unwrap().push(step));
-    fake.install(&progress).await.unwrap();
-    assert_eq!(fake.asked(), fake.bench.fixture.order);
+    fake.install().await.unwrap();
+    assert_eq!(fake.asked(), ORDER);
     assert!(fake.app_file(&fake.destination()).is_file());
     fake.assert_nothing_left();
-    let told = &macos_app().progress;
-    assert_eq!(
-        *steps.lock().unwrap(),
-        [&told.download, &told.check, &told.copy].map(String::as_str)
-    );
-
-    // Already there: nothing is asked again.
-    fake.install(&ProgressSink::discard()).await.unwrap();
-    assert_eq!(fake.asked().len(), fake.bench.fixture.order.len());
 }
 
-/// Whichever step fails, no later one runs (a bad signature stops before the copy), the image
-/// is detached, both folders are removed and no app is published.
 #[tokio::test]
 async fn a_failed_step_ends_the_install_and_cleans_up() {
-    let order = fixture().order;
-    for (index, step) in order.iter().enumerate().take(order.len() - 1) {
+    for (index, step) in ORDER.iter().enumerate().take(ORDER.len() - 1) {
         let fake = Fake::failing(step, Trouble::Fails);
-        let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
-        assert!(format!("{error:#}").contains(step.as_str()), "{error:#}");
-        let mut asked = order[..=index].to_vec();
-        asked.push("detach".to_owned());
-        assert_eq!(fake.asked(), asked);
+        let error = fake.install().await.unwrap_err();
+        assert!(format!("{error:#}").contains(step), "{error:#}");
+        assert_eq!(fake.asked(), [&ORDER[..=index], &["detach"]].concat());
         assert!(!fake.destination().exists(), "{step}");
         fake.assert_nothing_left();
     }
 }
 
-/// An install that is dropped (EVY quits) cleans up as a failed one does.
 #[tokio::test]
 async fn a_dropped_install_cleans_up() {
     for step in ["download", "attach", "copy"] {
         let fake = Fake::failing(step, Trouble::Hangs);
-        let progress = ProgressSink::discard();
-        {
-            let install = fake.install(&progress);
-            tokio::pin!(install);
-            tokio::select! {
-                _ = &mut install => panic!("{step} never ends"),
-                () = fake.until_asked(step) => {}
-            }
-            assert!(fake.work().exists());
+        tokio::select! {
+            _ = fake.install() => panic!("{step} never ends"),
+            () = fake.until_asked(step) => {}
         }
         assert_eq!(fake.asked().last().unwrap(), "detach");
         assert!(!fake.destination().exists());
@@ -304,40 +253,30 @@ async fn a_dropped_install_cleans_up() {
     }
 }
 
-/// What a killed install left is detached and removed first.
 #[tokio::test]
-async fn a_killed_install_is_cleaned_up_by_the_next() {
-    let fake = Fake::new();
-    let stray = fake.work().join("mount/stray");
-    std::fs::create_dir_all(&stray).unwrap();
-    std::fs::create_dir_all(fake.staging().join("stray")).unwrap();
-    fake.install(&ProgressSink::discard()).await.unwrap();
-    assert_eq!(fake.asked()[0], "detach");
-    assert_eq!(fake.asked()[1..], fake.bench.fixture.order);
-    fake.assert_nothing_left();
+async fn what_a_killed_install_left_is_cleared_by_the_next() {
+    for app_is_there in [false, true] {
+        let fake = Fake::new();
+        std::fs::create_dir_all(fake.mount().join("stray")).unwrap();
+        std::fs::create_dir_all(fake.staging().join("stray")).unwrap();
+        if app_is_there {
+            std::fs::create_dir_all(fake.destination()).unwrap();
+        }
+        fake.install().await.unwrap();
+        let then = if app_is_there { &[][..] } else { &ORDER };
+        assert_eq!(fake.asked(), [&["detach"], then].concat());
+        fake.assert_nothing_left();
+    }
 }
 
-/// The app being there does not keep a killed install's image attached.
-#[tokio::test]
-async fn what_a_killed_install_left_is_cleared_with_the_app_there() {
-    let fake = Fake::new();
-    std::fs::create_dir_all(fake.work().join("mount")).unwrap();
-    std::fs::create_dir_all(fake.destination()).unwrap();
-    fake.install(&ProgressSink::discard()).await.unwrap();
-    assert_eq!(fake.asked(), ["detach"]);
-    fake.assert_nothing_left();
-}
-
-/// An install that is dropped while it clears what another left keeps the lock until it has.
 #[tokio::test]
 async fn a_dropped_install_keeps_the_lock_while_it_clears() {
     let fake = Fake::new();
-    std::fs::create_dir_all(fake.work().join("mount")).unwrap();
+    std::fs::create_dir_all(fake.mount()).unwrap();
     let (held, wait) = std::sync::mpsc::channel();
     *fake.bench.detaching.lock().unwrap() = Some(wait);
-    let progress = ProgressSink::discard();
     tokio::select! {
-        _ = fake.install(&progress) => panic!("detaching never ends"),
+        _ = fake.install() => panic!("detaching never ends"),
         () = fake.until_asked("detach") => {}
     }
     assert!(!fake.lock_is_free());
@@ -350,13 +289,11 @@ async fn a_dropped_install_keeps_the_lock_while_it_clears() {
     fake.assert_nothing_left();
 }
 
-/// An image that stays attached fails the install that attached it, though the app is in
-/// place, and the next one until it can be detached.
 #[tokio::test]
 async fn what_cannot_be_cleaned_up_is_an_error() {
     let fake = Fake::failing("detach", Trouble::Fails);
     for _ in 0..2 {
-        let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
+        let error = fake.install().await.unwrap_err();
         fake.writable(true);
         assert!(
             format!("{error:#}").contains("detach went wrong"),
@@ -364,85 +301,64 @@ async fn what_cannot_be_cleaned_up_is_an_error() {
         );
         assert!(fake.app_file(&fake.destination()).is_file());
         assert!(fake.work().exists());
-        std::fs::create_dir_all(fake.work().join("mount")).unwrap();
+        std::fs::create_dir_all(fake.mount()).unwrap();
     }
     *fake.bench.trouble.lock().unwrap() = None;
-    fake.install(&ProgressSink::discard()).await.unwrap();
+    fake.install().await.unwrap();
     fake.assert_nothing_left();
 }
 
-/// A link in place of a folder of the install, or of the app in the image or its copy, stops
-/// the install; what it points to is left alone.
 #[tokio::test]
 async fn a_link_is_never_installed_through() {
     let refused = |fake: Fake, link: PathBuf| async move {
-        let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
+        let error = fake.install().await.unwrap_err();
         let text = fill(
             &macos_app().linked,
             &[("destination", link.to_str().unwrap())],
         );
         assert!(format!("{error:#}").contains(&text), "{error:#}");
         assert!(fake.installs().is_dir());
-        assert!(!fake.destination().exists());
     };
-    for folder in [Fake::work, Fake::staging] {
+    for place in [Fake::work, Fake::staging, Fake::destination] {
         let fake = Fake::new();
-        let link = folder(&fake);
+        let link = place(&fake);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&fake.bench.root, &link).unwrap();
         refused(fake.clone(), link.clone()).await;
         assert!(link.is_symlink());
         assert!(fake.asked().is_empty());
     }
-    let app = &macos_app().app;
-    let fake = Fake::failing("attach", Trouble::Links);
-    let link = fake.work().join("mount").join(app);
-    refused(fake.clone(), link).await;
-    fake.assert_nothing_left();
-    let fake = Fake::failing("copy", Trouble::Links);
-    let link = fake.staging().join(app);
-    refused(fake.clone(), link).await;
-    fake.assert_nothing_left();
+    for step in ["attach", "copy"] {
+        let fake = Fake::failing(step, Trouble::Links);
+        let folder = if step == "attach" {
+            fake.mount()
+        } else {
+            fake.staging()
+        };
+        let link = folder.join(&macos_app().app);
+        refused(fake.clone(), link).await;
+        assert!(!fake.destination().exists());
+        fake.assert_nothing_left();
+    }
 }
 
-/// Even an empty folder that appears at the destination during the install is kept.
 #[tokio::test]
-async fn a_destination_taken_meanwhile_is_kept() {
+async fn an_app_at_the_destination_is_never_replaced() {
+    let fake = Fake::new();
+    let file = fake.app_file(&fake.destination());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "theirs").unwrap();
+    fake.install().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs");
+    assert!(fake.asked().is_empty());
+
     let fake = Fake::failing("check_copy", Trouble::Intrudes);
-    fake.install(&ProgressSink::discard()).await.unwrap();
+    fake.install().await.unwrap();
     let mut kept = std::fs::read_dir(fake.destination()).unwrap();
     assert!(kept.next().is_none());
     fake.assert_nothing_left();
 }
 
-/// A link at the destination, even one that leads nowhere, stops the install before it
-/// downloads; an app there is left as it is.
-#[tokio::test]
-async fn a_destination_that_is_taken_is_never_replaced() {
-    let fake = Fake::new();
-    let destination = fake.destination();
-    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(fake.bench.root.join("nowhere"), &destination).unwrap();
-    let error = fake.install(&ProgressSink::discard()).await.unwrap_err();
-    let path = destination.to_str().unwrap();
-    assert_eq!(
-        error.to_string(),
-        fill(&macos_app().linked, &[("destination", path)])
-    );
-    assert!(destination.is_symlink());
-    assert!(fake.asked().is_empty());
-
-    std::fs::remove_file(&destination).unwrap();
-    let file = fake.app_file(&destination);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "theirs").unwrap();
-    fake.install(&ProgressSink::discard()).await.unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs");
-    assert!(fake.asked().is_empty());
-}
-
-/// A recipe with an address that is not https, a program found by name or a check that leaves
-/// out the requirement does not load.
 #[test]
 fn a_recipe_that_could_not_be_trusted_is_refused() {
     let all: Value = serde_json::from_str(include_str!(

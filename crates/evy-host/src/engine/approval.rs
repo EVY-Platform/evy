@@ -13,7 +13,8 @@
 //!   in memory. A file call's path is resolved again after that, just before the answer: one
 //!   that leads to another file, or to a changed one, is denied, and its record ends failed. A
 //!   deny is recorded and answered at once; a question holds the check until the owner answers,
-//!   the question expires, the hook hangs up, or the turn is stopped, switched or shut down. The hook's `report` records the outcome once, even after the turn ended.
+//!   the question expires, the hook hangs up, or the turn is stopped, switched or shut down. The
+//!   hook's `report` records the outcome once, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
 //!   operation; Remember (offered only when the decision table allows remembering) stages a
 //!   grant and saves it only after every check is approved and the hook reported the call.
@@ -22,8 +23,8 @@
 //!   command. One whose text establishes nothing proceeds (Phase 1 does not isolate the shell),
 //!   and the audit records that with the `unestablished_resource` reason; a scheduled turn runs
 //!   none. An allow never changes the call: it runs on the arguments the model wrote.
-//!   Questions are display data ([`ApprovalView`]); the reply handles stay here. At most the configured number wait at
-//!   once: one more stops the turn and denies everything still waiting, granting nothing.
+//!   Questions are display data ([`ApprovalView`]); the reply handles stay here. At most the
+//!   configured number wait at once: one more stops the turn and denies everything still waiting, granting nothing.
 //! - **Native challenges.** A runtime may still ask through ACP about a call its hook was
 //!   allowed. When the request names exactly that call (the same command, or the same
 //!   tool, arguments and single diff), the allow answers it. Any other native request needs its
@@ -228,7 +229,6 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    /// Recorded as dispatched: a file call's path is resolved again, then the allow is sent.
     Committed(Option<DispatchPermit>),
 }
 
@@ -951,10 +951,8 @@ impl Core {
         self.drop_questions_of(id);
     }
 
-    /// Let `id` run on `authority`. It is recorded as dispatched first, because the store can
-    /// block: a file call's own path argument is then resolved again, off the loop and within
-    /// `tools.observe_wait`, and the allow is sent only if it still finds the target that was
-    /// checked.
+    /// The call is recorded as dispatched before the last look at its file, because the store can
+    /// block: nothing EVY waits for may come between that look and the allow.
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         if !self.check_waiting(id) {
             return;
@@ -991,8 +989,6 @@ impl Core {
         );
     }
 
-    /// The target of `operation` was read again: allow it if nothing changed and the call is
-    /// still the turn's, on the same connection, and still waiting.
     pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {
         let connection = self.conn().map(|conn| conn.id());
         let Some(turn) = self.turn.as_mut() else {
@@ -1016,8 +1012,7 @@ impl Core {
         }
     }
 
-    /// Record `id` as checked and dispatched on its authority in one store transaction. `None`
-    /// is routine work the store cannot record.
+    /// `None` is routine work the store cannot record.
     ///
     /// Grants staged by Remember are saved only when the hook reports the call, which proves it
     /// received the allow. A refusal, a store failure or a lost allow saves nothing; a lost
@@ -1252,11 +1247,11 @@ impl Core {
     }
 
     /// Whether this runtime question is about a call EVY allowed exactly in this session and
-    /// turn, still running, that no question used yet: its allow then
-    /// answers it, once. Every call still running counts, questioned or not, so the question
-    /// binds only when it can name no other: a command must be the only command running and
-    /// read exactly as the model wrote it; an edit must be the only running call with the checked
-    /// tool, arguments and path that replaces the text EVY read. Anything else is the owner's question.
+    /// turn, still running, that no question used yet: its allow then answers it, once. Every call
+    /// still running counts, questioned or not, so the question binds only when it can name no
+    /// other: a command must be the only command running and read exactly as the model wrote it; an
+    /// edit must be the only running call with the checked tool, arguments and path that replaces
+    /// the text EVY read. Anything else is the owner's question.
     fn question_uses_an_allow(&mut self, request: &PermissionRequest) -> bool {
         let words = &TOOL_FACTS.native_questions;
         let Some(raw) = request.raw_input.as_ref() else {

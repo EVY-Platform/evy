@@ -221,11 +221,9 @@ pub struct InstallSettings {
     pub check_timeout: Duration,
     /// Detaching an app's disk image fails after this long.
     pub cleanup_timeout: Duration,
-    /// The owner's default browser is unknown when the OS has not named it after this long.
     pub default_browser_timeout: Duration,
     /// Lines of a failed command's output kept for its error.
     pub output_tail_lines: usize,
-    /// The largest app download.
     pub max_app_bytes: u64,
 }
 

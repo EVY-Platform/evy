@@ -13,8 +13,8 @@
 //!      attached on this launch.
 //!   2. `check` before a tool runs, with the runtime's own tool name and the arguments as the
 //!      model wrote them. The answer is allow (with the operation's key and how much of the
-//!      result text to report) or deny with a sentence for the model. The owner may
-//!      be answering a question meanwhile, so the call stays open for up to
+//!      result text to report) or deny with a sentence for the model. The owner may be
+//!      answering a question meanwhile, so the call stays open for up to
 //!      [`ToolSettings::check_wait`](crate::config::ToolSettings).
 //!   3. `report` after an allowed call, with the key and the outcome. It is answered recorded or
 //!      not recorded, never with silence.

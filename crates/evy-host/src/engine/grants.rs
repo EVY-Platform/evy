@@ -187,8 +187,6 @@ impl PermissionStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Run `f` in one immediate transaction: commit what it wrote when it succeeds, roll back when
-    /// it fails.
     pub(super) fn transact<T>(
         &self,
         f: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,

@@ -297,11 +297,16 @@ enum Check {
         equals: String,
     },
     /// A text file, trimmed, is `equals`.
-    Text { text: String, equals: String },
-    /// A file exists.
-    File { file: String },
-    /// A file exists and can be executed.
-    Program { program: String },
+    Text {
+        text: String,
+        equals: String,
+    },
+    File {
+        file: String,
+    },
+    Program {
+        program: String,
+    },
 }
 
 /// A command prints a dotted version of at least `at_least`.
@@ -748,7 +753,6 @@ impl Installer {
         Ok(Installed { dir, values })
     }
 
-    /// The same installer with its installs folder created and named by its absolute path.
     fn absolute(&self) -> Result<Installer> {
         std::fs::create_dir_all(&self.installs)
             .with_context(|| format!("creating {}", self.installs.display()))?;
@@ -889,8 +893,7 @@ impl Installer {
         Ok(())
     }
 
-    /// Downloads `url` to `file` and returns the SHA-256 of what arrived. More than `max_bytes`
-    /// is an error.
+    /// Returns the SHA-256 of what arrived.
     async fn fetch(
         &self,
         name: &str,
@@ -964,7 +967,7 @@ impl Installer {
         self.run(&argv, into, &env).await
     }
 
-    /// Asks the OS for the default browser with `argv`, as the owner.
+    /// `argv` gets the owner's whole environment, not the allow-list.
     pub(crate) async fn default_browser(
         &self,
         argv: &[String],
@@ -1082,7 +1085,6 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
 }
 
 impl Installer {
-    /// Runs what is installed in `dir`, as its recipe asks.
     async fn install_checks(&self, plan: &Plan, values: &Values, dir: &Path) -> Result<()> {
         let env = self.step_environment(plan, values)?;
         for check in &plan.recipe.install_checks {

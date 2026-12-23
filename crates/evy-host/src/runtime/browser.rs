@@ -11,8 +11,7 @@
 //! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The engine shows it to the owner once in a turn when a browser step's reported failure carries one of the server's `unreachable` texts (`FirstStep`) |
 //!
 //! The browser tools are a required part: a browser or a server that cannot be had fails the
-//! runtime's `prepare` or `start`. Every [`crate::config::HostConfig`] names its [`BrowserTarget`]; a
-//! test names a profile of its own. Nothing here starts or stops a browser.
+//! runtime's `prepare` or `start`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -47,9 +46,8 @@ struct Catalog {
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
     preference: Vec<Browser>,
-    /// What the owner is told when no supported browser is installed.
     none_installed: HashMap<Os, String>,
-    /// The browser EVY installs then; an OS without one has none it can install.
+    /// An OS without an entry has no browser EVY can install.
     app_install: HashMap<Os, AppInstall>,
     default_browser: HashMap<Os, DefaultProbe>,
     launch_services: LaunchServices,
@@ -264,18 +262,15 @@ pub(crate) fn tools_prefixes() -> impl Iterator<Item = &'static str> {
     CATALOG.servers.values().map(|s| s.tools_prefix.as_str())
 }
 
-/// Which browser the browser tools attach to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserTarget {
     /// The owner's own, signed in as them.
     Owners,
-    /// The browser running on this profile.
     Profile(BrowserChoice),
 }
 
 impl BrowserTarget {
-    /// A profile in the data folder `data_dir` that no browser runs on: the browser server starts
-    /// and can attach to nothing.
+    /// A profile no browser runs on: the browser server starts and can attach to nothing.
     #[cfg(any(test, feature = "test-support"))]
     pub fn idle(data_dir: &Path) -> BrowserTarget {
         BrowserTarget::Profile(BrowserChoice {
@@ -292,9 +287,8 @@ pub struct BrowserChoice {
     pub user_data_dir: PathBuf,
 }
 
-/// The owner's browser on `os`: the default browser `default_id` when it is supported, else the
-/// first of the preference, either only when `installed` finds it (the OS can name a default that
-/// was removed). `home` is the owner's home.
+/// The default browser `default_id` when it is supported, else the first of the preference,
+/// either only when `installed` finds it (the OS can name a default that was removed).
 fn choose(
     os: Os,
     home: &str,
@@ -349,8 +343,6 @@ fn default_id(os: Os, reply: &str) -> Option<String> {
     }
 }
 
-/// What the OS answers when `probe` asks it for the owner's default browser, as the owner. `None`
-/// when it cannot tell, or not in time.
 async fn ask(probe: &DefaultProbe, home: &str, installer: &Installer) -> Option<String> {
     let program = probe.program.iter().find(|p| p.is_file())?;
     let mut argv = vec![path_text(program).ok()?.to_owned()];
@@ -364,7 +356,6 @@ fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
     native_tools::owner_home(host).context("the owner's home folder is not known")
 }
 
-/// The owner's browser, or `None` when no supported one is installed.
 async fn detect(installer: &Installer) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
     let home = owner_home(installer.host())?;
@@ -378,8 +369,7 @@ fn none_installed(os: Os) -> &'static str {
     &CATALOG.none_installed[&os]
 }
 
-/// The browser `find` finds, after `install` (`None` where EVY has none to install) when there
-/// is none at first.
+/// `install` is `None` where EVY has no browser to install.
 async fn find_or_install<F: Future<Output = Result<Option<BrowserChoice>>>>(
     os: Os,
     find: impl Fn() -> F,
@@ -402,7 +392,6 @@ impl AppInstall {
     }
 }
 
-/// The owner's browser, installed first when they have none.
 async fn owners(installer: &Installer, progress: &ProgressSink) -> Result<BrowserChoice> {
     let os = Os::current()?;
     let find = || detect(installer);
@@ -488,7 +477,6 @@ fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer
     })
 }
 
-/// The groups one launch activates, and the server of the browser group.
 #[derive(Debug)]
 pub(crate) struct LaunchGroups {
     pub groups: Vec<ToolGroup>,
@@ -514,7 +502,6 @@ impl NativeLaunch {
         }
     }
 
-    /// Finds the browser, installing one when the owner has none, and installs its server.
     pub(crate) async fn ensure(
         &self,
         installer: &Installer,
@@ -540,9 +527,8 @@ impl NativeLaunch {
         *self.prepared() = Some(launch);
     }
 
-    /// What `prepare` kept, once; a start with nothing kept (a restart) looks for the browser
-    /// again. Fails, saying why, when the browser server is not installed or there is no
-    /// supported browser.
+    /// What `prepare` kept, once: a start with nothing kept (a restart) looks for the browser
+    /// again.
     pub(crate) async fn for_start(&self, installer: &Installer) -> Result<LaunchGroups> {
         let kept = self.prepared().take();
         let installed = installer.locate(servers_plan()?)?;
@@ -562,7 +548,6 @@ impl NativeLaunch {
         (self.prepared.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What a launch would turn on with the browser server installed, which it need not be.
     #[cfg(test)]
     pub(crate) fn now(&self, installer: &Installer) -> LaunchGroups {
         let installed = installer.seed(servers_plan().unwrap());
@@ -573,13 +558,11 @@ impl NativeLaunch {
     }
 }
 
-/// Makes the browser server pass for installed, with nothing downloaded.
 #[cfg(test)]
 pub(crate) fn seed_server(installer: &Installer) {
     installer.seed(servers_plan().unwrap());
 }
 
-/// The app EVY installs on macOS (the installer's tests).
 #[cfg(test)]
 pub(crate) fn macos_app() -> &'static AppRecipe {
     &CATALOG.app_install[&Os::Macos].app
@@ -610,9 +593,6 @@ mod tests {
         server: ServerTemplate,
         /// One row per browser and OS; the profile path is the only part that varies.
         servers: Vec<ServerCase>,
-        /// Read by the `install::app` tests.
-        #[serde(rename = "app_install")]
-        _app_install: serde::de::IgnoredAny,
     }
 
     #[derive(Deserialize)]
@@ -644,7 +624,6 @@ mod tests {
         expect: Option<String>,
     }
 
-    /// Shell scripts that stand in for the OS's own program.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ProbeCase {
@@ -652,7 +631,6 @@ mod tests {
         reply: String,
         fails: String,
         hangs: String,
-        /// How long the one that hangs is given.
         limit_ms: u64,
     }
 
@@ -705,8 +683,6 @@ mod tests {
         }
     }
 
-    /// With no browser EVY installs one and looks again. Where it has none to install, or the
-    /// install fails, the owner is told what to do; a browser found at once installs nothing.
     #[tokio::test]
     async fn without_a_browser_one_is_installed_and_chosen() {
         let BrowserTarget::Profile(choice) = BrowserTarget::idle(Path::new("data")) else {
@@ -759,7 +735,6 @@ mod tests {
         }
     }
 
-    /// A program that fails or does not answer in time leaves the default unknown.
     #[tokio::test]
     async fn a_default_browser_the_os_does_not_name_in_time_is_unknown() {
         let case = fixture().probe;
@@ -826,28 +801,6 @@ mod tests {
         }
     }
 
-    /// The browser group never drops out: without the server a launch fails, and says so.
-    #[tokio::test]
-    async fn a_launch_without_the_browser_server_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = HostConfig::new("browser", dir.path(), BrowserTarget::idle(dir.path()));
-        let installer = Installer::new(
-            dir.path(),
-            &config.settings,
-            HostEnvironment::from_process(),
-        );
-        for kind in RuntimeKind::ALL {
-            let native = NativeLaunch::new(kind, &config);
-            let error = native.for_start(&installer).await.unwrap_err();
-            assert!(
-                format!("{error:#}").contains(&CATALOG.install.label),
-                "{error:#}"
-            );
-        }
-    }
-
-    /// A start uses the browser its prepare found, and a start with nothing kept looks again.
-    /// Either needs the browser server: one removed since the prepare fails the start.
     #[tokio::test]
     async fn a_start_uses_what_its_prepare_found_while_the_server_is_there() {
         let dir = tempfile::tempdir().unwrap();

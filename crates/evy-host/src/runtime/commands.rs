@@ -89,7 +89,6 @@ mod tests {
         }
     }
 
-    /// `command` as Pi's bash tool runs it after `prefix`.
     fn prefixed(prefix: &str, command: &str) -> String {
         format!("{prefix}\n{command}")
     }

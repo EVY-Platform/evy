@@ -297,10 +297,10 @@ jobs:
           shared-key: linux
 
       # Every live test shares one install of Pi, Hermes and the browser server in Cargo's
-      # CARGO_TARGET_TMPDIR (target/tmp), in the folder config/fixtures/host/live.json names. A finished install is
-      # kept as an artifact named for the runtime pins, which every later run restores instead of
-      # downloading the runtimes again (.github/actions/runtime-installs says why and whose it
-      # trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
+      # CARGO_TARGET_TMPDIR (target/tmp), in the folder config/fixtures/host/live.json names. A
+      # finished install is kept as an artifact named for the runtime pins, which every later run
+      # restores instead of downloading the runtimes again (.github/actions/runtime-installs says
+      # why and whose it trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         id: installs
         if: steps.changes.outputs.run == 'true'

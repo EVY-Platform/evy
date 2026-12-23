@@ -49,7 +49,6 @@ struct Fixture {
     blocked_mutation: String,
     tool_status: String,
     tools: Tools,
-    /// What the name of every tool of the browser's server starts with.
     browser_prefix: String,
     schedule: Value,
     long_prompt: LongPrompt,
@@ -197,7 +196,6 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         }
     );
 
-    // Of the browser server's tools, both runtimes offered the model exactly the browser group's.
     let offered = script.offered.lock().unwrap().clone();
     for kind in RuntimeKind::ALL {
         let group = native_tools::tools(kind, &[ToolGroup::Browser]);
@@ -259,12 +257,6 @@ async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
         1,
         "Pi asked the model {} times",
         requests.len()
-    );
-    let definitions = &requests[0]["tools"];
-    eprintln!(
-        "Pi sent {} tool definitions, {} characters",
-        definitions.as_array().unwrap().len(),
-        definitions.to_string().chars().count()
     );
     let messages = requests[0]["messages"].as_array().unwrap();
     let conversation: Vec<&Value> = messages
@@ -417,7 +409,6 @@ fn assert_tool(turn: &TurnBody, name: &str) {
 struct ScheduleScript {
     /// The schedule the create prompt made, once the test has read it from the store.
     schedule_id: Mutex<Option<String>>,
-    /// The browser tools each request with tools offered, every different set once.
     offered: Mutex<BTreeSet<BTreeSet<String>>>,
 }
 

@@ -18,18 +18,15 @@
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
 //! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
-//! browser's own MCP server ([`super::browser`]). It is required: settings without it are refused,
-//! and a runtime whose browser or server cannot be had does not start. The hook sends every call,
-//! whatever its group; the engine refuses a tool no enabled group lists.
+//! browser's own MCP server ([`super::browser`]). It is required: settings without it are refused.
+//! The hook sends every call, whatever its group; the engine refuses a tool no enabled group lists.
 //!
 //! **Commands.** A command runs as the owner, on the text the model wrote, and carries this
 //! launch's command mark (`commands.mark`), which lets the runtime's stop end what a command left
 //! running ([`process::MarkPlace`]). Pi's own `HOME` stays in EVY's data folder, so its
-//! `shellCommandPrefix` setting (`runtime::commands`) sets the owner's `commands.owner_variables`
-//! (`HOME`, `PATH`) from the host's environment, removes Pi's own launch variables and the hook's
-//! (`CommandEnvironment`), and sets the mark. Hermes has the owner's `HOME` already: its launch
-//! environment carries the mark, and its commands inherit that environment, `HERMES_*` and the
-//! runtime's `PATH` included.
+//! `shellCommandPrefix` setting (`runtime::commands`) gives a command the owner's environment and
+//! the mark. Hermes has the owner's `HOME` already: its commands inherit its launch environment,
+//! with the mark, `HERMES_*` and the runtime's `PATH`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -87,8 +84,8 @@ pub(crate) struct HermesRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserRules {
-    /// The browser group's tools, the only ones of the browser server's a runtime shows the
-    /// model, named the same in every runtime.
+    /// The only tools of the browser's server a runtime shows the model, named the same in every
+    /// runtime.
     tools: Vec<String>,
 }
 
@@ -97,12 +94,10 @@ struct BrowserRules {
 struct CommandRules {
     /// Variables a Pi command takes from the owner's environment, not Pi's.
     owner_variables: Vec<String>,
-    /// The one of them that is the owner's home.
     home: String,
     /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
     /// that name never reach Pi (the toolchain's allow-list).
     pi_prefixes: Vec<String>,
-    /// The key of Pi's settings that holds what goes before every command.
     pi_setting: String,
     /// How EVY recognises what a command leaves running ([`process::MarkPlace`]).
     mark: MarkRules,
@@ -244,8 +239,7 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     out
 }
 
-/// The browser group's tools under the names their server lists them by, `prefix` being what both
-/// runtimes put before those.
+/// The browser group's tools by their server's own names: both runtimes put `prefix` before those.
 pub(crate) fn server_tools(prefix: &str) -> Vec<String> {
     (CATALOG.browser.tools.iter())
         .filter_map(|tool| tool.strip_prefix(prefix).map(str::to_owned))
@@ -382,26 +376,21 @@ pub(crate) fn write_hermes_plugin(profile: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The owner's home in `host`, when it has an absolute one.
 pub(crate) fn owner_home(host: &HostEnvironment) -> Option<PathBuf> {
     let home = PathBuf::from(host.get(&CATALOG.commands.home)?);
     home.is_absolute().then_some(home)
 }
 
-/// The key of Pi's settings that holds what goes before every command.
 pub(crate) fn pi_command_setting() -> &'static str {
     &CATALOG.commands.pi_setting
 }
 
-/// The environment a Pi command runs with: the owner's, not Pi's. The prefix applies it on top of
-/// Pi's own environment, which is the toolchain's allow-list plus the launch.
+/// The prefix applies it on top of Pi's own environment: the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
-    /// Pi's own variables, which a command does not see.
     pub unset: Vec<String>,
-    /// Prefixes of Pi's own variables, which a command does not see either.
     pub unset_prefixes: Vec<String>,
     /// This launch's mark, which every command and what it starts carries: the runtime's stop
     /// ends what a command left running by it.
@@ -409,8 +398,8 @@ pub(crate) struct CommandEnvironment {
 }
 
 impl CommandEnvironment {
-    /// The owner's `HOME` and `PATH` from `host`, without `launched` (Pi's own launch variables)
-    /// or the hook's, carrying `mark`. Where the host has no value of its own, Pi's stays.
+    /// `launched` are Pi's own launch variables. Where the host has no value of its own, Pi's
+    /// stays.
     pub fn owner<'a>(
         host: &HostEnvironment,
         launched: impl IntoIterator<Item = &'a String>,
@@ -485,8 +474,6 @@ mod tests {
         }
     }
 
-    /// Settings without the browser are refused, naming the file and the key, whether the
-    /// runtime's list lacks it or the runtime has no list.
     #[test]
     fn the_browser_cannot_be_turned_off() {
         let settings = Settings::defaults();

@@ -386,8 +386,6 @@ impl Engine {
         })
     }
 
-    /// [`Self::start_observed`], for the owner whose environment is `owner` instead of this
-    /// process' own: for a test that gives the runtimes a stand-in home.
     #[cfg(feature = "test-support")]
     pub fn start_observed_as(
         config: HostConfig,

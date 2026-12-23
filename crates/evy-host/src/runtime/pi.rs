@@ -24,8 +24,7 @@
 //! `browser`) and no other; the managed `mcp.json` supplies EVY's tools and the browser's server.
 //! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
 //! address and token. Pi's own `HOME` stays in EVY's data folder; a command runs with the owner's
-//! `HOME` and `PATH` instead, through the `shellCommandPrefix` each launch writes in
-//! `settings.json` (see `runtime::commands`).
+//! instead (see `runtime::commands`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -109,8 +108,6 @@ impl PiAdapter {
         Self::for_owner(config, install::HostEnvironment::from_process())
     }
 
-    /// The adapter for the owner whose environment is `host`: what the runtime inherits and the
-    /// owner's own `HOME` and `PATH` a command gets.
     pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
         let layout = config.layout();
         PiAdapter {
@@ -264,8 +261,6 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and the profile that loads it, with the tool groups of `launch` and what
-    /// goes before every command of a launch.
     fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
@@ -946,7 +941,6 @@ mod tests {
         }
     }
 
-    /// A start without the browser server fails, saying so, and runs nothing.
     #[tokio::test]
     async fn a_start_without_the_browser_server_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -998,9 +992,6 @@ mod tests {
         );
     }
 
-    /// The launch's `shellCommandPrefix` sets the owner's `HOME` and `PATH`, removes what the
-    /// launch set for Pi and the hook's variables, and marks the command with this launch's mark.
-    /// A command runs right after it, on a line of its own.
     #[test]
     fn a_command_runs_without_pis_launch_variables_and_with_the_mark() {
         let tmp = tempfile::tempdir().unwrap();

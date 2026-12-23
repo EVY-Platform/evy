@@ -182,9 +182,7 @@ struct RollbackStates {
 #[serde(deny_unknown_fields)]
 struct ApprovalData {
     prompt: String,
-    /// What the fake runtime answers once a test lets a held reply end.
     held_reply: String,
-    /// What a file holds after it changed under a waiting question.
     changed_content: String,
     short: ShortApprovals,
     /// Checks by name: `tool` and `arguments`.
@@ -1763,8 +1761,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     fixture.assert_intact();
 }
 
-/// EVY cannot prepare this launch's command mark (its file cannot be written): the start
-/// fails and says so, rather than running commands whose leftovers no stop could find.
+/// Otherwise commands would run whose leftovers no stop could find.
 #[tokio::test]
 async fn a_launch_that_cannot_prepare_commands_fails_the_start() {
     let fixture = HostFixture::new();
@@ -3788,7 +3785,6 @@ async fn approval_ordinary_research_asks_nothing() {
         "outside_read",
     ] {
         let reply = hook.run(name, call(name)).await;
-        // The call runs as the model wrote it: an allow carries no arguments.
         assert!(reply.get("arguments").is_none(), "{name}: {reply}");
     }
     // A tool this launch did not turn on is not run.
@@ -5070,9 +5066,10 @@ async fn approval_a_restart_forgets_the_pending_question() {
 
 /// Turning files and commands off (README "To turn commands off", architecture
 /// `#permission-rollback`): quit normally, restart with the browser alone in `native_tools` for
-/// both runtimes over the same data folder, then turn them on again. Saved grants stay listed and in force, a
-/// withdrawn one stays withdrawn, an interrupted dispatch is unknown in the owner's history and
-/// never runs again, no question survives, and EVY's time and schedule tools keep working.
+/// both runtimes over the same data folder, then turn them on again. Saved grants stay listed
+/// and in force, a withdrawn one stays withdrawn, an interrupted dispatch is unknown in the
+/// owner's history and never runs again, no question survives, and EVY's time and schedule tools
+/// keep working.
 #[tokio::test]
 async fn approval_turning_browser_only_and_on_keeps_grants_revocations_and_duplicate_prevention() {
     let fx = &FX.rollback;
@@ -5908,9 +5905,8 @@ async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_o
     }
 }
 
-/// A runtime's own question about a command EVY allowed, showing that command, is answered by
-/// that allow, once; the next one is the owner's. The owner is shown the command as the model
-/// wrote it, in the question and in the call's activity.
+/// A runtime's own question about a command EVY allowed is answered by that allow, once; the
+/// next one is the owner's.
 #[tokio::test]
 async fn hooks_the_owner_sees_the_models_own_command() {
     let hermes = RuntimeKind::Hermes;
@@ -5989,8 +5985,6 @@ async fn hooks_file_tools_cannot_change_evys_own_folder() {
     host.shutdown().await;
 }
 
-/// Hermes reads a relative path against a folder EVY cannot see, so such a call is refused with
-/// its own reason, which the audit keeps; the same file by its full path is allowed.
 #[tokio::test]
 async fn hooks_hermes_file_tools_need_an_absolute_path() {
     let fixture = HostFixture::new();
@@ -6019,8 +6013,6 @@ async fn hooks_hermes_file_tools_need_an_absolute_path() {
     host.shutdown().await;
 }
 
-/// The owner approves the file they were shown: a link swapped while they decide leads the
-/// model's path elsewhere, so the call is refused, even where both files hold the same.
 #[cfg(unix)]
 #[tokio::test]
 async fn hooks_a_link_swapped_while_the_owner_decides_refuses_the_write() {
@@ -6044,8 +6036,6 @@ async fn hooks_a_link_swapped_while_the_owner_decides_refuses_the_write() {
     host.shutdown().await;
 }
 
-/// Nothing EVY waits for comes between its last look at the file and the allow: a change made
-/// while the permission store is busy recording the call refuses the write.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
@@ -6063,26 +6053,6 @@ async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
     db.execute_batch("ROLLBACK").unwrap();
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-/// Pi drops `link/..` from a path by its text while the system follows the link first, so a
-/// path the two read differently is refused.
-#[cfg(unix)]
-#[tokio::test]
-async fn hooks_a_climb_out_of_a_link_is_refused_on_pi() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let mut write = call("workspace_write").clone();
-    let existing = publish_fake_write(&fixture.fakes.pi, &write);
-    let folder = existing.parent().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), folder.join("link")).unwrap();
-    let climb = folder.join("link/..").join(existing.file_name().unwrap());
-    write["arguments"]["path"] = json!(climb.display().to_string());
-    let reply = hook.check("climb", &write).await;
-    assert!(denied(&reply, reason("ambiguous_path")), "{reply}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

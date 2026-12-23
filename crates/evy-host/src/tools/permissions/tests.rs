@@ -639,8 +639,7 @@ async fn the_route_replays_the_hooks_wire_fixture() {
     );
 }
 
-/// The fixture's check answer, when it is one the host can give: an allow with a key, the
-/// result length alone, or a denial with a reason.
+/// `None` when the fixture's check answer is not one the host can give.
 fn host_answer(body: &Value) -> Option<CheckReply> {
     match body["decision"].as_str()? {
         "allow" if body.get("arguments").is_none() => Some(CheckReply::Allow {

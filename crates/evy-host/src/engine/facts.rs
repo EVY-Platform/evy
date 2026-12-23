@@ -118,15 +118,13 @@ pub(crate) enum BrowserStep {
 pub(crate) struct FileRules {
     /// What a file a tool resolves to is, as a decision table resource.
     pub nature: String,
-    /// How each runtime resolves a path it is given.
     pub rules: BTreeMap<RuntimeKind, PathRules>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PathRules {
-    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces): it
-    /// would not act on a path with one as given.
+    /// Characters the runtime replaces in every path (Pi turns Unicode spaces into spaces).
     pub characters: Vec<char>,
     /// Sequences (compared in lower case) after which a read of a missing file tries another
     /// spelling (Pi: a narrow space before a meridiem, a curly apostrophe).
@@ -135,11 +133,11 @@ pub(crate) struct PathRules {
     pub missing_read_non_ascii: bool,
     /// A leading text the runtime drops from a path (Pi: `@`).
     pub strip_prefix: Option<String>,
-    /// Any path but an absolute one is refused: the runtime resolves it against a folder EVY does
-    /// not know (Hermes: the terminal's current one, which a `cd` changes).
+    /// Any other path is refused: the runtime resolves it against a folder EVY does not know
+    /// (Hermes: the terminal's current one, which a `cd` changes).
     pub absolute_only: bool,
-    /// The runtime removes `..` and the name before it from the text of a path, before it follows
-    /// any link (Pi).
+    /// The runtime removes `..` and the name before it from a path's text, before it follows any
+    /// link (Pi).
     pub lexical_parents: bool,
 }
 
@@ -343,7 +341,6 @@ pub(crate) fn derive(
     }
 }
 
-/// The command line a call under `rule` with `arguments` runs, when it is a command.
 pub(crate) fn command<'a>(rule: Option<&ToolRule>, arguments: &'a Value) -> Option<&'a str> {
     match rule {
         Some(ToolRule::Shell { command, .. }) => arguments.get(command)?.as_str(),

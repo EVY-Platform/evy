@@ -310,10 +310,9 @@ pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
-    /// Shell text Pi's `shellCommandPrefix` runs before every command, after `variable` is set:
-    /// it opens the mark file on the descriptor and reads it there, and the command does not run
-    /// unless the file holds exactly this launch's value (`read` fails at the end of a file with
-    /// no newline).
+    /// Shell text that opens the mark file on the descriptor and reads it there: the command does
+    /// not run unless the file holds exactly this launch's value (`read` fails at the end of a
+    /// file with no newline).
     pub prefix: String,
 }
 

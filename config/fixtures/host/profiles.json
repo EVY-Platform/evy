@@ -56,25 +56,6 @@
       "EVY_OLLAMA_CONTEXT_LENGTH": "131072"
     }
   ],
-  "browser_tools": [
-    "click",
-    "close_page",
-    "drag",
-    "fill",
-    "fill_form",
-    "handle_dialog",
-    "hover",
-    "list_pages",
-    "navigate_page",
-    "new_page",
-    "press_key",
-    "select_page",
-    "take_screenshot",
-    "take_snapshot",
-    "type_text",
-    "upload_file",
-    "wait_for"
-  ],
   "native_tools": {
     "pi_default_tools": [
       "read",

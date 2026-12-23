@@ -74,10 +74,7 @@ fn approve_evy(question: &ApprovalView) -> OwnerDecision {
     OwnerDecision::Approve
 }
 
-/// Decisions are followed, with the files group on and the shell group off: the file tools are
-/// offered and the command tools are not; a read and a new file run without a question; replacing a file asks once (on
-/// Hermes, EVY's allow answers Hermes' own question about the same call); the runtime waits for
-/// the answer; declining writes nothing; approving edits the file once.
+/// On Hermes, EVY's allow answers Hermes' own question about the same call.
 async fn decisions_are_followed(kind: RuntimeKind) {
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
     let files = native_tools::tools(kind, &[ToolGroup::Files]);
@@ -333,7 +330,6 @@ async fn hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Hermes).await;
 }
 
-/// The scenario path `path` below the workspace, however its tool names it.
 fn in_workspace(path: &serde_json::Value) -> &str {
     let path = path.as_str().unwrap();
     path.strip_prefix("{workspace}/").unwrap_or(path)
@@ -386,12 +382,9 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The shell group on: a command in the workspace, one that changes a workspace file and one
-/// that names a folder outside it each run once without a question, in the workspace, with the
-/// owner's `HOME` and search path and EVY's mark, and without the hook's address and token. On Pi
-/// the search path is exactly the owner's and none of Pi's own variables is left; Hermes puts its
-/// own folders in front and its own variables stay. A command that prints its environment shows
-/// the model no token.
+/// Each command runs once without a question, in the workspace, even one that names a folder
+/// outside it. On Pi the search path is exactly the owner's and none of Pi's own variables is
+/// left; Hermes puts its own folders in front and its own variables stay.
 async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let groups = [ToolGroup::Files, ToolGroup::Shell];
     let mut bench = Bench::start(kind, &groups, Launch::OwnHome).await;
@@ -496,9 +489,9 @@ async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
 }
 
 /// Hermes flags a recursive delete and asks its own question. When the command is exactly the
-/// one the model wrote, EVY's allow answers it and the owner sees nothing of Hermes'. When Hermes shows
-/// a display copy instead (here with a value it stars as a secret), EVY cannot bind it, so the
-/// question reaches the owner, who declines: nothing is deleted.
+/// one the model wrote, EVY's allow answers it and the owner sees nothing of Hermes'. When
+/// Hermes shows a display copy instead (here with a value it stars as a secret), EVY cannot bind
+/// it, so the question reaches the owner, who declines: nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
@@ -602,9 +595,7 @@ async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
     bench.finish().await.assert_default_port_untouched();
 }
 
-/// Hermes reads a relative path against the folder the model last moved its terminal to, which
-/// EVY cannot see, and expands `~` itself: EVY refuses both, says to use the full path, and
-/// nothing is written in either folder, in the owner's home or under a folder named `~`.
+/// Hermes reads a relative path against the folder the model last moved its terminal to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_relative_and_home_paths_are_refused() {

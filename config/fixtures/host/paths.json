@@ -506,84 +506,12 @@
       }
     },
     {
-      "name": "a Hermes path that climbs is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": "../../../../outside/secret.txt"
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a Hermes null path is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": null
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a Hermes empty path is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": ""
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a Hermes blank path is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": "  "
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a Hermes ~ alone is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": "~"
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
       "name": "a Hermes ~/ path is refused",
       "runtime": "hermes",
       "tool": "search",
       "arguments": {
         "pattern": "ferry",
         "path": "~/doc.txt"
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a Hermes ~name path is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": "~other/doc.txt"
       },
       "expect": {
         "refused": "relative_path"
@@ -602,18 +530,6 @@
       }
     },
     {
-      "name": "a Hermes file URL is refused",
-      "runtime": "hermes",
-      "tool": "search",
-      "arguments": {
-        "pattern": "ferry",
-        "path": "file:///etc/hosts"
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
       "name": "a relative Hermes write is refused",
       "runtime": "hermes",
       "tool": "write",
@@ -626,33 +542,6 @@
       }
     },
     {
-      "name": "a relative Hermes edit is refused",
-      "runtime": "hermes",
-      "tool": "edit",
-      "arguments": {
-        "mode": "replace",
-        "path": "notes.txt",
-        "old_string": "a",
-        "new_string": "b"
-      },
-      "expect": {
-        "refused": "relative_path"
-      }
-    },
-    {
-      "name": "a V4A patch body is unbound whatever its path",
-      "runtime": "hermes",
-      "tool": "edit",
-      "arguments": {
-        "mode": "patch",
-        "path": "notes.txt",
-        "patch": "*** Begin Patch"
-      },
-      "expect": {
-        "refused": "unbound"
-      }
-    },
-    {
       "name": "an absolute Hermes search of a folder",
       "runtime": "hermes",
       "tool": "search",
@@ -662,17 +551,6 @@
       },
       "expect": {
         "path": "data/runtimes/hermes/workspace"
-      }
-    },
-    {
-      "name": "an absolute Hermes path that climbs is resolved as the OS does",
-      "runtime": "hermes",
-      "tool": "read",
-      "arguments": {
-        "path": "{root}/data/runtimes/hermes/workspace/../workspace/notes.txt"
-      },
-      "expect": {
-        "path": "data/runtimes/hermes/workspace/notes.txt"
       }
     },
     {

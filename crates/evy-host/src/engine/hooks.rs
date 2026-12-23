@@ -10,8 +10,9 @@
 //!   counts for the open in flight when the route stamped it after that open started. An open
 //!   that is abandoned or fails admits nothing.
 //! - **Calls.** Each allowed call has one record ([`Call`]) until its report: it is all that
-//!   accepts the report and lets a runtime question of its own session and turn use the allow. A check of a call id whose record in the
-//!   same session still waits for its report is refused, whatever the turn.
+//!   accepts the report and lets a runtime question of its own session and turn use the allow. A
+//!   check of a call id whose record in the same session still waits for its report is refused,
+//!   whatever the turn.
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
 //!   whether the browser server could not reach the browser (the owner is then shown the one
@@ -213,7 +214,6 @@ pub(super) struct Allowed {
 /// What a runtime question about an allowed call is compared with, to use its allow.
 pub(super) struct Detail {
     pub tool: String,
-    /// The arguments the call runs with, as the model wrote them.
     pub arguments: Value,
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
@@ -369,8 +369,8 @@ impl Core {
         }
     }
 
-    /// The calls the live turn allowed in its session: tool call id, state, the command line it
-    /// runs when it is a command, and detail.
+    /// The calls the live turn allowed in its session: tool call id, state, the command line of a
+    /// command, and detail.
     pub(super) fn turn_calls(
         &mut self,
     ) -> impl Iterator<Item = (&str, &mut CallState, Option<&str>, &Detail)> {
@@ -572,7 +572,6 @@ impl Core {
         self.show_tool_activity(shown);
     }
 
-    /// What the owner is shown of a tool call update: what the stream carries, bounded.
     fn shown_activity(&self, activity: ToolActivity) -> ToolActivity {
         let limits = self.config.settings.engine().acp.limits;
         let clip = |text: String| crate::acp::clip(&text, limits.clip_bytes);

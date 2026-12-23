@@ -278,7 +278,6 @@ impl fmt::Debug for ProgressSink {
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
-    /// What the owner does once so this launch's browser server can attach.
     pub(crate) first_step: browser::FirstStep,
 }
 

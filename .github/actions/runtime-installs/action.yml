@@ -116,7 +116,6 @@ runs:
         FILE: ${{ steps.name.outputs.file }}
       run: |
         marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-        # The two runtimes the live suites install, and the browser server both start.
         browser=$(jq -er .install.name config/runtimes/browser.json)
         for kind in pi hermes "$browser"; do
           found=("$INSTALLS/$kind"-*/"$marker")

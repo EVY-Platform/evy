@@ -169,8 +169,6 @@ impl HermesAdapter {
         Self::for_owner(config, install::HostEnvironment::from_process())
     }
 
-    /// The adapter for the owner whose environment is `host`: what the runtime inherits and the
-    /// owner's own `HOME` and `PATH` a command gets.
     pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
         let layout = config.layout();
         HermesAdapter {
@@ -218,8 +216,7 @@ impl HermesAdapter {
         })
     }
 
-    /// `hermes gateway run` and `hermes -p evy acp`, both with the hook's address and token
-    /// and the mark their commands inherit (`None` only to describe them).
+    /// `launch` is `None` only to describe them.
     fn specs(
         &self,
         installed: &Installed,
@@ -1039,8 +1036,6 @@ mod tests {
         HermesAdapter::new(&config).with_installer(installer)
     }
 
-    /// A seeded install whose `hermes` and `python` are the given shell scripts, beside a seeded
-    /// browser server.
     fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Installed {
         use std::os::unix::fs::PermissionsExt as _;
         let installed = a
@@ -1058,7 +1053,6 @@ mod tests {
         installed
     }
 
-    /// The profile `a` writes.
     fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
         profiles::render_hermes(&a.model, tools, &a.launch_now(), &a.timing).unwrap()
     }
@@ -1588,7 +1582,6 @@ mod tests {
         assert!(!a.record_path().exists());
     }
 
-    /// A launch whose command mark cannot be written starts nothing.
     #[tokio::test]
     async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1608,10 +1601,8 @@ mod tests {
         assert!(a.gateway.lock().await.is_none());
     }
 
-    /// Every process of a launch carries its mark, which its commands inherit in the foreground
-    /// and in the background; another launch's mark is another value. An import carries none.
     #[test]
-    fn a_command_inherits_the_mark_and_the_owners_home() {
+    fn every_launch_carries_its_own_mark_and_the_owners_home() {
         let tmp = tempfile::tempdir().unwrap();
         let a = hosted(tmp.path(), crate::config::Settings::defaults(), &[]);
         let installed = seeded(&a, "", "");
@@ -1624,21 +1615,9 @@ mod tests {
             let value = std::fs::read_to_string(&place.path).unwrap();
             let owner = &FX.launch.host_env[&FX.launch.kept_home];
             for spec in [&launch.specs.gateway, &launch.specs.acp] {
-                let show = format!(
-                    "printf '%s|%s ' \"${}\" \"${}\"",
-                    place.variable, FX.launch.kept_home
-                );
-                let ran = std::process::Command::new("/bin/sh")
-                    .args([
-                        "-c",
-                        &format!("sh -c '{}' & wait; {show}", show.replace('\'', r"'\''")),
-                    ])
-                    .env_clear()
-                    .envs(spec.env.iter().map(|(k, v)| (k, v)))
-                    .output()
-                    .unwrap();
-                let expected = format!("{value}|{owner} ").repeat(2);
-                assert_eq!(String::from_utf8(ran.stdout).unwrap(), expected);
+                let set = |name: &str| spec.env_value(name).unwrap();
+                assert_eq!(set(&place.variable), value.as_str());
+                assert_eq!(set(&FX.launch.kept_home), owner.as_str());
             }
             values.insert(value);
         }

@@ -2,8 +2,8 @@
 //!
 //! Three sites, each on its own loopback port (so each is its own origin), count what reaches
 //! them: a public ferry timetable whose next departure only a script renders, with a form it
-//! accepts; a mock bank account page; and a mock password
-//! manager. A browser step is proven by these counters, read from outside the browser.
+//! accepts; a mock bank account page; and a mock password manager. A browser step is proven by
+//! these counters, read from outside the browser.
 //!
 //! [`ThrowawayBrowser`] starts Chrome or Edge from `/Applications`, headless, on a new profile in
 //! the test's temporary folder with remote debugging on, exactly as the owner's browser is after

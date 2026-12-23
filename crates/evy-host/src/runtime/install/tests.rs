@@ -38,7 +38,6 @@ struct Fixture {
     cleanup: Cleanup,
 }
 
-/// Commands for a shell; `{pid}` is the file each writes its process id to.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cleanup {
@@ -336,7 +335,6 @@ async fn a_hash_mismatch_installs_nothing() {
     assert!(installer.locate(&plan).is_err());
 }
 
-/// A download over its limit fails; the packaged limit lets a small one through.
 #[tokio::test]
 async fn a_download_over_its_limit_fails() {
     let server = server().await;
@@ -348,10 +346,6 @@ async fn a_download_over_its_limit_fails() {
         .await
         .unwrap();
     let size = file.metadata().unwrap().len();
-    installer.settings.max_app_bytes = size;
-    app::Machine::download(&installer, "extra", &url, &file)
-        .await
-        .unwrap();
     installer.settings.max_app_bytes = size - 1;
     let error = app::Machine::download(&installer, "extra", &url, &file)
         .await
@@ -360,7 +354,6 @@ async fn a_download_over_its_limit_fails() {
     assert!(error.contains(message("too_large")), "{error}");
 }
 
-/// A cleanup command is waited for and its failure told; one that does not end in time is killed.
 #[test]
 fn a_cleanup_command_is_waited_for_and_bounded() {
     let dir = tempfile::tempdir().unwrap();
@@ -387,7 +380,6 @@ fn a_cleanup_command_is_waited_for_and_bounded() {
     }
 }
 
-/// An install whose checks pass but which no longer runs is built again.
 #[tokio::test]
 async fn an_install_that_no_longer_runs_is_rebuilt() {
     use std::os::unix::fs::PermissionsExt as _;

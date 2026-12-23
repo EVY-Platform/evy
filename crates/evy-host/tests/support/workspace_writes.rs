@@ -164,7 +164,7 @@ enum Destination {
     WrongFile,
 }
 
-/// How the model names the workspace file `file` to `kind`: Hermes takes only absolute paths.
+/// Hermes takes only absolute paths.
 fn named(kind: RuntimeKind, workspace: &Path, file: &str) -> String {
     match kind {
         RuntimeKind::Pi => file.to_owned(),
@@ -423,11 +423,6 @@ enum PathOutcome {
     HandlerError,
 }
 
-/// A fresh Hermes write by each absolute way of naming the same workspace file (its real path, and
-/// through a link above the data folder) lands there; one by relative path never runs, and the
-/// model is told to use the full path; a write outside the workspace (absolute, by traversal or
-/// through a workspace link) never runs, whatever EVY then asks; and a write the handler refuses
-/// is not counted as done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs Hermes"]
 async fn hermes_fresh_workspace_write_paths_and_handler_error() {

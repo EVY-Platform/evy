@@ -48,8 +48,8 @@ pub(crate) struct PathContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Observation {
-    /// The call is refused: an argument Hermes would act on that no checked path binds (a V4A
-    /// patch body, another profile's files), or a path that could mean another file.
+    /// An argument Hermes would act on that no checked path binds (a V4A patch body, another
+    /// profile's files), or a path that could mean another file.
     Refused {
         why: Denial,
         shown: String,
@@ -156,8 +156,7 @@ impl Look {
         }
     }
 
-    /// Whether the path still finds exactly `target`: the same canonical path and protection,
-    /// and for a change the same version. Reads the file system.
+    /// Reads the file system: call it off the engine loop.
     pub(crate) fn finds(&self, target: &Target, paths: &PathContext) -> bool {
         matches!(self.observe(paths), Observation::File(found) if found == *target)
     }
@@ -222,8 +221,6 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// The absolute `path` with each `..` removed from its text with the name before it: `None` when
-/// it has none.
 fn without_parents(path: &Path) -> Option<PathBuf> {
     if !(path.components()).any(|part| part == Component::ParentDir) {
         return None;
@@ -253,8 +250,7 @@ fn respelled(runtime: RuntimeKind, text: &str) -> bool {
         || (rules.missing_read_non_ascii && !text.is_ascii())
 }
 
-/// The target of the absolute `path`, which resolved to `found`: `None` when EVY cannot tell
-/// what the runtime would act on.
+/// `None` when EVY cannot tell what the runtime would act on.
 fn judge(path: &Path, found: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     // A workspace root that leads elsewhere than where the launch pinned it resolves nothing.
     let workspace = &paths.workspace;
@@ -370,7 +366,6 @@ mod tests {
         version: Option<String>,
         #[serde(default)]
         unresolved: bool,
-        /// The reason the call is refused.
         refused: Option<String>,
     }
 
@@ -544,9 +539,6 @@ mod tests {
         }
     }
 
-    /// A call is allowed only while the model's own path still finds the target that was checked.
-    /// Swapping a parent, or the link the path itself names, for a link to an identical file or
-    /// to a missing leaf is a different target.
     #[test]
     fn a_call_counts_only_while_its_own_path_finds_the_same_target() {
         let dir = tempfile::tempdir().unwrap();

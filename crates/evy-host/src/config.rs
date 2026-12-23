@@ -451,7 +451,6 @@ impl Settings {
         })
     }
 
-    /// The context lengths fit Hermes' minimum, each other and Pi's own budgets.
     fn check_contexts(&self) -> Result<()> {
         let m = &self.model;
         if m.ollama_context < m.hermes_minimum {
@@ -530,8 +529,6 @@ impl Settings {
         self.live_scenes
     }
 
-    /// The native tool groups `kind` may use, each call checked by EVY. The packaged settings give
-    /// `files`, `shell` and `browser`; `browser` is always among them ([`Self::validate`]).
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
@@ -548,8 +545,6 @@ impl Settings {
         Ok(self)
     }
 
-    /// The same settings with `group` off for every runtime. How a test keeps a group the
-    /// packaged default turns on out of a run that is not about it.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn without_tool_group(mut self, group: ToolGroup) -> Settings {
@@ -559,7 +554,6 @@ impl Settings {
         self
     }
 
-    /// As a settings file with no `native_tools` key for `kind`.
     #[cfg(test)]
     pub(crate) fn without_runtime(mut self, kind: RuntimeKind) -> Settings {
         self.native_tools.remove(&kind);

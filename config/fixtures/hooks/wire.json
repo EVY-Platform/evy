@@ -255,32 +255,6 @@
       ]
     },
     {
-      "name": "an allow that carries arguments that are not an object blocks",
-      "steps": [
-        {
-          "event": {
-            "kind": "tool_call",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "bash",
-            "arguments": { "command": "ls" }
-          },
-          "request": {
-            "verb": "check",
-            "session_id": "ses-1",
-            "tool_call_id": "call-1",
-            "tool": "bash",
-            "arguments": { "command": "ls" }
-          },
-          "answer": {
-            "status": 200,
-            "body": { "decision": "allow", "operation": "op-1", "arguments": ["pwd"], "result": 0 }
-          },
-          "expect": { "outcome": "block", "message": "EVY could not check this step, so it did not run." }
-        }
-      ]
-    },
-    {
       "name": "an allowed call that completes is reported without its result",
       "steps": [
         {

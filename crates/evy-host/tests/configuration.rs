@@ -231,13 +231,13 @@ fn non_unicode_values() {
     assert_eq!(settings.host().data_dir().as_os_str(), bad.as_os_str());
 }
 
-/// Settings are values: resolving one host's overrides never changes another's, nor the
-/// packaged defaults.
 fn isolated(name: &str, data_dir: impl AsRef<std::path::Path>) -> HostConfig {
     let data_dir = data_dir.as_ref();
     HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
 }
 
+/// Settings are values: resolving one host's overrides never changes another's, nor the
+/// packaged defaults.
 #[test]
 fn hosts_resolve_independently() {
     let f = fixture();

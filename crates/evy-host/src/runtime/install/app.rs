@@ -1,16 +1,11 @@
 //! Installs an application the owner lacks from its maker's disk image, for the owner alone and
-//! without administrator rights. `config/runtimes/browser.json` (`app_install`) says what to
-//! install, and holds every address, command and text.
+//! without administrator rights: `app_install` in `config/runtimes/browser.json`.
 //!
-//! | step | what happens |
-//! | --- | --- |
-//! | lock | the installs lock is held until the folders are gone, by an install that was dropped too: one install at a time |
-//! | clear | what an install that did not end cleanly left is detached and removed, or nothing is installed. EVY also does this each time a runtime prepares, with the app installed or not |
-//! | download | to a new private work folder in EVY's installs, no larger than `install.max_app_bytes`. The image has no pinned hash (its maker replaces it with every release): the signature is what is checked |
-//! | attach, check | the image is attached read-only and the app in it must meet the recipe's signature requirement before anything is copied |
-//! | copy, check | to a private staging folder beside the destination, where the copy must meet the requirement too |
-//! | publish | one rename that never replaces: an app already at the destination is kept, a link there fails the install |
-//! | clean up | the image is detached and both folders removed when the install ends, fails or is dropped. What is left behind fails an install that was not dropped |
+//! - The image has no pinned hash, because its maker replaces it with every release: the app's
+//!   signature is what is checked, in the image and again on the copy.
+//! - The installs lock is held until the folders are gone, by an install that was dropped too.
+//! - What a killed install left (an attached image keeps its folder) is cleared each time a
+//!   runtime prepares, with the app installed or not.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -29,9 +24,7 @@ use crate::runtime::{ProgressSink, path_text, process};
 #[serde(deny_unknown_fields)]
 pub(crate) struct AppRecipe {
     url: String,
-    /// The app's name in the image.
     app: String,
-    /// `{home}` is the owner's home.
     pub destination: String,
     /// What the app's code signature must satisfy, in the code signing requirement language.
     requirement: String,
@@ -97,7 +90,6 @@ impl AppRecipe {
     }
 }
 
-/// What an app install asks of the machine; a test answers in its place.
 #[async_trait]
 pub(crate) trait Machine: Clone + Send + Sync + 'static {
     async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()>;
@@ -146,25 +138,19 @@ impl Machine for Installer {
     }
 }
 
-/// The folders of one install and the image attached in them, with the installs lock, which is
-/// held for as long as they may be used. Dropping it detaches the image and removes them, as far
-/// as that goes.
 struct Workspace<M: Machine> {
     machine: M,
     recipe: &'static AppRecipe,
     work: PathBuf,
     image: PathBuf,
     mount: PathBuf,
-    /// The app in the image.
     app: PathBuf,
     staging: PathBuf,
-    /// The app's copy in `staging`.
     staged: PathBuf,
     _lock: std::fs::File,
 }
 
 impl<M: Machine> Workspace<M> {
-    /// Waits for the installs lock. Creates nothing.
     async fn open(
         machine: &M,
         installs: &Path,
@@ -201,7 +187,6 @@ impl<M: Machine> Workspace<M> {
         Ok(command.iter().map(|a| fill(a, &values)).collect())
     }
 
-    /// Creates the folders, owner-only. Fails when one is there already.
     fn create(&self) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt as _;
         let beside = self.staging.parent().context("no destination")?;
@@ -216,8 +201,7 @@ impl<M: Machine> Workspace<M> {
         Ok(())
     }
 
-    /// Detaches the image and removes the folders, whichever install left them. Fails when
-    /// something is left: an image that is still attached keeps its folder.
+    /// Fails when something is left: an image that is still attached keeps its folder.
     fn clear(&self) -> Result<()> {
         self.recipe.at(&self.work)?;
         self.recipe.at(&self.staging)?;
@@ -272,7 +256,7 @@ impl<M: Machine> Drop for Workspace<M> {
 }
 
 impl AppRecipe {
-    /// Whether something is at `path`. Fails on a link, which is never followed or replaced.
+    /// Fails on a link, which is never followed or replaced.
     fn at(&self, path: &Path) -> Result<bool> {
         match path.symlink_metadata() {
             Ok(meta) if meta.is_symlink() => {
@@ -291,7 +275,6 @@ impl AppRecipe {
 }
 
 impl Installer {
-    /// Installs `recipe`'s app, which messages call `label`, at `destination`.
     pub(crate) async fn install_app(
         &self,
         recipe: &'static AppRecipe,
@@ -305,8 +288,6 @@ impl Installer {
             .with_context(|| format!("installing {label}"))
     }
 
-    /// Removes what an install of `recipe`'s app that did not end cleanly left, whether or not
-    /// the app is installed.
     pub(crate) async fn clear_app(
         &self,
         recipe: &'static AppRecipe,
@@ -319,7 +300,6 @@ impl Installer {
     }
 }
 
-/// The workspace, with nothing in it.
 async fn cleared<M: Machine>(
     machine: &M,
     installs: &Path,
