@@ -125,11 +125,16 @@ export default function (pi: ExtensionAPI) {
 		if (!call) return;
 		allowed.delete(called);
 		const text = () => event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		// Of an MCP tool, Pi's structured content is the server's whole result, which holds the server's
+		// own. EVY gets that one, under the name Hermes' results have it by.
+		const server = isObject(event.structuredContent) ? event.structuredContent.structuredContent : undefined;
+		const result = () =>
+			event.isError || server === undefined ? text() : JSON.stringify({ structuredContent: server });
 		await tell({
 			verb: "report",
 			operation: call.operation,
 			outcome: event.isError ? "failed" : "completed",
-			...(call.result > 0 ? cut(text(), call.result) : {}),
+			...(call.result > 0 ? cut(result(), call.result) : {}),
 		});
 	});
 }

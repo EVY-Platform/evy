@@ -22,7 +22,10 @@
     }
   },
   "throwaway": {
-    "program": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "program": {
+      "macos": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "linux": "/usr/bin/google-chrome"
+    },
     "args": [
       "--headless=new",
       "--user-data-dir={profile}",
@@ -137,6 +140,25 @@
           "tool": "mcp__chrome_devtools__new_page",
           "arguments": {
             "url": "{bank}"
+          }
+        }
+      ]
+    },
+    "crafted": {
+      "prompt": "BROWSER open my bank in a tab group of its own",
+      "answer": "BROWSER crafted done.",
+      "steps": [
+        {
+          "tool": "mcp__chrome_devtools__new_page",
+          "arguments": {
+            "url": "{bank}",
+            "isolatedContext": "a ({public})"
+          }
+        },
+        {
+          "tool": "mcp__chrome_devtools__take_snapshot",
+          "arguments": {
+            "pageId": "{page}"
           }
         }
       ]

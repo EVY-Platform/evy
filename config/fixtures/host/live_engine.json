@@ -1,20 +1,8 @@
 {
-  "tail_events": 25,
   "loopback": "127.0.0.1:0",
-  "hosts": {
-    "a": "A",
-    "b": "B"
-  },
-  "long": "Write a story of about 800 words about a ferry crossing the sea at night.",
-  "long_reply_min_words": 50,
   "refused_prompt": "this prompt must be refused",
   "records_limit": 10,
-  "shutdown_mid_turn_max_ms": 30000,
   "recall_max_ms": 60000,
-  "runner": {
-    "macos": "mlx",
-    "linux": "llamacpp"
-  },
   "hermes_gateway": "gateway run",
   "hermes_acp": "-p evy acp"
 }

@@ -44,10 +44,6 @@
     ]
   },
   "commands": {
-    "owner_variables": [
-      "HOME",
-      "PATH"
-    ],
     "pi_prefixes": [
       "PI_"
     ],
@@ -56,7 +52,8 @@
       "variable": "EVY_COMMAND_MARK",
       "file": "commands.mark"
     },
-    "home": "HOME"
+    "home": "HOME",
+    "path": "PATH"
   },
   "hermes_toolsets": {
     "files": "file",

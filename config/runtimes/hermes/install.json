@@ -42,14 +42,14 @@
     },
     {
       "write_json": "{HERMES}/install-stamp.json",
-      "why": "The stamp a packaged Hermes reads. distribution stays \"docker\": any other value makes Hermes try to install its default plugins over the network.",
+      "why": "The stamp a packaged Hermes reads.",
       "value": {
         "schemaVersion": 2,
         "commit": "{HERMES_COMMIT}",
         "branch": "main",
         "dirty": false,
         "source": "ci",
-        "distribution": "docker",
+        "distribution": null,
         "updateMechanism": "external",
         "baseVersion": "{HERMES_VERSION}",
         "displayVersion": "{HERMES_VERSION}",
@@ -83,6 +83,7 @@
     "env": {
       "HERMES_HOME": "{data}",
       "HERMES_GATEWAY_LOCK_DIR": "{locks}",
+      "HERMES_DISABLE_LAZY_INSTALLS": "1",
       "PYTHONUNBUFFERED": "1",
       "PYTHONDONTWRITEBYTECODE": "1"
     },

@@ -495,7 +495,7 @@ mod tests {
     }
 
     fn pages() -> Pages {
-        Pages::from_listing(&CONTEXT.open_pages).unwrap()
+        Pages::from_listing(&CONTEXT.open_pages.to_string()).unwrap()
     }
 
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {

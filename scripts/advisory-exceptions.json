@@ -14,6 +14,90 @@
     "reason": "Low severity: a crafted glob escapes the size accounting of minimatch's cache. Pi's find tool passes it globs the model writes, so the worst case is memory growth in the Pi process, which EVY can restart. Pi 1.11.0 (21 December 2026) has minimatch 11.0.13, which is fixed. Remove when the Pi pin moves to it."
   },
   {
+    "audit": "pi-acp",
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "package": "zod",
+    "recorded": "2026-12-24",
+    "reason": "High: an array with very many invalid elements exhausts memory. pi-acp validates every ACP request with it, but its only peer is EVY's host, which builds the requests from typed values; page, file and model text reaches it only inside strings. Not exposed. pi-acp asks for zod 3 and the fix is in 4.6.6. Remove when the pi-acp pin has it."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-ghv9-86vm-4v8m",
+    "package": "cross-spawn",
+    "recorded": "2026-12-24",
+    "reason": "Critical: command injection through batch files on Windows. Not exposed: only Windows is affected, EVY does not run there, and pi-acp calls cross-spawn only on Windows. Remove when the pi-acp pin has cross-spawn 7.1.1 or later."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-m6qr-m48x-3xhh",
+    "package": "cross-spawn",
+    "recorded": "2026-12-24",
+    "reason": "High: argument injection through cmd.exe on Windows. Not exposed: only Windows is affected, EVY does not run there, and pi-acp calls cross-spawn only on Windows. Remove when the pi-acp pin has cross-spawn 7.1.1 or later."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-w3gc-668g-rf8f",
+    "package": "cross-spawn",
+    "recorded": "2026-12-24",
+    "reason": "High: command injection through cmd.exe on Windows. Not exposed: only Windows is affected, EVY does not run there, and pi-acp calls cross-spawn only on Windows. Remove when the pi-acp pin has cross-spawn 7.1.1 or later."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-mw96-cpmx-2vgc",
+    "package": "rollup",
+    "recorded": "2026-12-24",
+    "reason": "High: a crafted chunk name writes outside the output folder. Build only: tsup loads rollup when EVY builds pi-acp, but runs it only for type declarations and tree shaking, which pi-acp's tsup.config.ts does not turn on. Not exposed; EVY removes it after the build. Remove when the pi-acp pin moves past it."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-c2c7-rcm5-vvqj",
+    "package": "picomatch",
+    "recorded": "2026-12-24",
+    "reason": "High: a crafted glob takes very long to match. Build only: tsup's file search uses it when EVY builds pi-acp, on globs from tsup and pi-acp's own config at the pinned commit. Not exposed; EVY removes it after the build. Remove when the pi-acp pin moves past it."
+  },
+  {
+    "audit": "pi-acp",
+    "id": "GHSA-3v7f-55p6-f55p",
+    "package": "picomatch",
+    "recorded": "2026-12-24",
+    "reason": "Moderate: a crafted glob matches the wrong files. Build only: tsup's file search uses it when EVY builds pi-acp, on globs from tsup and pi-acp's own config at the pinned commit. Not exposed; EVY removes it after the build. Remove when the pi-acp pin moves past it."
+  },
+  {
+    "audit": "pi-acp",
+    "advisories": [
+      { "id": "GHSA-f886-m6hf-6m8v", "package": "brace-expansion" },
+      { "id": "GHSA-3jxr-9vmj-r5cp", "package": "brace-expansion" },
+      { "id": "GHSA-mh99-v99m-4gvg", "package": "brace-expansion" },
+      { "id": "GHSA-rgw5-rvv9-x895", "package": "brace-expansion" },
+      { "id": "GHSA-q2hr-2g5m-vwhr", "package": "brace-expansion" },
+      { "id": "GHSA-qhr7-859c-m2p7", "package": "brace-expansion" },
+      { "id": "GHSA-6j4f-fj2g-mc7p", "package": "brace-expansion" },
+      { "id": "GHSA-3ppc-4f35-3m26", "package": "minimatch" },
+      { "id": "GHSA-7r86-cg39-jmmj", "package": "minimatch" },
+      { "id": "GHSA-23c5-xmqv-rm74", "package": "minimatch" },
+      { "id": "GHSA-g3hv-75wg-m249", "package": "minimatch" },
+      { "id": "GHSA-c859-jr93-m5j4", "package": "minimatch" },
+      { "id": "GHSA-rfgr-cjwv-66j6", "package": "semver" },
+      { "id": "GHSA-25h7-pfq9-p65f", "package": "flatted" },
+      { "id": "GHSA-rf6f-7fwh-wjgh", "package": "flatted" },
+      { "id": "GHSA-h67p-54hq-rp68", "package": "js-yaml" },
+      { "id": "GHSA-52cp-r559-cp3m", "package": "js-yaml" },
+      { "id": "GHSA-5p4m-2wfm-xmqj", "package": "js-yaml" },
+      { "id": "GHSA-2883-xcg3-v3hh", "package": "js-yaml" },
+      { "id": "GHSA-2g4f-4pwh-qvx6", "package": "ajv" },
+      { "id": "GHSA-p498-v437-472g", "package": "@humanfs/node" }
+    ],
+    "recorded": "2026-12-24",
+    "reason": "Moderate and high: crafted patterns, versions, YAML and JSON take very long or exhaust memory or the stack; flatted's parse() also allows prototype pollution, minimatch's escape() matches the wrong input, and @humanfs/node's recursive copy follows symlinks out of its folder. Not exposed: only eslint and typescript-eslint use these packages, and EVY never runs either. EVY installs them with pi-acp's development packages and removes them after the build. Remove each advisory when the pi-acp pin moves past it."
+  },
+  {
+    "audit": "hermes",
+    "id": "CVE-2026-137940",
+    "package": "pillow",
+    "recorded": "2026-12-24",
+    "reason": "A crash in ImageMath on a crafted TIFF. Hermes opens images with pillow, but neither its source nor the packages it installs that use pillow (browser-harness, pillow-heif, qrcode) call ImageMath. Not exposed. No fixed release exists yet (13.0.0 is the latest)."
+  },
+  {
     "audit": "training",
     "id": "CVE-2026-137940",
     "package": "pillow",

@@ -14,8 +14,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use evy_host::acp::{
-    AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
-    ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
+    AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest,
+    PromptStream, RequestKey, ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
 };
 use evy_host::config::timing::millis;
 use evy_host::contracts::fill;
@@ -217,7 +217,7 @@ async fn spawn_script(script: &str, settings: &evy_host::config::AcpSettings) ->
 }
 
 /// Reads the stream to its end and checks the contract: exactly one `Done`, last, then closed.
-async fn collect(mut rx: mpsc::UnboundedReceiver<TurnEvent>) -> (Vec<TurnEvent>, TurnOutcome) {
+async fn collect(mut rx: PromptStream) -> (Vec<TurnEvent>, TurnOutcome) {
     let mut events = Vec::new();
     loop {
         match timeout(t(), rx.recv()).await.expect("stream stalled") {
@@ -470,9 +470,7 @@ async fn prompt_error_fails_the_turn() {
     a.conn.shutdown(t()).await;
 }
 
-async fn next_request(
-    rx: &mut mpsc::UnboundedReceiver<TurnEvent>,
-) -> (Vec<TurnEvent>, PermissionRequest) {
+async fn next_request(rx: &mut PromptStream) -> (Vec<TurnEvent>, PermissionRequest) {
     let mut before = Vec::new();
     loop {
         match timeout(t(), rx.recv()).await.expect("stream stalled") {

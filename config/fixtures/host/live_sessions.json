@@ -1,0 +1,23 @@
+{
+  "dir_prefix": "live:a,b ",
+  "history": [
+    {
+      "user": "Remember this: my ferry booking code is {code}.",
+      "assistant": "Got it. Your ferry booking code is {code}."
+    },
+    {
+      "user": "I'm planning a trip to the islands next week.",
+      "assistant": "Sounds lovely! How can I help with the trip?"
+    }
+  ],
+  "pi_imported_lines": 6,
+  "hermes_import_dir": "runtimes/hermes/data/evy-import",
+  "long_history": {
+    "turns": 300,
+    "filler": "lorem ipsum dolor sit amet ",
+    "filler_repeat": 19,
+    "user": "Note {i}: {filler}",
+    "assistant": "Noted {i}. {filler}",
+    "min_bytes": 290000
+  }
+}

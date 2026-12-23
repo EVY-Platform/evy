@@ -168,8 +168,8 @@ struct ApprovalData {
     short: ShortApprovals,
     /// Checks by name: `tool` and `arguments`.
     calls: BTreeMap<String, Value>,
-    /// The tab list a browser server prints, for steps on open pages.
-    open_pages: String,
+    /// The result a runtime reports of a listing step, for steps on open pages.
+    open_pages: Value,
     /// What the scripted page namer answers for each site (`null`: it fails).
     page_subjects: BTreeMap<String, Option<String>>,
     /// A site the scripted namer never answers for.
@@ -1301,7 +1301,7 @@ impl Hook {
             .report_with(
                 &reply,
                 &WIRE["report"]["outcome"],
-                Some(&FX.approvals.open_pages),
+                Some(&FX.approvals.open_pages.to_string()),
             )
             .await;
         assert!(listed.is_some());

@@ -17,14 +17,13 @@
 //! lines; the **dispatcher** (the only place that sees wire order) owns the protocol state
 //! transitions; a **waiter** owns the [`tokio::process::Child`] and kills it on request or when
 //! the connection is dropped; a stderr task forwards the child's stderr to the [`LogSink`] line by
-//! line (never parsed). A prompt that asks for permission also gets a short-lived task that
-//! notices its stream losing its reader, since nobody could answer the agent after that.
+//! line (never parsed).
 //!
 //! # Ordering contract
 //!
-//! Enforced inside the dispatcher task:
-//! - At most one operation (`load` or `prompt`) is in flight per connection; the engine never
-//!   overlaps them.
+//! Kept by the dispatcher task and the state lock:
+//! - At most one operation (`load` or `prompt`) is in flight per connection: the state has one
+//!   place for it, and a second one is refused with an error until the agent answered the first.
 //! - Every `session/update` that arrives while a `session/load` is in flight is **replay** and is
 //!   dropped; one debug line per load reports how many were dropped.
 //! - Updates that arrive while a prompt is in flight go to that prompt's stream; its `Done` is
@@ -35,11 +34,14 @@
 //!   module). Every stream event but `Done` is pushed with the state lock held. A prompt's
 //!   requests are retired and its registration removed in one critical section, and `Done` is
 //!   sent after it, so nothing follows `Done`.
+//! - Dropping a prompt's [`PromptStream`] while a permission request waits answers the request
+//!   `cancelled` and cancels the prompt, since nobody could answer any more. Without one the
+//!   prompt runs on unread, and its next permission request does the same.
 //! - A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
 //!   the question and is dropped, unless a `tool_call` started that id. The start and every
 //!   update after it arrive, whether or not the question still waits.
 //! - A permission request outside a live prompt (no prompt in that session, one being
-//!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
+//!   cancelled, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
 //!
 //! # Tolerance
@@ -160,15 +162,14 @@ struct Shared {
 #[derive(Default)]
 struct State {
     next_request_id: u64,
-    pending: HashMap<u64, Pending>,
-    /// Replayed updates dropped since the last `session/load` summary.
-    replay_dropped: u64,
+    calls: HashMap<u64, Call>,
+    /// The one `session/load` or `session/prompt` in flight, with its request id.
+    operation: Option<(u64, Operation)>,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
     /// `shutdown` began: stdin is closing, so nothing more can be answered.
     closing: bool,
-    /// The agent's permission requests that wait for a reply (apart from `pending`, which holds
-    /// the client's own requests).
+    /// The permission requests of the prompt in `operation` that wait for a reply.
     inbound: permission::Inbound,
 }
 
@@ -181,26 +182,45 @@ pub enum Stopped {
     Killed,
 }
 
+/// A request of the client's own that the agent has not answered.
 enum Pending {
-    Call {
-        method: &'static str,
-        tx: oneshot::Sender<std::result::Result<Value, RpcError>>,
-    },
-    /// `session/load`: while one is pending, every `session/update` is replay.
+    Call(Call),
+    Operation(Operation),
+}
+
+struct Call {
+    method: &'static str,
+    tx: oneshot::Sender<std::result::Result<Value, RpcError>>,
+}
+
+/// A request that decides where a `session/update` goes, so only one is in flight at a time.
+enum Operation {
+    /// `session/load`: every `session/update` until its answer is replay.
     Load {
-        /// Answered with the number of replayed updates dropped.
+        /// Replayed updates dropped so far.
+        dropped: u64,
+        /// Answered with `dropped`.
         tx: oneshot::Sender<std::result::Result<u64, RpcError>>,
     },
-    /// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
-    Prompt {
-        session_id: String,
-        tx: mpsc::UnboundedSender<TurnEvent>,
-        /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
-        cancelled: bool,
-        cards: Cards,
-        /// Dropped with the prompt, which ends the task watching for a dropped stream reader.
-        watch: Option<oneshot::Sender<()>>,
-    },
+    Prompt(Prompt),
+}
+
+impl Operation {
+    fn method(&self) -> &'static str {
+        match self {
+            Operation::Load { .. } => ACP.methods.session_load,
+            Operation::Prompt(_) => ACP.methods.session_prompt,
+        }
+    }
+}
+
+/// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
+struct Prompt {
+    session_id: String,
+    tx: mpsc::UnboundedSender<TurnEvent>,
+    /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
+    cancelled: bool,
+    cards: Cards,
 }
 
 /// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
@@ -220,39 +240,34 @@ impl Cards {
 }
 
 impl State {
-    /// A load is in flight: every update is replay and no prompt is eligible for permissions.
-    fn loading(&self) -> bool {
-        self.pending
-            .values()
-            .any(|p| matches!(p, Pending::Load { .. }))
+    fn prompt(&mut self) -> Option<&mut Prompt> {
+        match &mut self.operation {
+            Some((_, Operation::Prompt(prompt))) => Some(prompt),
+            _ => None,
+        }
     }
 
-    /// The in-flight, uncancelled prompt of `session`, when the connection is not loading or
-    /// closing. The sender is that prompt's ordered stream: registration and retirement both
-    /// push on it while this state is locked.
-    fn live_prompt(&self, session: &str) -> Option<(u64, mpsc::UnboundedSender<TurnEvent>)> {
-        if self.loading() || self.closing {
+    /// The prompt in flight, while permission requests can still be answered for it.
+    fn live_prompt(&mut self) -> Option<&mut Prompt> {
+        if self.closing || self.closed.is_some() {
             return None;
         }
-        self.pending.iter().find_map(|(id, pending)| match pending {
-            Pending::Prompt {
-                session_id,
-                tx,
-                cancelled: false,
-                ..
-            } if session_id == session => Some((*id, tx.clone())),
-            _ => None,
-        })
+        self.prompt().filter(|prompt| !prompt.cancelled)
     }
 
-    /// Answers every waiting permission request of `prompt` with `cancelled` and tells the
-    /// prompt's stream (while the prompt is still registered). Returns how many there were.
-    fn retire(&mut self, prompt: u64, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
-        let retired = self.inbound.retire(prompt);
-        let stream = match self.pending.get(&prompt) {
-            Some(Pending::Prompt { tx, .. }) => Some(tx),
-            _ => None,
-        };
+    /// Takes the request `id` out, now that the agent answered it.
+    fn take_pending(&mut self, id: u64) -> Option<Pending> {
+        if let Some((_, operation)) = self.operation.take_if(|(running, _)| *running == id) {
+            return Some(Pending::Operation(operation));
+        }
+        self.calls.remove(&id).map(Pending::Call)
+    }
+
+    /// Answers every waiting permission request with `cancelled` and tells the stream of the
+    /// prompt that asked (while the prompt is still registered). Returns how many there were.
+    fn retire(&mut self, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
+        let retired = self.inbound.retire();
+        let stream = self.prompt().map(|prompt| &prompt.tx);
         for request in &retired {
             let answer = permission::cancelled(&request.key.wire_id().to_value());
             queue(out, answer.to_string());
@@ -263,27 +278,78 @@ impl State {
         retired.len()
     }
 
-    fn retire_all(&mut self, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
-        let prompts = self.inbound.prompts();
-        prompts.into_iter().map(|p| self.retire(p, out)).sum()
-    }
-
-    /// Sends `session/cancel` for `prompt` and retires its permission requests; requests that
-    /// arrive for it afterwards are answered `cancelled` at once.
-    fn cancel_prompt(&mut self, prompt: u64, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
-        let Some(Pending::Prompt {
-            session_id,
-            cancelled,
-            ..
-        }) = self.pending.get_mut(&prompt)
-        else {
+    /// Sends `session/cancel` for the prompt in flight and retires its permission requests;
+    /// requests that arrive for it afterwards are answered `cancelled` at once.
+    fn cancel_prompt(&mut self, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
+        let Some(prompt) = self.prompt() else {
             return 0;
         };
-        *cancelled = true;
-        if let Ok(line) = cancel_line(session_id) {
+        prompt.cancelled = true;
+        if let Ok(line) = cancel_line(&prompt.session_id) {
             queue(out, line);
         }
-        self.retire(prompt, out)
+        self.retire(out)
+    }
+}
+
+/// The ordered events of one prompt (see [`TurnEvent`]).
+///
+/// Dropping it while a permission request waits answers the request `cancelled` and cancels the
+/// prompt. Dropping it otherwise leaves the prompt running.
+pub struct PromptStream {
+    rx: mpsc::UnboundedReceiver<TurnEvent>,
+    /// `None` when the prompt was never sent.
+    sent: Option<SentPrompt>,
+}
+
+/// What a [`PromptStream`] needs to act on its prompt.
+struct SentPrompt {
+    id: u64,
+    shared: Arc<Shared>,
+    out: mpsc::UnboundedSender<Outgoing>,
+    log: LogSink,
+}
+
+impl PromptStream {
+    /// The next event, or `None` after `Done`. Cancel-safe.
+    pub async fn recv(&mut self) -> Option<TurnEvent> {
+        self.rx.recv().await
+    }
+}
+
+impl fmt::Debug for PromptStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptStream")
+            .field("request_id", &self.sent.as_ref().map(|sent| sent.id))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PromptStream {
+    fn drop(&mut self) {
+        let Some(sent) = &self.sent else {
+            return;
+        };
+        let retired = {
+            let mut state = sent.shared.lock();
+            // Closed with the lock held: a permission request handled after this sees that nobody
+            // reads the stream, and one handled before it is waiting here.
+            self.rx.close();
+            let running = (state.operation.as_ref()).is_some_and(|(id, _)| *id == sent.id);
+            if running && state.inbound.any_waiting() {
+                state.cancel_prompt(&sent.out)
+            } else {
+                0
+            }
+        };
+        if retired > 0 {
+            sent.log.warn(
+                Component::Acp,
+                format!(
+                    "the reader of a prompt's stream went away; {retired} permission request(s) answered cancelled and the prompt cancelled"
+                ),
+            );
+        }
     }
 }
 
@@ -489,14 +555,15 @@ impl AcpConnection {
     }
 
     /// `session/load`. Every `session/update` received before the response is replay and is
-    /// dropped. Permission requests still waiting are answered `cancelled` before the load is
-    /// sent. Returns once the agent answered, with the number of replayed updates dropped.
+    /// dropped. Returns once the agent answered, with the number of replayed updates dropped.
+    /// Fails, sending nothing, while another load or a prompt is in flight.
     pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<u64> {
         let params = to_params(
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
         let (tx, rx) = oneshot::channel();
-        self.send_request(ACP.methods.session_load, params, Pending::Load { tx })?;
+        let load = Operation::Load { dropped: 0, tx };
+        self.send_request(ACP.methods.session_load, params, Pending::Operation(load))?;
         finish_call(ACP.methods.session_load, rx.await, &self.shared)
     }
 
@@ -553,31 +620,36 @@ impl AcpConnection {
     }
 
     /// Send `session/prompt` with one text block and return its ordered event stream. Never blocks;
-    /// errors arrive as `Done(Failed(..))`.
-    pub fn prompt(&self, session_id: &str, text: &str) -> mpsc::UnboundedReceiver<TurnEvent> {
+    /// errors arrive as `Done(Failed(..))`, also when a load or another prompt is in flight.
+    pub fn prompt(&self, session_id: &str, text: &str) -> PromptStream {
         let (tx, rx) = mpsc::unbounded_channel();
         let request = PromptRequest::new(
             session_id.to_owned(),
             vec![ContentBlock::Text(TextContent::new(text))],
         );
-        let params = match to_params(&request) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
-                return rx;
-            }
-        };
-        let pending = Pending::Prompt {
+        let prompt = Prompt {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
             cancelled: false,
             cards: Cards::default(),
-            watch: None,
         };
-        if let Err(e) = self.send_request(ACP.methods.session_prompt, params, pending) {
-            let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
-        }
-        rx
+        let sent = to_params(&request).and_then(|params| {
+            let pending = Pending::Operation(Operation::Prompt(prompt));
+            self.send_request(ACP.methods.session_prompt, params, pending)
+        });
+        let sent = match sent {
+            Ok(id) => Some(SentPrompt {
+                id,
+                shared: self.shared.clone(),
+                out: self.out.clone(),
+                log: self.log.clone(),
+            }),
+            Err(e) => {
+                let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
+                None
+            }
+        };
+        PromptStream { rx, sent }
     }
 
     /// Send the `session/cancel` notification. The prompt's stream then ends with
@@ -586,15 +658,7 @@ impl AcpConnection {
     /// arrive for the prompt are answered `cancelled` at once.
     pub fn cancel(&self, session_id: &str) {
         let mut state = self.shared.lock();
-        let prompts: Vec<u64> = state
-            .pending
-            .iter()
-            .filter_map(|(id, p)| match p {
-                Pending::Prompt { session_id: s, .. } if s == session_id => Some(*id),
-                _ => None,
-            })
-            .collect();
-        if prompts.is_empty() {
+        if (state.prompt()).is_none_or(|prompt| prompt.session_id != session_id) {
             drop(state);
             match cancel_line(session_id) {
                 Ok(line) => {
@@ -606,10 +670,7 @@ impl AcpConnection {
             }
             return;
         }
-        let retired: usize = prompts
-            .into_iter()
-            .map(|prompt| state.cancel_prompt(prompt, &self.out))
-            .sum();
+        let retired = state.cancel_prompt(&self.out);
         drop(state);
         if retired > 0 {
             self.log.info(
@@ -635,23 +696,8 @@ impl AcpConnection {
     ) -> std::result::Result<(), ResolveError> {
         let request = {
             let mut state = self.shared.lock();
-            let State {
-                inbound,
-                pending,
-                closed,
-                closing,
-                ..
-            } = &mut *state;
-            let open = closed.is_none() && !*closing;
-            let (request, outcome) = inbound.resolve(self.id, key, &reply, |prompt| {
-                open && matches!(
-                    pending.get(&prompt),
-                    Some(Pending::Prompt {
-                        cancelled: false,
-                        ..
-                    })
-                )
-            })?;
+            let live = state.live_prompt().is_some();
+            let (request, outcome) = state.inbound.resolve(self.id, key, &reply, live)?;
             // Queued with the lock held: nothing else can answer this request in between.
             let answer = permission::response(&key.wire_id().to_value(), outcome);
             if !queue(&self.out, answer.to_string()) {
@@ -697,7 +743,7 @@ impl AcpConnection {
             // Answer what still waits while the agent can read it.
             let mut state = self.shared.lock();
             state.closing = true;
-            state.retire_all(&self.out);
+            state.retire(&self.out);
         }
         let _ = self.out.send(Outgoing::CloseStdin);
         let stopped = if tokio::time::timeout(grace, self.closed()).await.is_err() {
@@ -740,8 +786,8 @@ impl AcpConnection {
     }
 
     /// Registers `pending` under a fresh id, then queues the request (registration first, so the
-    /// response can never arrive before the dispatcher knows the id).
-    fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<()> {
+    /// response can never arrive before the dispatcher knows the id). Returns the id.
+    fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<u64> {
         let id = {
             let mut state = self.shared.lock();
             if let Some(reason) = &state.closed {
@@ -750,25 +796,33 @@ impl AcpConnection {
             if state.closing {
                 bail!("{method}: connection closing");
             }
-            if matches!(pending, Pending::Load { .. }) {
-                // Whatever asked before the load belongs to a session state that is being
-                // replaced; the answers are queued ahead of the load request.
-                state.retire_all(&self.out);
-            }
             let id = state.next_request_id;
+            match pending {
+                Pending::Call(call) => {
+                    state.calls.insert(id, call);
+                }
+                Pending::Operation(operation) => {
+                    if let Some((_, running)) = &state.operation {
+                        bail!(
+                            "{method}: refused while {} is in flight on this connection",
+                            running.method()
+                        );
+                    }
+                    state.operation = Some((id, operation));
+                }
+            }
             state.next_request_id += 1;
-            state.pending.insert(id, pending);
             id
         };
         let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
         request["params"] = params;
         queue(&self.out, request.to_string());
-        Ok(())
+        Ok(id)
     }
 
     async fn call(&self, method: &'static str, params: Value) -> Result<Value> {
         let (tx, rx) = oneshot::channel();
-        self.send_request(method, params, Pending::Call { method, tx })?;
+        self.send_request(method, params, Pending::Call(Call { method, tx }))?;
         finish_call(method, rx.await, &self.shared)
     }
 }
@@ -1014,25 +1068,20 @@ impl Dispatcher {
 
     /// Fails everything pending and publishes the close reason. Runs once, last.
     fn finish(&self, reason: String, closed: &watch::Sender<Option<String>>) {
-        let pending = {
+        let (calls, operation) = {
             let mut state = self.shared.lock();
             state.closed = Some(reason.clone());
-            // Withdrawn while the prompts are still registered, so each stream hears it before
-            // its `Done`; the answers reach the agent only if it still reads.
-            state.retire_all(&self.out);
-            std::mem::take(&mut state.pending)
+            // Withdrawn while the prompt is still registered, so its stream hears it before its
+            // `Done`; the answers reach the agent only if it still reads.
+            state.retire(&self.out);
+            (std::mem::take(&mut state.calls), state.operation.take())
         };
-        for (_, p) in pending {
-            match p {
-                // The caller reads the reason from `State::closed`.
-                Pending::Call { tx, .. } => drop(tx),
-                Pending::Load { tx } => drop(tx),
-                Pending::Prompt { tx, .. } => {
-                    let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!(
-                        "connection closed: {reason}"
-                    ))));
-                }
-            }
+        // Callers of a call or a load read the reason from `State::closed`.
+        drop(calls);
+        if let Some((_, Operation::Prompt(prompt))) = operation {
+            let _ = prompt.tx.send(TurnEvent::Done(TurnOutcome::Failed(format!(
+                "connection closed: {reason}"
+            ))));
         }
         self.log.info(
             Component::Acp,
@@ -1084,10 +1133,12 @@ impl Dispatcher {
         };
         let pending = key.and_then(|k| {
             let mut state = self.shared.lock();
-            if matches!(state.pending.get(&k), Some(Pending::Prompt { .. })) {
+            let ends_prompt =
+                matches!(&state.operation, Some((id, Operation::Prompt(_))) if *id == k);
+            if ends_prompt {
                 // The agent finished the prompt without waiting for these answers. Retired in
                 // the critical section that ends the prompt, so a reply sees one or the other.
-                let withdrawn = state.retire(k, &self.out);
+                let withdrawn = state.retire(&self.out);
                 if withdrawn > 0 {
                     self.log.info(
                         Component::Acp,
@@ -1097,7 +1148,7 @@ impl Dispatcher {
                     );
                 }
             }
-            state.pending.remove(&k)
+            state.take_pending(k)
         });
         let Some(pending) = pending else {
             self.log.warn(
@@ -1119,23 +1170,14 @@ impl Dispatcher {
             _ => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
         };
         match pending {
-            Pending::Call { method, tx } => {
+            Pending::Call(Call { method, tx }) => {
                 if let Err(e) = &result {
                     self.log
                         .warn(Component::Acp, format!("{method} failed: {e}"));
                 }
                 let _ = tx.send(result);
             }
-            Pending::Load { tx } => {
-                // Summarise the replay once the last pending load is done, before its caller runs.
-                let dropped = {
-                    let mut state = self.shared.lock();
-                    if state.loading() {
-                        0
-                    } else {
-                        std::mem::take(&mut state.replay_dropped)
-                    }
-                };
+            Pending::Operation(Operation::Load { dropped, tx }) => {
                 if dropped > 0 {
                     self.log.debug(
                         Component::Acp,
@@ -1144,7 +1186,7 @@ impl Dispatcher {
                 }
                 let _ = tx.send(result.map(|_| dropped));
             }
-            Pending::Prompt { session_id, tx, .. } => {
+            Pending::Operation(Operation::Prompt(Prompt { session_id, tx, .. })) => {
                 let outcome = match result {
                     Ok(result) => prompt_outcome(&result),
                     Err(e) => TurnOutcome::Failed(format!("session/prompt failed: {e}")),
@@ -1194,7 +1236,8 @@ impl Dispatcher {
 
         // Registration, the stream event and retirement share this lock and the prompt's stream.
         let mut state = self.shared.lock();
-        let Some((prompt, tx)) = state.live_prompt(session) else {
+        let live = (state.live_prompt()).filter(|prompt| prompt.session_id == session);
+        let Some(prompt) = live else {
             drop(state);
             refuse();
             self.log.warn(
@@ -1206,10 +1249,9 @@ impl Dispatcher {
             );
             return;
         };
-        if let Some(Pending::Prompt { cards, .. }) = state.pending.get_mut(&prompt)
-            && let Some(asked) = params["toolCall"]["toolCallId"].as_str()
-        {
-            cards.asked.insert(asked.to_owned());
+        let tx = prompt.tx.clone();
+        if let Some(asked) = params["toolCall"]["toolCallId"].as_str() {
+            prompt.cards.asked.insert(asked.to_owned());
         }
         let Some(wire_id) = WireId::from_value(id, limits.clip_bytes) else {
             drop(state);
@@ -1220,10 +1262,10 @@ impl Dispatcher {
             );
             return;
         };
-        if let Some(owner) = state.inbound.prompt_of(&wire_id) {
+        if state.inbound.is_waiting(&wire_id) {
             // One answer cannot serve two requests, and the agent may wait for either: the id
             // is answered once, without granting, and the prompt that used it is stopped.
-            let retired = state.cancel_prompt(owner, &self.out);
+            let retired = state.cancel_prompt(&self.out);
             drop(state);
             self.log.warn(
                 Component::Acp,
@@ -1236,7 +1278,7 @@ impl Dispatcher {
         if tx.is_closed() {
             // Nobody reads the prompt's stream, so nobody could ever answer.
             refuse();
-            state.cancel_prompt(prompt, &self.out);
+            state.cancel_prompt(&self.out);
             drop(state);
             self.log.warn(
                 Component::Acp,
@@ -1262,7 +1304,7 @@ impl Dispatcher {
             // Before withdrawal, so Core retires approvals and stops for too many questions.
             let _ = tx.send(TurnEvent::PermissionOverflow);
             refuse();
-            let retired = state.cancel_prompt(prompt, &self.out);
+            let retired = state.cancel_prompt(&self.out);
             drop(state);
             self.log.warn(
                 Component::Acp,
@@ -1273,35 +1315,8 @@ impl Dispatcher {
             );
             return;
         }
-        self.watch_reader_once(&mut state, prompt, &tx);
-        state.inbound.insert(prompt, request.clone());
+        state.inbound.insert(request.clone());
         let _ = tx.send(TurnEvent::PermissionRequested(request));
-    }
-
-    /// The first request that waits on `prompt` starts [`watch_reader`]. Later requests of the
-    /// same prompt share that watch. Dropping the prompt's registration ends it.
-    fn watch_reader_once(
-        &self,
-        state: &mut State,
-        prompt: u64,
-        stream: &mpsc::UnboundedSender<TurnEvent>,
-    ) {
-        let Some(Pending::Prompt { watch, .. }) = state.pending.get_mut(&prompt) else {
-            return;
-        };
-        if watch.is_some() {
-            return;
-        }
-        let (ended_tx, ended) = oneshot::channel();
-        *watch = Some(ended_tx);
-        tokio::spawn(watch_reader(
-            self.shared.clone(),
-            self.out.clone(),
-            self.log.clone(),
-            prompt,
-            stream.clone(),
-            ended,
-        ));
     }
 
     fn handle_notification(&self, method: &str, message: &Value) {
@@ -1324,20 +1339,15 @@ impl Dispatcher {
         // Decide where it goes while holding the lock, so the decision and the push happen in
         // wire order relative to responses (which also go through this task).
         let mut state = self.shared.lock();
-        if state.loading() {
-            state.replay_dropped += 1;
-            return;
-        }
-        let mut prompt = state.pending.values_mut().find_map(|p| match p {
-            Pending::Prompt {
-                session_id: s,
-                tx,
-                cards,
-                ..
-            } if s == session_id => Some((tx, cards)),
+        let mut prompt = match &mut state.operation {
+            Some((_, Operation::Load { dropped, .. })) => {
+                *dropped += 1;
+                return;
+            }
+            Some((_, Operation::Prompt(prompt))) if prompt.session_id == session_id => Some(prompt),
             _ => None,
-        });
-        if let Some((_, cards)) = &mut prompt
+        };
+        if let Some(Prompt { cards, .. }) = &mut prompt
             && let Some(id) = params["update"]["toolCallId"].as_str()
         {
             if kind == "tool_call" {
@@ -1353,8 +1363,8 @@ impl Dispatcher {
         }
         let event = self.classify(kind, &params);
         match (prompt, event) {
-            (Some((tx, _)), Some(event)) => {
-                let _ = tx.send(event);
+            (Some(prompt), Some(event)) => {
+                let _ = prompt.tx.send(event);
             }
             (None, Some(_)) => self.log.debug(
                 Component::Acp,
@@ -1449,41 +1459,6 @@ impl Dispatcher {
                 None
             }
         }
-    }
-}
-
-/// Runs while `prompt` has asked for permission: if the reader of its stream goes away, nobody
-/// can answer any more, so what waits is answered `cancelled` and the prompt is cancelled. Ends
-/// with the prompt (`ended` closes when its registration is dropped).
-async fn watch_reader(
-    shared: Arc<Shared>,
-    out: mpsc::UnboundedSender<Outgoing>,
-    log: LogSink,
-    prompt: u64,
-    stream: mpsc::UnboundedSender<TurnEvent>,
-    ended: oneshot::Receiver<()>,
-) {
-    tokio::select! {
-        () = stream.closed() => {}
-        _ = ended => return,
-    }
-    // Not kept past this point: the stream ends when its last sender is dropped.
-    drop(stream);
-    let retired = {
-        let mut state = shared.lock();
-        if state.inbound.prompts().contains(&prompt) {
-            state.cancel_prompt(prompt, &out)
-        } else {
-            0
-        }
-    };
-    if retired > 0 {
-        log.warn(
-            Component::Acp,
-            format!(
-                "the reader of a prompt's stream went away; {retired} permission request(s) answered cancelled and the prompt cancelled"
-            ),
-        );
     }
 }
 

@@ -1,0 +1,6 @@
+{
+  "runner": {
+    "macos": "mlx",
+    "linux": "llamacpp"
+  }
+}

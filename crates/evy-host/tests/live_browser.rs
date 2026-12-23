@@ -112,9 +112,7 @@ impl BrowserScript {
         if text.contains("\"{page}\"") {
             let page = texts.first().and_then(|reply| {
                 let list = reply.split(&BROWSER.page_list).nth(1)?;
-                let line = list
-                    .lines()
-                    .find(|line| line.ends_with(&BROWSER.selected))?;
+                let line = list.lines().find(|line| line.contains(&BROWSER.selected))?;
                 line.split(':').next()?.trim().parse::<u64>().ok()
             })?;
             text = text.replace("\"{page}\"", &page.to_string());
@@ -251,7 +249,9 @@ async fn run_asked(
 /// unestablished step). Stop ends a turn whose browser step still waits; Hermes' browser server
 /// still finishes that wait (within the step's own timeout) before it takes the next step. The
 /// bank's account page (banking) asks once before anything reaches the bank or the model, and
-/// again when the request names it (high risk always asks); the password vault (credentials)
+/// again when the request names it (high risk always asks); a bank page whose isolated context is
+/// named as the timetable's address asks as the bank, when it opens and when it is read; the
+/// password vault (credentials)
 /// asks, and declining leaves it unopened. Afterwards no browser, server or profile is left.
 async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
     let sites = BrowserSites::start().await;
@@ -339,6 +339,14 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
         assert!(sites.counts().bank_requests > before, "{name}: not opened");
     }
 
+    // A bank page whose context is named as the timetable's address is still the bank's: the
+    // snapshot that names only the page asks as the bank does, not as the timetable, which asks
+    // nothing.
+    let prompt = scenario("crafted").prompt.clone();
+    let asked = run_asked(&mut host, &prompt, OwnerDecision::Approve, || {}).await;
+    let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
+    assert_eq!(kinds, [ApprovalKind::Access; 2], "opened, then read");
+
     let prompt = scenario("vault").prompt.clone();
     let asked = run_asked(&mut host, &prompt, OwnerDecision::Decline, || {}).await;
     let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
@@ -368,8 +376,9 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
         unestablished, 0,
         "a browser step on a page EVY did not know"
     );
-    // The visit's steps, the wait scenario's opened page and the two approved bank pages.
-    assert_eq!(completed, steps.len() + 3);
+    // The visit's steps, the wait scenario's opened page, the two approved bank pages and the
+    // crafted scenario's two steps.
+    assert_eq!(completed, steps.len() + 5);
     assert_audited(observed.take_projected(), &config);
 }
 

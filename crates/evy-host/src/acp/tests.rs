@@ -272,7 +272,7 @@ impl Wire {
             .collect()
     }
 
-    fn prompt(&mut self, session: &str) -> (mpsc::UnboundedReceiver<TurnEvent>, Value) {
+    fn prompt(&mut self, session: &str) -> (PromptStream, Value) {
         let rx = self.conn.prompt(session, &FX.wire.prompt.text);
         let id = self.written().pop().unwrap()["id"].clone();
         (rx, id)
@@ -301,15 +301,15 @@ impl Wire {
     }
 }
 
-fn seen(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> Vec<TurnEvent> {
+fn seen(rx: &mut PromptStream) -> Vec<TurnEvent> {
     let mut events = Vec::new();
-    while let Ok(event) = rx.try_recv() {
+    while let Ok(event) = rx.rx.try_recv() {
         events.push(event);
     }
     events
 }
 
-fn asked(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> PermissionRequest {
+fn asked(rx: &mut PromptStream) -> PermissionRequest {
     match seen(rx).as_slice() {
         [TurnEvent::PermissionRequested(request)] => request.clone(),
         other => panic!("expected one permission request, got {other:?}"),
@@ -546,6 +546,7 @@ async fn permission_outside_a_live_prompt_is_cancelled_at_once() {
     assert_eq!(w.answers(&p.ids.number), [cancelled()]);
     assert!(seen(&mut other).is_empty());
 
+    let mut w = wire();
     let (mut rx, _) = w.prompt(&p.session);
     w.conn.cancel(&p.session);
     assert!(w.written().iter().any(|l| is_cancel_of(l, &p.session)));
@@ -554,12 +555,10 @@ async fn permission_outside_a_live_prompt_is_cancelled_at_once() {
     assert!(seen(&mut rx).is_empty());
 
     let mut w = wire();
-    let (mut rx, _) = w.prompt(&p.session);
-    let load = w.conn.load_session(&p.other_session, &p.cwd);
+    let load = w.conn.load_session(&p.session, &p.cwd);
     assert!(tokio::time::timeout(Duration::ZERO, load).await.is_err());
     w.ask(&p.ids.text, &p.request);
     assert_eq!(w.answers(&p.ids.text), [cancelled()]);
-    assert!(seen(&mut rx).is_empty());
 }
 
 #[tokio::test]
@@ -647,30 +646,117 @@ async fn permission_over_the_byte_bounds_is_refused() {
     assert_eq!(written[0]["result"], cancelled());
 }
 
-/// A `session/load` answers what still waits before the load request is written.
+/// The one operation of a connection refuses a second one: nothing of it is written, and the
+/// prompt in flight goes on with its question.
 #[tokio::test]
-async fn load_retires_waiting_permission_requests() {
+async fn a_second_operation_during_a_prompt_is_refused() {
     let p = &FX.permission;
     let mut w = wire();
-    let (mut rx, _) = w.prompt(&p.session);
+    let (mut rx, prompt) = w.prompt(&p.session);
     w.ask(&p.ids.number, &p.request);
     let request = asked(&mut rx);
-    let load = w.conn.load_session(&p.other_session, &p.cwd);
+
+    let refused = w.conn.load_session(&p.other_session, &p.cwd).await;
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains(ACP.methods.session_load), "{error}");
+    assert!(error.contains(ACP.methods.session_prompt), "{error}");
+    let mut second = w.conn.prompt(&p.other_session, &FX.wire.prompt.text);
+    assert_refused(&mut second, ACP.methods.session_prompt);
+    // The refused stream has no prompt to cancel.
+    drop(second);
+    assert!(w.written().is_empty());
+    assert!(seen(&mut rx).is_empty());
+
+    let allow = PermissionReply::Selected(p.allow.clone());
+    assert_eq!(w.conn.resolve_permission(&request.key, allow), Ok(()));
+    assert_eq!(w.answers(&p.ids.number), std::slice::from_ref(&p.selected));
+    w.respond(&prompt, &p.prompt_done);
+    assert_eq!(seen(&mut rx), [TurnEvent::Done(TurnOutcome::EndTurn)]);
+    // Answered, so the next one is sent.
+    let (_next, _) = w.prompt(&p.other_session);
+}
+
+/// A load whose caller stopped waiting is still in flight until the agent answers it.
+#[tokio::test]
+async fn a_second_operation_during_a_load_is_refused() {
+    let p = &FX.permission;
+    let mut w = wire();
+    let load = w.conn.load_session(&p.session, &p.cwd);
     assert!(tokio::time::timeout(Duration::ZERO, load).await.is_err());
-    assert_eq!(
-        seen(&mut rx),
-        [TurnEvent::PermissionWithdrawn(request.key.clone())]
+    let id = w.written().pop().unwrap()["id"].clone();
+
+    let refused = w.conn.load_session(&p.other_session, &p.cwd).await;
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains(ACP.methods.session_load), "{error}");
+    let mut prompt = w.conn.prompt(&p.session, &FX.wire.prompt.text);
+    assert_refused(&mut prompt, ACP.methods.session_load);
+    assert!(w.written().is_empty());
+
+    w.respond(&id, &Value::Null);
+    let (_next, _) = w.prompt(&p.session);
+}
+
+fn assert_refused(stream: &mut PromptStream, running: &str) {
+    let events = seen(stream);
+    assert!(
+        matches!(events.as_slice(), [TurnEvent::Done(TurnOutcome::Failed(why))] if why.contains(running)),
+        "{events:?}"
     );
+}
+
+#[test]
+fn dropping_the_stream_with_a_waiting_question_cancels_the_prompt() {
+    let p = &FX.permission;
+    let mut w = wire();
+    let (mut rx, prompt) = w.prompt(&p.session);
+    w.ask(&p.ids.number, &p.request);
+    let request = asked(&mut rx);
+    drop(rx);
+    let written = w.written();
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert!(is_cancel_of(&written[0], &p.session), "{written:?}");
+    assert_eq!(written[1]["id"], p.ids.number);
+    assert_eq!(written[1]["result"], cancelled());
+    assert_eq!(
+        w.conn
+            .resolve_permission(&request.key, PermissionReply::Selected(p.allow.clone())),
+        Err(ResolveError::PromptEnded)
+    );
+    // The prompt is in flight until the agent answers it.
+    w.respond(&prompt, &p.prompt_done);
+    let (_next, _) = w.prompt(&p.session);
+}
+
+/// Without a waiting question the prompt runs on unread. The next question finds no reader: it
+/// is answered `cancelled` and the prompt is cancelled.
+#[test]
+fn dropping_the_stream_without_a_question_leaves_the_prompt_running() {
+    let p = &FX.permission;
+    let mut w = wire();
+    let (rx, _prompt) = w.prompt(&p.session);
+    drop(rx);
+    assert!(w.written().is_empty());
+    w.ask(&p.ids.number, &p.request);
     let written = w.written();
     assert_eq!(written.len(), 2, "{written:?}");
     assert_eq!(written[0]["id"], p.ids.number);
     assert_eq!(written[0]["result"], cancelled());
-    assert_eq!(written[1]["method"], *ACP.methods.session_load);
-    assert_eq!(
-        w.conn
-            .resolve_permission(&request.key, PermissionReply::Cancelled),
-        Err(ResolveError::PromptEnded)
-    );
+    assert!(is_cancel_of(&written[1], &p.session), "{written:?}");
+}
+
+#[test]
+fn dropping_the_stream_of_an_ended_prompt_leaves_the_next_one_alone() {
+    let p = &FX.permission;
+    let mut w = wire();
+    let (ended, prompt) = w.prompt(&p.session);
+    w.respond(&prompt, &p.prompt_done);
+    let (mut rx, _) = w.prompt(&p.session);
+    w.ask(&p.ids.number, &p.request);
+    let request = asked(&mut rx);
+    drop(ended);
+    assert!(w.written().is_empty());
+    let allow = PermissionReply::Selected(p.allow.clone());
+    assert_eq!(w.conn.resolve_permission(&request.key, allow), Ok(()));
 }
 
 /// The connection closes with a request waiting: withdrawn, then the one `Done`.

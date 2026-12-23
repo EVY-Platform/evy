@@ -153,7 +153,8 @@
       "--no-category-emulation",
       "--no-category-performance",
       "--no-category-network",
-      "--no-category-memory"
+      "--no-category-memory",
+      "--experimentalStructuredContent"
     ],
     "env": {
       "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",

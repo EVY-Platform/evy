@@ -1,10 +1,10 @@
 //! What commands leave running. A command EVY allows may leave processes behind (a
 //! server started with `&`, Hermes' background option). They keep running while the runtime
 //! runs, and end when it stops: on a switch, when EVY quits, and at cleanup after a crash. Each
-//! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]). A Pi
-//! command gets two signs of it from Pi's `shellCommandPrefix` setting (`runtime::commands`), a
-//! Hermes command only the first, from the launch environment. Every process the command starts
-//! inherits them, whatever group or parent it ends up with:
+//! launch writes a fresh mark file next to the runtime's process record ([`MarkPlace`]). A
+//! command gets the first of two signs of it from the runtime's launch environment, and on Pi the
+//! second from Pi's `shellCommandPrefix` setting (`runtime::commands`). Every process the command
+//! starts inherits them, whatever group or parent it ends up with:
 //!
 //! - an environment variable holding the mark's value. macOS does not show the environment of
 //!   its own system programs (`sleep`, `sh`) to other processes, so one of those that a Hermes

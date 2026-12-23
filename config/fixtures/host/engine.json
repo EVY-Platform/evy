@@ -447,7 +447,14 @@
         }
       }
     },
-    "open_pages": "## Pages\n1: Inbox (https://mail.example.test/inbox) [selected]\n2: Northbank - Accounts (https://northbank.example.test/accounts)",
+    "open_pages": {
+      "structuredContent": {
+        "pages": [
+          { "id": 1, "url": "https://mail.example.test/inbox", "title": "Inbox", "selected": true },
+          { "id": 2, "url": "https://northbank.example.test/accounts", "title": "Northbank - Accounts", "selected": false }
+        ]
+      }
+    },
     "page_subjects": {
       "timetable.example.test": "travel",
       "mail.example.test": "email",

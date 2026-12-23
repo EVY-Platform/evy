@@ -9,8 +9,8 @@ use crate::engine::policy::{Operation, TurnContext, assess};
 struct Fixture {
     workspace: String,
     subjects: Subjects,
-    /// The tab list the browser server last printed, for steps on open pages.
-    open_pages: String,
+    /// The result of the latest listing step, for steps on open pages.
+    open_pages: Value,
     turn: TurnContext,
     cases: Vec<Case>,
     pages: PagesFixture,
@@ -35,13 +35,24 @@ struct PagesFixture {
     _about: String,
     steps: Vec<PageStep>,
     selected: String,
-    /// A list with every label the server adds, and a title holding parentheses.
-    labelled: String,
+    /// A result with every field the server adds, and a title holding parentheses.
+    labelled: Value,
     labelled_expect: BTreeMap<String, String>,
     labelled_title: String,
     labelled_subject: String,
-    /// Replies of a listing step that are not one whole, unambiguous listing, by why.
-    ambiguous: BTreeMap<String, String>,
+    /// A real reply for a page opened in a context whose name reads as another address, wrapped
+    /// as Hermes reports it.
+    crafted: Crafted,
+    /// Results of a listing step that are not one whole, unambiguous listing, by why.
+    ambiguous: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Crafted {
+    result: Value,
+    page: u64,
+    site: String,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +63,8 @@ struct PageStep {
     #[serde(rename = "arguments")]
     _arguments: Value,
     completed: bool,
-    reply: String,
+    /// The result as the hook reports it.
+    reply: Value,
     expect: BTreeMap<String, String>,
 }
 
@@ -85,8 +97,12 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     .unwrap()
 });
 
+fn listed(result: &Value) -> Pages {
+    Pages::from_listing(&result.to_string()).expect("a whole listing")
+}
+
 fn derived(case: &Case) -> Derived {
-    let pages = page_list(&TOOL_FACTS.browser.page_list, &FX.open_pages).unwrap();
+    let pages = listed(&FX.open_pages);
     let request = &case.request;
     fixture::derived(case.runtime, request, &pages, &FX.subjects)
 }
@@ -240,7 +256,7 @@ fn tool_facts_page_addresses_follow_real_chrome_replies() {
             }) = table.rule(runtime, &tool)
             {
                 pages = (step.completed)
-                    .then(|| Pages::from_listing(&step.reply))
+                    .then(|| Pages::from_listing(&step.reply.to_string()))
                     .flatten()
                     .unwrap_or_default();
             }
@@ -250,13 +266,13 @@ fn tool_facts_page_addresses_follow_real_chrome_replies() {
             pages.selected.map(|id| id.to_string()),
             Some(fx.selected.clone())
         );
-        let open = step_on(&pages, 3);
+        let open = step_on(&pages, 4);
         assert_eq!(
             open.facts.resource.nature.as_deref(),
             Some(table.browser.unestablished.as_str())
         );
         assert!(matches!(open.shown, Shown::Page { .. }));
-        let address = pages.address(Some(3)).unwrap();
+        let address = pages.address(Some(4)).unwrap();
         let query = open.query.expect("the site is not named yet");
         assert_eq!(Some(&query.site), open.facts.account.as_ref());
         assert_eq!(query.question.address, address);
@@ -265,22 +281,22 @@ fn tool_facts_page_addresses_follow_real_chrome_replies() {
             closed.facts.resource.nature.as_deref(),
             Some(table.browser.unestablished.as_str())
         );
-        assert_eq!(pages.address(None), pages.address(Some(3)));
+        assert_eq!(pages.address(None), pages.address(Some(4)));
     }
 }
 
 #[test]
 fn tool_facts_a_listing_is_believed_only_when_whole() {
     for (why, reply) in &FX.pages.ambiguous {
-        assert_eq!(Pages::from_listing(reply), None, "{why}");
+        assert_eq!(Pages::from_listing(&reply.to_string()), None, "{why}");
     }
 }
 
 #[test]
-fn tool_facts_a_tab_list_reads_past_titles_and_labels() {
+fn tool_facts_a_page_is_named_by_its_own_address_and_title() {
     let table = &*TOOL_FACTS;
     let fx = &FX.pages;
-    let listed = page_list(&table.browser.page_list, &fx.labelled).unwrap();
+    let listed = listed(&fx.labelled);
     assert_eq!(known(&listed), fx.labelled_expect);
     assert_eq!(listed.selected, Some(4));
     let (address, title) = listed.page(None).unwrap();
@@ -323,11 +339,34 @@ fn tool_facts_a_tab_list_reads_past_titles_and_labels() {
     assert!(!format!("{listed:?}").contains(&fx.labelled_title));
 }
 
+/// The name the model gives a page's isolated context, and the server's display text that shows
+/// it, never decide which site the page is on.
+#[test]
+fn tool_facts_a_crafted_context_name_does_not_move_a_page_to_another_site() {
+    let crafted = &FX.pages.crafted;
+    let pages = listed(&crafted.result);
+    for runtime in RuntimeKind::ALL {
+        for arguments in [
+            serde_json::json!({"pageId": crafted.page}),
+            serde_json::json!({}),
+        ] {
+            let step = browser_step(
+                &fixture_paths(runtime),
+                "mcp__chrome_devtools__take_snapshot",
+                &arguments,
+                &pages,
+                &Subjects::new(),
+            );
+            assert_eq!(step.facts.account.as_ref(), Some(&crafted.site));
+            assert_eq!(step.query.expect("not named yet").site, crafted.site);
+        }
+    }
+}
+
 #[test]
 fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
     use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_check};
-    let table = &*TOOL_FACTS;
-    let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
+    let pages = listed(&FX.open_pages);
     assert!(!FX.page_rulings.is_empty());
     for runtime in RuntimeKind::ALL {
         for ruling in &FX.page_rulings {

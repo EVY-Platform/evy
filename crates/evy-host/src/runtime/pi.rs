@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned Node, Pi, pi-acp and browser server if missing, and write EVY's hook and Pi's profile (EVY-managed, overwritten each start) |
-//! | `start` | run pi-acp from the install in its own process group, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), and put it on record before it is asked anything. A start that fails leaves nothing running |
+//! | `start` | run pi-acp from the install in its own process group, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`), and put it on record before it is asked anything. A start that fails leaves nothing running |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::files`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | end the process group (pi-acp and the Pi it started), then every process a command left running (see [`MarkPlace`]) |
@@ -14,16 +14,20 @@
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
 //! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
+//! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
+//! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
+//! while `PI_CODING_AGENT_DIR` keeps Pi's settings, sessions and sign-ins in EVY's data folder.
+//! `!skills/**` in `settings.json` keeps the owner's `~/.agents/skills` out.
+//!
 //! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]),
 //! which `settings.json` names on every launch; `!extensions/**` there keeps Pi from loading
 //! anything else from `agent/extensions/`.
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools` turns on the built-in tools of
+//! Facts: `NPM_CONFIG_OFFLINE` and `NODE_ENV` are set for pi-acp only: the launcher takes them out
+//! before Pi starts; `defaultTools` turns on the built-in tools of
 //! the enabled groups and no other; the managed `mcp.json` supplies EVY's tools and the browser's
 //! server.
-//! pi-acp starts a `pi` per session, which inherits pi-acp's environment and so the hook's
-//! address and token. Pi's own `HOME` stays in EVY's data folder; a command runs with the owner's
-//! instead (see `runtime::commands`).
+//! Pi inherits the hook's address and token from pi-acp; the hook takes them out as it loads.
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -49,8 +53,7 @@ use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
 use crate::runtime::install::{self, Installed, Installer, ProgressSink};
-use crate::runtime::marks::MarkPlace;
-use crate::runtime::native_tools::CommandEnvironment;
+use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
@@ -59,7 +62,8 @@ use crate::runtime::{
 use crate::runtime_names::RuntimeKind;
 
 /// The `launch` section of `config/runtimes/pi/install.json`. Templates may name the install's
-/// values, `{home}` (Pi's `HOME`) and `{agent}` (its agent directory).
+/// values, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent directory), `{launcher}` (what pi-acp
+/// runs as Pi), `{owner_home}` and `{owner_path}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PiLaunch {
@@ -68,6 +72,8 @@ struct PiLaunch {
     /// In front of the search path.
     path: Vec<String>,
     env: BTreeMap<String, String>,
+    /// In `runtimes/pi/`: EVY's launcher, written at every launch.
+    launcher: String,
     /// Below the agent's `sessions/`: imported sessions.
     import_dir: String,
     /// In `runtimes/pi/`: the running pi-acp, for cleanup after a crash.
@@ -145,28 +151,40 @@ impl PiAdapter {
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
-        let command_prefix = (self.command_environment())
-            .and_then(|commands| super::commands::prefix(&commands))
-            .context("preparing EVY's command prefix")?;
+        let owner_path = self.owner_path()?;
+        let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
+        let command_prefix = super::commands::prefix(&owner_path, &mark);
         self.write_config(groups, Some(&command_prefix))?;
+        native_tools::write_pi_launcher(&self.launcher_path())?;
         Ok(Launch {
-            spec: self.spec(installed, Some(hook))?,
+            spec: self.spec(installed, &owner_path, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
         })
     }
 
-    /// What a command of one launch runs with, under a mark of its own.
-    fn command_environment(&self) -> Result<CommandEnvironment> {
-        let host = self.installer.host();
-        let mark = self.command_marks().create()?;
-        Ok(CommandEnvironment::owner(host, LAUNCH.env.keys(), mark))
+    fn owner_path(&self) -> Result<String> {
+        native_tools::owner_path(self.installer.host())
+            .context("the owner's search path is not known")
     }
 
-    /// pi-acp's command and environment; `hook` is `None` only to describe it.
-    fn spec(&self, installed: &Installed, hook: Option<&HookEndpoint>) -> Result<LaunchSpec> {
+    /// pi-acp's command and environment; `launch` is `None` only to describe it.
+    fn spec(
+        &self,
+        installed: &Installed,
+        owner_path: &str,
+        launch: Option<(&HookEndpoint, &CommandMark)>,
+    ) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
-        let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
+        let launcher = self.launcher_path();
+        let owner_home = (self.file_home()).context("the owner's home folder is not known")?;
+        let extra = [
+            ("home", path_text(&home)?),
+            ("agent", path_text(&agent)?),
+            ("launcher", path_text(&launcher)?),
+            ("owner_home", path_text(&owner_home)?),
+            ("owner_path", owner_path),
+        ];
         let mut env = installed.environment(
             self.installer.host(),
             &[],
@@ -174,7 +192,8 @@ impl PiAdapter {
             &LAUNCH.env,
             &extra,
         )?;
-        env.extend(HookEndpoint::launch_env(hook));
+        env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
+        env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         Ok(LaunchSpec {
             program: installed.path(&LAUNCH.program, &extra)?,
             args: LAUNCH
@@ -200,6 +219,12 @@ impl PiAdapter {
         self.layout
             .runtime_dir(RuntimeKind::Pi)
             .join(&LAUNCH.record)
+    }
+
+    fn launcher_path(&self) -> PathBuf {
+        self.layout
+            .runtime_dir(RuntimeKind::Pi)
+            .join(&LAUNCH.launcher)
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -360,7 +385,8 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn file_home(&self) -> Option<PathBuf> {
-        Some(self.layout.pi_home())
+        // The launcher gives Pi this `HOME`, and Pi expands `~` with it.
+        native_tools::owner_home(self.installer.host())
     }
 
     fn context_window(&self) -> u64 {
@@ -378,7 +404,7 @@ impl RuntimeAdapter for PiAdapter {
         let command = plan
             .zip(dir.as_ref())
             .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
-            .and_then(|installed| self.spec(&installed, None).ok());
+            .and_then(|installed| self.spec(&installed, &self.owner_path().ok()?, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Pi,
             install: dir.map_or_default(|d| d.display().to_string()),

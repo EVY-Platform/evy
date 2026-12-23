@@ -628,9 +628,9 @@ async fn approval_a_late_listing_does_not_replace_a_newer_one() {
             .await
             .is_some()
     );
-    let open = &FX.approvals.open_pages;
+    let open = FX.approvals.open_pages.to_string();
     assert!(
-        hook.report_with(&earlier, outcome, Some(open))
+        hook.report_with(&earlier, outcome, Some(&open))
             .await
             .is_some()
     );
@@ -649,7 +649,7 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let outcome = &WIRE["report"]["outcome"];
-    let open = FX.approvals.open_pages.as_str();
+    let open = FX.approvals.open_pages.to_string();
     let send = call("mail_send");
     // Sending the mail form asks only while its page is known.
     let unknown =
@@ -660,7 +660,7 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
     assert!(allowed(&navigation), "{navigation}");
     hook.run("read", call("workspace_read")).await;
     assert!(unknown(&hook.check("unknown", send).await, &host));
-    let listed = hook.report_with(&navigation, outcome, Some(open)).await;
+    let listed = hook.report_with(&navigation, outcome, Some(&open)).await;
     assert!(listed.is_some());
     let waiting = hook.ask("known", send);
     let question = host.questions(1).await;

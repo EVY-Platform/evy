@@ -227,18 +227,6 @@
       "taxes": "tax_return",
       "travel": "itinerary",
       "unknown": "unestablished"
-    },
-    "page_list": {
-      "heading": "## Pages",
-      "section_prefix": "## ",
-      "separator": ": ",
-      "address_open": " (",
-      "address_close": ")",
-      "selected": " [selected]",
-      "suffixes": [
-        " isolatedContext=",
-        " webauthn="
-      ]
     }
   },
   "native_questions": {

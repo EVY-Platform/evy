@@ -166,6 +166,8 @@ pub(crate) fn placeholders(template: &str, names: &[&str]) -> Result<()> {
 pub struct FilesContract {
     /// Mode of files holding a secret (the host key, runtime credentials).
     pub private_mode: u32,
+    /// Mode of a program only the owner may read, change or run (Pi's launcher).
+    pub private_executable_mode: u32,
     /// Mode of a directory only the owner may enter (the permission store).
     pub private_dir_mode: u32,
     pub executable_bits: u32,
@@ -173,6 +175,7 @@ pub struct FilesContract {
 
 pub static FILES: FilesContract = FilesContract {
     private_mode: 0o600,
+    private_executable_mode: 0o700,
     private_dir_mode: 0o700,
     executable_bits: 0o111,
 };
