@@ -294,8 +294,8 @@ fn a_key_whose_folder_cannot_be_synced_is_an_error() {
 fn bad_secret_key_is_an_error() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join(&FX.secret_key.file);
-    for bad in &FX.secret_key.invalid {
+    for (case, bad) in FX.secret_key.invalid.iter().enumerate() {
         std::fs::write(&path, bad).unwrap();
-        assert!(load_or_create_secret_key(&path).is_err(), "{bad:?}");
+        assert!(load_or_create_secret_key(&path).is_err(), "case {case}");
     }
 }
