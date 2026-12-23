@@ -54,6 +54,8 @@ struct Fixture {
 /// One prompt longer than 32,768 tokens: a code, filler, then the question.
 /// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
 /// Pi would compact instead of sending it whole.
+/// Pi counts 3.5 characters as a token and adds the definitions of all its tools, the browser's
+/// included, before it caps the reply. So the filler is short words: many tokens, few characters.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LongPrompt {
