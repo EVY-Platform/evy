@@ -148,7 +148,7 @@ jobs:
 
       # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
       - name: Install cargo tools
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: ${{ steps.tools.outputs.list }}
 
