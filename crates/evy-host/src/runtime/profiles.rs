@@ -37,11 +37,23 @@ pub(crate) const HERMES_CONFIG_YAML: &str =
 struct Templates {
     pi_models: Value,
     pi_settings: Value,
-    pi_mcp: Value,
+    pi_mcp: PiMcp,
     pi_provider: String,
     pi_budget: PiBudget,
     hermes: Value,
     hermes_provider: String,
+}
+
+/// The fixed fields of Pi's `mcp.json`, in Pi's own words.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PiMcp {
+    /// EVY's server.
+    evy: Map<String, Value>,
+    /// The browser's server.
+    browser: Map<String, Value>,
+    /// The exposure of each tool of the browser group (`toolExposure`).
+    browser_tool: String,
 }
 
 static TEMPLATES: LazyLock<Templates> =
@@ -53,7 +65,7 @@ impl Templates {
             .context("parsing config/runtimes/pi/models.json")?;
         let pi_settings: Value = serde_json::from_str(PI_SETTINGS_JSON)
             .context("parsing config/runtimes/pi/settings.json")?;
-        let pi_mcp: Value =
+        let pi_mcp: PiMcp =
             serde_json::from_str(PI_MCP_JSON).context("parsing config/runtimes/pi/mcp.json")?;
         let hermes: Value = serde_saphyr::from_str(HERMES_CONFIG_YAML)
             .context("parsing config/runtimes/hermes/config.yaml")?;
@@ -96,9 +108,6 @@ impl Templates {
                 "pi/settings.json compaction.keepRecentTokens",
             )?,
         };
-        if !pi_mcp.is_object() {
-            bail!("pi/mcp.json must be an object (one server's fixed fields)");
-        }
 
         let Some(hermes_model) = hermes["model"].as_object() else {
             bail!("hermes/config.yaml: model must be a mapping");
@@ -332,7 +341,7 @@ pub(crate) fn render_pi(
 
     let mut servers: Map<String, Value> = tools
         .map(|tools| {
-            let mut server = t.pi_mcp.clone();
+            let mut server = Value::Object(t.pi_mcp.evy.clone());
             server["url"] = json!(tools.url());
             server["headers"] = json!({"Authorization": tools.authorization()});
             (tools.server_name().to_owned(), server)
@@ -340,10 +349,13 @@ pub(crate) fn render_pi(
         .into_iter()
         .collect();
     let browser = &launch.browser;
-    let mut server = t.pi_mcp.clone();
+    let mut server = Value::Object(t.pi_mcp.browser.clone());
     server["command"] = json!(browser.command);
     server["args"] = json!(browser.args);
     server["env"] = json!(browser.env);
+    server["toolExposure"] = (browser.tools.iter())
+        .map(|tool| (tool.clone(), json!(t.pi_mcp.browser_tool)))
+        .collect();
     servers.insert(browser.name.clone(), server);
 
     Ok(PiProfile {
@@ -408,6 +420,7 @@ pub(crate) fn render_hermes(
         "command": server.command,
         "args": server.args,
         "env": server.env,
+        "tools": {"include": server.tools},
     });
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
 }
@@ -447,6 +460,8 @@ mod tests {
         /// Where the Pi profiles load EVY's hook from.
         hook: std::path::PathBuf,
         native_tools: NativeCase,
+        /// The tools the model sees, by the browser server's names, in catalog order.
+        browser_tools: Vec<String>,
         overridden: Overridden,
         punctuated_models: Vec<String>,
         tool_server: ToolCase,
@@ -664,8 +679,28 @@ mod tests {
         assert_eq!(entry["command"], json!(server.command));
         assert_eq!(entry["args"], json!(server.args));
         assert_eq!(entry["env"], json!(server.env));
-        assert_eq!(entry["exposure"], TEMPLATES.pi_mcp["exposure"]);
         assert!(mcp["mcpServers"][tools.server_name()].is_object());
+    }
+
+    /// Each runtime shows the model the catalog's browser tools alone: Pi hides the server's
+    /// tools but those, Hermes includes only those.
+    #[test]
+    fn both_profiles_show_only_the_browser_groups_tools() {
+        let settings = Settings::defaults();
+        let name = launch(&[]).browser.name;
+        let kept = fixture().browser_tools;
+        let pi = plain_pi(settings.model(), None).unwrap();
+        let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+        let entry = &mcp["mcpServers"][&name];
+        assert_eq!(entry["exposure"], json!("hidden"));
+        let direct = kept.iter().map(|tool| (tool.clone(), json!("direct")));
+        assert_eq!(entry["toolExposure"], direct.collect::<Value>());
+
+        let hermes = parse_yaml(&plain_hermes(settings.model(), None).unwrap());
+        assert_eq!(
+            hermes["mcp_servers"][&name]["tools"],
+            json!({"include": kept})
+        );
     }
 
     /// Every profile loads EVY's hook, whatever is on: Pi names the extension and discovers no

@@ -119,7 +119,19 @@
   "servers": {
     "chrome-devtools": {
       "tools_prefix": "mcp__chrome_devtools__",
-      "args": ["--autoConnect", "--userDataDir", "{user_data_dir}", "--no-usage-statistics", "--no-performance-crux"],
+      "args": [
+        "--autoConnect",
+        "--userDataDir",
+        "{user_data_dir}",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+        "--no-javascript-evaluation",
+        "--no-devtools-comments",
+        "--no-category-emulation",
+        "--no-category-performance",
+        "--no-category-network",
+        "--no-category-memory"
+      ],
       "env": {
         "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
         "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"

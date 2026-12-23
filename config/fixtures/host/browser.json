@@ -225,7 +225,13 @@
     ],
     "trailing_args": [
       "--no-usage-statistics",
-      "--no-performance-crux"
+      "--no-performance-crux",
+      "--no-javascript-evaluation",
+      "--no-devtools-comments",
+      "--no-category-emulation",
+      "--no-category-performance",
+      "--no-category-network",
+      "--no-category-memory"
     ],
     "env": {
       "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",

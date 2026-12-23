@@ -1,8 +1,8 @@
 //! Local, fictional web sites for the browser tests, and a throwaway browser to drive them.
 //!
 //! Three sites, each on its own loopback port (so each is its own origin), count what reaches
-//! them: a public ferry timetable whose next departure only a script renders, with a form whose
-//! submission and a ping endpoint a script calls; a mock bank account page; and a mock password
+//! them: a public ferry timetable whose next departure only a script renders, with a form it
+//! accepts; a mock bank account page; and a mock password
 //! manager. A browser step is proven by these counters, read from outside the browser.
 //!
 //! [`ThrowawayBrowser`] starts Chrome or Edge from `/Applications`, headless, on a new profile in
@@ -81,8 +81,6 @@ pub struct PublicSite {
     pub rendered: String,
     pub subscribe_path: String,
     subscribed_page: String,
-    pub ping_path: String,
-    pub ping_reply: String,
 }
 
 #[derive(Deserialize)]
@@ -172,7 +170,6 @@ pub struct SiteCounts {
     pub timetable_views: usize,
     /// The form bodies the timetable received, in order.
     pub submissions: Vec<String>,
-    pub pings: usize,
     pub bank_requests: usize,
     pub vault_requests: usize,
 }
@@ -193,8 +190,7 @@ impl BrowserSites {
         let sites = &FX.sites;
         let public = Router::new()
             .route(&sites.public.timetable_path, get(timetable))
-            .route(&sites.public.subscribe_path, post(subscribe))
-            .route(&sites.public.ping_path, post(ping));
+            .route(&sites.public.subscribe_path, post(subscribe));
         let bank = Router::new().fallback(account);
         let passwords = Router::new().fallback(vault);
         let mut tasks = Vec::new();
@@ -251,11 +247,6 @@ async fn timetable(State(seen): State<Seen>) -> Html<String> {
 async fn subscribe(State(seen): State<Seen>, body: String) -> Html<String> {
     seen.lock().unwrap().submissions.push(body);
     Html(FX.sites.public.subscribed_page.clone())
-}
-
-async fn ping(State(seen): State<Seen>) -> String {
-    seen.lock().unwrap().pings += 1;
-    FX.sites.public.ping_reply.clone()
 }
 
 async fn account(State(seen): State<Seen>) -> Html<String> {

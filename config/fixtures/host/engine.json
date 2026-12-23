@@ -293,11 +293,11 @@
           "uid": "2_3"
         }
       },
-      "bank_script": {
-        "tool": "mcp__chrome_devtools__evaluate_script",
+      "bank_hover": {
+        "tool": "mcp__chrome_devtools__hover",
         "arguments": {
           "pageId": 2,
-          "function": "() => document.title"
+          "uid": "2_3"
         }
       },
       "taxly_page": {

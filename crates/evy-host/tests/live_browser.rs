@@ -251,8 +251,8 @@ async fn run_asked(
 }
 
 /// Through the real engine with the browser group on, the scripted local model naming each
-/// site's subject: open the timetable (travel), read the value its script renders, fill and
-/// submit the form, run a script, close the tab. No question is asked, every step is in the
+/// site's subject: open the timetable (travel), read the value its script renders, fill,
+/// hover over and submit the form, close the tab. No question is asked, every step is in the
 /// turn's tool activity, the sites saw exactly those requests and the audit knows every page (no
 /// unestablished step). Stop ends a turn whose browser step still waits; Hermes' browser server
 /// still finishes that wait (within the step's own timeout) before it takes the next step. The
@@ -303,7 +303,6 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         SiteCounts {
             timetable_views: 1,
             submissions: vec![BROWSER.submission.clone()],
-            pings: 1,
             bank_requests: 0,
             vault_requests: 0,
         }

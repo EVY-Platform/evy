@@ -423,6 +423,8 @@ pub(crate) struct BrowserServer {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The only tools of the server the model sees, by the server's own names.
+    pub tools: Vec<String>,
     pub first_step: FirstStep,
 }
 
@@ -481,6 +483,7 @@ fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer
         command: installed.fill(&own.program, &[])?,
         args,
         env: rules.env.clone(),
+        tools: native_tools::server_tools(&rules.tools_prefix),
         first_step: FirstStep::of(choice.browser),
     })
 }

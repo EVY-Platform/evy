@@ -87,7 +87,8 @@ pub(crate) struct HermesRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserRules {
-    /// The browser group's tools: the browser server's, named the same in every runtime.
+    /// The browser group's tools, the only ones of the browser server's a runtime shows the
+    /// model, named the same in every runtime.
     tools: Vec<String>,
 }
 
@@ -241,6 +242,14 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The browser group's tools under the names their server lists them by, `prefix` being what both
+/// runtimes put before those.
+pub(crate) fn server_tools(prefix: &str) -> Vec<String> {
+    (CATALOG.browser.tools.iter())
+        .filter_map(|tool| tool.strip_prefix(prefix).map(str::to_owned))
+        .collect()
 }
 
 /// `groups` without the browser's, whose tools come from its server.

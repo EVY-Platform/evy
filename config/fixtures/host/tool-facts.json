@@ -427,15 +427,15 @@
       }
     },
     {
-      "name": "a script on the open password page",
+      "name": "hovering on the open password page",
       "runtime": "pi",
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "mcp__chrome_devtools__evaluate_script",
+        "tool": "mcp__chrome_devtools__hover",
         "arguments": {
           "pageId": 2,
-          "function": "() => document.title"
+          "uid": "2_2"
         }
       },
       "expect": {
@@ -664,15 +664,15 @@
       }
     },
     {
-      "name": "a script on a page with no known address",
+      "name": "hovering on a page with no known address",
       "runtime": "hermes",
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "mcp__chrome_devtools__evaluate_script",
+        "tool": "mcp__chrome_devtools__hover",
         "arguments": {
           "pageId": 7,
-          "function": "() => document.title"
+          "uid": "7_2"
         }
       },
       "expect": {
@@ -791,7 +791,7 @@
     ],
     [
       "a click on a page with no known address",
-      "a script on a page with no known address",
+      "hovering on a page with no known address",
       "pi command with shell syntax"
     ],
     [
@@ -831,13 +831,13 @@
         }
       },
       {
-        "tool": "evaluate_script",
+        "tool": "hover",
         "arguments": {
           "pageId": 2,
-          "function": "() => document.title"
+          "uid": "2_2"
         },
         "completed": true,
-        "reply": "Script ran on page and returned:\n```json\n\"Timetable\"\n```",
+        "reply": "Successfully hovered over the element",
         "expect": {
           "1": "http://127.0.0.1:8765/index.html",
           "2": "http://127.0.0.1:8765/other.html?q=a%20b",
@@ -906,11 +906,11 @@
       "remember": false
     },
     {
-      "name": "a script on an ordinary page",
-      "tool": "mcp__chrome_devtools__evaluate_script",
+      "name": "hovering on an ordinary page",
+      "tool": "mcp__chrome_devtools__hover",
       "arguments": {
         "pageId": 3,
-        "function": "() => 1"
+        "uid": "3_2"
       },
       "asks": [],
       "remember": false
@@ -1014,11 +1014,11 @@
       "remember": false
     },
     {
-      "name": "a script on a bank page",
-      "tool": "mcp__chrome_devtools__evaluate_script",
+      "name": "hovering on a bank page",
+      "tool": "mcp__chrome_devtools__hover",
       "arguments": {
         "pageId": 1,
-        "function": "() => 1"
+        "uid": "1_2"
       },
       "asks": [
         "action"

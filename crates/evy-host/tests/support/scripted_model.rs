@@ -110,7 +110,7 @@ impl Turn<'_> {
 }
 
 /// The names of the tools `request` offers the model.
-fn offered(request: &Value) -> Vec<&str> {
+pub fn offered(request: &Value) -> Vec<&str> {
     (request["tools"].as_array().into_iter().flatten())
         .filter_map(|definition| definition["function"]["name"].as_str())
         .collect()

@@ -4151,7 +4151,7 @@ async fn approval_a_page_grant_holds_for_its_site_only() {
 
 /// What a page is about decides its step, by the decision table: an ordinary page asks nothing;
 /// reading a bank page asks for access each time and never saves a grant; acting on it asks for
-/// the action too (a click sends what is on the page, so it asks for both; a script only acts);
+/// the action too (a click sends what is on the page, so it asks for both; hovering only acts);
 /// a password page asks as well. Each site is named once.
 #[tokio::test]
 async fn approval_page_subjects_decide_browser_steps() {
@@ -4204,7 +4204,7 @@ async fn approval_page_subjects_decide_browser_steps() {
     );
     host.answer(&action, OwnerDecision::Decline);
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
-    let waiting = hook.ask("script", call("bank_script"));
+    let waiting = hook.ask("hover", call("bank_hover"));
     let action = host.questions(1).await;
     assert_eq!(
         (action.kind, action.risk),

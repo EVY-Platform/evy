@@ -112,18 +112,6 @@
         "effect": "submit",
         "page": "pageId"
       },
-      "mcp__chrome_devtools__emulate": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__evaluate_script": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
       "mcp__chrome_devtools__fill": {
         "route": "browser",
         "step": "page",
@@ -136,30 +124,6 @@
         "effect": "submit",
         "page": "pageId"
       },
-      "mcp__chrome_devtools__get_console_message": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__get_css_styles": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__get_devtools_comments": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__get_network_request": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
       "mcp__chrome_devtools__handle_dialog": {
         "route": "browser",
         "step": "page",
@@ -170,24 +134,6 @@
         "route": "browser",
         "step": "page",
         "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__lighthouse_audit": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__list_console_messages": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__list_network_requests": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
         "page": "pageId"
       },
       "mcp__chrome_devtools__list_pages": {
@@ -211,64 +157,10 @@
         "address": "url",
         "lists_pages": true
       },
-      "mcp__chrome_devtools__open_devtools": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__performance_analyze_insight": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__performance_start_trace": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__performance_stop_trace": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
       "mcp__chrome_devtools__press_key": {
         "route": "browser",
         "step": "page",
         "effect": "submit",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__resize_page": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__resolve_devtools_comment": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__reveal_in_devtools": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__screencast_start": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__screencast_stop": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
         "page": "pageId"
       },
       "mcp__chrome_devtools__select_page": {
@@ -277,18 +169,6 @@
         "effect": "organize",
         "page": "pageId",
         "lists_pages": true
-      },
-      "mcp__chrome_devtools__set_logpoints": {
-        "route": "browser",
-        "step": "page",
-        "effect": "run",
-        "page": "pageId"
-      },
-      "mcp__chrome_devtools__take_heapsnapshot": {
-        "route": "browser",
-        "step": "page",
-        "effect": "read",
-        "page": "pageId"
       },
       "mcp__chrome_devtools__take_screenshot": {
         "route": "browser",

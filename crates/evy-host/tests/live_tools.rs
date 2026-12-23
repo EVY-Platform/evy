@@ -10,12 +10,14 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use evy_host::acp::TurnOutcome;
 use evy_host::api::{Command, Event, LogLevel, LogSink};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
+use evy_host::runtime::native_tools::{self, ToolGroup};
 use evy_host::runtime::{PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, profiles};
 use evy_host::schedule::{RunState, ScheduleStatus};
 use evy_host::store::Store;
@@ -31,7 +33,7 @@ use support::live::{
     wait_until_ready,
 };
 use support::processes::RuntimeGuard;
-use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
+use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
 #[derive(Deserialize)]
@@ -47,6 +49,8 @@ struct Fixture {
     blocked_mutation: String,
     tool_status: String,
     tools: Tools,
+    /// What the name of every tool of the browser's server starts with.
+    browser_prefix: String,
     schedule: Value,
     long_prompt: LongPrompt,
 }
@@ -193,6 +197,16 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         }
     );
 
+    // Of the browser server's tools, both runtimes offered the model exactly the browser group's.
+    let offered = script.offered.lock().unwrap().clone();
+    for kind in RuntimeKind::ALL {
+        let group = native_tools::tools(kind, &[ToolGroup::Browser]);
+        assert_eq!(
+            offered,
+            BTreeSet::from([group.into_iter().collect::<BTreeSet<_>>()])
+        );
+    }
+
     shut_down(host).await;
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
@@ -245,6 +259,12 @@ async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
         1,
         "Pi asked the model {} times",
         requests.len()
+    );
+    let definitions = &requests[0]["tools"];
+    eprintln!(
+        "Pi sent {} tool definitions, {} characters",
+        definitions.as_array().unwrap().len(),
+        definitions.to_string().chars().count()
     );
     let messages = requests[0]["messages"].as_array().unwrap();
     let conversation: Vec<&Value> = messages
@@ -397,10 +417,20 @@ fn assert_tool(turn: &TurnBody, name: &str) {
 struct ScheduleScript {
     /// The schedule the create prompt made, once the test has read it from the store.
     schedule_id: Mutex<Option<String>>,
+    /// The browser tools each request with tools offered, every different set once.
+    offered: Mutex<BTreeSet<BTreeSet<String>>>,
 }
 
 impl Script for ScheduleScript {
     fn reply(&self, turn: &Turn<'_>) -> Reply {
+        let offered = scripted_model::offered(turn.request);
+        if !offered.is_empty() {
+            let browser = (offered.into_iter())
+                .filter(|tool| tool.starts_with(&FX.browser_prefix))
+                .map(str::to_owned)
+                .collect();
+            self.offered.lock().unwrap().insert(browser);
+        }
         let schedule_id = &self.schedule_id;
         let prompt = &turn.prompt;
         let mut results = turn.results.iter();
