@@ -16,6 +16,7 @@
 
 mod hook;
 mod permission;
+mod steering;
 mod wire;
 
 use std::collections::HashMap;
@@ -36,7 +37,7 @@ use agent_client_protocol_schema::v1::{
 use clap::Parser;
 use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::{
-    FAKE, FakeOpen, opens_path, prompted_path, reply_release_path, session_hold_path,
+    FAKE, FakeOpen, FakeSteering, opens_path, prompted_path, reply_release_path, session_hold_path,
     turn_hold_path,
 };
 use serde::de::DeserializeOwned;
@@ -46,6 +47,7 @@ use tokio::io::AsyncBufReadExt;
 
 use crate::hook::Hook;
 use crate::permission::Questions;
+use crate::steering::Running;
 use crate::wire::{RpcResult, notify_update, respond, send, text_chunk, to_value, write_line};
 
 #[derive(Debug, Parser)]
@@ -86,6 +88,9 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
+    /// What to do with a message that steers a running turn. Without it, steering is unadvertised.
+    #[arg(long, value_parser = steering::parse)]
+    steering: Option<FakeSteering>,
     #[command(flatten)]
     hook: Hook,
 }
@@ -106,6 +111,7 @@ struct Session {
     cwd: PathBuf,
     messages: Vec<Message>,
     cancel: Arc<AtomicBool>,
+    running: Running,
 }
 
 struct Agent {
@@ -123,6 +129,7 @@ struct Turn {
     /// The first word of `text`, in lower case.
     keyword: String,
     cancel: Arc<AtomicBool>,
+    running: Running,
 }
 
 impl Turn {
@@ -136,7 +143,7 @@ impl Turn {
     }
 
     fn answer(&self, result: RpcResult) {
-        respond(&self.id, result);
+        self.running.end(|| respond(&self.id, result));
     }
 
     fn answer_cancelled(&self) {
@@ -231,30 +238,40 @@ impl Agent {
                 }
             }
             (Some(method), None) => eprintln!("evy-fake-agent: ignoring notification {method}"),
+            (Some(method), Some(id))
+                if method == ACP.methods.session_prompt && steering::is_command(&message) =>
+            {
+                self.steer_by_command(id, message);
+            }
             (Some(method), Some(id)) if method == ACP.methods.session_prompt => {
-                // Set up synchronously so a cancel on the next line is never lost, then stream
-                // in a task so cancels can be read meanwhile.
-                match self.begin_prompt(&id, &message) {
-                    Ok(turn) => {
-                        let prompted = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(prompted_path(&self.args.state_dir));
-                        if let Err(e) = prompted.and_then(|mut file| {
-                            std::io::Write::write_all(
-                                &mut file,
-                                format!("{}\n", turn.session_id).as_bytes(),
-                            )
-                        }) {
-                            eprintln!("evy-fake-agent: recording the prompt: {e}");
-                        }
-                        tokio::spawn(self.clone().run_prompt(turn));
-                    }
-                    Err(e) => respond(&id, Err(e)),
-                }
+                self.start_prompt(&id, &message);
             }
             (Some(method), Some(id)) => respond(&id, self.request(method, &message).await),
             (None, None) => eprintln!("evy-fake-agent: ignoring message {message}"),
+        }
+    }
+
+    /// Answers a `session/prompt`, in a task of its own.
+    fn start_prompt(self: Arc<Self>, id: &Value, message: &Value) {
+        // Set up synchronously so a cancel on the next line is never lost, then stream
+        // in a task so cancels can be read meanwhile.
+        match self.begin_prompt(id, message) {
+            Ok(turn) => {
+                let prompted = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(prompted_path(&self.args.state_dir));
+                if let Err(e) = prompted.and_then(|mut file| {
+                    std::io::Write::write_all(
+                        &mut file,
+                        format!("{}\n", turn.session_id).as_bytes(),
+                    )
+                }) {
+                    eprintln!("evy-fake-agent: recording the prompt: {e}");
+                }
+                tokio::spawn(self.run_prompt(turn));
+            }
+            Err(e) => respond(id, Err(e)),
         }
     }
 
@@ -297,6 +314,8 @@ impl Agent {
             }
         } else if method == m.session_list {
             self.list_sessions(message)
+        } else if method == m.session_steering {
+            self.steer_by_method(message)
         } else if method == m.session_close && !self.args.no_close {
             self.close_session(message)
         } else {
@@ -372,7 +391,11 @@ impl Agent {
                 self.args.name.clone(),
                 env!("CARGO_PKG_VERSION"),
             ));
-        Ok(to_value(&response))
+        let mut answer = to_value(&response);
+        if self.steering() != FakeSteering::Unadvertised {
+            answer["_meta"] = json!({"steering": {"supported": true}});
+        }
+        Ok(answer)
     }
 
     fn new_session(&self, message: &Value) -> RpcResult {
@@ -386,6 +409,7 @@ impl Agent {
                 cwd: request.cwd,
                 messages: Vec::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
+                running: Running::default(),
             },
         );
         Ok(to_value(&NewSessionResponse::new(id)))
@@ -418,6 +442,7 @@ impl Agent {
                 cwd: request.cwd,
                 messages: file.messages,
                 cancel: Arc::new(AtomicBool::new(false)),
+                running: Running::default(),
             },
         );
         Ok(to_value(&LoadSessionResponse::new()))
@@ -474,6 +499,7 @@ impl Agent {
             format!("Session {session_id} not found (create or load it first)"),
         ))?;
         session.cancel.store(false, Ordering::SeqCst);
+        session.running.begin();
         let keyword = text.split_whitespace().next().unwrap_or_default();
         Ok(Turn {
             id: id.clone(),
@@ -481,6 +507,7 @@ impl Agent {
             keyword: keyword.to_ascii_lowercase(),
             text,
             cancel: session.cancel.clone(),
+            running: session.running.clone(),
         })
     }
 

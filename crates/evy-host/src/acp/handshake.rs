@@ -1,0 +1,49 @@
+//! `initialize`: what EVY says about itself, and what the agent answers.
+
+use agent_client_protocol_schema::ProtocolVersion;
+use agent_client_protocol_schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
+use anyhow::{Result, anyhow};
+use evy_contracts::{ACP, APP_VERSION};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// `agentInfo.name` (empty if the agent sent none).
+    pub name: String,
+    /// `agentInfo.version` (empty if the agent sent none).
+    pub version: String,
+    pub protocol_version: u32,
+    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
+    pub capabilities: Value,
+}
+
+pub(super) fn initialize_request() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
+        .client_capabilities(ClientCapabilities::default())
+        .client_info(Implementation::new(ACP.client_name, APP_VERSION))
+}
+
+pub(super) fn parse_initialize(result: &Value) -> Result<AgentInfo> {
+    let protocol_version = result
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("initialize result has no protocolVersion: {result}"))?;
+    let agent_info = result.get("agentInfo");
+    let field = |name: &str| {
+        agent_info
+            .and_then(|i| i.get(name))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(AgentInfo {
+        name: field("name"),
+        version: field("version"),
+        protocol_version: u32::try_from(protocol_version).unwrap_or(u32::MAX),
+        capabilities: result
+            .get("agentCapabilities")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+    })
+}

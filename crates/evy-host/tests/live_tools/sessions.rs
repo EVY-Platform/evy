@@ -68,20 +68,20 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     )
 });
 
-struct Harness<A> {
-    adapter: A,
+pub(super) struct Harness<A> {
+    pub(super) adapter: A,
     /// What each launch's hook attaches to.
-    route: HookRoute,
-    model: ModelFixture,
+    pub(super) route: HookRoute,
+    pub(super) model: ModelFixture,
     /// The model's long reply.
-    hold: Hold,
+    pub(super) hold: Hold,
     /// Dropped before `dir` is removed: ends the runtime even on a failed test.
     guard: RuntimeGuard,
     dir: tempfile::TempDir,
 }
 
 impl<A: RuntimeAdapter> Harness<A> {
-    async fn new(adapter: fn(&HostConfig) -> A) -> Harness<A> {
+    pub(super) async fn new(adapter: fn(&HostConfig) -> A) -> Harness<A> {
         let (script, hold) = Remembers::new();
         let model = ModelFixture::start(script).await;
         let dir = tempfile::Builder::new()
@@ -105,7 +105,7 @@ impl<A: RuntimeAdapter> Harness<A> {
     }
 
     /// Prepares and starts the runtime, as the engine does on every start.
-    async fn start(&self) -> AcpConnection {
+    pub(super) async fn start(&self) -> AcpConnection {
         let kind = self.adapter.kind();
         (self.adapter.prepare(&ProgressSink::discard()).await)
             .unwrap_or_else(|e| panic!("preparing {kind}: {e:#}"));
@@ -123,7 +123,7 @@ impl<A: RuntimeAdapter> Harness<A> {
         started.conn
     }
 
-    async fn stop(&self, conn: AcpConnection) {
+    pub(super) async fn stop(&self, conn: AcpConnection) {
         conn.shutdown(TIMING.short_timeout()).await;
         self.adapter
             .stop()
@@ -132,7 +132,7 @@ impl<A: RuntimeAdapter> Harness<A> {
         assert_eq!(self.guard.left(), vec![], "still running after stop");
     }
 
-    fn cwd(&self) -> String {
+    pub(super) fn cwd(&self) -> String {
         self.adapter.describe().session_cwd
     }
 

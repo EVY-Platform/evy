@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::acp::AcpConnection;
+use crate::acp::{AcpConnection, Steered};
 use crate::config::{AcpSettings, Settings};
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
@@ -39,6 +39,7 @@ pub struct FakeResource {
     /// First word of a prompt that selects a scripted behaviour.
     pub keywords: FakeKeywords,
     pub replies: FakeReplies,
+    pub steering: FakeSteeringTexts,
     pub unknown: FakeUnknown,
     pub permission: FakePermission,
     pub hook: FakeHook,
@@ -125,6 +126,8 @@ pub struct FakeSessionFiles {
     pub opens_file: String,
     /// Each session the fake process received a prompt in, one line per prompt.
     pub prompted_file: String,
+    /// Each message a running turn took to steer it, one JSON string per line.
+    pub steered_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -173,6 +176,39 @@ pub struct FakeAgentEnv {
 pub struct FakeExitCodes {
     pub state_dir: i32,
     pub crash: i32,
+}
+
+/// The agent's second form of steering: a prompt that starts with `command`, as Hermes has it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeSteeringTexts {
+    pub command: String,
+    /// The answer once the running turn has `{text}`.
+    pub taken: String,
+    /// The answer of [`FakeSteering::Unrecognised`].
+    pub unrecognised: String,
+    /// The error of [`FakeSteering::Refuses`].
+    pub refused: String,
+}
+
+/// What the agent does with a message that steers it, by the `_session/steering` method (as Pi's
+/// bridge has it) and by a second prompt with a command (as Hermes has it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FakeSteering {
+    /// The running turn takes it. With none running, the method answers `promptRequired` and the
+    /// command's text runs as a prompt.
+    #[default]
+    Takes,
+    /// The method answers `failed`, and the command an error.
+    Refuses,
+    /// The method answers `promptRequired`. The command's text runs as a prompt of its own once the
+    /// running turn ended.
+    Queues,
+    /// Both answer something the client does not know.
+    Unrecognised,
+    /// The method is not advertised and does not exist.
+    Unadvertised,
 }
 
 /// Synthetic token accounting: `len / chars_per_token + per_message` per message.
@@ -414,6 +450,10 @@ pub fn prompted_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.prompted_file)
 }
 
+pub fn steered_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.steered_file)
+}
+
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
@@ -450,6 +490,7 @@ struct Knobs {
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
     skip_attach: bool,
+    steering: FakeSteering,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -563,6 +604,11 @@ impl FakeAdapter {
         self.knobs().skip_attach = true;
     }
 
+    /// What agents started from now on do with a steering message.
+    pub fn set_steering(&self, steering: FakeSteering) {
+        self.knobs().steering = steering;
+    }
+
     /// The next session opens end as `opens` says, one each, in a running agent too. Opens
     /// after them end normally.
     pub fn script_opens(&self, opens: &[FakeOpen]) -> Result<()> {
@@ -611,6 +657,17 @@ impl FakeAdapter {
             |_| Vec::new(),
             |text| text.lines().map(str::to_owned).collect(),
         )
+    }
+
+    /// The messages running turns took to steer them, in order.
+    pub fn steered(&self) -> Result<Vec<String>> {
+        match std::fs::read_to_string(steered_path(&self.state_dir)) {
+            Ok(text) => (text.lines())
+                .map(|line| serde_json::from_str(line).context("reading a steered message"))
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e).context("reading the steered messages"),
+        }
     }
 
     /// The next `stop` says it left the processes `pids` running.
@@ -747,6 +804,8 @@ impl RuntimeAdapter for FakeAdapter {
         cmd.envs(hook.env());
         {
             let knobs = self.knobs();
+            cmd.arg("--steering")
+                .arg(evy_contracts::wire_name(&knobs.steering));
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");
             }
@@ -810,6 +869,14 @@ impl RuntimeAdapter for FakeAdapter {
         )]
         let _ = conn.close_session(session_id).await;
         remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
+    }
+
+    /// As the runtime it stands in for.
+    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
+        match self.kind {
+            RuntimeKind::Pi => conn.steer_by_method(session_id, text).await,
+            RuntimeKind::Hermes => super::hermes::steer(conn, session_id, text).await,
+        }
     }
 
     async fn stop(&self) -> Result<crate::runtime::process::LeftRunning> {

@@ -10,7 +10,11 @@
 //! What a prompt's stream carries and in which order is on [`TurnEvent`]; where each message of the
 //! agent goes is on `Dispatcher` and its handlers.
 
+mod child;
+mod error;
+mod handshake;
 mod permission;
+mod steering;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,19 +23,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Implementation,
-    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    SessionNotification, TextContent,
+    CancelNotification, CloseSessionRequest, ContentBlock, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PromptRequest, SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use evy_contracts::record::ToolActivity;
-use evy_contracts::{ACP, APP_VERSION, RPC};
-use serde::{Deserialize, Serialize};
+use evy_contracts::{ACP, RPC};
+use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -39,22 +39,17 @@ use crate::channel;
 use crate::config::{AcpSettings, Component};
 use crate::log::LogSink;
 use crate::text::clip;
+use child::{Outgoing, forward_stderr, queue, read_lines, wait_child, write_loop};
+use error::RpcError;
+use handshake::{initialize_request, parse_initialize};
+use steering::{Answer, Steer};
 
+pub use error::AgentError;
+pub use handshake::AgentInfo;
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
     RequestKey, ResolveError, ToolKind, WireId,
 };
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    /// `agentInfo.name` (empty if the agent sent none).
-    pub name: String,
-    /// `agentInfo.version` (empty if the agent sent none).
-    pub version: String,
-    pub protocol_version: u32,
-    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: Value,
-}
 
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
 /// ends with exactly one `Done` (also when the connection dies).
@@ -107,6 +102,8 @@ pub struct AcpConnection {
     kill: CancellationToken,
     pid: Option<u32>,
     capabilities: Value,
+    /// The agent takes `_session/steering`.
+    steering: bool,
     log: LogSink,
 }
 
@@ -129,6 +126,9 @@ struct State {
     /// The one `session/load` or `session/prompt` in flight, with its request id.
     /// A second one is refused with an error until the agent answered the first.
     operation: Option<(u64, Operation)>,
+    /// The second `session/prompt` sent to steer the one in `operation`, with its request id, until
+    /// it is known what became of it.
+    steer: Option<(u64, Steer<TurnEvent>)>,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
     /// `shutdown` began: stdin is closing, so nothing more can be answered.
@@ -150,6 +150,24 @@ pub enum Stopped {
 enum Pending {
     Call(Call),
     Operation(Operation),
+    Steer(Steer<TurnEvent>),
+}
+
+/// What became of a message sent to steer the task in hand ([`AcpConnection::steer_by_method`],
+/// [`AcpConnection::steer_by_command`]).
+#[derive(Debug)]
+pub enum Steered {
+    /// The running turn has the message; its reply goes on in that turn's stream.
+    Taken,
+    /// No turn runs that could take it, and the agent did not keep it.
+    NotRunning,
+    /// The agent kept the message and runs it by itself as its next prompt, so it must not be sent
+    /// again. This is that prompt's stream, the same as [`AcpConnection::prompt`] gives. It holds
+    /// the connection's one prompt from before the `Done` of the steered one. Without any reply in
+    /// it, the turn that ended had the message after all.
+    Held(PromptStream),
+    /// The agent did not confirm that it took the message. The log has the reason.
+    Refused,
 }
 
 struct Call {
@@ -189,6 +207,8 @@ struct Prompt {
     /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
     cancelled: bool,
     cards: permission::Cards,
+    /// For a held steering message: the notice that would say it was taken after all.
+    notice: Option<String>,
 }
 
 impl State {
@@ -212,7 +232,43 @@ impl State {
         if let Some((_, operation)) = self.operation.take_if(|(running, _)| *running == id) {
             return Some(Pending::Operation(operation));
         }
+        if let Some((_, steer)) = self.steer.take_if(|(sent, _)| *sent == id) {
+            return Some(Pending::Steer(steer));
+        }
         self.calls.remove(&id).map(Pending::Call)
+    }
+
+    /// Whether `text`, a message chunk in `session_id`, is the notice that the steering message was
+    /// taken. It answers the steer, whose request then only waits for its empty response.
+    fn takes_notice(&mut self, session_id: &str, text: &str) -> bool {
+        let noticed = |(_, steer): &mut (u64, Steer<TurnEvent>)| steer.noticed(session_id, text);
+        if let Some((id, steer)) = self.steer.take_if(noticed) {
+            channel::answer(steer.answer, Answer::Taken);
+            let method = ACP.methods.session_prompt;
+            let (tx, _) = oneshot::channel();
+            self.calls.insert(id, Call { method, tx });
+            return true;
+        }
+        // A turn that was stopped can end before the notice of the message it had taken arrives.
+        self.prompt().is_some_and(|prompt| {
+            prompt.session_id == session_id
+                && (prompt.notice.as_ref()).is_some_and(|notice| text.starts_with(notice))
+        })
+    }
+
+    /// The prompt in flight ended without the notice for its steering message, so the agent runs
+    /// that message next: its request becomes the prompt in flight. Returns whom to tell.
+    fn hold_steer(&mut self) -> Option<oneshot::Sender<Answer>> {
+        let (id, steer) = self.steer.take()?;
+        let prompt = Prompt {
+            session_id: steer.session_id,
+            tx: steer.events,
+            cancelled: false,
+            cards: permission::Cards::default(),
+            notice: Some(steer.notice),
+        };
+        self.operation = Some((id, Operation::Prompt(prompt)));
+        Some(steer.answer)
     }
 
     /// Answers every waiting permission request with `cancelled` and tells the stream of the
@@ -316,57 +372,6 @@ fn cancel_line(session_id: &str) -> Result<String> {
     .to_string())
 }
 
-#[derive(Debug, Clone)]
-struct RpcError {
-    code: i64,
-    message: String,
-    data: Option<Value>,
-}
-
-impl fmt::Display for RpcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (code {})", self.message, self.code)?;
-        if let Some(data) = &self.data {
-            write!(f, ": {data}")?;
-        }
-        Ok(())
-    }
-}
-
-/// The agent answered a request with an error.
-#[derive(Debug)]
-pub struct AgentError {
-    method: String,
-    error: RpcError,
-}
-
-impl AgentError {
-    /// The agent failed inside, rather than refusing the request.
-    pub fn is_internal(&self) -> bool {
-        self.error.code == RPC.codes.internal_error
-    }
-}
-
-impl fmt::Display for AgentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: {}", self.method, self.error)
-    }
-}
-
-impl std::error::Error for AgentError {}
-
-enum Outgoing {
-    Line(String),
-    CloseStdin,
-}
-
-/// Queues `line` for the agent. `false` once the writer ended, because `shutdown` closed stdin or
-/// because a write failed. Callers may ignore that: in both cases the connection is closing, and
-/// the dispatcher then fails whatever is pending ([`Dispatcher::finish`]).
-fn queue(out: &mpsc::UnboundedSender<Outgoing>, line: String) -> bool {
-    out.send(Outgoing::Line(line)).is_ok()
-}
-
 /// An agent process that runs and has not been asked anything yet. Dropping it kills the child.
 pub(crate) struct LaunchedAgent {
     conn: AcpConnection,
@@ -401,6 +406,7 @@ impl LaunchedAgent {
             );
         }
         conn.capabilities = info.capabilities.clone();
+        conn.steering = steering::advertised(&result);
         conn.log.info(
             Component::Acp,
             format!(
@@ -477,6 +483,7 @@ impl AcpConnection {
             kill,
             pid,
             capabilities: Value::Null,
+            steering: false,
             log,
         };
         Ok(LaunchedAgent { conn, program })
@@ -576,33 +583,101 @@ impl AcpConnection {
     /// errors arrive as `Done(Failed(..))`, also when a load or another prompt is in flight.
     pub fn prompt(&self, session_id: &str, text: &str) -> PromptStream {
         let (tx, rx) = mpsc::unbounded_channel();
-        let request = PromptRequest::new(
-            session_id.to_owned(),
-            vec![ContentBlock::Text(TextContent::new(text))],
-        );
         let prompt = Prompt {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
             cancelled: false,
             cards: permission::Cards::default(),
+            notice: None,
         };
-        let sent = to_params(&request).and_then(|params| {
+        let sent = prompt_params(session_id, text).and_then(|params| {
             let pending = Pending::Operation(Operation::Prompt(prompt));
             self.send_request(ACP.methods.session_prompt, params, pending)
         });
         let sent = match sent {
-            Ok(id) => Some(SentPrompt {
-                id,
-                shared: self.shared.clone(),
-                out: self.out.clone(),
-                log: self.log.clone(),
-            }),
+            Ok(id) => Some(self.sent_prompt(id)),
             Err(e) => {
                 channel::tell(&tx, TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
                 None
             }
         };
         PromptStream { rx, sent }
+    }
+
+    fn sent_prompt(&self, id: u64) -> SentPrompt {
+        SentPrompt {
+            id,
+            shared: self.shared.clone(),
+            out: self.out.clone(),
+            log: self.log.clone(),
+        }
+    }
+
+    /// Steers the turn running in `session_id` with the `_session/steering` extension method.
+    /// [`Steered::Refused`], sending nothing, if the agent did not advertise it. Never
+    /// [`Steered::Held`]: the agent is asked to keep nothing when no turn runs.
+    pub async fn steer_by_method(&self, session_id: &str, text: &str) -> Steered {
+        if !self.steering {
+            return self.refused_steer(session_id, "not_advertised");
+        }
+        let method = ACP.methods.session_steering;
+        match self.call(method, steering::request(session_id, text)).await {
+            Ok(result) => match steering::Outcome::of(&result) {
+                steering::Outcome::Injected => Steered::Taken,
+                steering::Outcome::PromptRequired => Steered::NotRunning,
+                steering::Outcome::Failed => self.refused_steer(session_id, "failed"),
+                steering::Outcome::Unknown => self.refused_steer(session_id, "unknown_outcome"),
+            },
+            Err(_) => self.refused_steer(session_id, "request_failed"),
+        }
+    }
+
+    /// Steers the turn running in `session_id` with a second `session/prompt` holding `command`,
+    /// for an agent that answers it with a message starting with `notice` once the turn has it.
+    /// The notice never reaches a stream. Known at the latest when the running turn ends, before
+    /// its `Done`. One at a time: another meanwhile is [`Steered::Refused`].
+    ///
+    /// Sends nothing when no turn runs there or it is being cancelled: the agent would run the
+    /// message as a prompt of its own.
+    pub async fn steer_by_command(&self, session_id: &str, command: &str, notice: &str) -> Steered {
+        let Ok(params) = prompt_params(session_id, command) else {
+            return self.refused_steer(session_id, "not_encoded");
+        };
+        let (events, rx) = mpsc::unbounded_channel();
+        let (answer, answered) = oneshot::channel();
+        let steer = Steer {
+            session_id: session_id.to_owned(),
+            notice: notice.to_owned(),
+            events,
+            answer,
+        };
+        let id = {
+            // Checked and sent under one lock, so the turn cannot end in between.
+            let mut state = self.shared.lock();
+            if (state.live_prompt()).is_none_or(|prompt| prompt.session_id != session_id) {
+                return Steered::NotRunning;
+            }
+            let pending = Pending::Steer(steer);
+            match self.send_locked(&mut state, ACP.methods.session_prompt, params, pending) {
+                Ok(id) => id,
+                Err(_) => return self.refused_steer(session_id, "steer_in_flight"),
+            }
+        };
+        let sent = Some(self.sent_prompt(id));
+        let stream = PromptStream { rx, sent };
+        match answered.await {
+            Ok(Answer::Taken) => Steered::Taken,
+            Ok(Answer::Held) => Steered::Held(stream),
+            Ok(Answer::Unconfirmed) => self.refused_steer(session_id, "not_confirmed"),
+            Err(_) => self.refused_steer(session_id, "connection_closed"),
+        }
+    }
+
+    /// Logs why by `reason` alone: the message is the owner's.
+    fn refused_steer(&self, session_id: &str, reason: &str) -> Steered {
+        let line = format!("steering in {session_id} refused: {reason}");
+        self.log.warn(Component::Acp, line);
+        Steered::Refused
     }
 
     /// Send the `session/cancel` notification. The prompt's stream then ends with
@@ -735,32 +810,44 @@ impl AcpConnection {
     /// Registers `pending` under a fresh id, then queues the request (registration first, so the
     /// response can never arrive before the dispatcher knows the id). Returns the id.
     fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<u64> {
-        let id = {
-            let mut state = self.shared.lock();
-            if let Some(reason) = &state.closed {
-                bail!("{method}: connection closed: {reason}");
+        self.send_locked(&mut self.shared.lock(), method, params, pending)
+    }
+
+    fn send_locked(
+        &self,
+        state: &mut State,
+        method: &str,
+        params: Value,
+        pending: Pending,
+    ) -> Result<u64> {
+        if let Some(reason) = &state.closed {
+            bail!("{method}: connection closed: {reason}");
+        }
+        if state.closing {
+            bail!("{method}: connection closing");
+        }
+        let id = state.next_request_id;
+        match pending {
+            Pending::Call(call) => {
+                state.calls.insert(id, call);
             }
-            if state.closing {
-                bail!("{method}: connection closing");
-            }
-            let id = state.next_request_id;
-            match pending {
-                Pending::Call(call) => {
-                    state.calls.insert(id, call);
+            Pending::Operation(operation) => {
+                if let Some((_, running)) = &state.operation {
+                    bail!(
+                        "{method}: refused while {} is in flight on this connection",
+                        running.method()
+                    );
                 }
-                Pending::Operation(operation) => {
-                    if let Some((_, running)) = &state.operation {
-                        bail!(
-                            "{method}: refused while {} is in flight on this connection",
-                            running.method()
-                        );
-                    }
-                    state.operation = Some((id, operation));
-                }
+                state.operation = Some((id, operation));
             }
-            state.next_request_id += 1;
-            id
-        };
+            Pending::Steer(steer) => {
+                if state.steer.is_some() {
+                    bail!("{method}: refused while another steering message is in flight");
+                }
+                state.steer = Some((id, steer));
+            }
+        }
+        state.next_request_id += 1;
         let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
         request["params"] = params;
         queue(&self.out, request.to_string());
@@ -830,129 +917,10 @@ fn to_params<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).context("failed to encode ACP request")
 }
 
-fn parse_initialize(result: &Value) -> Result<AgentInfo> {
-    let protocol_version = result
-        .get("protocolVersion")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| anyhow!("initialize result has no protocolVersion: {result}"))?;
-    let agent_info = result.get("agentInfo");
-    let field = |name: &str| {
-        agent_info
-            .and_then(|i| i.get(name))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    Ok(AgentInfo {
-        name: field("name"),
-        version: field("version"),
-        protocol_version: u32::try_from(protocol_version).unwrap_or(u32::MAX),
-        capabilities: result
-            .get("agentCapabilities")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    })
-}
-
-/// Owns the child's stdin. A failed write ends it and is reported through `failed`, which is
-/// dropped unused when stdin is closed on purpose.
-async fn write_loop(
-    mut stdin: ChildStdin,
-    mut rx: mpsc::UnboundedReceiver<Outgoing>,
-    failed: oneshot::Sender<String>,
-    log: LogSink,
-) {
-    while let Some(message) = rx.recv().await {
-        match message {
-            Outgoing::Line(mut line) => {
-                line.push('\n');
-                let written = async {
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.flush().await
-                }
-                .await;
-                if let Err(e) = written {
-                    let reason = format!("writing to the agent failed: {e}");
-                    log.warn(Component::Acp, reason.clone());
-                    channel::answer(failed, reason);
-                    return;
-                }
-            }
-            Outgoing::CloseStdin => return,
-        }
-    }
-}
-
-/// Owns the child's stdout and forwards its raw lines; the dispatcher parses them.
-async fn read_lines(
-    stdout: tokio::process::ChildStdout,
-    tx: mpsc::UnboundedSender<String>,
-    log: LogSink,
-) {
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) => return,
-            Ok(_) => {
-                if tx.send(String::from_utf8_lossy(&buf).into_owned()).is_err() {
-                    return;
-                }
-            }
-            Err(e) => {
-                log.warn(
-                    Component::Acp,
-                    format!("reading from the agent failed: {e}"),
-                );
-                return;
-            }
-        }
-    }
-}
-
-/// Forwards the child's stderr to the log line by line, never parsed.
-async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if !line.trim().is_empty() {
-            log.info(Component::Agent, line);
-        }
-    }
-}
-
-/// Owns the child: reports its exit, or kills it once `kill` is cancelled.
-async fn wait_child(mut child: Child, kill: CancellationToken, exit: oneshot::Sender<String>) {
-    let status = tokio::select! {
-        status = child.wait() => status,
-        () = kill.cancelled() => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "SIGKILL to a child not yet reaped cannot fail; the wait says how it ended"
-            )]
-            let _ = child.start_kill();
-            child.wait().await
-        }
-    };
-    let reason = match status {
-        Ok(status) => describe_exit(status),
-        Err(e) => format!("waiting for the agent failed: {e}"),
-    };
-    channel::answer(exit, reason);
-}
-
-fn describe_exit(status: std::process::ExitStatus) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return format!("agent exited on signal {signal}");
-        }
-    }
-    match status.code() {
-        Some(code) => format!("agent exited with code {code}"),
-        None => format!("agent exited ({status})"),
-    }
+/// `session/prompt` with one text block.
+fn prompt_params(session_id: &str, text: &str) -> Result<Value> {
+    let block = ContentBlock::Text(TextContent::new(text));
+    to_params(&PromptRequest::new(session_id.to_owned(), vec![block]))
 }
 
 /// The one task that handles the agent's messages, in wire order, and makes every state transition
@@ -1030,16 +998,20 @@ impl Dispatcher {
 
     /// Fails everything pending and publishes the close reason. Runs once, last.
     fn finish(&self, reason: String, closed: &watch::Sender<Option<String>>) {
-        let (calls, operation) = {
+        let (calls, steer, operation) = {
             let mut state = self.shared.lock();
             state.closed = Some(reason.clone());
             // Withdrawn while the prompt is still registered, so its stream hears it before its
             // `Done`; the answers reach the agent only if it still reads.
             state.retire(&self.out);
-            (std::mem::take(&mut state.calls), state.operation.take())
+            (
+                std::mem::take(&mut state.calls),
+                state.steer.take(),
+                state.operation.take(),
+            )
         };
         // Callers of a call or a load read the reason from `State::closed`.
-        drop(calls);
+        drop((calls, steer));
         if let Some((_, Operation::Prompt(prompt))) = operation {
             channel::tell(
                 &prompt.tx,
@@ -1096,6 +1068,7 @@ impl Dispatcher {
             Value::String(s) => s.parse().ok(),
             _ => None,
         };
+        let mut held = None;
         let pending = key.and_then(|k| {
             let mut state = self.shared.lock();
             let ends_prompt =
@@ -1113,8 +1086,16 @@ impl Dispatcher {
                     );
                 }
             }
-            state.take_pending(k)
+            let pending = state.take_pending(k);
+            if ends_prompt {
+                held = state.hold_steer();
+            }
+            pending
         });
+        if let Some(asker) = held {
+            // Before the ended prompt's `Done`, so its reader knows that the agent goes on.
+            channel::answer(asker, Answer::Held);
+        }
         let Some(pending) = pending else {
             self.log.warn(
                 Component::Acp,
@@ -1122,17 +1103,9 @@ impl Dispatcher {
             );
             return;
         };
-        let result: std::result::Result<Value, RpcError> = match message.get("error") {
-            Some(error) if !error.is_null() => Err(RpcError {
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                message: error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_owned(),
-                data: error.get("data").cloned().filter(|d| !d.is_null()),
-            }),
-            _ => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+        let result = match RpcError::of(message) {
+            Some(error) => Err(error),
+            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
         };
         match pending {
             Pending::Call(Call { method, tx }) => {
@@ -1142,6 +1115,8 @@ impl Dispatcher {
                 }
                 channel::answer(tx, result);
             }
+            // Neither its notice came nor did the turn end: some other answer.
+            Pending::Steer(steer) => channel::answer(steer.answer, Answer::Unconfirmed),
             Pending::Operation(Operation::Load { dropped, tx }) => {
                 if dropped > 0 {
                     self.log.debug(
@@ -1310,6 +1285,12 @@ impl Dispatcher {
         // Decide where it goes while holding the lock, so the decision and the push happen in
         // wire order relative to responses (which also go through this task).
         let mut state = self.shared.lock();
+        let text = params["update"]["content"]["text"].as_str();
+        if kind == "agent_message_chunk"
+            && text.is_some_and(|text| state.takes_notice(session_id, text))
+        {
+            return;
+        }
         let mut prompt = match &mut state.operation {
             Some((_, Operation::Load { dropped, .. })) => {
                 *dropped += 1;
@@ -1465,12 +1446,6 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
         }
     }
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
-}
-
-fn initialize_request() -> InitializeRequest {
-    InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
-        .client_capabilities(ClientCapabilities::default())
-        .client_info(Implementation::new(ACP.client_name, APP_VERSION))
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ use evy_contracts::{HERMES_SESSION, fill};
 use serde::Deserialize;
 use tokio::time::Instant;
 
-use crate::acp::{AcpConnection, AgentInfo};
+use crate::acp::{AcpConnection, AgentInfo, Steered};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
@@ -510,6 +510,18 @@ where
     }
 }
 
+/// Hermes gives the message to the model after the next tool result, or, when the turn calls no more
+/// tools, as a follow-up inside the same turn.
+///
+/// WORKAROUND(docs/upstream/hermes-structured-steering.md): only the text of Hermes' answer says
+/// that the running turn has the message.
+pub(super) async fn steer(conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
+    let steer = &HERMES_SESSION.steer;
+    let command = fill(&steer.command, &[("text", text)]);
+    conn.steer_by_command(session_id, &command, &steer.taken)
+        .await
+}
+
 #[async_trait]
 impl RuntimeAdapter for HermesAdapter {
     fn kind(&self) -> RuntimeKind {
@@ -608,6 +620,10 @@ impl RuntimeAdapter for HermesAdapter {
 
     async fn discard_session(&self, _conn: &AcpConnection, _session_id: &str) {
         // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
+    }
+
+    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
+        steer(conn, session_id, text).await
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {

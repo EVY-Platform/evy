@@ -101,7 +101,7 @@
     { "found": "10.0", "minimum": "9.9.9", "ok": true }
   ],
   "packaged": {
-    "pi": { "versions": { "pi": "1.8.0", "pi-acp": "69377cb5" } },
+    "pi": { "versions": { "pi": "1.8.0", "pi-acp": "47dacdf9" } },
     "hermes": { "versions": { "hermes": "1.0.0", "commit": "2e0157dd" } },
     "unknown_platform": "plan9-mips"
   }

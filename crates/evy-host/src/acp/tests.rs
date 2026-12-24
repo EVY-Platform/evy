@@ -1,3 +1,4 @@
+use evy_contracts::APP_VERSION;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -235,6 +236,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             kill: CancellationToken::new(),
             pid: None,
             capabilities: Value::Null,
+            steering: false,
             log: log.clone(),
         },
         dispatcher: Dispatcher {
@@ -803,3 +805,5 @@ fn a_reply_that_came_too_late_is_no_error_but_a_wrong_one_is() {
     assert!(ResolveError::PromptEnded.is_over() && ResolveError::AlreadyAnswered.is_over());
     assert!(!ResolveError::Unknown.is_over() && !ResolveError::NotOffered.is_over());
 }
+
+mod steering;

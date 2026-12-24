@@ -1,0 +1,145 @@
+//! The two ways a client steers the agent's running turn: the `_session/steering` method, and a
+//! second `session/prompt` that starts with a command. What becomes of the message is
+//! `evy_host::runtime::fake::FakeSteering`.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agent_client_protocol_schema::v1::{PromptResponse, SessionUpdate, StopReason};
+use evy_contracts::{ACP, RPC, fill};
+use evy_host::runtime::fake::{FAKE, FakeSteering, steered_path};
+use serde_json::{Value, json};
+
+use crate::wire::{RpcResult, notify_update, respond, text_chunk, to_value};
+use crate::{Agent, pause};
+
+pub(crate) fn parse(name: &str) -> Result<FakeSteering, String> {
+    serde_json::from_value(name.into()).map_err(|e| e.to_string())
+}
+
+/// Whether a session has a turn running. Its lock is held while an answer that depends on it is
+/// written, so the client reads the answers in the order the agent decided them.
+#[derive(Clone, Default)]
+pub(crate) struct Running(Arc<Mutex<bool>>);
+
+impl Running {
+    pub(crate) fn begin(&self) {
+        *self.0.lock().unwrap() = true;
+    }
+
+    /// Ends the turn with `answer`.
+    pub(crate) fn end(&self, answer: impl FnOnce()) {
+        let mut running = self.0.lock().unwrap();
+        answer();
+        *running = false;
+    }
+
+    /// Runs `answer` with whether a turn runs, which stays so until it returns.
+    fn with<T>(&self, answer: impl FnOnce(bool) -> T) -> T {
+        answer(*self.0.lock().unwrap())
+    }
+}
+
+/// The text of a `session/prompt`'s first block.
+fn text(message: &Value) -> &str {
+    let block = &message["params"]["prompt"][0];
+    block["text"].as_str().unwrap_or_default()
+}
+
+/// The message a prompt with the steering command holds.
+fn commanded(message: &Value) -> Option<&str> {
+    let rest = text(message).strip_prefix(&FAKE.steering.command)?;
+    rest.starts_with(' ').then(|| rest.trim())
+}
+
+pub(crate) fn is_command(message: &Value) -> bool {
+    commanded(message).is_some()
+}
+
+impl Agent {
+    pub(crate) fn steering(&self) -> FakeSteering {
+        self.args.steering.unwrap_or(FakeSteering::Unadvertised)
+    }
+
+    fn running(&self, message: &Value) -> Result<Running, (i64, String)> {
+        let id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        let sessions = self.sessions.lock().unwrap();
+        let unknown = || (RPC.codes.resource_not_found, format!("no session {id}"));
+        Ok(sessions.get(id).ok_or_else(unknown)?.running.clone())
+    }
+
+    fn record_steered(&self, text: &str) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(steered_path(&self.args.state_dir))
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{}\n", json!(text)).as_bytes()).unwrap();
+    }
+
+    pub(crate) fn steer_by_method(&self, message: &Value) -> RpcResult {
+        let outcome = |outcome: &str| Ok(json!({"outcome": outcome}));
+        let params = &message["params"];
+        if params["_meta"]["steering"]["idleBehavior"] != "promptRequired" {
+            let why = "the client must not ask for a turn of its own".to_owned();
+            return Err((RPC.codes.invalid_params, why));
+        }
+        let running = self.running(message)?;
+        match self.steering() {
+            FakeSteering::Takes => running.with(|running| {
+                if !running {
+                    return outcome("promptRequired");
+                }
+                self.record_steered(text(message));
+                outcome("injected")
+            }),
+            FakeSteering::Refuses => outcome("failed"),
+            FakeSteering::Queues => outcome("promptRequired"),
+            FakeSteering::Unrecognised => outcome("startedNewTurn"),
+            FakeSteering::Unadvertised => {
+                let why = format!("Method not found: {}", ACP.methods.session_steering);
+                Err((RPC.codes.method_not_found, why))
+            }
+        }
+    }
+
+    pub(crate) fn steer_by_command(self: Arc<Self>, id: Value, mut message: Value) {
+        let running = match self.running(&message) {
+            Ok(running) => running,
+            Err(e) => return respond(&id, Err(e)),
+        };
+        let text = commanded(&message).unwrap_or_default().to_owned();
+        let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+        let say = |line: &str| {
+            notify_update(session, SessionUpdate::AgentMessageChunk(text_chunk(line)));
+            respond(&id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
+        };
+        let texts = &FAKE.steering;
+        match self.steering() {
+            FakeSteering::Refuses => {
+                return respond(&id, Err((RPC.codes.internal_error, texts.refused.clone())));
+            }
+            FakeSteering::Unrecognised => return say(&texts.unrecognised),
+            FakeSteering::Takes | FakeSteering::Unadvertised => {
+                let taken = running.with(|running| {
+                    if running {
+                        self.record_steered(&text);
+                        say(&fill(&texts.taken, &[("text", &text)]));
+                    }
+                    running
+                });
+                if taken {
+                    return;
+                }
+            }
+            FakeSteering::Queues => {}
+        }
+        message["params"]["prompt"][0]["text"] = text.into();
+        tokio::spawn(async move {
+            while running.with(|running| running) {
+                pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
+            }
+            self.start_prompt(&id, &message);
+        });
+    }
+}

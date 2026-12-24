@@ -9,6 +9,7 @@
     "session_hold_file": "sessions.hold",
     "opens_file": "opens.json",
     "prompted_file": "prompted",
+    "steered_file": "steered",
     "corrupt": "{ this is not a session",
     "user_role": "user",
     "assistant_role": "assistant"
@@ -128,6 +129,12 @@
       "ask_command": "ask-command",
       "end_command": "end-command"
     }
+  },
+  "steering": {
+    "command": "/steer",
+    "taken": "⏩ Steer queued for the active turn: {text}\n",
+    "unrecognised": "/steer is not available right now\n",
+    "refused": "unsupported_control"
   },
   "unknown": {
     "update": "_evy_mystery",

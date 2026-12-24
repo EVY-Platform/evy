@@ -44,6 +44,8 @@ use support::scripted_model::{self, ModelFixture, Reply, Script, ToolCall, Turn}
 
 #[path = "live_tools/sessions.rs"]
 mod sessions;
+#[path = "live_tools/steering.rs"]
+mod steering;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
