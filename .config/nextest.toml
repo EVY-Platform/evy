@@ -2,13 +2,25 @@
 # scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that no job runs, so a
 # filter stands here and nowhere else.
 
-# EVY Live (scripted model). The tests share one set of runtime installs and check that nothing goes
-# to Ollama's default port: one at a time.
-[profile.live-scripted]
-default-filter = 'package(evy-host) & (binary(live_tools) | binary(live_approvals) | binary(live_engine) | binary(live_browser))'
+# EVY Live 1/3 to 3/3: the scripted-model live tests in three parts of about six minutes each on the
+# runner, where Hermes's approval tests alone take that long. The third filter leaves out what the
+# first selects, so a new test of live_approvals is in one part whatever its name. The tests share one
+# set of runtime installs and check that nothing goes to Ollama's default port: one at a time.
+[profile.live-scripted-1]
+default-filter = 'package(evy-host) & binary(live_approvals) & test(/^hermes_/)'
 test-threads = 1
 fail-fast = false
 
-# EVY Rust macOS, in a release build: the budgets are for one, and were measured on Apple silicon.
+[profile.live-scripted-2]
+default-filter = 'package(evy-host) & (binary(live_engine) | binary(live_browser))'
+test-threads = 1
+fail-fast = false
+
+[profile.live-scripted-3]
+default-filter = 'package(evy-host) & (binary(live_tools) | (binary(live_approvals) - test(/^hermes_/)))'
+test-threads = 1
+fail-fast = false
+
+# EVY Classifier cost, in a release build: the budgets are for one.
 [profile.classifier-cost]
 default-filter = 'package(evy-host) & kind(lib) & test(=engine::classifier::replay::classifier_cost)'

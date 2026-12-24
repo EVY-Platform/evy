@@ -42,8 +42,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 MAX_FILE_LINES=1000
 # B2. The checks only one side runs, one a line: `<name>|check.sh|<why CI does not>`, or
 # `<name>|CI|<why check.sh --list leaves it out>`. An entry that is not true fails.
-ONE_SIDED="live-scripted|CI|it installs the real Pi and Hermes, and takes 9 to 19 minutes
-live-stress|CI|it needs the runtimes live-scripted installed
+ONE_SIDED="live-scripted-1|CI|it installs the real Pi and Hermes, and the three parts take 16 to 20 minutes together
+live-scripted-2|CI|it installs the real Pi and Hermes, as live-scripted-1 does
+live-scripted-3|CI|it installs the real Pi and Hermes, as live-scripted-1 does
+live-stress|CI|it needs the runtimes its part of live-scripted installed
 classifier-cost|CI|it measures time, which the checks beside it in check.sh would disturb"
 
 # Generated data and lock files.
