@@ -97,16 +97,19 @@ pub fn kill(pid: u32) {
 
 /// Sends `signal` to process group `group`, if any of it still runs.
 pub fn signal_group(group: Pid, signal: Signal) {
-    let result = match kill_process_group(group, signal) {
-        // What macOS answers for a group whose processes all ended and are not reaped yet.
-        Err(Errno::PERM) if cfg!(target_os = "macos") && !group_runs(group) => Ok(()),
+    let result = kill_process_group(group, signal);
+    // What macOS answers for a group whose processes all ended and are not reaped yet.
+    #[cfg(target_os = "macos")]
+    let result = match result {
+        Err(Errno::PERM) if !group_runs(group) => Ok(()),
         result => result,
     };
     sent("process group", group, result);
 }
 
 /// Whether process group `group` has a process that did not end; one that only waits to be reaped
-/// ended.
+/// ended. Only macOS needs to ask: Linux kernel threads have no group, which `getpgid` asserts on.
+#[cfg(target_os = "macos")]
 fn group_runs(group: Pid) -> bool {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new().expect("a system monitor");
@@ -198,9 +201,11 @@ mod tests {
             .spawn()
             .unwrap();
         let group = Pid::from_child(&child);
+        #[cfg(target_os = "macos")]
         assert!(group_runs(group));
         signal_group(group, Signal::KILL);
         assert!(!child.wait().unwrap().success());
+        #[cfg(target_os = "macos")]
         assert!(!group_runs(group));
     }
 
