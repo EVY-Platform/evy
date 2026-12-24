@@ -22,10 +22,10 @@
     "path": "libcatboostmodel 1.2.8 through the host's own worker, queue and reply included, four heads scored one operation at a time, release build",
     "bundle_manifest_sha256": "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81",
     "measured_ms_per_operation": { "p50": 0.028, "p95": 0.034, "max": 0.101, "calls": 2680, "runs": 3 },
-    "measured_load_ms": 31.6,
+    "measured_load_ms": 14.6,
     "budget_ms_per_operation": { "p95": 1, "max": 10 },
     "budget_load_ms": 100,
-    "basis": "The worst of three runs of the host replay's cost measurement (classifier_cost) over the inputs of 176 permission cases and 92 captured operations, ten rounds each. The load is the host's whole start: verify the bundle, load the library and the models, and check parity. The budget stays far inside the host's 1000 ms classifier timeout."
+    "basis": "The worst of three runs of the host replay's cost measurement (classifier_cost) over the inputs of 176 permission cases and 92 captured operations, ten rounds each. The load is a second start in the same process, and whole: verify the bundle, load the library and the models, and check parity; its number is the worst of ten runs on 2026-12-24, six of them on a library file the system had not read before. The first start is printed and has no budget, as it includes the system reading the 24 MB library for the first time (up to 526 ms). The budget stays far inside the host's 1000 ms classifier timeout."
   },
   "memory_budget": {
     "measured_on": "2026-12-23",

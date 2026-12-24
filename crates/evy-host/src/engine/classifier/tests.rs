@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use super::bundle::Files;
 use super::bundle::tests::{Kind, synthetic};
+use evy_test_support::environment;
 use serde::Deserialize;
 
 use super::*;
@@ -100,27 +101,22 @@ pub(super) fn repo() -> PathBuf {
 /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
 /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
 pub(super) fn real_library() -> PathBuf {
-    let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY").map_or_else(
-        || {
-            let library = CONTRACT.this_library().unwrap();
-            fetched_library_dir(&repo()).join(&library.file)
-        },
-        PathBuf::from,
-    );
-    assert!(
-        path.is_file(),
-        "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
-        path.display(),
-        CONTRACT.fetch.script
-    );
-    path
+    let library = CONTRACT.this_library().unwrap();
+    environment::required_part(
+        "EVY_TEST_CATBOOST_LIBRARY",
+        fetched_library_dir(&repo()).join(&library.file),
+        &format!("run {}", CONTRACT.fetch.script),
+    )
 }
 
 /// The bundle under test: `EVY_TEST_PERMISSION_BUNDLE` (an exported candidate), else the
 /// tracked bundle the host embeds.
 pub(super) fn real_bundle() -> PathBuf {
-    let dir = std::env::var_os("EVY_TEST_PERMISSION_BUNDLE")
-        .map_or_else(|| repo().join("config/classifier/bundle"), PathBuf::from);
+    let dir = environment::required_part(
+        "EVY_TEST_PERMISSION_BUNDLE",
+        repo().join("config/classifier/bundle"),
+        "restore the tracked bundle",
+    );
     let manifest = dir.join(&CONTRACT.manifest);
     assert!(
         manifest.is_file(),

@@ -8,8 +8,6 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 ## How to read an entry
 
 - **Checked by** says what fails. "Review" means that no program can check the rule.
-- **Review only until its check lands** means that a check is planned and does not exist yet. The
-  rule applies now, and nothing will catch you.
 - `scripts/rules.sh` prints the right fix and the wrong one with each violation. The entries of its
   rules do not repeat them: they give the reason and an example.
 - `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the base
@@ -117,9 +115,9 @@ import hermes_bootstrap  # noqa: F401  (PM dependency activation, as every Herme
 **The number of suppressions does not rise.**
 
 **Why:** each suppression is easy to justify alone, and together they turn the lints off.
-**Checked by:** `scripts/rules.sh --all`, against the merge base. It counts `#[allow]`, `#[expect]`
-and the directives of [W2](#w2); the total may not rise unless the owner applies the `rules-change`
-label. Left out is the
+**Checked by:** `scripts/rules.sh --all`, against the merge base. It counts `#[allow]`, `#[expect]`,
+`#[mutants::skip]` and the directives of [W2](#w2); the total may not rise unless the owner applies
+the `rules-change` label. Left out is the
 `#![expect(clippy::unwrap_used, reason = "...")]` that heads a file under `crates/*/tests/` or
 `crates/*/src/bin/`, which each new test binary needs.
 **Example:** `text::head` replaced the `string_slice` suppressions around byte-index slicing, because
@@ -233,24 +231,43 @@ runtimes"]` in `tests/live_approvals.rs`.
 
 ### T2
 
-**Every ignored test is run by a named CI job.**
+**Every ignored test is run by a named CI job, except the ones listed with a reason.**
 
 **Why:** a test that only runs by hand stops being run, and then stops being true.
-**Checked by:** review only until its check lands.
-**Fix:** remove what keeps the test out of CI, then add it to a job. `live_browser` needed browser
-paths for Linux; with those, the `EVY Live (scripted model)` job runs it by name.
-**Not:** a README line that asks people to run it before they merge.
+**Checked by:** `scripts/ignored-tests.sh`. A job selects its ignored tests with a profile of
+`.config/nextest.toml`, and the script asks nextest which tests that is. A test no job selects must
+be in `scripts/manual-tests.json`, with what it needs that no hosted runner has. An entry fails when
+its test is gone or a job runs it. Both Rust legs run the script, as each compiles its own platform's
+tests. The limit: it proves that a command in a workflow selects the test, not that the step runs. An
+`if: false` or a `continue-on-error` passes it; `.github/` needs the owner's label, so that part is
+review.
+**Fix:** remove what keeps the test out of CI, then add it to a job's profile. `live_browser` needed
+browser paths for Linux; with those, the `EVY Live (scripted model)` job runs it. What is not a test,
+such as a generator, is a cargo example.
+**Not:** an entry in the list for a test a runner could run.
 
 ### T3
 
 **A test does not read the environment to decide whether to run.**
 
 **Why:** a test that skips itself passes, so a missing part looks like a success.
-**Checked by:** review only until its check lands. The planned `require_live()` in `test-support`
-will be the one place that reads it, and will panic when a required part is missing.
-**Fix:** let the test fail when its part is missing. If it cannot run everywhere, use `#[ignore]` with
-a reason and a CI job. The desktop scenes behind `EVY_LIVE=1` printed "skipped" and passed when their
-setting was invalid; they and their switch were deleted.
+**Checked by:** `scripts/rules.sh`. No line shows whether a read configures a test or decides that it
+runs, so test code reads no variable at all. Only `crates/test-support/src/environment.rs` does, and
+its functions return what the test needs or panic; none returns an `Option` or a `bool`, and a change to
+it needs the owner's label. The rule
+covers `crates/*/tests/`, `test-support`, `tests.rs` files and inline test modules. `env!` is fixed by
+the build and passes. The limits: a test that looks for a file or a port and returns early is not
+seen, nor is one that asks the settings the host resolved.
+**Fix:** let the test fail when its part is missing. The classifier's tests ask for theirs, and the
+failure says which script fetches it:
+
+```rust
+environment::required_part("EVY_TEST_CATBOOST_LIBRARY", place, "run scripts/fetch-classifier.sh")
+```
+
+If a test cannot run everywhere, use `#[ignore]` with a reason and a CI job. The desktop scenes behind
+`EVY_LIVE=1` printed "skipped" and passed when their setting was invalid; they and their switch were
+deleted.
 **Not:** an early `return`, with or without a printed line.
 
 ### T4
@@ -268,10 +285,14 @@ someone edits one of them, and then asks for the same edit twice.
 **A new or changed test fails when the code it covers is broken.**
 
 **Why:** a test that cannot fail costs time and gives false confidence.
-**Checked by:** review only until its check lands (mutation testing of changed engine code).
-**Fix:** break the code by hand once and watch the test fail, and assert the result. `classifier_cost`
-printed its time and memory budgets beside the measurements and passed whatever they were; it asserts
-them.
+**Checked by:** `scripts/mutants-changed.sh`, on a pull request that changes a file `.cargo/mutants.toml`
+names. cargo-mutants breaks each changed line in turn, and a change no test notices fails the job. A
+test that hangs has failed; a mutant that outlasts the limit for the whole suite counts as caught, and
+the job names it. In other files, and for a test changed without its code, this is a matter of review.
+**Fix:** add an assertion that fails with the change the message shows. Every test passed with
+`Core::allow_own` doing nothing, so nothing outside the live tests knew that EVY allows its own tools:
+`approval_evys_own_tool_is_allowed_and_not_recorded` checks one. Elsewhere, break the code by hand
+once and watch the test fail.
 **Not:** asserting that a call returned, or copying the code's output into the expected value unread.
 
 ### T6
@@ -279,7 +300,11 @@ them.
 **A new or changed test is not flaky.**
 
 **Why:** a test that fails at random teaches everyone to rerun, and can hide a real race.
-**Checked by:** review only until its check lands (repeated runs of changed tests).
+**Checked by:** `scripts/stress-changed.sh`, on pull requests. It runs the tests in the files and modules
+the branch changes 20 times, and those that share a changed support file as well. When they are too
+many it runs them fewer times, or for live tests not again, and says so; the script's header has the
+limits. A changed test file that selects no test fails. It does not repeat the tests of code that
+changed without them.
 **Fix:** find the race; it may be in the product. `grants_two_first_opens_at_once_create_one_schema`
 failed with "database is locked" because SQLite does not apply the busy timeout to the switch to WAL.
 `set_pragma` in `store.rs` waits for the other writer, and the test did not need to change.

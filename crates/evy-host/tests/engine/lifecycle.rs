@@ -3,6 +3,8 @@
 use async_trait::async_trait;
 use evy_host::api::{ModelState, ModelStatus};
 use evy_host::log::LogSink;
+use evy_host::runtime::native_tools;
+use evy_host::runtime::pi::PiAdapter;
 
 use super::*;
 
@@ -402,4 +404,43 @@ async fn two_engines_keep_their_own_operational_settings() {
     tokio::join!(a.shutdown(), b.shutdown());
     assert_intact(&dir_a);
     assert_intact(&dir_b);
+}
+
+/// A process that closed every inherited descriptor (as Python's `subprocess` does) still carries
+/// the mark's variable, where the system shows it: the cleanup at startup ends it by that alone,
+/// and leaves the same program without the variable running.
+#[tokio::test]
+async fn the_variable_alone_marks_a_process() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = HostConfig::new("marks", tmp.path(), idle_target(tmp.path()));
+    let place = native_tools::command_marks(&config.layout(), RuntimeKind::Pi);
+    let value = "a launch's mark";
+    std::fs::create_dir_all(place.path.parent().unwrap()).unwrap();
+    std::fs::write(&place.path, value).unwrap();
+    // The fake agent waits for its first request. macOS shows its environment, unlike that of the
+    // system's own programs.
+    let start = |name: &str, mark: Option<&str>| {
+        let mut command = tokio::process::Command::new(AGENT);
+        command
+            .arg("--state-dir")
+            .arg(tmp.path().join(name))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
+        if let Some(value) = mark {
+            command.env(&place.variable, value);
+        }
+        command.spawn().unwrap()
+    };
+    let mut marked = start("marked", Some(value));
+    let mut alike = start("alike", None);
+
+    let pi = PiAdapter::new(&config);
+    pi.cleanup(LogSink::discard()).await.unwrap();
+
+    let ended = timeout(TIMING.timeout(), marked.wait()).await;
+    assert!(!ended.expect("the marked process ends").unwrap().success());
+    assert!(alike.try_wait().unwrap().is_none(), "the unmarked one runs");
+    assert!(!place.path.exists());
 }

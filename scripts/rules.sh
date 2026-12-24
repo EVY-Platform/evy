@@ -39,6 +39,8 @@ set -euo pipefail
 export LC_ALL=C
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
 SEP=$'\034'
 CHECKS="check_lines check_fixtures check_same_checks"
 BASE_CHECKS="check_growth"
@@ -47,11 +49,6 @@ MAX_FILE_LINES=1000
 
 # Generated data and lock files.
 SKIP='^(Cargo\.lock|config/classifier/bundle/.*|training/permissions/split_manifest\.json|.*\.(lock|jsonl|csv|cbm|sha256))$'
-
-fail() {
-    echo "rules: $*" >&2
-    exit 1
-}
 
 usage() {
     fail "usage: $0 --files <paths...> | --staged | --all [--base <ref>] [--allow-increase]"
@@ -69,17 +66,13 @@ W3|write code the lint accepts, or offset the increase; one that is needed takes
 W4|write WORKAROUND(docs/upstream/<file>) with the file that describes the limitation|rewording the comment, or an empty file
 F1|handle or propagate the error; where discarding it is right, use `let _ =` under #[expect(clippy::let_underscore_must_use, reason = "...")], or a helper such as channel::tell|another pattern Clippy does not see
 F2|repair the missing part or stop with an error, and in prose name what really happens|a synonym for the same behaviour
+T3|let the test fail when its part is missing: ask crates/test-support/src/environment.rs for it, and use #[ignore] with a CI job if not every machine has it|an early return, or the same read behind a helper elsewhere
 T4|name the fixture's path in the test that reads it, or delete the file; read the original of a copy|a mention in a comment, or a changed byte in a copy
 T7|move the module to a sibling tests.rs|a split into two inline modules
 S2|move out a part that has its own name, with its tests, to offset the increase; one that is needed takes the owner's `rules-change` label|a helpers.rs, or lines joined to fit
 L5|write the path from crate::|a re-export that hides the distance
 B2|run the check in both places and mark its CI step, as the header of scripts/rules.sh says|marking a check "not a check"
 END
-}
-
-# matching <command...>: a search that may find nothing (exit status 1). Any other failure fails.
-matching() {
-    "$@" || [ $? = 1 ]
 }
 
 # scan <folder> <list of files> <counts file> [<awk options>]: runs rules.awk over the files.
@@ -91,7 +84,8 @@ scan() {
     matching grep -v '\.json$' "$list" | sed 's|^|./|' | tr '\n' '\0' >"$list.scan"
     [ -s "$list.scan" ] || return 0
     (cd "$dir" && xargs -0 awk -v changed="$TMP/changed" -v upstream="$TMP/upstream" -v counts="$counts" \
-        "$@" -f "$ROOT/scripts/lib/source-lines.awk" -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
+        "$@" -f "$ROOT/scripts/lib/source-lines.awk" -f "$ROOT/scripts/lib/test-modules.awk" \
+        -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
 }
 
 check_lines() {
@@ -254,29 +248,11 @@ check_same_checks() {
 }
 
 print_violations() {
-    advice >"$TMP/advice"
-    awk -F "$SEP" '
-        FILENAME == ARGV[1] { split($0, part, "|"); fix[part[1]] = part[2]; wrong[part[1]] = part[3]; next }
-        {
-            printf "%s:%s  %s: %s. Fix: %s. Not: %s. See docs/rules.md#%s\n", $1, $2, $3, $4,
-                fix[$3], wrong[$3], tolower($3)
-        }' "$TMP/advice" "$1"
-}
-
-# diff_lines <git diff arguments>: the added lines as `path\034line`.
-diff_lines() {
-    git -c core.quotePath=false diff --unified=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$@" |
-        awk -v SEP="$SEP" '
-        body > 0 && /^[-+]/ { body--; next }
-        /^\+\+\+ / { path = substr($0, 7); sub(/\t$/, "", path); next }
-        /^@@ / {
-            old = $2; new = $3
-            if (split(old, o, ",") < 2) o[2] = 1
-            if (split(new, n, ",") < 2) n[2] = 1
-            body = o[2] + n[2]
-            start = substr(n[1], 2)
-            for (i = 0; i < n[2]; i++) print path SEP start + i
-        }'
+    local place line id what fix wrong
+    while IFS=$SEP read -r place line id what; do
+        IFS='|' read -r _ fix wrong < <(advice | grep "^$id|")
+        violation "$place:$line" "$id" "$what" "$fix" "$wrong"
+    done <"$1"
 }
 
 # The paths given to --files, relative to the root. Those outside it or ignored by git are not the
@@ -347,10 +323,10 @@ case "$mode" in
         comm -23 "$TMP/files" "$TMP/tracked" | sed "s/\$/$SEP*/" >"$TMP/changed"
         paths=()
         while IFS= read -r path; do paths+=("$path"); done <"$TMP/files"
-        diff_lines HEAD -- "${paths[@]}" >>"$TMP/changed"
+        scripts/lib/diff-lines.sh HEAD -- "${paths[@]}" >>"$TMP/changed"
         ;;
     staged)
-        diff_lines --cached >"$TMP/changed"
+        scripts/lib/diff-lines.sh --cached >"$TMP/changed"
         git -c core.quotePath=false diff --cached --name-only --no-renames | sort >"$TMP/names"
         comm -12 "$TMP/names" "$TMP/tracked" >"$TMP/files"
         SRC=$TMP/staged
@@ -360,9 +336,8 @@ case "$mode" in
             git checkout-index --prefix="$SRC/" --stdin
         ;;
     all)
-        [ -n "$base" ] || base=$(scripts/lib/base-branch.sh)
-        base=$(git merge-base "$base" HEAD) || fail "no merge base with the base branch"
-        diff_lines "$base" >"$TMP/changed"
+        base=$(merge_base "$base")
+        scripts/lib/diff-lines.sh "$base" >"$TMP/changed"
         # A tracked file may be deleted and not staged yet.
         while IFS= read -r path; do
             if [ -f "$path" ]; then echo "$path"; fi

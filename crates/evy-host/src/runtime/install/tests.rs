@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 
 use evy_contracts::fill;
+use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
@@ -218,7 +219,7 @@ fn installer(installs: &Path) -> Installer {
         .iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-    vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
+    vars.push(("PATH".into(), environment::search_path()));
     Installer::new(
         installs,
         &Settings::defaults(),

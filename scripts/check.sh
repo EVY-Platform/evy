@@ -7,9 +7,10 @@
 # Logs and results go to target/check under the repository root. The coverage report
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
-# --changed also checks the coverage of the lines this branch changes (diff-cover).
+# --changed also checks what this branch changes: the coverage of its lines (diff-cover), its tests, run
+# again and again (stress), and its lines in the files .cargo/mutants.toml names, each broken in turn (mutants).
 #
-# That and the rules compare with <ref>, as CI does with the pull request's base. By default it is what
+# Those and the rules compare with <ref>, as CI does with the pull request's base. By default it is what
 # scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's
 # default branch.
 #
@@ -98,6 +99,7 @@ group_quick() {
     run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
     run rules rules &
     run layers layers &
+    run test-gates scripts/test-gates-test.sh &
     run deny cargo deny --locked check &
     run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
@@ -115,6 +117,9 @@ group_build() {
     run shear cargo shear --locked
     run shipped scripts/shipped-check.sh
     run docs cargo doc --workspace --no-deps --locked
+    run ignored-tests scripts/ignored-tests.sh
+    if [ "$changed" = 1 ]; then run stress scripts/stress-changed.sh --base "$base"; fi
+    if [ "$changed" = 1 ]; then run mutants scripts/mutants-changed.sh --base "$base"; fi
 }
 
 # cargo-llvm-cov's target directory (target/llvm-cov-target), beside the group above.
@@ -142,7 +147,7 @@ done
 # The name of every `run <name> <command>` line above, to report one that did not run.
 checks=$(sed -nE 's/^ +(.*then )?run ([a-z-]+) .*/\2/p' "$ROOT/scripts/check.sh")
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
-if [ "$changed" = 0 ]; then checks=${checks/diff-cover/}; fi
+if [ "$changed" = 0 ]; then checks=$(grep -vxE 'diff-cover|stress|mutants' <<<"$checks"); else tools="$tools cargo-mutants"; fi
 
 missing=""
 for tool in $tools; do

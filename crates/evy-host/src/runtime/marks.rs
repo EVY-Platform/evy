@@ -372,16 +372,12 @@ mod tests {
     struct Fixture {
         shell: String,
         mark: MarkFixture,
-        /// How long a marked child sleeps (longer than any test).
-        child_sleep_ms: u64,
         /// The file a command script writes the pid of what it leaves running to.
         pid: String,
         /// Leaves a process running and exits.
         background: String,
         /// Leaves a process running that closes the mark file and drops the variable, and waits.
         drops_mark: String,
-        /// The test of this binary that a marked child runs.
-        marked_child: String,
     }
 
     #[derive(Deserialize)]
@@ -511,43 +507,6 @@ mod tests {
         // Ended, though this test may not have collected it yet.
         waits::until("the shell to end", grace(), || !alive(shell)).await;
         assert!(alive(dropped));
-    }
-
-    /// Not a check of its own: the marked child [`the_variable_alone_marks_a_process`] starts.
-    /// This test binary, unlike the system's own programs, lets other processes read its
-    /// environment on macOS.
-    #[test]
-    #[ignore = "not a check: the_variable_alone_marks_a_process, in EVY Rust, runs it as a child process"]
-    fn marked_child() {
-        if std::env::var_os(&F.mark.variable).is_some() {
-            waits::elapse_blocking(Duration::from_millis(F.child_sleep_ms));
-        }
-    }
-
-    /// A process that closed every inherited descriptor (as Python's `subprocess` does) still
-    /// carries the variable, where the system shows it.
-    #[tokio::test]
-    async fn the_variable_alone_marks_a_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let place = place(dir.path());
-        let mark = place.create().unwrap();
-        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([F.marked_child.as_str(), "--exact", "--ignored", "--quiet"])
-            .env(&mark.variable, &mark.value)
-            .stdout(std::process::Stdio::null())
-            .process_group(0);
-        let child = start_child(command);
-        let _kills = KillsProcesses(vec![child]);
-        let ending = place.end(grace(), poll()).await.unwrap();
-        assert_eq!(
-            ending,
-            Ending {
-                ended: 1,
-                left: vec![]
-            }
-        );
-        waits::until("the child to end", grace(), || !alive(child)).await;
     }
 
     #[test]

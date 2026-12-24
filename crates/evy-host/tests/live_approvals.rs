@@ -20,6 +20,7 @@ use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::install;
 use evy_host::runtime::native_tools;
+use evy_test_support::environment;
 use support::approval_probe::{Fault, PROBE};
 use support::live::{Dir, own_stop_error};
 
@@ -424,7 +425,7 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     let entries = |path: &str| -> std::collections::BTreeSet<String> {
         path.split(':').map(str::to_owned).collect()
     };
-    let owner_path = std::env::var("PATH").unwrap();
+    let owner_path = environment::search_path().into_string().unwrap();
     let seen_path = env
         .lines()
         .find_map(|line| line.strip_prefix("PATH="))

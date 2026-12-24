@@ -1,0 +1,34 @@
+# Mutation testing of the permission engine (rule T5): scripts/mutants-changed.sh runs cargo-mutants
+# on the lines a branch changes in these files.
+examine_globs = [
+    "crates/evy-host/src/engine/approval.rs",
+    "crates/evy-host/src/engine/approval/**/*.rs",
+    "crates/evy-host/src/engine/policy.rs",
+    "crates/evy-host/src/engine/policy/**/*.rs",
+    "crates/evy-host/src/engine/grants.rs",
+    "crates/evy-host/src/engine/grants/**/*.rs",
+    "crates/evy-host/src/engine/facts.rs",
+    "crates/evy-host/src/engine/facts/**/*.rs",
+    "crates/evy-host/src/engine/operations.rs",
+    "crates/evy-host/src/engine/operations/**/*.rs",
+]
+
+exclude_re = [
+    # The mutant prints nothing: no user sees Debug output, and what these leave out stays out.
+    "impl (std::)?fmt::Debug for",
+]
+
+# Nextest runs each test in its own process and leaves the ignored ones out. The unit tests and the
+# `engine` binary are the tests that reach this code; building the others would double the time of
+# each mutant. The nextest profile ends a test that hangs, and that is a failure like any other.
+test_tool = "nextest"
+additional_cargo_args = ["--locked", "--lib", "--test=engine", "--profile=mutants"]
+
+# Cargo.toml denies warnings, and most mutants leave a variable or an import unused: without this
+# they do not compile, and count for nothing.
+cap_lints = true
+
+# For the whole suite: twice its time, and never less than three of the nextest profile's limits for one
+# test, so that limit comes first.
+timeout_multiplier = 2.0
+minimum_test_timeout = 180.0

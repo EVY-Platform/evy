@@ -41,6 +41,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/rules-test.sh
 
+      - name: Test the test gates # check: test-gates
+        if: ${{ !cancelled() }}
+        run: scripts/test-gates-test.sh
+
       # Each step runs even when one before it fails, so every result shows. The summary shows the violations,
       # and the increases the label allowed.
       - name: Rules # check: rules

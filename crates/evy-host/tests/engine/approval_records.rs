@@ -1,5 +1,9 @@
 //! Checks and questions over their life: identity, expiry, Stop, restart and recovery.
 
+use evy_contracts::MCP;
+use evy_contracts::runtime_names::mcp_tool_name;
+use evy_host::log::LogLevel;
+
 use super::*;
 
 async fn held_write_turn(
@@ -607,6 +611,10 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
+    // The first question's answer came after its prompt ended, which is no error.
+    let errors = (host.seen.iter())
+        .filter(|e| matches!(e, Event::Log(line) if line.level == LogLevel::Error));
+    assert_eq!(errors.count(), 0, "{:?}", host.tail());
 }
 
 #[tokio::test]
@@ -620,6 +628,30 @@ async fn approval_a_stop_accepted_before_a_late_normal_end_is_not_committed() {
     assert!(reply.cancelled && reply.turn_id.is_none(), "{reply:?}");
     assert!(host.turn_ids(&chat).is_empty());
     host.shutdown().await;
+}
+
+/// EVY's own tools run under their own rules: a check of one is allowed without a question or a
+/// record, once for each call id.
+#[tokio::test]
+async fn approval_evys_own_tool_is_allowed_and_not_recorded() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let reply = &FX.approvals.held_reply;
+    pi.hold_replies(reply);
+    let mut host = fixture.ready().await;
+    let (chat, hook) = held_write_turn(&mut host, None, &FX.approvals.prompt).await;
+    let tool = mcp_tool_name(&MCP.server_name, &MCP.tools[0].name);
+    let own = json!({"tool": tool, "arguments": {}});
+    let allow = hook.check("own", &own).await;
+    assert!(allowed(&allow), "{allow}");
+    let again = hook.check("own", &own).await;
+    assert!(denied(&again, reason("repeated_call")), "{again}");
+    assert!(hook.report(&allow).await.is_some());
+    pi.release_reply(&hook.session).unwrap();
+    assert_eq!(host.finish(&chat).await.ok(), *reply);
+    host.shutdown().await;
+    let audit = permission_records(&fixture.dir).audit().unwrap();
+    assert!(audit.is_empty(), "{audit:?}");
 }
 
 /// Each allowed call has one record until its report, kept per session. A call

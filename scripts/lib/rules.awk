@@ -1,6 +1,8 @@
-# The rules of scripts/rules.sh that read one line at a time, after scripts/lib/source-lines.awk.
+# The rules of scripts/rules.sh that read one line at a time, after scripts/lib/source-lines.awk
+# and scripts/lib/test-modules.awk.
 # Each is a function; `report` prints a violation as `file\034line\034id\034what`.
 #
+# TEST_FILE in the environment is the pattern of scripts/lib/common.sh for test files (T3).
 # -v upstream=<file> lists the files of docs/upstream (W4).
 # -v counts=<file> receives, for W3 and S2, `lines\034path\034<n>` for each file and
 # `<kind>\034path\034<n>\034<line of the last>` for each kind of suppression in it.
@@ -29,6 +31,7 @@ BEGIN {
     if (rust) {
         discarded_result()
         long_path()
+        environment_read()
     }
     if (is_new) banned_words()
     workaround()
@@ -162,6 +165,7 @@ function rust_suppressions(    text) {
     }
     suppressed_by("#[allow]", gsub(/#!?\[allow\(/, "", text))
     suppressed_by("#[expect]", gsub(/#!?\[expect\(/, "", text))
+    suppressed_by("mutants::skip", gsub(/(^|[^A-Za-z0-9_])mutants::skip/, "", text))
     # rustfmt writes a long cfg_attr over several lines, up to a line with `)]`.
     if (match(text, /#!?\[cfg_attr\(/)) {
         in_cfg_attr = 1
@@ -210,24 +214,22 @@ function banned_words(    text, word) {
     }
 }
 
-# T7. rustfmt closes a module at the indent of its `mod`.
+# T7
 function test_module(    size) {
-    if (FNR == 1) test = in_test = 0
-    if (!rust) return
-    if (in_test) {
-        if (index(code, closing_brace) != 1) return
-        size = FNR - test_line + 1
-        if (size > max_test_module_lines)
-            report_at(path, test_line, "T7", "inline test module is " size " lines (limit " max_test_module_lines ")")
-        in_test = 0
-    } else if (code ~ /^[ \t]*#\[cfg\((test|(all|any)\(.*test[,)].*)\)?\]/) test = 1
-    else if (test && code ~ /^[ \t]*(pub(\([a-z ]+\))? )?mod [A-Za-z0-9_]+ \{$/) {
-        in_test = 1
-        test = 0
-        test_line = FNR
-        match(code, /^[ \t]*/)
-        closing_brace = substr(code, 1, RLENGTH) "}"
-    } else if (code !~ /^[ \t]*(#\[.*)?$/) test = 0
+    if (!test_ends) return
+    size = FNR - test_line + 1
+    if (size > max_test_module_lines)
+        report_at(path, test_line, "T7", "inline test module is " size " lines (limit " max_test_module_lines ")")
+}
+
+# T3. No line can tell a read that configures a test from one that decides whether it runs, so test
+# code reads no variable at all: crates/test-support/src/environment.rs does, and hands out values
+# or panics. `env!` is a constant of the build.
+function environment_read() {
+    if (path == "crates/test-support/src/environment.rs") return
+    if (!in_test && path !~ ENVIRON["TEST_FILE"]) return
+    if (code ~ /(^|[^A-Za-z0-9_])(env::(\{.*)?(var|vars|var_os|vars_os)|option_env!)([^A-Za-z0-9_]|$)/)
+        report("T3", "test code reads the environment")
 }
 
 # L5; rustc checks its other half, unreachable_pub.

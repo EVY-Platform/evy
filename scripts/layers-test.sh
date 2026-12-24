@@ -6,20 +6,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-# A git hook that runs this must not point it at the real repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-REPO=$TMP/repo
-failures=0
-tests=0
-
-flunk() {
-    echo "layers-test: $*" >&2
-    failures=$((failures + 1))
-}
+# shellcheck source=scripts/lib/test-harness.sh
+. "$ROOT/scripts/lib/test-harness.sh"
 
 # A clean tree. The host has low < middle < high, and high is a cycle of two files that is listed.
 fresh() {
@@ -29,7 +17,7 @@ fresh() {
     cd "$REPO"
     git init -q
     cp "$ROOT/scripts/layers.sh" scripts/
-    cp "$ROOT"/scripts/lib/{source-lines,layers}.awk scripts/lib/
+    cp "$ROOT"/scripts/lib/{source-lines.awk,layers.awk,common.sh} scripts/lib/
     host lib.rs 'pub mod low; pub mod middle; pub mod high;'
     host low.rs 'pub struct Low;'
     host middle.rs 'use crate::low::Low;'
@@ -95,9 +83,7 @@ expect() {
     diff <(echo "$want") <(echo "$got") >&2 ||
         flunk "$what: expected the lines marked <, got the ones marked > $(cat "$TMP/err")"
     [ "$status" = "$([ -z "$want" ] && echo 0 || echo 1)" ] || flunk "$what: exit status $status"
-    if grep -vE '^[^ :]+:[0-9]+  ([A-Z][0-9]+): .+\. Fix: .+\. Not: .+\. See docs/rules\.md#[a-z][0-9]+$' "$TMP/out"; then
-        flunk "$what: a line has the wrong shape"
-    fi
+    well_formed "$what" <"$TMP/out"
     grep -qF -- "$text" "$TMP/out" || [ -z "$text" ] || flunk "$what: no message has [$text]: $(cat "$TMP/out")"
 }
 
@@ -446,8 +432,4 @@ for id in L1 L2 L3 L4; do
         flunk "docs/rules.md does not say that scripts/layers.sh checks $id"
 done
 
-[ "$failures" = 0 ] || {
-    echo "layers-test: $failures failures" >&2
-    exit 1
-}
-echo "layers-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"
+finish

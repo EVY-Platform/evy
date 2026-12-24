@@ -31,30 +31,27 @@ set -euo pipefail
 export LC_ALL=C
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
 SEP=$'\034'
-
-fail() {
-    echo "layers: $*" >&2
-    exit 1
-}
 
 [ $# = 0 ] || fail "usage: $0"
 for tool in git awk jq; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 
-# <id or topic>: the right fix, and the wrong one.
+# <id or topic>: `<the right fix>|<the wrong one>`.
 advice() {
     case "$1" in
-        L1) echo "Fix: move what needs the other crate out of evy-contracts, to its user. Not: a rename of the dependency, or a copy of its code" ;;
-        L2) echo "Fix: move what is shared to the lower module, or the code that needs it to the higher one. Not: a second copy, a callback that only hides the import, or a new order that fits the import" ;;
-        order) echo "Fix: give each top-level module of evy-host one place in the order, above all it imports. Not: a folder of another module to put it in" ;;
-        path) echo "Fix: put the file where its module's name says. Not: include!, which hides it too" ;;
-        L3) echo "Fix: move what both need into a module that imports neither, or pass it as an argument, and take a cycle that is gone out of scripts/layers.json. Not: a longer list of cycles" ;;
-        edge) echo "Fix: move the type both need into a file below them, as engine/turn_state.rs is, and take an edge that is gone out of scripts/layers.json. Not: a longer list, or the same import through the hub" ;;
-        L4) echo "Fix: add what the view needs to evy_host::api as display data, and take a path no view uses out of scripts/layers.json. Not: a longer list, or a re-export through api" ;;
-        api) echo "Fix: define the type in api, as the view needs it. Not: a type alias, or a re-export somewhere else" ;;
-        crate) echo "Fix: get it from evy_host::api, or put plain data in evy-contracts. Not: a crate that passes the host on, or a rename of the dependency" ;;
+        L1) echo "move what needs the other crate out of evy-contracts, to its user|a rename of the dependency, or a copy of its code" ;;
+        L2) echo "move what is shared to the lower module, or the code that needs it to the higher one|a second copy, a callback that only hides the import, or a new order that fits the import" ;;
+        order) echo "give each top-level module of evy-host one place in the order, above all it imports|a folder of another module to put it in" ;;
+        path) echo "put the file where its module's name says|include!, which hides it too" ;;
+        L3) echo "move what both need into a module that imports neither, or pass it as an argument, and take a cycle that is gone out of scripts/layers.json|a longer list of cycles" ;;
+        edge) echo "move the type both need into a file below them, as engine/turn_state.rs is, and take an edge that is gone out of scripts/layers.json|a longer list, or the same import through the hub" ;;
+        L4) echo "add what the view needs to evy_host::api as display data, and take a path no view uses out of scripts/layers.json|a longer list, or a re-export through api" ;;
+        api) echo "define the type in api, as the view needs it|a type alias, or a re-export somewhere else" ;;
+        crate) echo "get it from evy_host::api, or put plain data in evy-contracts|a crate that passes the host on, or a rename of the dependency" ;;
         *) fail "no advice for $1" ;;
     esac
 }
@@ -135,6 +132,7 @@ awk -v changed=/dev/null -v files="$TMP/files" -v layers="$TMP/layers" \
     -f scripts/lib/source-lines.awk -f scripts/lib/layers.awk >>"$TMP/found"
 [ -s "$TMP/found" ] || exit 0
 sort -t "$SEP" -k 1,1 -k 2,2n -k 3,3 "$TMP/found" | while IFS=$SEP read -r file line id what topic; do
-    echo "$file:$line  $id: $what. $(advice "$topic"). See docs/rules.md#$(tr '[:upper:]' '[:lower:]' <<<"$id")"
+    IFS='|' read -r fix wrong < <(advice "$topic")
+    violation "$file:$line" "$id" "$what" "$fix" "$wrong"
 done
 exit 1

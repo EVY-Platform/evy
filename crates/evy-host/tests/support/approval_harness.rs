@@ -8,6 +8,7 @@ use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_host::runtime::install::HostEnvironment;
+use evy_test_support::environment;
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
 use serde::Deserialize;
@@ -361,8 +362,7 @@ pub(super) fn own_owner(dir: &Dir) -> HostEnvironment {
     let home = own_home(dir);
     std::fs::create_dir_all(&home).unwrap();
     HostEnvironment::from_vars(
-        (std::env::vars_os().filter(|(name, _)| name != "HOME"))
-            .chain([("HOME".into(), home.into_os_string())]),
+        environment::without_home().chain([("HOME".into(), home.into_os_string())]),
     )
 }
 

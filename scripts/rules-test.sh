@@ -6,26 +6,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-# A git hook that runs this must not point it at the real repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX EVY_BASE
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-REPO=$TMP/repo
-failures=0
-tests=0
-
-flunk() {
-    echo "rules-test: $*" >&2
-    failures=$((failures + 1))
-}
-
-commit() {
-    git add -A
-    git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
-        commit -qm "$1" --allow-empty
-}
+# shellcheck source=scripts/lib/test-harness.sh
+. "$ROOT/scripts/lib/test-harness.sh"
 
 # A clean repository with one check, one fixture and its reader, on the branch `main`.
 template() {
@@ -33,7 +15,7 @@ template() {
     cd "$REPO"
     git init -q -b main
     cp "$ROOT"/scripts/{rules,rules-change}.sh scripts/
-    cp "$ROOT"/scripts/lib/{source-lines.awk,rules.awk,git-hooks.sh,base-branch.sh} scripts/lib/
+    cp "$ROOT"/scripts/lib/{source-lines.awk,test-modules.awk,rules.awk,diff-lines.sh,git-hooks.sh,base-branch.sh,common.sh} scripts/lib/
     cat >scripts/check.sh <<'END'
 #!/usr/bin/env bash
 group() {
@@ -53,18 +35,10 @@ END
     echo '{"a": 1}' >config/fixtures/read.json
     echo 'const READ: &str = include_str!("../config/fixtures/read.json");' >src/reader.rs
     echo '# A limitation' >docs/upstream/limit.md
-    commit start
-    git update-ref refs/remotes/origin/main HEAD
-    git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-    cp -R "$REPO" "$TMP/template"
+    save_template
 }
 
-fresh() {
-    cd "$TMP"
-    rm -rf "$REPO"
-    cp -R "$TMP/template" "$REPO"
-    cd "$REPO"
-}
+fresh() { fresh_repo; }
 
 template
 
@@ -82,9 +56,7 @@ expect() {
     elif [ "$status" != 0 ]; then
         flunk "$what ($1): exit status $status without violations"
     fi
-    if grep -vE '^[^ :]+:[0-9]+  ([A-Z][0-9]+): .+\. Fix: .+\. Not: .+\. See docs/rules\.md#[a-z][0-9]+$' "$TMP/out"; then
-        flunk "$what ($1): a line has the wrong shape"
-    fi
+    well_formed "$what ($1)" <"$TMP/out"
 }
 
 # The examples share one repository, and one run in each mode checks them all. The name of its file
@@ -252,6 +224,32 @@ example AGENTS.md "" <<<'no fallback'
 { printf '#[cfg(test)]\nmod tests;\nmod a {\n'; lines 400 '    use a::b;'; echo '}'; } |
     example src/T7-on-code.rs ""
 
+# T3
+example crates/a/tests/T3.rs "1 T3, 2 T3, 3 T3, 4 T3" <<'END'
+if std::env::var("LIVE").is_err() { return; }
+let a = env::var_os("A");
+use std::env::{self, vars};
+let b = option_env!("B");
+let c = env!("CARGO_MANIFEST_DIR");
+let d = std::env::current_dir();
+// std::env::var("E")
+let f = "std::env::var";
+let g = env::variables();
+END
+example crates/a/src/b/tests.rs "1 T3" <<<'let a = std::env::var("A");'
+example crates/a/src/contests.rs "" <<<'let a = std::env::var("A");'
+example crates/a/src/b/tests/c.rs "1 T3" <<<'let a = std::env::vars_os();'
+example crates/test-support/src/T3.rs "1 T3" <<<'let a = std::env::var("A");'
+example crates/test-support/src/environment.rs "" <<<'let a = std::env::var_os("A");'
+example crates/a/src/T3-inline.rs "4 T3" <<'END'
+let a = std::env::var("A");
+#[cfg(test)]
+mod tests {
+    let a = std::env::var("A");
+}
+let b = std::env::var("B");
+END
+
 # L5
 example src/L5.rs "1 L5, 3 L5" <<'END'
 use super::super::a;
@@ -365,6 +363,12 @@ printf '// #[expect(dead_code)] in prose\nlet a = "#[allow(x)]";\n' >src/b.rs
 expect "W3 one kind for another" "" --all
 git mv src/a.rs src/moved.rs
 expect "W3 moved file" "" --all
+
+fresh
+printf '#[mutants::skip]\nfn a() {}\n#[cfg_attr(test, mutants::skip)]\nfn b() {}\n' >src/a.rs
+git add -A
+expect "W3 skipped mutants" "src/a.rs:3 W3" --all
+grep -q '(mutants::skip +2)' "$TMP/out" || flunk "W3 miscounts skipped mutants: $(cat "$TMP/out")"
 
 # rustfmt splits a long attribute over several lines.
 fresh
@@ -585,6 +589,35 @@ printf '[package]\nname = "b"\n\n[lints]\nworkspace = true\n' >crates/b/Cargo.to
 change "a new crate" ""
 printf '[package]\nname = "c"\n' >crates/c/Cargo.toml
 change "a new crate without lints" "crates/c/Cargo.toml"
+# What makes cargo leave tests out.
+manifest() { printf '[package]\nname = "a"\n%s\n[lints]\nworkspace = true\n' "$1" >crates/a/Cargo.toml; }
+manifest '
+[[test]]
+name = "a"
+path = "tests/a.rs"
+'
+change "a lint table back, with a test target" "crates/a/Cargo.toml"
+manifest '
+[[test]]
+name = "b"
+path = "tests/a.rs"
+'
+change "a test target with another name" ""
+for setting in 'test = false' 'harness = false' 'required-features = ["a"]'; do
+    for table in '[[test]]' '[[bench]]' '[[example]]' '[[bin]]' '[lib]'; do
+        manifest "
+$table
+name = \"b\"
+$setting"
+        change "$table with $setting" "crates/a/Cargo.toml"
+    done
+done
+manifest 'autotests = false'
+change "no test found by its file" "crates/a/Cargo.toml"
+manifest ''
+change "a test setting removed" "crates/a/Cargo.toml"
+printf 'lib.test = false\n[package]\nname = "a"\n[lints]\nworkspace = true\n' >crates/a/Cargo.toml
+change "a target written inline" "crates/a/Cargo.toml"
 printf 'COVERAGE_FLOOR=91\nPREK_VERSION=2\n' >scripts/versions.env
 change "a tool version" ""
 for file in README.md Cargo.lock .env.example .gitignore scripts/dev-two-hosts.sh scripts/fetch-classifier.sh \
@@ -597,7 +630,9 @@ change "a floor" "scripts/versions.env"
 for file in clippy.toml rustfmt.toml deny.toml scripts/rules.sh scripts/rules-test.sh scripts/new.sh \
     scripts/lib/new.awk scripts/check.sh scripts/layers.sh scripts/layers.json .claude/new new.toml a/b/clippy.toml a/ruff.toml \
     .claude/settings.json .claude/hooks/a.sh AGENTS.md CLAUDE.md docs/rules.md .github/dependabot.yml \
-    ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml; do
+    ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml .cargo/mutants.toml \
+    crates/test-support/src/environment.rs \
+    scripts/manual-tests.json; do
     mkdir -p "$(dirname "$file")"
     echo '# changed' >>"$file"
     change "$file" "$file"
@@ -667,8 +702,4 @@ states T7 "an inline test module" "$(sed -nE 's/^ *max_test_module_lines = ([0-9
 states S1 "a function" "$(sed -nE 's/^too-many-lines-threshold = ([0-9]+)$/\1/p' clippy.toml)"
 states S2 "a file" "$(sed -nE 's/^MAX_FILE_LINES=([0-9]+)$/\1/p' scripts/rules.sh)"
 
-[ "$failures" = 0 ] || {
-    echo "rules-test: $failures failures" >&2
-    exit 1
-}
-echo "rules-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"
+finish

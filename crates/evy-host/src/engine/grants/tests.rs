@@ -155,6 +155,67 @@ fn grants_store_files_are_owner_only_and_retightened() {
     assert_eq!(mode(&layout.permissions_dir()), FILES.private_dir_mode);
 }
 
+#[cfg(unix)]
+#[test]
+fn grants_the_store_file_exists_owner_only_before_sqlite_opens_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("store");
+    create_private_file(&file).unwrap();
+    assert_eq!(mode(&file), FILES.private_mode);
+}
+
+#[test]
+fn grants_a_refusal_names_its_reason() {
+    let refused = Refusal::Refused(Code::AuthorityExpired).to_string();
+    assert!(
+        refused.contains(&word(&Code::AuthorityExpired)),
+        "{refused}"
+    );
+    let broken = StoreUnavailable::from(anyhow::anyhow!("no space left"));
+    let unavailable = Refusal::Unavailable(broken).to_string();
+    assert!(unavailable.contains("no space left"), "{unavailable}");
+}
+
+#[test]
+fn grants_a_contract_without_what_the_store_needs_is_refused() {
+    type Break = fn(&mut PermissionStoreContract);
+    let contract =
+        || -> PermissionStoreContract { serde_json::from_str(PERMISSION_STORE_JSON).unwrap() };
+    contract().validate().unwrap();
+    let broken: [(&str, Break); 4] = [
+        ("side files", |c| c.side_files.clear()),
+        ("every category", |c| {
+            c.history.subjects.pop_first();
+        }),
+        ("needs a sentence", |c| c.history.sentences.clear()),
+        ("subject", |c| {
+            "EVY did it.".clone_into(&mut c.history.sentences[0].text);
+        }),
+    ];
+    for (names, breaks) in broken {
+        let mut contract = contract();
+        breaks(&mut contract);
+        let err = format!("{:#}", contract.validate().unwrap_err());
+        assert!(err.contains(names), "{names}: {err}");
+    }
+}
+
+/// A side file that is not there needs no restricting; a file that cannot be restricted is an error.
+#[cfg(unix)]
+#[test]
+fn grants_a_file_that_cannot_be_restricted_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("store");
+    tighten(&file).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let under_a_file = file.join("store");
+    let err = tighten(&under_a_file).unwrap_err();
+    assert!(
+        err.to_string().contains(under_a_file.to_str().unwrap()),
+        "{err}"
+    );
+}
+
 /// `(type, name, sql)` of every object the packaged schema creates.
 fn packaged() -> Vec<SchemaObject> {
     let conn = Connection::open_in_memory().unwrap();
@@ -419,6 +480,11 @@ fn grants_expire_after_their_configured_lifetime() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, renewed);
     assert_eq!(saved[0].issued_at_ms, expired);
+    // The clock was set back to before the permission was given.
+    assert_eq!(
+        grant_in(&store.lock(), renewed.as_str(), expired - 1).unwrap(),
+        Err(Code::AuthorityExpired)
+    );
     let views = store.views(&FX.turn.owner, &FX.turn.host, expired).unwrap();
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].id.as_str(), renewed.as_str());
