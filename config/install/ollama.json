@@ -12,7 +12,7 @@
         {
           "name": "downloading",
           "failure": "the download stopped",
-          "do": { "download": { "url": "https://ollama.com/download/Ollama-darwin.zip", "to": "{work}/Ollama-darwin.zip" } }
+          "do": { "download": { "url": "https://ollama.com/download/Ollama-darwin.zip", "to": "{work}/Ollama-darwin.zip", "max_bytes": 4294967296 } }
         },
         {
           "name": "unpacking",
@@ -83,7 +83,6 @@
   "check": {
     "name": "waiting for it to start",
     "failure": "it did not start",
-    "url": "{server}{version_path}",
-    "version": "version"
+    "by": { "server": { "url": "{server}{version_path}", "version": "version" } }
   }
 }

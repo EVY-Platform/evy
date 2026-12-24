@@ -36,7 +36,7 @@ EVY installs and starts Ollama, downloads the model for this computer and instal
 
 ### How EVY installs Ollama
 
-EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program at `EVY_OLLAMA`, on your `PATH` and in the usual places, starts the first one it finds and never updates it. Only when there is none does EVY install it, the way Ollama's makers do:
+EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program on your `PATH` and in the usual places, starts the first one it finds and never updates it. If you set `EVY_OLLAMA`, EVY uses that program and no other, and says so when it is not there. Only when there is none does EVY install it, the way Ollama's makers do:
 
 - **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
 - **Linux:** EVY runs [one script](config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.

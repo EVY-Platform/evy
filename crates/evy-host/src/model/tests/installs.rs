@@ -1,5 +1,7 @@
 //! What the manager does about an Ollama that does not answer: finds it, installs it, or waits.
 
+use evy_contracts::os::Os;
+
 use super::*;
 use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
@@ -7,6 +9,7 @@ use crate::deps::installs::Look;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
+use crate::deps::system::{NamedProgram, Place, SystemTool};
 
 fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
     let busy = &defaults().engine().store.clone();
@@ -26,7 +29,10 @@ pub(super) fn manager(config: OllamaConfig, dir: &Path, named: Option<PathBuf>) 
         os: Os::current().unwrap(),
         root: Some(dir.join("computer")),
         work: dir.join("work"),
-        named,
+        named: named.map(|program| NamedProgram {
+            variable: "EVY_OLLAMA".to_owned(),
+            program,
+        }),
         search_path: vec![dir.to_owned()],
         values: config.install_values(),
         settings: *defaults().install(),
@@ -63,12 +69,12 @@ impl NoProgram {
 
 #[async_trait]
 impl Provider for NoProgram {
-    fn locate(&self) -> Option<Resolved> {
+    async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
         self.looked.fetch_add(1, Ordering::SeqCst);
-        None
+        Ok(None)
     }
 
-    async fn install(&self, _progress: &ProgressSink) -> Result<Resolved> {
+    async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
     }
@@ -221,16 +227,16 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
 
     #[async_trait]
     impl Provider for Silent {
-        fn locate(&self) -> Option<Resolved> {
-            self.0.is_file().then(|| Resolved {
+        async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            Ok(self.0.is_file().then(|| Resolved {
                 tool: "ollama".to_owned(),
                 program: self.0.clone(),
                 version: None,
                 source: Source::Found,
-            })
+            }))
         }
 
-        async fn install(&self, _progress: &ProgressSink) -> Result<Resolved> {
+        async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             fake_binary(self.0.parent().unwrap(), &FX.serve.tails.long);
             bail!("it did not start")
         }
@@ -253,8 +259,8 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
     m.shutdown().await;
 }
 
-#[test]
-fn a_host_looks_for_programs_only_in_its_install_home() {
+#[tokio::test]
+async fn a_host_looks_for_programs_only_in_its_install_home() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let home = tmp.path().join("home");
@@ -263,11 +269,11 @@ fn a_host_looks_for_programs_only_in_its_install_home() {
     let store = Store::open(&config.layout().db(), &config.settings.engine().store).unwrap();
     let owner = HostEnvironment::from_vars([]);
     let mut m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
-    assert_eq!(m.tool.installs.look(), Look::Missing);
+    assert_eq!(m.tool.installs.look(&[]).await.unwrap(), Look::Missing);
     let program = home.join("usr/local/bin/ollama");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::write(&program, "").unwrap();
-    let Look::Found(found) = m.tool.installs.look() else {
+    let Look::Found(found) = m.tool.installs.look(&[]).await.unwrap() else {
         panic!("not found");
     };
     assert_eq!(found.program, program);

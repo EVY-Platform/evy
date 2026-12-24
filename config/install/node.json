@@ -1,0 +1,67 @@
+{
+  "program": "node",
+  "pass": [
+    "HOME"
+  ],
+  "set": {
+    "PATH": "/usr/bin:/bin"
+  },
+  "minimum": "22.19.0",
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{home}/.local/share/pi-node/current/bin",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "downloading and unpacking the newest release",
+          "failure": "its newest release could not be downloaded and unpacked",
+          "do": {
+            "latest": {
+              "index": "https://nodejs.org/dist/index.json",
+              "archive": "https://nodejs.org/dist/v{version}/node-v{version}-{platform}.tar.gz",
+              "sums": "https://nodejs.org/dist/v{version}/SHASUMS256.txt",
+              "platforms": { "aarch64": "darwin-arm64", "x86_64": "darwin-x64" },
+              "max_bytes": 268435456,
+              "unpack": ["tar", "-xzf", "{archive}", "-C", "{folder}", "--strip-components=1"],
+              "to": "{home}/.local/share/pi-node/node-v{version}-{platform}",
+              "link": "{home}/.local/share/pi-node/current"
+            }
+          }
+        }
+      ]
+    },
+    "linux": {
+      "lookup": [
+        "{home}/.local/share/pi-node/current/bin",
+        "{root}/home/linuxbrew/.linuxbrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "downloading and unpacking the newest release",
+          "failure": "its newest release could not be downloaded and unpacked",
+          "do": {
+            "latest": {
+              "index": "https://nodejs.org/dist/index.json",
+              "archive": "https://nodejs.org/dist/v{version}/node-v{version}-{platform}.tar.gz",
+              "sums": "https://nodejs.org/dist/v{version}/SHASUMS256.txt",
+              "platforms": { "aarch64": "linux-arm64", "x86_64": "linux-x64" },
+              "max_bytes": 268435456,
+              "unpack": ["tar", "-xzf", "{archive}", "-C", "{folder}", "--strip-components=1"],
+              "to": "{home}/.local/share/pi-node/node-v{version}-{platform}",
+              "link": "{home}/.local/share/pi-node/current"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "it does not run",
+    "by": { "command": { "args": ["--version"], "prefix": "v" } }
+  }
+}

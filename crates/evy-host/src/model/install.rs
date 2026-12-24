@@ -31,7 +31,8 @@ impl ServerTool {
         status: &watch::Sender<ModelStatus>,
         log: &LogSink,
     ) -> Result<Resolved, String> {
-        match self.installs.look() {
+        let looked = self.installs.look(&[]).await;
+        match looked.map_err(|e| format!("{e:#}"))? {
             Look::Found(found) => return Ok(found),
             Look::Held(message) => return Err(message),
             Look::Missing => {}
@@ -44,7 +45,7 @@ impl ServerTool {
             Component::Model,
             format!("{} is not on this computer; installing it", self.name),
         );
-        match self.installs.install(&progress).await {
+        match self.installs.install(&[], &progress).await {
             Ok(installed) => Ok(installed),
             Err(failed) => {
                 log.warn(

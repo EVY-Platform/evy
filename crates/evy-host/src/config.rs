@@ -30,6 +30,7 @@ use url::Url;
 pub(crate) use data_dir::create_private_dir;
 pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key};
 pub use environment::Environment;
+use environment::ProgramSettings;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
@@ -130,6 +131,7 @@ impl HostConfig {
 pub struct Settings {
     host: HostSettings,
     model: ModelSettings,
+    programs: ProgramSettings,
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
@@ -198,8 +200,6 @@ pub struct ModelSettings {
     pi_context: u64,
     hermes_minimum: u64,
     timing: ModelTiming,
-    named_program: Option<PathBuf>,
-    search_path: Vec<PathBuf>,
     serve_args: Vec<String>,
     context_variable: String,
     host_variable: String,
@@ -246,16 +246,6 @@ impl ModelSettings {
 
     pub(crate) fn timing(&self) -> ModelTiming {
         self.timing
-    }
-
-    /// `EVY_OLLAMA`: the server's program itself.
-    pub(crate) fn named_program(&self) -> Option<&Path> {
-        self.named_program.as_deref()
-    }
-
-    /// The folders of `PATH`.
-    pub(crate) fn search_path(&self) -> &[PathBuf] {
-        &self.search_path
     }
 
     pub(crate) fn serve_args(&self) -> &[String] {
@@ -317,7 +307,6 @@ impl Settings {
         let views = operational.views(os);
 
         let home = env.system_path(EnvTarget::Home);
-        let search_path = env.search_path(EnvTarget::SearchPath);
         let data_dir = data_directory(os, env, home.as_deref())?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
@@ -340,7 +329,6 @@ impl Settings {
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = operational.timing.model;
-        let named_program = env.path(EnvTarget::OllamaBinary)?;
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
@@ -350,8 +338,6 @@ impl Settings {
             pi_context,
             hermes_minimum: MODEL.context.hermes_minimum_tokens,
             timing,
-            named_program,
-            search_path,
             serve_args: MODEL.binary.serve_args.clone(),
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
@@ -366,6 +352,7 @@ impl Settings {
         let settings = Settings {
             host,
             model,
+            programs: ProgramSettings::resolve(env)?,
             tools,
             timing: operational.timing,
             views,
@@ -393,6 +380,10 @@ impl Settings {
 
     pub fn model(&self) -> &ModelSettings {
         &self.model
+    }
+
+    pub(crate) fn programs(&self) -> &ProgramSettings {
+        &self.programs
     }
 
     pub fn engine(&self) -> &EngineSettings {
@@ -465,6 +456,9 @@ impl Settings {
             EnvTarget::DataDir
             | EnvTarget::DataHome
             | EnvTarget::OllamaBinary
+            | EnvTarget::PiBinary
+            | EnvTarget::PiAcpBinary
+            | EnvTarget::HermesBinary
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }

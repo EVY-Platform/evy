@@ -931,7 +931,7 @@ fn make_writable(dir: &Path) {
 }
 
 /// Holds the installs lock until dropped; waits for another holder.
-async fn lock(path: &Path) -> Result<std::fs::File> {
+pub(super) async fn lock(path: &Path) -> Result<std::fs::File> {
     let path = path.to_path_buf();
     blocking("waiting for the installs lock", move || {
         let file = std::fs::OpenOptions::new()

@@ -15,18 +15,20 @@ pub struct Resolved {
     /// Its name in `config/dependencies.json`.
     pub tool: String,
     pub program: PathBuf,
-    /// `None` for a program that was found: a server says its version once it runs.
+    /// `None` for a server that was found: it says its version once it runs.
     pub version: Option<String>,
     pub source: Source,
 }
 
-/// Brings one tool to this computer.
+/// Brings one tool to this computer. `needs` are the folders of the programs the tool needs: they
+/// lead the `PATH` of its commands.
 #[async_trait]
 pub trait Provider: fmt::Debug + Send + Sync {
-    /// Read-only: where the tool is now, if it is there.
-    fn locate(&self) -> Option<Resolved>;
+    /// Where the tool is now, if it is there. Changes nothing. The error says that the program I
+    /// named is not the tool.
+    async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
 
     /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
     /// is what to tell me, and its chain what to log.
-    async fn install(&self, progress: &ProgressSink) -> Result<Resolved>;
+    async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;
 }

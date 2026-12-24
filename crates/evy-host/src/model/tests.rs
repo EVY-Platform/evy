@@ -197,7 +197,6 @@ struct OtherModelPull {
 #[serde(deny_unknown_fields)]
 struct Serve {
     binary: String,
-    missing: String,
     spawned: String,
     spawned_tmp: String,
     /// Octal permission bits.
@@ -263,8 +262,9 @@ fn where_ollama_is_looked_for_follows_the_environment() {
             .map(|(k, v)| (k.as_str(), v.as_str())),
     );
     let settings = Settings::resolve(&env).unwrap();
-    assert_eq!(settings.model().named_program(), Some(&*lookup.named));
-    assert_eq!(settings.model().search_path(), lookup.search_path);
+    let programs = settings.programs();
+    assert_eq!(programs.named("EVY_OLLAMA"), Some(&*lookup.named));
+    assert_eq!(programs.search_path, lookup.search_path);
 }
 
 #[test]
@@ -818,7 +818,7 @@ async fn spawns_a_detached_serve_with_the_context_length() {
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(Arc::new(fake)).await;
     let config = test_config(&endpoint, tmp.path());
-    let m = manager(config, tmp.path(), Some(tmp.path().join(&FX.serve.missing)));
+    let m = manager(config, tmp.path(), None);
     let states = record_states(&m);
     m.start(LogSink::discard());
 

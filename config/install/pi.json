@@ -1,0 +1,72 @@
+{
+  "program": "pi",
+  "pass": [
+    "HOME"
+  ],
+  "set": {
+    "PATH": "{needs}:{home}/.local/bin:/usr/bin:/bin",
+    "npm_config_cache": "{work}/npm-cache",
+    "npm_config_userconfig": "{work}/npmrc",
+    "npm_config_globalconfig": "{work}/npmrc-global",
+    "npm_config_update_notifier": "false"
+  },
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{home}/.pi/agent/bin",
+        "{home}/.local/bin",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "do": {
+            "download": {
+              "url": "https://pi.dev/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer",
+          "failure": "its installer failed",
+          "do": { "run": { "command": ["/bin/sh", "{work}/install.sh"] } }
+        }
+      ]
+    },
+    "linux": {
+      "lookup": [
+        "{home}/.pi/agent/bin",
+        "{home}/.local/bin",
+        "{root}/home/linuxbrew/.linuxbrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "do": {
+            "download": {
+              "url": "https://pi.dev/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer",
+          "failure": "its installer failed",
+          "do": { "run": { "command": ["/bin/sh", "{work}/install.sh"] } }
+        }
+      ]
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "it does not run",
+    "by": { "command": { "args": ["--version"] } }
+  }
+}

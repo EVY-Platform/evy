@@ -188,7 +188,6 @@
   },
   "serve": {
     "binary": "ollama",
-    "missing": "missing/ollama",
     "spawned": "spawned",
     "spawned_tmp": "spawned.tmp",
     "mode": "755",

@@ -317,6 +317,24 @@
         "EVY_OLLAMA": ""
       },
       "names": "EVY_OLLAMA"
+    },
+    {
+      "env": {
+        "EVY_PI": ""
+      },
+      "names": "EVY_PI"
+    },
+    {
+      "env": {
+        "EVY_PI_ACP": ""
+      },
+      "names": "EVY_PI_ACP"
+    },
+    {
+      "env": {
+        "EVY_HERMES": ""
+      },
+      "names": "EVY_HERMES"
     }
   ],
   "rejected_at_start": [

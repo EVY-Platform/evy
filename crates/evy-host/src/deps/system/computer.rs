@@ -12,7 +12,9 @@ use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use evy_contracts::FILES;
+use evy_contracts::os::PerOs;
 use evy_test_support::environment;
+use serde::Deserialize;
 
 use super::*;
 use crate::config::Settings;
@@ -193,7 +195,10 @@ impl Computer {
             os: self.os,
             root: Some(self.folder.path().to_owned()),
             work: self.path("work"),
-            named,
+            named: named.map(|program| NamedProgram {
+                variable: "EVY_OLLAMA".to_owned(),
+                program,
+            }),
             search_path,
             values: [
                 ("server", self.server.as_str()),

@@ -1,6 +1,7 @@
 //! Looks for a tool and installs it, around any [`Provider`]. After a failed install no other is tried
 //! for a wait that grows with each, or until EVY starts again when I closed the password prompt.
 
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -17,13 +18,17 @@ use crate::config::timing::Backoff;
 
 const MESSAGES_JSON: &str = include_str!("../../../../config/install/messages.json");
 
-static MESSAGES: LazyLock<Messages> =
+pub(super) static MESSAGES: LazyLock<Messages> =
     LazyLock::new(|| embedded("config/install/messages.json", MESSAGES_JSON));
 
-/// What I am told about a failed install.
+/// What I am told about an install.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Messages {
+pub(super) struct Messages {
+    /// `{tool}` and what its installer does now, as `{step}`.
+    pub(super) installing: String,
+    /// `{variable}` and the `{program}` it names, which is not the tool.
+    pub(super) named: String,
     /// `{tool}`, `{reason}`, and `{next}`: one of the two below.
     failed: String,
     /// `{minutes}` until the next attempt.
@@ -87,37 +92,48 @@ impl Installs {
         }
     }
 
-    pub(crate) fn look(&mut self) -> Look {
+    /// `needs` as for [`Provider`]. The error is one no install can repair.
+    pub(crate) async fn look(&mut self, needs: &[PathBuf]) -> anyhow::Result<Look> {
         // Looked for during a wait too: I may have installed it myself.
-        if let Some(found) = self.provider.locate() {
+        if let Some(found) = self.provider.locate(needs).await? {
             self.release();
-            return Look::Found(found);
+            return Ok(Look::Found(found));
         }
-        match &self.held {
+        Ok(match &self.held {
             Some(held) if held.until.is_none_or(|until| Instant::now() < until) => {
                 Look::Held(held.message.clone())
             }
             _ => Look::Missing,
-        }
+        })
     }
 
     /// Installs what [`Installs::look`] says is [`Look::Missing`].
     pub(crate) async fn install(
         &mut self,
+        needs: &[PathBuf],
         progress: &ProgressSink,
     ) -> Result<Resolved, FailedInstall> {
-        match self.provider.install(progress).await {
+        let error = match self.provider.install(needs, progress).await {
             Ok(installed) => {
                 self.release();
-                Ok(installed)
+                return Ok(installed);
             }
-            Err(error) => Err(FailedInstall {
-                message: self.hold(&error),
+            Err(error) => error,
+        };
+        let message = self.hold(&error);
+        match self.provider.locate(needs).await {
+            Ok(placed) => Err(FailedInstall {
                 error,
-                placed: self.provider.locate().map(|placed| Resolved {
+                message,
+                placed: placed.map(|placed| Resolved {
                     source: Source::InstalledByEvy,
                     ..placed
                 }),
+            }),
+            Err(unusable) => Err(FailedInstall {
+                error: unusable.context(format!("{error:#}")),
+                message,
+                placed: None,
             }),
         }
     }
@@ -159,7 +175,6 @@ fn minutes(wait: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Mutex;
 
     use anyhow::{Result, bail};
@@ -176,17 +191,17 @@ mod tests {
 
     #[async_trait]
     impl Provider for Failing {
-        fn locate(&self) -> Option<Resolved> {
-            self.found.lock().unwrap().clone()
+        async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+            Ok(self.found.lock().unwrap().clone())
         }
 
-        async fn install(&self, _progress: &ProgressSink) -> Result<Resolved> {
+        async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             bail!("it broke")
         }
     }
 
     async fn failed(installs: &mut Installs) -> String {
-        let failed = installs.install(&ProgressSink::discard()).await;
+        let failed = installs.install(&[], &ProgressSink::discard()).await;
         failed.unwrap_err().message
     }
 
@@ -199,11 +214,11 @@ mod tests {
             let minutes = minutes(wait);
             format!("The tool could not be installed: it broke. EVY will try again in {minutes}.")
         };
-        assert_eq!(installs.look(), Look::Missing);
+        assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
         for before in 0..3 {
             let wait = settings.retry_min * settings.retry_multiplier.pow(before);
             assert_eq!(failed(&mut installs).await, told(wait));
-            assert_eq!(installs.look(), Look::Held(told(wait)));
+            assert_eq!(installs.look(&[]).await.unwrap(), Look::Held(told(wait)));
         }
         for _ in 0..20 {
             failed(&mut installs).await;
@@ -217,9 +232,9 @@ mod tests {
             source: Source::Found,
         };
         *provider.found.lock().unwrap() = Some(found.clone());
-        assert_eq!(installs.look(), Look::Found(found));
+        assert_eq!(installs.look(&[]).await.unwrap(), Look::Found(found));
         *provider.found.lock().unwrap() = None;
-        assert_eq!(installs.look(), Look::Missing);
+        assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
         assert_eq!(failed(&mut installs).await, told(settings.retry_min));
     }
 

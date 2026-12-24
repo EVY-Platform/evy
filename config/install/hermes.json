@@ -1,0 +1,97 @@
+{
+  "program": "hermes",
+  "pass": [
+    "HOME"
+  ],
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{home}/.local/bin",
+        "{home}/.hermes/hermes-agent/.hermes/bin",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "checking Git",
+          "failure": "it needs Git, which does not run on this computer. Install it with this command in a terminal: xcode-select --install",
+          "do": { "run": { "command": ["git", "--version"] } }
+        },
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "do": {
+            "download": {
+              "url": "https://hermes-agent.nousresearch.com/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer, which takes a few minutes",
+          "failure": "its installer failed",
+          "do": {
+            "run": {
+              "command": [
+                "/bin/bash",
+                "{work}/install.sh",
+                "--skip-setup",
+                "--skip-browser",
+                "--skip-computer-use",
+                "--no-gateway-service"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "linux": {
+      "lookup": [
+        "{home}/.local/bin",
+        "{home}/.hermes/hermes-agent/.hermes/bin",
+        "{root}/home/linuxbrew/.linuxbrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "steps": [
+        {
+          "name": "checking Git",
+          "failure": "it needs Git, which does not run on this computer. Install the package git with your package manager",
+          "do": { "run": { "command": ["git", "--version"] } }
+        },
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "do": {
+            "download": {
+              "url": "https://hermes-agent.nousresearch.com/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer, which takes a few minutes",
+          "failure": "its installer failed",
+          "do": {
+            "run": {
+              "command": [
+                "/bin/bash",
+                "{work}/install.sh",
+                "--skip-setup",
+                "--skip-browser",
+                "--skip-computer-use",
+                "--no-gateway-service"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "it does not run",
+    "by": { "command": { "args": ["--version"], "prefix": "Hermes Agent v" } }
+  }
+}

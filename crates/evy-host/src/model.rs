@@ -20,7 +20,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
 use evy_contracts::installs::Source;
-use evy_contracts::os::Os;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
@@ -34,7 +33,6 @@ use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
 use crate::deps::installs::Installs;
 use crate::deps::provider::Resolved;
 use crate::deps::recipe::HostEnvironment;
-use crate::deps::system::{Place, SystemTool};
 use crate::deps::{self, Purpose};
 use crate::log::LogSink;
 use crate::process_group::new_session;
@@ -115,19 +113,9 @@ impl ServerTool {
     ) -> Result<ServerTool> {
         let registry = deps::registry()?;
         let name = (registry.chosen(Purpose::ModelServer)).context("no model server is chosen")?;
+        let provider =
+            Arc::new(registry.system_tool(name, config, owner, ollama.install_values())?);
         let settings = config.settings.install();
-        let model = config.settings.model();
-        let place = Place {
-            os: Os::current()?,
-            root: config.install_home.clone(),
-            work: config.layout().system_install_dir(name),
-            named: model.named_program().map(Path::to_owned),
-            search_path: model.search_path().to_vec(),
-            values: ollama.install_values(),
-            settings: *settings,
-            host: owner.clone(),
-        };
-        let provider = Arc::new(SystemTool::new(name, registry.system(name)?, place));
         Ok(ServerTool {
             name,
             installs: Installs::new(registry.label(name)?, provider, settings),
