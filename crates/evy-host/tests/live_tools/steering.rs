@@ -1,6 +1,9 @@
-//! Steering the real Pi, in the middle of a reply the scripted model holds and with no turn running.
+//! Steering the real Pi, in the middle of a reply the scripted model holds and with no turn running,
+//! and that the real Hermes does not offer it.
 
+use evy_contracts::runtime_names::Feature;
 use evy_host::acp::{PromptStream, Steered, TurnEvent, TurnOutcome};
+use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
 use evy_test_support::timing::TIMING;
 
@@ -67,4 +70,19 @@ async fn pi_a_reply_is_steered() {
     assert!(!steers(), "a turn runs");
     assert_eq!(h.model.messages_for(&LIVE.correction).len(), 1);
     h.stop(conn).await;
+}
+
+/// EVY only queues a message during a Hermes task because the pinned Hermes cannot take one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+async fn hermes_does_not_advertise_steering_yet() {
+    let h = Harness::new(HermesAdapter::new).await;
+    let started = h.launch().await;
+    let advertised = &started.info.advertised;
+    assert!(
+        !advertised.contains(&Feature::Steering),
+        "Hermes advertises steering now ({advertised:?}): follow \"Upstream work to come back to\" \
+         in docs/phase_1_specs.md"
+    );
+    h.stop(started.conn).await;
 }

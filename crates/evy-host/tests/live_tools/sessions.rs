@@ -14,7 +14,7 @@ use evy_host::log::LogSink;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::pi::PiAdapter;
-use evy_host::runtime::{HistoryTurn, RuntimeAdapter};
+use evy_host::runtime::{HistoryTurn, RuntimeAdapter, StartedRuntime};
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
 use serde::Deserialize;
@@ -106,6 +106,11 @@ impl<A: RuntimeAdapter> Harness<A> {
 
     /// Prepares and starts the runtime, as the engine does on every start.
     pub(super) async fn start(&self) -> AcpConnection {
+        self.launch().await.conn
+    }
+
+    /// [`Self::start`], with what the agent said of itself.
+    pub(super) async fn launch(&self) -> StartedRuntime {
         let kind = self.adapter.kind();
         (self.adapter.prepare(&ProgressSink::discard()).await)
             .unwrap_or_else(|e| panic!("preparing {kind}: {e:#}"));
@@ -120,7 +125,7 @@ impl<A: RuntimeAdapter> Harness<A> {
             u32::from(ACP.protocol_version)
         );
         assert_eq!(started.info.capabilities["loadSession"], true);
-        started.conn
+        started
     }
 
     pub(super) async fn stop(&self, conn: AcpConnection) {

@@ -27,7 +27,9 @@ The text after the colon is the message, cut at 80 characters. If no turn of thi
 
 `session.redirect` over the same method would serve a correction better than `session.steer`: it restarts only the model call under way, so the correction need not wait for the reply to end.
 
-**What EVY does until then.** `steer` in `crates/evy-host/src/runtime/hermes.rs` sends `/steer <message>` and matches the start of the answer (`steer` in `config/contracts/hermes-session.json`). It goes when Hermes has either of the above.
+[hermes-agent#170980](https://github.com/NousResearch/hermes-agent/pull/170980), open on 25 December 2026, adds the first of the two.
+
+**EVY does not steer Hermes.** A message sent during a Hermes task waits and runs next. [What EVY does when the change lands](../phase_1_specs.md#upstream-work-to-come-back-to) is in the Phase 1 specs.
 
 ## 2. The reply to a late steer is sent twice
 
@@ -42,7 +44,7 @@ A steer that arrives after the last tool result becomes a follow-up inside the s
 
 `_final_remainder` (`acp_adapter/gateway_reply.py`) compares the final text, which is the follow-up's alone, with everything the admission streamed. It is no continuation of that, so the whole text is sent again.
 
-**What EVY does until then.** EVY shows and saves the reply as Hermes sent it, so a turn that a late message steered can read "Noted." and then "Noted." again. It does not remove the second copy: a model may repeat itself, and only Hermes knows which it is.
+EVY does not steer Hermes, so it does not meet this today. A client cannot remove the second copy itself: a model may repeat itself, and only Hermes knows which it is.
 
 **Ask.** Close the streamed segment when a follow-up starts, as `message.interim` does.
 

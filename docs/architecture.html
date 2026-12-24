@@ -326,7 +326,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/steer.rs"><code>engine/steer.rs</code></a></td><td>Messages about the task in hand: the reading, steering, and what the agent did with the message.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/waiting.rs"><code>engine/waiting.rs</code></a></td><td>How a message moves through the line: in, out, and on to a turn of its own.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/waiting_state.rs"><code>engine/waiting_state.rs</code></a></td><td>The line itself, saved before every change.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/steer_state.rs"><code>engine/steer_state.rs</code></a></td><td>What may still steer a turn, what is on its way and what it took.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/steer_state.rs"><code>engine/steer_state.rs</code></a></td><td>What may still steer a turn, what is on its way, what it took and what its runtime cannot take.</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, the due turn, missed runs, claims and recovery.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/clock.rs"><code>engine/clock.rs</code></a></td><td>The engine's one source of time. Tests move it forward instead of waiting.</td></tr>
@@ -385,6 +385,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/runtime/files.rs"><code>runtime/files.rs</code></a></td><td>Atomic writes of the files EVY generates.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/endpoints.rs"><code>runtime/endpoints.rs</code></a></td><td>Where a launch reaches EVY's tools and its permission route, with that launch's credential.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a></td><td>Downloads pinned toolchains and runtimes, checks their hashes, installs them into digest-named folders and finds an intact install.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/install/checks.rs"><code>runtime/install/checks.rs</code></a></td><td>The version checks run on an install, and marking one for a rebuild when its agent lacks a <a href="#features">feature</a>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a></td><td>Launch specs with a cleared environment, process groups, graceful stop and process records that survive a crash.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/marks.rs"><code>runtime/marks.rs</code></a></td><td>Marks the processes a runtime's commands start, so a stop can end what they leave running.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Checks the settings each runtime depends on, renders agent profiles and computes model identities.</td></tr>
@@ -461,7 +462,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Table</th><th>Holds</th><th>Synced</th></tr></thead>
       <tbody>
-        <tr><td class="k"><code>records</code></td><td>The append-only log. <code>id</code>, <code>origin</code> (host ID that created it), <code>seq</code> (per origin, contiguous from 1), <code>kind</code> (<code>conversation</code>, <code>turn</code>, <code>schedule</code> or <code>run</code>), JSON <code>body</code>. A record is not changed once it is written, with one exception: a turn whose agent shows only after its end that it had <a href="#steering">taken a message</a> gets that message in its <code>steering</code>. Its <code>seq</code> stays, so a peer that already has the turn does not get the message.</td><td>Yes</td></tr>
+        <tr><td class="k"><code>records</code></td><td>The append-only log. <code>id</code>, <code>origin</code> (host ID that created it), <code>seq</code> (per origin, contiguous from 1), <code>kind</code> (<code>conversation</code>, <code>turn</code>, <code>schedule</code> or <code>run</code>), JSON <code>body</code>. A record is not changed once it is written.</td><td>Yes</td></tr>
         <tr><td class="k"><code>conversations</code>, <code>turns</code></td><td>Projections of the log, updated in the same transaction as the record. A turn holds the prompt, reply, runtime, model, timestamps, tool activity and optional scheduled occurrence.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedules</code></td><td>One revision per schedule ID. Removal wins, then the higher revision number, then the greater version ID. A removed schedule stays in the store so a late edit cannot revive it.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
@@ -604,20 +605,20 @@ sequenceDiagram
   </figure>
 
   <h3 id="steering">Messages sent during a turn</h3>
-  <p>Such a message goes to the end of one line for the whole host, at most <code>engine.max_waiting</code> long, and shows as <code>HostSnapshot.waiting</code>. When nothing runs, the engine starts the front message. If the turn is mine and in the same chat, the <a href="#steer-reader">local model reads</a> whether the message is about the task in hand. Only a clear <code>now</code> steers, and only while the same turn runs.</p>
+  <p>Such a message goes to the end of one line for the whole host, at most <code>engine.max_waiting</code> long, and shows as <code>HostSnapshot.waiting</code>. When nothing runs, the engine starts the front message. If the turn is mine, in the same chat and on a runtime with the <a href="#features"><code>steering</code> feature</a>, the <a href="#steer-reader">local model reads</a> whether the message is about the task in hand. Only a clear <code>now</code> steers, and only while the same turn runs.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>What the agent answers</th><th>What the engine does</th></tr></thead>
       <tbody>
         <tr><td class="k">It took the message</td><td>The message leaves the line and joins the turn: <code>PromptSteered</code> says so, and the saved turn lists it under <code>steering</code> with its place in the reply. What I asked for is read again from everything I said in the turn, and steps wait for that reading. A request that already covered a step does not cover another.</td></tr>
         <tr><td class="k">It did not, or no turn runs there</td><td>The message stays in line and runs next as a turn of its own.</td></tr>
-        <tr><td class="k">It keeps the message and runs it next (Hermes)</td><td>EVY does not send it again. When the turn ends, the next turn is that message's, on the prompt Hermes already has. The message stays in <code>HostSnapshot.waiting</code>, and <code>TurnStarted</code> is held back, until Hermes shows that it runs the message: by the first event of the reply, a step, or the end of the turn. If Hermes says instead that the ended turn had taken the message, only <code>PromptSteered</code> is sent and the message joins the ended turn. If I withdraw the message by then, EVY stops the turn and sends no event about it.</td></tr>
       </tbody>
     </table>
   </div>
+  <p>Hermes does not have that feature, so a message sent during a Hermes task only queues, and no reading is made. <code>ActiveTurn.cannot_steer</code> names the messages that would have been read, and the first of them in the chat says "Queued · Hermes can't be corrected mid-task".</p>
   <p>Messages steer one at a time, in the order I sent them. None is sent while a permission question waits, and none answers one. A turn that ends while a message is on its way is saved once the agent has answered for it. A message EVY does not take, because the line is full or EVY is closing, switching or not ready, comes back whole as <code>PromptRefused</code>. A runtime that imports the chat gets a turn's steering messages after its request. A host on an older version keeps and passes on the <code>steering</code> field without showing it.</p>
 
-  <p>The line is saved as it changes, in <code>waiting_prompts</code>, so it survives a restart. After a crash, a message whose turn was never saved goes back to the front, including one that had steered the turn. A message Hermes kept still counts as waiting until Hermes shows that it runs it, also when EVY quits. A message from before the restart is never read, so it runs as a turn of its own. Quitting or pressing Stop ends the running task for good: its messages do not come back. A new message that cannot be saved comes back as <code>PromptRefused</code>. If any other change to the line cannot be saved, the host stops.</p>
+  <p>The line is saved as it changes, in <code>waiting_prompts</code>, so it survives a restart. After a crash, a message whose turn was never saved goes back to the front, including one that had steered the turn. A message from before the restart is never read, so it runs as a turn of its own. Quitting or pressing Stop ends the running task for good: its messages do not come back. A new message that cannot be saved comes back as <code>PromptRefused</code>. If any other change to the line cannot be saved, the host stops.</p>
 
   <h3>Which session the runtime uses</h3>
   <p>At startup the engine compares a digest of the runtime, model ID and provider with the value in the store. A change marks that runtime’s cached sessions dirty. So does a missing digest. A change to the display label or context length alone preserves cached sessions.</p>
@@ -1000,6 +1001,20 @@ stateDiagram-v2
       </tbody>
     </table>
   </div>
+
+  <h3 id="features">What a runtime can do</h3>
+  <p><code>features</code> in <a href="../config/contracts/runtimes.json"><code>runtimes.json</code></a> states for each runtime whether it has each feature. Every runtime states every feature, or the contract does not load. The engine and the adapters ask <code>RuntimeKind::supports</code>, and the snapshot lists what the runtime has in <code>RuntimeStatus.features</code>.</p>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Feature</th><th>What it is for</th><th>How the agent advertises it</th><th>Pi</th><th>Hermes</th></tr></thead>
+      <tbody>
+        <tr><td class="k"><code>steering</code></td><td>A message joins the <a href="#steering">running turn</a>.</td><td><code>_meta.steering.supported</code></td><td>Yes</td><td>No</td></tr>
+        <tr><td class="k"><code>session_close</code></td><td>EVY closes a session it discards.</td><td><code>sessionCapabilities.close</code></td><td>Yes</td><td>No</td></tr>
+        <tr><td class="k"><code>session_load</code></td><td>EVY loads an imported or earlier session.</td><td><code>loadSession</code></td><td>Yes</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>EVY compares the contract with what the agent advertises at <code>initialize</code>. If a feature the contract gives the runtime is not advertised, the start fails, the install is marked for a rebuild and the engine reinstalls and starts the runtime once more. If the feature is still missing, the runtime is <code>Failed</code>, or the switch to it fails. If the agent advertises a feature the contract does not give it, the contract wins: EVY does not use it, and the log and the debug panel say so.</p>
 </section>
 
 <section id="sync">
@@ -1072,6 +1087,7 @@ sequenceDiagram
         <tr><td class="k">The permission store cannot open, or recovery fails</td><td>EVY does not start and reports the error. A failed recovery does not treat dispatched operations as settled.</td><td>The database is left as it was.</td><td>The error, when the app starts.</td></tr>
         <tr><td class="k">The runtime reports an error</td><td>Ends the turn.</td><td>No chat turn. A claimed scheduled run records <code>Failed</code>.</td><td>"EVY couldn't finish this reply: …"</td></tr>
         <tr><td class="k">The runtime dies</td><td>Fails the active turn, then restarts the runtime after delays of 1, 2, 4, 8 and 16 s. After five failed attempts the runtime is marked failed.</td><td>No chat reply for the lost turn. The engine records a claimed run as failed.</td><td>The debug panel counts the restarts. Its "Restart runtime" button tries again and resets the count.</td></tr>
+        <tr><td class="k">The runtime lacks a <a href="#features">feature</a> EVY requires</td><td>Reinstalls the runtime and starts it once more. If the feature is still missing, the runtime is marked failed, with no further attempt. During a switch, the switch fails.</td><td>Nothing.</td><td>The status line of the chat and the debug panel name the feature.</td></tr>
         <tr><td class="k">Scheduled setup fails</td><td>Retries once before claiming. Cancellation before the claim records <code>Skipped</code>.</td><td>A second setup failure records <code>Failed</code> without first recording <code>Started</code>.</td><td><code>ScheduledRunFailed</code> shows a notice if the chat is open.</td></tr>
         <tr><td class="k">A switch fails</td><td>Preparation failure leaves the running agent in place. Failure during start or commit triggers rollback.</td><td>The selection is unchanged.</td><td>"Going back to Pi…", then why it failed.</td></tr>
         <tr><td class="k">A peer drops</td><td>The dialer retries with waits from 250 ms up to 5 s.</td><td>Both resume from their cursors. They may have run the same occurrence independently.</td><td>The peer shows as disconnected in the debug panel.</td></tr>
@@ -1088,7 +1104,8 @@ stateDiagram-v2
     direction LR
     [*] --> Starting: engine start
     Starting --> Running: ACP connection initialized
-    Starting --> Failed: first or manual start failed
+    Starting --> Starting: feature missing, reinstall once
+    Starting --> Failed: first or manual start failed, or feature still missing
     Running --> Backoff: connection closed unasked
     Backoff --> Starting: wait 1, 2, 4, 8, 16 s
     Starting --> Backoff: supervised start failed
