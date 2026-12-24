@@ -1,21 +1,22 @@
 //! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
 //! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
-//! applied when it comes (see `crate::history`). The selection is the chat view's, never taken
+//! applied when it comes (see `crate::history`). A chat that is not saved yet but has a message
+//! waiting comes first, from the snapshot. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
 
-use evy_host::api::{ConversationSummary, HistoryRequest};
+use evy_host::api::{ConversationSummary, HistoryRequest, WaitingPrompt};
 use evy_host::fresh::now_ms;
 use gpui::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
-use crate::format::relative_time;
+use crate::format::{relative_time, waiting_title};
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, current};
 
@@ -31,6 +32,7 @@ pub struct Sidebar {
     host_id: String,
     host_name: SharedString,
     conversations: Vec<ConversationSummary>,
+    waiting: Vec<WaitingPrompt>,
     selected: Option<String>,
     load_error: Option<String>,
     /// A list has arrived (until then "No chats yet" would be a guess).
@@ -55,6 +57,7 @@ impl Sidebar {
             host_id: host_id.into(),
             host_name: host_name.into(),
             conversations: Vec::new(),
+            waiting: Vec::new(),
             selected: None,
             load_error: None,
             loaded: false,
@@ -126,6 +129,28 @@ impl Sidebar {
         }
     }
 
+    pub fn set_waiting(&mut self, waiting: &[WaitingPrompt], cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting.to_vec();
+            cx.notify();
+        }
+    }
+
+    /// The first waiting message of each chat that is not in the saved list.
+    fn unsaved_waiting(&self) -> Vec<&WaitingPrompt> {
+        let mut chats: Vec<&WaitingPrompt> = Vec::new();
+        // Until the list arrives, any of these chats may be a saved one.
+        for prompt in self.waiting.iter().filter(|_| self.loaded) {
+            let chat = &prompt.conversation_id;
+            if !self.conversations.iter().any(|c| c.id == *chat)
+                && !chats.iter().any(|c| c.conversation_id == *chat)
+            {
+                chats.push(prompt);
+            }
+        }
+        chats
+    }
+
     pub fn set_host(&mut self, host_id: &str, name: &str, cx: &mut Context<Self>) {
         if self.host_name.as_ref() != name {
             self.host_name = name.to_string().into();
@@ -140,15 +165,17 @@ impl Sidebar {
 
     fn render_row(
         &self,
-        row: &ConversationSummary,
-        now: i64,
+        id: &str,
+        title: String,
+        when: String,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.selected.as_deref() == Some(row.id.as_str());
-        let id = row.id.clone();
+    ) -> impl IntoElement + use<> {
+        let selected = self.selected.as_deref() == Some(id);
+        let row_id = SharedString::from(format!("conversation-{id}"));
+        let id = id.to_owned();
         let t = &current(cx).theme;
         h_flex()
-            .id(SharedString::from(format!("conversation-{}", row.id)))
+            .id(row_id)
             .test_support()
             .mx(t.spacing.md)
             .px(t.spacing.md)
@@ -173,14 +200,14 @@ impl Sidebar {
                     } else {
                         t.palette.secondary_foreground
                     })
-                    .child(row.title.clone()),
+                    .child(title),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(t.text.small)
                     .text_color(t.palette.subtle_foreground)
-                    .child(relative_time(row.updated_at_ms, now)),
+                    .child(when),
             )
     }
 }
@@ -225,6 +252,18 @@ impl Render for Sidebar {
                     .children(settings.shortcut_hint(AppAction::NewChat)),
             );
 
+        let unsaved = self.unsaved_waiting().into_iter().map(|prompt| {
+            let title = waiting_title(prompt);
+            self.render_row(&prompt.conversation_id, title, "queued".into(), cx)
+                .into_any_element()
+        });
+        let mut rows: Vec<AnyElement> = unsaved.collect();
+        rows.extend(self.conversations.iter().map(|chat| {
+            let when = relative_time(chat.updated_at_ms, now);
+            self.render_row(&chat.id, chat.title.clone(), when, cx)
+                .into_any_element()
+        }));
+
         let list = v_flex()
             .id("conversation-list")
             .flex_1()
@@ -253,7 +292,7 @@ impl Render for Sidebar {
                         .child(e),
                 )
             })
-            .when(self.loaded && self.conversations.is_empty(), |el| {
+            .when(self.loaded && rows.is_empty(), |el| {
                 el.child(
                     div()
                         .px(t.spacing.xl)
@@ -264,12 +303,7 @@ impl Render for Sidebar {
                         .child("No chats yet"),
                 )
             })
-            .children(
-                self.conversations
-                    .clone()
-                    .iter()
-                    .map(|row| self.render_row(row, now, cx).into_any_element()),
-            );
+            .children(rows);
 
         v_flex()
             .id("sidebar")

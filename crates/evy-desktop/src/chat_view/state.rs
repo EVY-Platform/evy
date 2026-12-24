@@ -13,6 +13,8 @@ pub enum Row {
         key: SharedString,
         text: SharedString,
         scheduled: bool,
+        /// The message id, while it waits for EVY to finish what it is doing.
+        waiting: Option<SharedString>,
     },
     /// A stored reply. `from` is the origin host's name when it came from another host.
     Reply {

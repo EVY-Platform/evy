@@ -12,6 +12,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
 use super::state::Row;
+use super::waiting::waiting_mark;
 use super::{ChatView, content_max_width};
 use crate::settings::{ThemeSettings, current};
 
@@ -40,8 +41,15 @@ impl ChatView {
             rows.extend(turn_rows(p, None));
         }
         let saved = rows.len();
-        rows.extend(self.active_rows());
+        rows.extend(self.tail_rows());
         (rows, saved)
+    }
+
+    /// The rows after the saved and pending turns: the active reply's, then the waiting messages.
+    fn tail_rows(&self) -> Vec<Row> {
+        let mut rows = self.active_rows();
+        rows.extend(self.waiting_rows());
+        rows
     }
 
     fn active_rows(&self) -> Vec<Row> {
@@ -51,6 +59,7 @@ impl ChatView {
                 key: "mine-active".into(),
                 text: active.user_text.clone().into(),
                 scheduled: active.scheduled,
+                waiting: None,
             });
             if !active.text.is_empty() || !active.tools.is_empty() || active.failure.is_none() {
                 rows.push(Row::Streaming {
@@ -81,8 +90,8 @@ impl ChatView {
         self.replace_rows_from(0, rows, cx);
     }
 
-    pub(super) fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
-        let tail = self.active_rows();
+    pub(super) fn rebuild_tail_rows(&mut self, cx: &mut Context<Self>) {
+        let tail = self.tail_rows();
         self.replace_rows_from(self.saved_rows, tail, cx);
     }
 
@@ -115,9 +124,10 @@ impl ChatView {
     }
 
     pub(super) fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
-        let Some((row, last)) = view.upgrade().and_then(|v| {
-            let rows = &v.read(cx).rows;
-            rows.get(ix).cloned().map(|r| (r, ix + 1 == rows.len()))
+        let Some((row, last, commands)) = view.upgrade().and_then(|v| {
+            let view = v.read(cx);
+            let row = view.rows.get(ix)?.clone();
+            Some((row, ix + 1 == view.rows.len(), view.commands.clone()))
         }) else {
             return div().into_any_element();
         };
@@ -128,9 +138,10 @@ impl ChatView {
                 key,
                 text,
                 scheduled,
-            } => h_flex()
+                waiting,
+            } => v_flex()
                 .w_full()
-                .justify_end()
+                .items_end()
                 .pt(t.spacing.xxxl)
                 .child(
                     v_flex()
@@ -157,6 +168,7 @@ impl ChatView {
                         })
                         .child(SelectableText::new(key, text)),
                 )
+                .children(waiting.map(|id| waiting_mark(t, &id, commands)))
                 .into_any_element(),
             Row::Reply {
                 key,
@@ -225,6 +237,7 @@ fn turn_rows(t: &ConversationTurn, from: Option<SharedString>) -> [Row; 2] {
             key: format!("mine-{}", t.id).into(),
             text: t.user_text.clone().into(),
             scheduled: t.scheduled,
+            waiting: None,
         },
         Row::Reply {
             key: format!("reply-{}", t.id).into(),

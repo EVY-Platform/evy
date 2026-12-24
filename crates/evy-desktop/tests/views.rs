@@ -25,5 +25,7 @@ mod reads;
 mod replies;
 #[path = "views/runtime.rs"]
 mod runtime;
+#[path = "views/waiting.rs"]
+mod waiting;
 #[path = "views/window.rs"]
 mod window;

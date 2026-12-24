@@ -77,12 +77,14 @@ impl AppView {
         let initial = snapshot.borrow().clone();
 
         let sidebar = cx.new(|cx| {
-            Sidebar::new(
+            let mut sidebar = Sidebar::new(
                 history.clone(),
                 initial.host_id.clone(),
                 initial.name.clone(),
                 cx,
-            )
+            );
+            sidebar.set_waiting(&initial.waiting, cx);
+            sidebar
         });
         let chat =
             cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
@@ -136,7 +138,7 @@ impl AppView {
         });
 
         let tasks = vec![
-            Self::pump_events(events, cx),
+            Self::pump_events(events, window, cx),
             Self::pump_snapshots(snapshot, cx),
         ];
 
@@ -161,20 +163,27 @@ impl AppView {
     /// The tokio → GPUI bridge: a foreground task awaits the engine's event channel and applies
     /// each event. It ends when the channel closes (the chat then stops waiting for an answer to a
     /// prompt in flight) or the view is dropped.
-    fn pump_events(mut events: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+    fn pump_events(
+        mut events: mpsc::UnboundedReceiver<Event>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = events.recv().await {
                 // Apply whatever else is already queued in the same update (log bursts).
                 let mut batch = vec![first];
                 while let Ok(event) = events.try_recv() {
                     batch.push(event);
                 }
-                let applied = this.update(cx, |view, cx| {
-                    for event in batch {
-                        view.apply_event(&event, cx);
-                    }
+                let applied = cx.update(|window, cx| {
+                    this.update(cx, |view, cx| {
+                        for event in batch {
+                            view.apply_event(&event, window, cx);
+                        }
+                    })
                 });
-                if applied.is_err() {
+                // The window or the view is gone.
+                if !matches!(applied, Ok(Ok(()))) {
                     return;
                 }
             }
@@ -222,7 +231,7 @@ impl AppView {
         self.shutdown
     }
 
-    pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+    pub fn apply_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Log(line) => {
                 let line = line.clone();
@@ -230,15 +239,19 @@ impl AppView {
             }
             Event::StoreChanged | Event::TurnFinished { .. } => {
                 self.sidebar.update(cx, Sidebar::reload);
-                self.chat.update(cx, |chat, cx| chat.apply_event(event, cx));
+                self.chat
+                    .update(cx, |chat, cx| chat.apply_event(event, window, cx));
             }
-            _ => self.chat.update(cx, |chat, cx| chat.apply_event(event, cx)),
+            _ => self
+                .chat
+                .update(cx, |chat, cx| chat.apply_event(event, window, cx)),
         }
     }
 
     pub fn apply_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| {
             s.set_host(&snapshot.host_id, &snapshot.name, cx);
+            s.set_waiting(&snapshot.waiting, cx);
         });
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));

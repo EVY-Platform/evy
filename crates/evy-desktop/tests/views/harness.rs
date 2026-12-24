@@ -13,6 +13,7 @@ use evy_desktop::chat_view::Row;
 use evy_desktop::settings::{AppAction, DesktopSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, ModelState, PeerState, PeerStatus, RuntimeState,
+    WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::store::Store;
@@ -82,6 +83,17 @@ impl Harness {
             out.push(c);
         }
         out
+    }
+
+    /// Types `text` in a new chat and sends it. Returns the id the app gave the chat.
+    pub(crate) fn send_in_new_chat(&mut self, cx: &mut VisualTestContext, text: &str) -> String {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        let mut sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (chat, sent_text) = sent.remove(0);
+        assert_eq!(sent_text, text);
+        chat
     }
 
     /// The conversation and text of each prompt sent. Fails on any other command.
@@ -371,6 +383,11 @@ pub(crate) fn click(cx: &mut VisualTestContext, id: &str) {
 pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
+            Row::Mine {
+                text,
+                waiting: Some(_),
+                ..
+            } => format!("queued: {text}"),
             Row::Mine { text, .. } => format!("me: {text}"),
             Row::Reply {
                 text,
@@ -385,6 +402,14 @@ pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
             Row::Notice { text, .. } => format!("notice: {text}"),
         })
         .collect()
+}
+
+pub(crate) fn waiting(message_id: &str, conversation_id: &str, text: &str) -> WaitingPrompt {
+    WaitingPrompt {
+        message_id: message_id.into(),
+        conversation_id: conversation_id.into(),
+        text: text.into(),
+    }
 }
 
 pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {

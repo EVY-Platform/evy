@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use evy_contracts::record::title_from_prompt;
+use evy_host::api::WaitingPrompt;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -10,6 +12,11 @@ use crate::settings::{AgeUnit, FormattingSettings, desktop};
 
 fn formatting() -> &'static FormattingSettings {
     &desktop().formatting
+}
+
+/// The title of a chat that only has waiting messages, from the first one. The views cut it to fit.
+pub(crate) fn waiting_title(first: &WaitingPrompt) -> String {
+    title_from_prompt(&first.text, usize::MAX)
 }
 
 /// Whole seconds from `ms` to `now_ms`; zero for a time in the future.
