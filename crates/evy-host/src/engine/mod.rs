@@ -931,6 +931,7 @@ impl Core {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
         self.snap.runtime.kind = self.kind;
+        self.snap.runtime.features = self.kind.features();
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().and_then(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());

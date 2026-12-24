@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::record::{SteeringMessage, ToolActivity};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -546,6 +546,8 @@ impl HostSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
+    /// What EVY uses of this runtime ([`RuntimeKind::features`]).
+    pub features: Vec<Feature>,
     pub state: RuntimeState,
     /// Install folder, launch command, session cwd and pinned versions (from
     /// `RuntimeAdapter::describe`).
@@ -567,6 +569,7 @@ impl RuntimeStatus {
     pub fn new(kind: RuntimeKind) -> Self {
         RuntimeStatus {
             kind,
+            features: kind.features(),
             state: RuntimeState::Stopped,
             description: None,
             agent: None,

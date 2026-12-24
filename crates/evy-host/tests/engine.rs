@@ -19,7 +19,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
-use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
+use evy_contracts::runtime_names::{Feature, RuntimeKind, ToolGroup};
 use evy_contracts::schedule::{Frequency, Recurrence, Schedule};
 use evy_contracts::utc::format_utc_ms;
 use evy_contracts::{Denial, MCP, RPC, fill};
