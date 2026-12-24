@@ -19,9 +19,9 @@ use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
-use super::checks::version_at_least;
 use super::*;
 use crate::deps;
+use crate::text::version_at_least;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, ensure};
 
 use super::{Installer, MinimumCheck, Plan, TOOLCHAIN, Values, lock, remove_path};
 use crate::deps::command;
+use crate::text::version_at_least;
 
 impl Installer {
     /// Runs `plan`'s `install_checks` on the install in `dir`.
@@ -63,16 +64,4 @@ impl Installer {
         remove_path(&plan.dir(&this.installs).join(&TOOLCHAIN.layout.marker))
             .with_context(|| format!("marking {}'s install for a rebuild", plan.label))
     }
-}
-
-pub(super) fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
-    let parse = |text: &str| -> Result<Vec<u64>> {
-        text.split('.')
-            .map(|part| {
-                part.parse::<u64>()
-                    .with_context(|| format!("{text:?} is not a dotted version"))
-            })
-            .collect()
-    };
-    Ok(parse(found)? >= parse(minimum)?)
 }

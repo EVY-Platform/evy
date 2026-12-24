@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 
 use crate::config::InstallSettings;
-use crate::process_group::signal_group;
+use crate::process_group::{new_session, signal_group};
 
 /// Runs `argv` to its end within the time of one install step. Its failure ends with its last lines.
 pub(super) async fn run(
@@ -37,8 +37,9 @@ pub(super) fn said(ended: &Output) -> String {
     text
 }
 
-/// Runs `argv` with exactly `env` and returns its output. The command runs in its own process
-/// group, which is killed if it takes longer than `timeout`.
+/// Runs `argv` with exactly `env` and returns its output. The command runs in its own session,
+/// so it cannot ask on a terminal, and its whole process group is killed if it takes longer than
+/// `timeout`.
 pub(super) async fn output(
     argv: &[String],
     cwd: &Path,
@@ -55,8 +56,8 @@ pub(super) async fn output(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    new_session(&mut command);
     let child = command
         .spawn()
         .with_context(|| format!("starting {program}"))?;

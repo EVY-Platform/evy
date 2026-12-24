@@ -37,6 +37,7 @@ use crate::deps::recipe::HostEnvironment;
 use crate::deps::system::{Place, SystemTool};
 use crate::deps::{self, Purpose};
 use crate::log::LogSink;
+use crate::process_group::new_session;
 use crate::store::Store;
 use install::ServerTool;
 
@@ -646,7 +647,6 @@ impl Worker {
 }
 
 /// Spawn `<binary> serve` in its own session so it outlives EVY (and a Ctrl-C to EVY's terminal).
-#[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]
 fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
     if let Some(dir) = config.log_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -668,14 +668,7 @@ fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log))
         .kill_on_drop(false);
-    // SAFETY: the hook makes one system call, `setsid`, which is async-signal-safe, and neither
-    // allocates nor touches memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            rustix::process::setsid()?;
-            Ok(())
-        });
-    }
+    new_session(&mut cmd);
     cmd.spawn()
         .with_context(|| format!("spawning {} serve", binary.display()))
 }
