@@ -13,9 +13,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use evy_contracts::fill;
-use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
+use evy_contracts::record::{ConversationBody, Record, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{PeerPathKind, PeerState, PeerStatus};
+use evy_host::api::{ConversationTurn, PeerPathKind, PeerState, PeerStatus};
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, Settings, host_id};
 use evy_host::fresh::{new_id, now_ms};
@@ -273,6 +273,7 @@ fn append_turn(store: &Store, origin: &str, conversation_id: &str, len: usize) -
         user_text: fill(&FX.turn.user_text, &[("id", &id)]),
         assistant_text: FX.turn.filler.repeat(len),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: now - FX.turn.duration_ms,
         completed_at_ms: now,
@@ -399,6 +400,48 @@ async fn records_from_a_reach_b_backlog_then_live() {
     assert_eq!(on_a.name.as_deref(), Some("B"));
     assert_eq!(on_a.records_sent, 5);
     assert_eq!(on_a.records_received, 0);
+
+    a.stop().await;
+    b.stop().await;
+    assert_intact(&[&a, &b]);
+}
+
+/// A turn without steering is written as it was before turns had any, and a reader that knows
+/// nothing of steering ignores the field, so hosts of both kinds sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steered_turn_syncs_to_another_host() {
+    let mut a = Host::new("A");
+    let mut b = Host::new("B");
+    let c = a.new_conversation("steered");
+    let plain = a.append_turn(&c.id, FX.bodies.small);
+    let steered = TurnBody {
+        id: new_id(),
+        steering: vec![SteeringMessage {
+            text: "use the blue one instead".into(),
+            at_ms: plain.completed_at_ms,
+        }],
+        ..plain.clone()
+    };
+    let body = serde_json::to_value(&steered).unwrap();
+    (a.store)
+        .append_local(&a.id, RecordKind::Turn, &steered.id, body)
+        .unwrap();
+
+    start_pair(&mut a, &mut b).await;
+    converge(&a, &b, 3, T.timeout()).await;
+    let stored = b.store.turns(&c.id).unwrap();
+    assert!(stored.contains(&steered), "{stored:?}");
+    let shown: Vec<ConversationTurn> = (b.store.turn_rows(&c.id).unwrap().into_iter())
+        .map(Into::into)
+        .collect();
+    assert!(shown.iter().any(|turn| turn.steering == steered.steering));
+    let written = |id: &str| {
+        let records = all_records(&b.store);
+        let record = records.into_iter().find(|r| r.id == id).unwrap();
+        record.body.get("steering").is_some()
+    };
+    assert!(written(&steered.id));
+    assert!(!written(&plain.id));
 
     a.stop().await;
     b.stop().await;

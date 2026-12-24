@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
-use evy_contracts::record::{ToolActivity, TurnBody};
+use evy_contracts::record::{ToolActivity, TurnBody, said};
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +54,10 @@ pub struct HistoryTurn {
 
 impl From<TurnBody> for HistoryTurn {
     fn from(t: TurnBody) -> Self {
+        let asked = said(&t.user_text, &t.steering);
         let mut user_text = match t.scheduled {
-            Some(occurrence) => occurrence.prompt_text(&t.user_text),
-            None => t.user_text,
+            Some(occurrence) => occurrence.prompt_text(&asked),
+            None => asked,
         };
         // The reply stays what the runtime said. The tool record follows the request instead.
         if let Some(note) = tool_note(t.runtime, &t.tool_activity) {

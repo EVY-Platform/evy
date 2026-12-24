@@ -366,6 +366,7 @@ impl SwitchHistory {
                 user_text: turn.user,
                 assistant_text: turn.assistant,
                 tool_activity: turn.tool_activity,
+                steering: Vec::new(),
                 scheduled: None,
                 started_at_ms: completed_at_ms - self.turn_duration_ms,
                 completed_at_ms,

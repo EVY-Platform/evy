@@ -593,6 +593,7 @@ mod tests {
             user_text: t.user_text.clone(),
             assistant_text: origin.into(),
             tool_activity: vec![],
+            steering: Vec::new(),
             scheduled: Some(due.clone()),
             started_at_ms: t.started_at_ms,
             completed_at_ms: t.completed_at_ms,

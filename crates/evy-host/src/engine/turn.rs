@@ -1,7 +1,6 @@
 //! One turn: ensure-session + prompt + record.
 //!
-//! [`Core::take_prompt`] puts a message sent during a turn in line, and [`Core::start_waiting`] runs
-//! it once the turn has ended.
+//! Messages sent while one runs are in [`super::steer`].
 //!
 //! [`Core::admit_prompt`] captures `base`, the conversation's ordered canonical turn ids, allocates
 //! the turn's id and chooses a [`SessionPlan`], which a spawned [`SessionJob`] runs.
@@ -22,11 +21,12 @@ use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 
 use super::approval::Approvals;
 use super::launched::{Launched, ToolCalls};
+use super::steer_state::{Steering, Unannounced};
 use super::texts::TEXT;
-use super::turn_state::{ScheduledTurn, TurnEnd, TurnPhase};
+use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, ToolView, WaitingPrompt};
+use crate::api::{ChunkKind, Event, ToolView};
 use crate::config::Component;
 use crate::fresh::new_id;
 use crate::log::LogSink;
@@ -57,6 +57,13 @@ pub(super) struct Turn {
     pub approvals: Approvals,
     /// The tool calls the stream showed, to find one no check allowed.
     pub calls: ToolCalls,
+    /// The messages I sent about this task while it runs.
+    pub steering: Steering,
+    /// Set until the agent shows that it runs a message it had held.
+    pub unannounced: Option<Unannounced>,
+    /// A turn the native session holds after `base` that was never saved, so the session stays
+    /// dirty.
+    pub unsaved: Option<String>,
 }
 
 impl Turn {
@@ -68,7 +75,7 @@ impl Turn {
         }
     }
 
-    fn started_event(&self) -> Event {
+    pub(super) fn started_event(&self) -> Event {
         Event::TurnStarted {
             conversation_id: self.conversation_id.clone(),
             turn_id: self.turn_id.clone(),
@@ -95,8 +102,8 @@ impl Turn {
         Vec<&mut tokio::sync::oneshot::Sender<CheckReply>>,
     ) {
         let stream = match &mut self.phase {
-            TurnPhase::Streaming { stream, .. } => Some(stream),
-            TurnPhase::Session { .. } | TurnPhase::Attaching { .. } => None,
+            TurnPhase::Streaming { stream, .. } if !self.steering.has_ended() => Some(stream),
+            _ => None,
         };
         (stream, self.approvals.waiting_replies())
     }
@@ -282,58 +289,10 @@ impl SessionJob {
 }
 
 impl Core {
-    /// A message I sent: it starts a turn, or waits in line while one runs.
-    pub(super) fn take_prompt(&mut self, prompt: WaitingPrompt) {
-        if self.turn.is_none() || self.admission_error().is_some() {
-            return self.admit_prompt(prompt.conversation_id, prompt.text, None);
-        }
-        if let Err(prompt) = self.waiting.add(prompt) {
-            self.log
-                .info(Component::Engine, "prompt refused: the line is full");
-            self.emit(Event::PromptRefused {
-                message_id: prompt.message_id,
-                conversation_id: prompt.conversation_id,
-                text: prompt.text,
-            });
-        }
-    }
-
-    pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
-        let line = match self.waiting.withdraw(message_id) {
-            Some(prompt) => format!("message withdrawn in {}", prompt.conversation_id),
-            None => "message not withdrawn: it is not waiting".to_owned(),
-        };
-        self.log.info(Component::Engine, line);
-    }
-
-    /// Starts the front message once nothing runs and EVY takes prompts. Called after every input,
-    /// so the line moves on after a turn, a switch or a restart alike, and never while one of them
-    /// is half done. A message that cannot start is told as failed, and the next one gets its turn.
-    pub(super) fn start_waiting(&mut self) {
-        while self.turn.is_none()
-            && self.admission_error().is_none()
-            && let Some(prompt) = self.waiting.take_front()
-        {
-            self.admit_prompt(prompt.conversation_id, prompt.text, None);
-        }
-    }
-
     /// Starts a turn, when EVY takes prompts. The caller checked that none runs.
-    pub(super) fn admit_prompt(
-        &mut self,
-        conversation_id: String,
-        text: String,
-        scheduled: Option<ScheduledTurn>,
-    ) {
+    pub(super) fn admit_prompt(&mut self, conversation_id: String, text: String, origin: Origin) {
         if let Some(error) = self.admission_error() {
-            self.log
-                .info(Component::Engine, format!("prompt refused: {error}"));
-            self.emit(Event::TurnFailed {
-                conversation_id,
-                error,
-                cancelled: false,
-            });
-            return;
+            return self.refuse_prompt(conversation_id, text, &origin, error);
         }
         let kind = self.kind;
         let loaded = (
@@ -347,12 +306,8 @@ impl Core {
                     Component::Engine,
                     format!("reading {conversation_id}: {e:#}"),
                 );
-                self.emit(Event::TurnFailed {
-                    conversation_id,
-                    error: format!("EVY couldn't read this chat: {e:#}"),
-                    cancelled: false,
-                });
-                return;
+                let error = format!("EVY couldn't read this chat: {e:#}");
+                return self.refuse_prompt(conversation_id, text, &origin, error);
             }
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
@@ -384,36 +339,72 @@ impl Core {
             base_hash,
         };
         let op = self.open_session(job);
-        let is_scheduled = scheduled.is_some();
-        let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
-        self.turn = Some(Turn {
+        let mut turn = self.new_turn(conversation_id, text.clone(), base, op);
+        // Scheduled turns carry no owner instruction, so nothing is extracted for them.
+        if let Origin::Schedule(run) = origin {
+            turn.scheduled = Some(run);
+            self.turn = Some(turn);
+            return;
+        }
+        let event = turn.started_event();
+        self.turn = Some(turn);
+        self.defer_intent(text);
+        self.emit(event);
+    }
+
+    /// A turn for `text` that opens its session as `op`, which also is its generation.
+    pub(super) fn new_turn(
+        &self,
+        conversation_id: String,
+        text: String,
+        base: Vec<String>,
+        op: u64,
+    ) -> Turn {
+        Turn {
             conversation_id,
             turn_id: new_id(),
-            title,
-            user_text: text.clone(),
-            runtime: kind,
+            title: title_from_prompt(&text, self.config.settings.engine().limits.title_chars),
+            user_text: text,
+            runtime: self.kind,
             started_at_ms: self.clock.now_ms(),
             base,
             cancelling: false,
             reply: String::new(),
             phase: TurnPhase::Session { op },
             generation: op,
-            scheduled,
+            scheduled: None,
             tool_activity: Vec::new(),
             last_change: None,
             approvals: Approvals::default(),
             calls: ToolCalls::default(),
-        });
-        // Scheduled turns carry no owner instruction, so nothing is extracted for them.
-        if !is_scheduled {
-            self.defer_intent(text);
-            let event = self
-                .turn
-                .as_ref()
-                .expect("the turn was just admitted")
-                .started_event();
-            self.emit(event);
+            steering: Steering::default(),
+            unannounced: None,
+            unsaved: None,
         }
+    }
+
+    /// EVY does not take the prompt. A message of mine goes back to the app whole.
+    pub(super) fn refuse_prompt(
+        &self,
+        conversation_id: String,
+        text: String,
+        origin: &Origin,
+        error: String,
+    ) {
+        self.log
+            .info(Component::Engine, format!("prompt refused: {error}"));
+        self.emit(match origin {
+            Origin::Owner { message_id } => Event::PromptRefused {
+                message_id: message_id.clone(),
+                conversation_id,
+                text,
+            },
+            Origin::Schedule(_) => Event::TurnFailed {
+                conversation_id,
+                error,
+                cancelled: false,
+            },
+        });
     }
 
     /// Runs `job` for the live turn, as an open of its own when it opens a session.
@@ -713,14 +704,16 @@ impl Core {
             started_at_ms: turn.started_at_ms,
             completed_at_ms,
             tool_activity: turn.tool_activity.clone(),
+            steering: turn.steering.taken.clone(),
             scheduled: (turn.scheduled.as_ref()).map(|run| run.occurrence.clone()),
         };
+        let in_session: Vec<String> = turn.base.iter().chain(&turn.unsaved).cloned().collect();
         // The store writes the conversation only if nothing has saved it yet.
         let result = self.store.commit_turn(
             &self.host_id,
             Some(&turn.conversation_body()),
             &body,
-            &turn.base,
+            &in_session,
             session_id,
             turn.scheduled.as_ref().map(|run| run.version.as_str()),
         );
@@ -793,6 +786,7 @@ impl Core {
 
     /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
+        self.announce_held();
         let Some(turn) = self.retire_turn() else {
             return;
         };

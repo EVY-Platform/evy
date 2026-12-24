@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
-use evy_contracts::record::ToolActivity;
+use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ pub enum Command {
         conversation_id: String,
         text: String,
     },
-    /// Take a message out of the line. Ignored once it has left it.
+    /// Take a message out of the line. Ignored once it has left it or the agent has it.
     WithdrawWaiting {
         message_id: String,
     },
@@ -119,7 +119,15 @@ pub enum Event {
         /// The title a new chat gets from this prompt.
         title: String,
     },
-    /// The line was full (`engine.max_waiting`), so EVY did not take this message.
+    /// The running turn took this waiting message: it left the line and is part of that turn's reply
+    /// from here on. It comes after the turn's end when only then the agent showed that the turn
+    /// had it.
+    PromptSteered {
+        message_id: String,
+        turn_id: String,
+    },
+    /// EVY did not take this message: the line is full (`engine.max_waiting`), or EVY is closing,
+    /// switching, not ready or could not read the chat. The log says which.
     PromptRefused {
         message_id: String,
         conversation_id: String,
@@ -261,6 +269,8 @@ pub struct ConversationTurn {
     pub runtime: RuntimeKind,
     pub scheduled: bool,
     pub tool_activity: Vec<ToolView>,
+    /// What I added while it ran, in order.
+    pub steering: Vec<SteeringMessage>,
 }
 
 /// Runs of one schedule that came due while EVY was closed on every host, waiting for my
@@ -737,7 +747,7 @@ pub struct ActiveTurn {
     pub scheduled: bool,
 }
 
-/// A message I sent while EVY was working, until its turn starts.
+/// A message I sent while EVY was working, until its turn starts or the running one takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WaitingPrompt {
     pub message_id: String,

@@ -38,6 +38,10 @@ impl WaitingLine {
         self.prompts.pop_front()
     }
 
+    pub(super) fn get(&self, message_id: &str) -> Option<&WaitingPrompt> {
+        (self.prompts.iter()).find(|prompt| prompt.message_id == message_id)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.prompts.is_empty()
     }

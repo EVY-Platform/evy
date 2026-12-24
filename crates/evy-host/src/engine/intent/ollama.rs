@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use url::Host;
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
-#[cfg(feature = "test-support")]
 use crate::config::SteerSettings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
@@ -30,7 +29,6 @@ use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{
     Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
 };
-#[cfg(feature = "test-support")]
 use crate::engine::intent::steer::{
     STEER, SteerAbout, SteerQuestion, SteerReader, SteerReading, SteerReply,
 };
@@ -59,7 +57,6 @@ pub(crate) struct OllamaExtractor {
     probe_timeout: Duration,
     limits: IntentLimits,
     page: PageSubjectSettings,
-    #[cfg(feature = "test-support")]
     steer: SteerSettings,
     http: reqwest::Client,
 }
@@ -155,7 +152,6 @@ impl OllamaExtractor {
             probe_timeout: timing.request_timeout,
             limits: engine.intent.limits,
             page: engine.page_subject.clone(),
-            #[cfg(feature = "test-support")]
             steer: engine.steer.clone(),
             http,
         }
@@ -288,12 +284,10 @@ impl OllamaExtractor {
     /// Whether the new message is about the task in hand. Every failure reads as
     /// [`SteerAbout::Unsure`] with its reason code; a message that does not fit is never
     /// shortened and never sent.
-    #[cfg(feature = "test-support")]
     pub(crate) async fn read_steer(&self, question: &SteerQuestion) -> SteerReading {
         self.ask_steer(question).await.into()
     }
 
-    #[cfg(feature = "test-support")]
     async fn ask_steer(&self, question: &SteerQuestion) -> Result<SteerAbout, Failure> {
         let chat = STEER.chat();
         let limits = &self.steer.limits;
@@ -413,7 +407,6 @@ impl PageNamer for OllamaExtractor {
     }
 }
 
-#[cfg(feature = "test-support")]
 #[async_trait]
 impl SteerReader for OllamaExtractor {
     async fn read(&self, question: SteerQuestion) -> SteerReading {

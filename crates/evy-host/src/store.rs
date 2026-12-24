@@ -116,6 +116,7 @@ impl From<TurnRow> for ConversationTurn {
             runtime: turn.runtime,
             scheduled: turn.scheduled.is_some(),
             tool_activity: turn.tool_activity.into_iter().map(ToolView::from).collect(),
+            steering: turn.steering,
         }
     }
 }

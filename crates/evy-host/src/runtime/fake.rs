@@ -128,6 +128,8 @@ pub struct FakeSessionFiles {
     pub prompted_file: String,
     /// Each message a running turn took to steer it, one JSON string per line.
     pub steered_file: String,
+    /// Each message the agent kept to run once the running turn ends, one JSON string per line.
+    pub kept_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -205,6 +207,8 @@ pub enum FakeSteering {
     /// The method answers `promptRequired`. The command's text runs as a prompt of its own once the
     /// running turn ended.
     Queues,
+    /// As `Takes`, but the command is answered only once the running turn ended.
+    TakesLate,
     /// Both answer something the client does not know.
     Unrecognised,
     /// The method is not advertised and does not exist.
@@ -454,6 +458,10 @@ pub fn steered_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.steered_file)
 }
 
+pub fn kept_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.kept_file)
+}
+
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
@@ -473,6 +481,17 @@ pub enum FakeOpen {
     Die,
     /// The agent refuses the open before the hook attaches, as for an unknown session.
     Refuse,
+}
+
+/// The messages the agent wrote to `path`, one JSON string per line.
+fn recorded(path: &std::path::Path) -> Result<Vec<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => (text.lines())
+            .map(|line| serde_json::from_str(line).context("reading a recorded message"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 type StopHook = Arc<dyn Fn() + Send + Sync>;
@@ -661,13 +680,12 @@ impl FakeAdapter {
 
     /// The messages running turns took to steer them, in order.
     pub fn steered(&self) -> Result<Vec<String>> {
-        match std::fs::read_to_string(steered_path(&self.state_dir)) {
-            Ok(text) => (text.lines())
-                .map(|line| serde_json::from_str(line).context("reading a steered message"))
-                .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e).context("reading the steered messages"),
-        }
+        recorded(&steered_path(&self.state_dir))
+    }
+
+    /// The messages the agent kept to run once the running turn ends, in order.
+    pub fn kept(&self) -> Result<Vec<String>> {
+        recorded(&kept_path(&self.state_dir))
     }
 
     /// The next `stop` says it left the processes `pids` running.

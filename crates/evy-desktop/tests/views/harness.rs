@@ -314,6 +314,7 @@ pub(crate) fn add_turn(
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,

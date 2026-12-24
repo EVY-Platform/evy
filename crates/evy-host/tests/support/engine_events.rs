@@ -77,9 +77,9 @@ impl TurnReply {
     }
 }
 
-/// What answers a `SendPrompt`: `TurnStarted`, or `TurnFailed` when the prompt is refused.
+/// What answers a `SendPrompt` while no turn runs: `TurnStarted`, or `PromptRefused`.
 pub(crate) fn is_admission(e: &Event) -> bool {
-    matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. })
+    matches!(e, Event::TurnStarted { .. } | Event::PromptRefused { .. })
 }
 
 pub(crate) fn is_turn_end(e: &Event, conversation_id: &str) -> bool {

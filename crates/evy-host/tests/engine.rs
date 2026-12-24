@@ -31,7 +31,7 @@ use evy_host::api::{
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
-use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
+use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
     Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
 };
@@ -75,12 +75,17 @@ mod lifecycle;
 mod peers;
 #[path = "engine/schedules.rs"]
 mod schedules;
+#[path = "engine/scripts.rs"]
+mod scripts;
+#[path = "engine/steer.rs"]
+mod steer;
 #[path = "engine/switching.rs"]
 mod switching;
 #[path = "engine/turns.rs"]
 mod turns;
 #[path = "engine/waiting.rs"]
 mod waiting;
+use scripts::{counted_intent, scripted_intent, scripted_pages};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -535,6 +540,8 @@ struct Opts {
     pages: Option<PageScript>,
     /// Answers the classifier (none: no classifier, so the decision table alone decides).
     classifier: Option<ClassifierScript>,
+    /// Reads what a message sent during a task is about (none: no reader, so none steers).
+    steer: Option<SteerScript>,
     /// Load the packaged classifier with the native library from this folder instead.
     packaged_classifier: Option<PathBuf>,
 }
@@ -572,6 +579,7 @@ impl Default for Opts {
             intent: None,
             pages: Some(scripted_pages().0),
             classifier: None,
+            steer: None,
             packaged_classifier: None,
         }
     }
@@ -618,6 +626,9 @@ impl Host {
         }
         if let Some(script) = opts.classifier {
             parts = parts.with_classifier_script(script);
+        }
+        if let Some(script) = opts.steer {
+            parts = parts.with_steer_script(script);
         }
         if let Some(library) = opts.packaged_classifier {
             config.classifier_library = Some(library);
@@ -804,12 +815,21 @@ impl Host {
             .conversation_id
     }
 
+    /// Sends a message EVY refuses: it comes back whole. Returns the reason the log gives.
     async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
         self.send_prompt(conversation_id, text);
         match self.wait_event(is_admission).await {
-            Event::TurnFailed { error, .. } => error,
+            Event::PromptRefused { text: back, .. } => assert_eq!(back, text),
             other => panic!("prompt was admitted: {other:?}"),
         }
+        let why = "prompt refused: ";
+        let log = self
+            .wait_event(|e| matches!(e, Event::Log(l) if l.message.starts_with(why)))
+            .await;
+        let Event::Log(line) = log else {
+            unreachable!()
+        };
+        line.message.trim_start_matches(why).to_owned()
     }
 
     async fn wait_chunk(&mut self, conversation_id: &str) {
@@ -1062,6 +1082,7 @@ fn remote_turn(
         user_text: user.into(),
         assistant_text: assistant.into(),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: completed_at_ms - FX.remote_turn.duration_ms,
         completed_at_ms,
@@ -1415,53 +1436,7 @@ fn short_approvals() -> Opts {
     })
 }
 
-/// The scripted page namer: each fixture site's subject, by the address's site; the slow site
-/// never answers. Counts the sites it was asked about.
-fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&asked);
-    let script: PageScript = Arc::new(move |address: &str, _title: Option<&str>| {
-        let url = url::Url::parse(address).expect("an address");
-        let host = url.host_str().unwrap_or_default();
-        let site = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        };
-        seen.lock().unwrap().push(site.clone());
-        if site == FX.approvals.slow_site {
-            return Box::pin(std::future::pending());
-        }
-        let answer = FX.approvals.page_subjects.get(&site).cloned().flatten();
-        Box::pin(std::future::ready(answer))
-    });
-    (script, asked)
-}
-
-fn scripted_intent() -> IntentScript {
-    Arc::new(|text: &str| {
-        let answer = FX
-            .approvals
-            .intents
-            .values()
-            .find(|case| case.text == text)
-            .map(|case| case.candidates.to_string());
-        Box::pin(std::future::ready(answer))
-    })
-}
-
 /// What the permission database of the host in `dir` recorded.
 fn permission_records(dir: &Path) -> PermissionRecords {
     PermissionRecords::open(&DataLayout::new(dir).permissions_db()).unwrap()
-}
-
-fn counted_intent(
-    answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
-) -> (IntentScript, Arc<AtomicUsize>) {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&calls);
-    let script: IntentScript = Arc::new(move |text| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(answer(text)))
-    });
-    (script, calls)
 }

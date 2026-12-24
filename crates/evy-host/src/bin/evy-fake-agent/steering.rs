@@ -2,12 +2,13 @@
 //! second `session/prompt` that starts with a command. What becomes of the message is
 //! `evy_host::runtime::fake::FakeSteering`.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol_schema::v1::{PromptResponse, SessionUpdate, StopReason};
 use evy_contracts::{ACP, RPC, fill};
-use evy_host::runtime::fake::{FAKE, FakeSteering, steered_path};
+use evy_host::runtime::fake::{FAKE, FakeSteering, kept_path, steered_path};
 use serde_json::{Value, json};
 
 use crate::wire::{RpcResult, notify_update, respond, text_chunk, to_value};
@@ -56,6 +57,13 @@ pub(crate) fn is_command(message: &Value) -> bool {
     commanded(message).is_some()
 }
 
+/// Appends `text` as one JSON string on a line of its own.
+fn record(path: &Path, text: &str) {
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options.create(true).append(true).open(path).unwrap();
+    std::io::Write::write_all(&mut file, format!("{}\n", json!(text)).as_bytes()).unwrap();
+}
+
 impl Agent {
     pub(crate) fn steering(&self) -> FakeSteering {
         self.args.steering.unwrap_or(FakeSteering::Unadvertised)
@@ -69,12 +77,7 @@ impl Agent {
     }
 
     fn record_steered(&self, text: &str) {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(steered_path(&self.args.state_dir))
-            .unwrap();
-        std::io::Write::write_all(&mut file, format!("{}\n", json!(text)).as_bytes()).unwrap();
+        record(&steered_path(&self.args.state_dir), text);
     }
 
     pub(crate) fn steer_by_method(&self, message: &Value) -> RpcResult {
@@ -86,7 +89,7 @@ impl Agent {
         }
         let running = self.running(message)?;
         match self.steering() {
-            FakeSteering::Takes => running.with(|running| {
+            FakeSteering::Takes | FakeSteering::TakesLate => running.with(|running| {
                 if !running {
                     return outcome("promptRequired");
                 }
@@ -132,12 +135,23 @@ impl Agent {
                     return;
                 }
             }
-            FakeSteering::Queues => {}
+            FakeSteering::Queues | FakeSteering::TakesLate => {
+                record(&kept_path(&self.args.state_dir), &text);
+            }
         }
+        let notice = fill(&texts.taken, &[("text", &text)]);
+        let session = session.to_owned();
         message["params"]["prompt"][0]["text"] = text.into();
         tokio::spawn(async move {
             while running.with(|running| running) {
                 pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
+            }
+            if self.steering() == FakeSteering::TakesLate {
+                notify_update(
+                    &session,
+                    SessionUpdate::AgentMessageChunk(text_chunk(&notice)),
+                );
+                return respond(&id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
             }
             self.start_prompt(&id, &message);
         });

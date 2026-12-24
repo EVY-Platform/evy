@@ -434,6 +434,7 @@ fn add_turn(
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: at - 2_000,
         completed_at_ms: at,

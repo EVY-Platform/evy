@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use super::clock::Clock;
 use super::history::Gate;
+use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
 use crate::config::HostConfig;
 use crate::host_rank::HostRank;
@@ -45,6 +46,8 @@ pub struct EngineParts {
     pub(super) intent: Arc<dyn IntentExtractor>,
     /// Names what a web page is about, once per site.
     pub(super) pages: Arc<dyn PageNamer>,
+    /// Reads whether a message sent during a task is about it.
+    pub(super) steer: Arc<dyn SteerReader>,
     pub(super) classifier: ClassifierSource,
 }
 
@@ -71,6 +74,7 @@ impl EngineParts {
             clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
             pages: Arc::new(intent::Unavailable),
+            steer: Arc::new(intent::Unavailable),
             classifier: ClassifierSource::Absent,
         }
     }
@@ -97,9 +101,10 @@ impl EngineParts {
             ))),
             SyncConfig::from_host_config(config),
         )
-        // The one place the intent extractor and the page namer are chosen: the agent's
-        // model on the Ollama on this machine only. Extraction runs once per interactive turn
-        // that uses a native tool; naming once per site a browser step opens.
+        // The one place the intent extractor, the page namer and the steer reader are chosen: the
+        // agent's model on the Ollama on this machine only. Extraction runs once per interactive
+        // turn that uses a native tool, and again after each message that joins the turn; naming
+        // once per site a browser step opens; the steer reader once per message sent during a task.
         .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
             &config.settings,
         )))
@@ -120,7 +125,14 @@ impl EngineParts {
     }
 
     fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
-        self.with_intent(local.clone()).with_page_namer(local)
+        self.with_intent(local.clone())
+            .with_page_namer(local.clone())
+            .with_steer_reader(local)
+    }
+
+    pub(crate) fn with_steer_reader(mut self, steer: Arc<dyn SteerReader>) -> Self {
+        self.steer = steer;
+        self
     }
 
     pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {

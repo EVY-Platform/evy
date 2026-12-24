@@ -53,6 +53,13 @@ impl EngineParts {
     pub fn with_intent_script(self, script: IntentScript) -> Self {
         self.with_intent(Arc::new(Scripted(script)))
     }
+
+    /// Answer whether a message sent during a task is about it from a script instead of a model,
+    /// for tests.
+    #[must_use]
+    pub fn with_steer_script(self, script: SteerScript) -> Self {
+        self.with_steer_reader(Arc::new(script))
+    }
 }
 
 /// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
@@ -78,7 +85,7 @@ impl PageNamer for ScriptedPages {
     }
 }
 
-/// A steer reader answering from a script, for tests.
+/// A steer reader answering from a script, for tests (see `EngineParts::with_steer_script`).
 #[async_trait]
 impl SteerReader for SteerScript {
     async fn read(&self, question: SteerQuestion) -> SteerReading {

@@ -10,6 +10,7 @@
     "opens_file": "opens.json",
     "prompted_file": "prompted",
     "steered_file": "steered",
+    "kept_file": "kept",
     "corrupt": "{ this is not a session",
     "user_role": "user",
     "assistant_role": "assistant"

@@ -4,7 +4,7 @@ use evy_host::api::WaitingPrompt;
 
 use super::*;
 
-fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
+pub(super) fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
     WaitingPrompt {
         message_id: new_id(),
         conversation_id: conversation_id.to_owned(),
@@ -13,7 +13,7 @@ fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
 }
 
 impl Host {
-    fn send_message(&self, message: &WaitingPrompt) {
+    pub(super) fn send_message(&self, message: &WaitingPrompt) {
         self.send(Command::SendPrompt {
             message_id: message.message_id.clone(),
             conversation_id: message.conversation_id.clone(),
@@ -22,7 +22,7 @@ impl Host {
     }
 
     /// Waits until exactly `messages` are in line, in this order.
-    async fn wait_line(&mut self, messages: &[&WaitingPrompt]) -> HostSnapshot {
+    pub(super) async fn wait_line(&mut self, messages: &[&WaitingPrompt]) -> HostSnapshot {
         self.wait_snap(&format!("the line {messages:?}"), |s| {
             s.waiting.iter().eq(messages.iter().copied())
         })
@@ -30,7 +30,7 @@ impl Host {
     }
 
     /// Runs `message`, which starts next, to its end.
-    async fn run_next(&mut self, message: &WaitingPrompt) -> TurnReply {
+    pub(super) async fn run_next(&mut self, message: &WaitingPrompt) -> TurnReply {
         self.wait_started().await;
         let Event::TurnStarted {
             conversation_id,
@@ -49,7 +49,7 @@ impl Host {
     }
 
     /// [`Self::run_next`], for a message the agent echoes.
-    async fn echoes_next(&mut self, message: &WaitingPrompt) -> TurnReply {
+    pub(super) async fn echoes_next(&mut self, message: &WaitingPrompt) -> TurnReply {
         let reply = self.run_next(message).await;
         assert_eq!(reply.ok(), FAKE.replies.echo(&message.text));
         reply

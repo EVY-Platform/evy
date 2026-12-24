@@ -56,6 +56,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     )
 });
 
+const CORRECTION: &str = "Make it a steamboat instead.";
+
 fn free_loopback_addr() -> SocketAddr {
     let socket = UdpSocket::bind(FX.loopback).unwrap();
     socket.local_addr().unwrap()
@@ -307,24 +309,28 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     .await;
     host.send_prompt(Some(&conv), &FX.refused_prompt);
     let refused = host
-        .wait_event(
-            "refused prompt",
-            TIMING.timeout(),
-            |e| matches!(e, Event::TurnFailed { conversation_id, .. } if conversation_id == &conv),
-        )
+        .wait_event("refused prompt", TIMING.timeout(), |e| {
+            matches!(e, Event::PromptRefused { .. })
+        })
         .await;
-    match refused {
-        Event::TurnFailed {
-            error, cancelled, ..
-        } => {
-            assert!(!cancelled, "{error}");
-            assert!(
-                error.contains("switching to Hermes"),
-                "refusal should say why: {error}"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    let Event::PromptRefused {
+        conversation_id,
+        text,
+        ..
+    } = refused
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (conversation_id, text),
+        (conv.clone(), FX.refused_prompt.clone())
+    );
+    host.wait_event(
+        "why it was refused",
+        TIMING.timeout(),
+        |e| matches!(e, Event::Log(line) if line.message.contains("switching to Hermes")),
+    )
+    .await;
 
     rig.hold.release();
     let story = host.finish(&conv, start, began).await;
@@ -459,4 +465,56 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
 
     host.shutdown().await;
     rig.guard.assert_none_left().await;
+}
+
+/// The correction reaches the task in the middle of its reply: what the model said stays, the
+/// reply follows the correction in the same turn, and no text of the agent's bridge appears.
+async fn a_task_is_steered_mid_reply(kind: RuntimeKind) {
+    let mut rig = Rig::start(kind).await;
+    let host = &mut rig.host;
+    let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
+
+    host.send_prompt(Some(&conv), CORRECTION);
+    host.wait_event("the task takes the correction", TIMING.live(), |e| {
+        matches!(e, Event::PromptSteered { .. })
+    })
+    .await;
+    assert_eq!(rig.hold.open(), 1, "the task was restarted");
+    assert!(host.snapshot.borrow().waiting.is_empty());
+
+    rig.hold.release();
+    let reply = host.finish(&conv, start, began).await;
+    let after = (reply.ok().strip_prefix(&LIVE.held.whole()))
+        .unwrap_or_else(|| panic!("the reply under way was changed: {reply:?}"));
+    // Hermes sends the reply to a late correction twice
+    // (docs/upstream/hermes-structured-steering.md).
+    let mut answers = after.split("\n\n").map(str::trim);
+    assert!(
+        answers.all(|answer| answer == LIVE.other_answer),
+        "{reply:?}"
+    );
+    assert_eq!(rig.model.messages_for(CORRECTION).len(), 1);
+
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns.len(), 1, "the correction ran as a turn of its own");
+    assert_eq!(turns[0].user_text, LIVE.held.prompt);
+    let steering: Vec<&str> = (turns[0].steering.iter())
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(steering, [CORRECTION]);
+
+    host.shutdown().await;
+    rig.guard.assert_none_left().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+async fn a_pi_task_is_steered_mid_reply() {
+    a_task_is_steered_mid_reply(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+async fn a_hermes_task_is_steered_mid_reply() {
+    a_task_is_steered_mid_reply(RuntimeKind::Hermes).await;
 }

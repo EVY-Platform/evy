@@ -42,6 +42,8 @@ A steer that arrives after the last tool result becomes a follow-up inside the s
 
 `_final_remainder` (`acp_adapter/gateway_reply.py`) compares the final text, which is the follow-up's alone, with everything the admission streamed. It is no continuation of that, so the whole text is sent again.
 
+**What EVY does until then.** EVY shows and saves the reply as Hermes sent it, so a turn that a late message steered can read "Noted." and then "Noted." again. It does not remove the second copy: a model may repeat itself, and only Hermes knows which it is.
+
 **Ask.** Close the streamed segment when a follow-up starts, as `message.interim` does.
 
 ## 3. A queued prompt can start before the prompt ahead of it is answered

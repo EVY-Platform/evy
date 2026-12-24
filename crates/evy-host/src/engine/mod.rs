@@ -5,7 +5,7 @@
 //! promptly and a late answer for an abandoned operation is recognised and dropped.
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
-//! (`waiting.rs`). Starting, stopping and restarting the runtime is in `supervise.rs`, runtime
+//! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in `supervise.rs`, runtime
 //! switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
 //! `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
@@ -29,7 +29,10 @@ mod records;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;
+mod shutdown;
 mod sources;
+mod steer;
+mod steer_state;
 mod supervise;
 mod switch;
 mod switch_state;
@@ -96,6 +99,7 @@ pub(crate) fn force_contracts() {
     LazyLock::force(&grants::PERMISSION_STORE);
     LazyLock::force(&intent::contract::INTENT);
     LazyLock::force(&intent::contract::PAGE_SUBJECT);
+    LazyLock::force(&intent::steer::STEER);
     LazyLock::force(&facts::contract::TOOL_FACTS);
     LazyLock::force(&TEXT);
     classifier::force_contracts();
@@ -351,6 +355,8 @@ fn start_inner<T>(
         runtime: Runtime::Stopped,
         turn: None,
         waiting,
+        held: None,
+        steer_reader: parts.steer,
         switch: None,
         restart_failures: 0,
         closing: None,
@@ -405,6 +411,20 @@ enum TaskMsg {
         conn_id: Option<u64>,
         /// An error is a failure's reason code only.
         result: Result<(String, intent::Candidates), String>,
+    },
+    /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
+    SteerRead {
+        generation: u64,
+        conn_id: Option<u64>,
+        message_id: String,
+        result: intent::steer::SteerReading,
+    },
+    /// What the agent did with the message `message_id`, given to the turn `generation`.
+    Steered {
+        generation: u64,
+        conn_id: u64,
+        message_id: String,
+        steered: crate::acp::Steered,
     },
     /// What the local model named a site's subject. An error is a failure's reason code only.
     PageSubject {
@@ -517,6 +537,9 @@ pub(crate) struct Core {
     turn: Option<Turn>,
     /// The messages I sent while a turn ran.
     waiting: WaitingLine,
+    /// The waiting message the agent runs by itself once the active turn ends.
+    held: Option<steer_state::HeldPrompt>,
+    steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
@@ -558,6 +581,7 @@ impl Core {
                 break exit;
             }
             self.continue_switch();
+            self.steer_next();
             self.start_waiting();
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
@@ -660,6 +684,9 @@ impl Core {
     async fn next_input(&mut self) -> Input {
         let conn = self.conn().cloned();
         let deadline = self.next_deadline();
+        if let Some(end) = (self.turn.as_mut()).and_then(|turn| turn.steering.take_end()) {
+            return Input::Turn(Some(TurnEvent::Done(end)));
+        }
         let (stream, waiting) = match self.turn.as_mut() {
             Some(turn) => turn.watch(),
             None => (None, Vec::new()),
@@ -687,9 +714,12 @@ impl Core {
             Input::Command(None) => return Some(Exit::Abort("every command sender was dropped")),
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
-            Input::Turn(event) => return self.on_turn_event(event),
+            Input::Turn(event) => return self.on_stream_event(event),
             Input::Tool(Some(request)) => self.on_tool_request(request),
-            Input::Permission(Some(request)) => self.on_permission(request),
+            Input::Permission(Some(request)) => {
+                self.announce_held();
+                self.on_permission(request);
+            }
             Input::Tool(None) | Input::Permission(None) => {
                 return Some(Exit::Abort("the tool server stopped"));
             }
@@ -763,6 +793,18 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
+            TaskMsg::SteerRead {
+                generation,
+                conn_id,
+                message_id,
+                result,
+            } => self.on_steer_read(generation, conn_id, &message_id, result),
+            TaskMsg::Steered {
+                generation,
+                conn_id,
+                message_id,
+                steered,
+            } => self.on_steered(generation, conn_id, &message_id, steered),
             TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified {
@@ -831,7 +873,8 @@ impl Core {
         if self.scheduler.tick_at <= now
             && let Some(due) = self.tick_scheduler()
         {
-            self.admit_prompt(due.conversation_id, due.prompt, Some(due.turn));
+            let origin = turn_state::Origin::Schedule(due.turn);
+            self.admit_prompt(due.conversation_id, due.prompt, origin);
         }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
@@ -1069,60 +1112,6 @@ impl Core {
                 .warn(Component::Engine, format!("peer not removed: {e:#}")),
         }
         self.schedule_refresh();
-    }
-
-    /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
-    /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
-    /// release the lock. Ollama keeps running.
-    async fn shutdown(&mut self) {
-        if let Some(turn) = self.retire_turn() {
-            self.emit(Event::TurnFailed {
-                conversation_id: turn.conversation_id,
-                error: "EVY closed before finishing this reply.".to_owned(),
-                cancelled: true,
-            });
-        }
-        // Abort in-flight work (a launch task drops its connection, which kills the child).
-        self.tasks.shutdown().await;
-        self.switch = None;
-        if let Some(conn) = self.take_conn() {
-            conn.shutdown(self.config.settings.engine().stop_grace)
-                .await;
-        }
-        // Both, not only the current one: a switch in flight, or a rollback whose stop failed, can
-        // leave the other runtime running. Stopping one that never ran is quick and quiet.
-        for kind in [self.kind, self.kind.other()] {
-            if let Err(e) = self.adapter(kind).stop().await {
-                self.log
-                    .warn(Component::Engine, format!("stopping {kind}: {e:#}"));
-            }
-        }
-        self.model.shutdown().await;
-        if let Some(sync) = self.sync.take() {
-            sync.shutdown().await;
-        }
-        self.runtime = Runtime::Stopped;
-        self.history.join().await;
-        self.lock.take();
-        self.log.info(Component::Engine, "stopped");
-        self.drain_logs();
-        self.publish();
-    }
-
-    /// Drops everything at once, as if the process died: children are killed, nothing more is
-    /// committed. A history read already running is still awaited: the lock must outlive it.
-    async fn abort(&mut self, why: &str) {
-        self.log
-            .warn(Component::Engine, format!("stopping abruptly: {why}"));
-        self.tasks.abort_all();
-        self.turn = None;
-        self.runtime = Runtime::Stopped;
-        self.switch = None;
-        self.sync.take();
-        self.history.join().await;
-        self.lock.take();
-        self.drain_logs();
-        self.publish();
     }
 }
 

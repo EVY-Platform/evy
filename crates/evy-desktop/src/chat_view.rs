@@ -482,6 +482,7 @@ impl ChatView {
                         runtime: active.runtime,
                         scheduled: active.scheduled,
                         tool_activity: active.tools,
+                        steering: Vec::new(),
                     });
                 }
                 self.refresh(cx);
@@ -510,7 +511,7 @@ impl ChatView {
             Event::PromptRefused { text, .. } => self.take_back(text, window, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
-            Event::Log(_) => {}
+            Event::PromptSteered { .. } | Event::Log(_) => {}
         }
         cx.notify();
     }

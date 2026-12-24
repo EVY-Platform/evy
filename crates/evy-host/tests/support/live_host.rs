@@ -104,8 +104,12 @@ impl Host {
                     &config.settings,
                     &config.layout(),
                 )));
-                Engine::start_with_observed(config, EngineParts::new(adapters, model, *sync))
-                    .expect("engine start")
+                // The scripted model reads no message: whatever is sent during a task is about it.
+                let parts =
+                    EngineParts::new(adapters, model, *sync).with_steer_script(Arc::new(|_, _| {
+                        Box::pin(std::future::ready(Some("now".to_owned())))
+                    }));
+                Engine::start_with_observed(config, parts).expect("engine start")
             }
         };
         assert_eq!(handle.snapshot.borrow().host_id, dir.host_id);
