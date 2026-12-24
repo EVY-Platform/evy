@@ -2,6 +2,7 @@
 # and scripts/lib/test-modules.awk.
 # Each is a function; `report` prints a violation as `file\034line\034id\034what`.
 #
+# TEST_FILE in the environment is the pattern of scripts/lib/common.sh for test files (T3).
 # -v upstream=<file> lists the files of docs/upstream (W4).
 # -v counts=<file> receives, for W3 and S2, `lines\034path\034<n>` for each file and
 # `<kind>\034path\034<n>\034<line of the last>` for each kind of suppression in it.
@@ -226,7 +227,7 @@ function test_module(    size) {
 # or panics. `env!` is a constant of the build.
 function environment_read() {
     if (path == "crates/test-support/src/environment.rs") return
-    if (!in_test && path !~ /^crates\/(test-support|[^\/]+\/tests)\// && path !~ /\/tests(\.rs$|\/)/) return
+    if (!in_test && path !~ ENVIRON["TEST_FILE"]) return
     if (code ~ /(^|[^A-Za-z0-9_])(env::(\{.*)?(var|vars|var_os|vars_os)|option_env!)([^A-Za-z0-9_]|$)/)
         report("T3", "test code reads the environment")
 }

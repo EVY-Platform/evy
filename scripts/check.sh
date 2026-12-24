@@ -8,7 +8,7 @@
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
 # --changed also checks what this branch changes: the coverage of its lines (diff-cover), its tests, run
-# again and again (stress), and its lines in the permission engine, each broken in turn (mutants).
+# again and again (stress), and its lines in the files .cargo/mutants.toml names, each broken in turn (mutants).
 #
 # Those and the rules compare with <ref>, as CI does with the pull request's base. By default it is what
 # scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's

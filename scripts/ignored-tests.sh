@@ -13,15 +13,19 @@
 set -euo pipefail
 export LC_ALL=C
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
+cd "$ROOT"
 MANUAL=scripts/manual-tests.json
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 failures=0
-violation() {
-    echo "$1  T2: $2. Fix: $3. Not: $4. See docs/rules.md#t2" >&2
+# unrun <file:line> <what is wrong> <the right fix> <the wrong one>
+unrun() {
+    violation "$1" T2 "$2" "$3" "$4" >&2
     failures=$((failures + 1))
 }
 
@@ -84,7 +88,7 @@ while IFS=$'\t' read -r at job command; do
     done
     [ -n "$profile" ] || unknown="$unknown no --profile"
     if [ -n "$unknown" ]; then
-        violation "$at" "$job runs ignored tests in a way this check cannot read (${unknown# })" \
+        unrun "$at" "$job runs ignored tests in a way this check cannot read (${unknown# })" \
             "select them with a profile of .config/nextest.toml" "a second copy of the filter on the command line"
         continue
     fi
@@ -104,19 +108,19 @@ jq -r 'keys[]' "$MANUAL" | sort >"$TMP/manual"
 echo "$MANUAL: $(awk 'END { print NR }' "$TMP/manual") tests run by hand"
 
 while IFS= read -r name; do
-    violation "$(where "$name")" "no CI job runs the ignored test \"$name\"" \
+    unrun "$(where "$name")" "no CI job runs the ignored test \"$name\"" \
         "make it run by default, or select it in the profile of a job that has what it needs (.config/nextest.toml)" \
         "an entry in $MANUAL for a test a runner could run"
 done < <(sort -u "$TMP/run" "$TMP/manual" | comm -23 "$TMP/ignored" -)
 while IFS= read -r name; do
-    violation "$MANUAL:1" "no ignored test is called \"$name\"" "delete the entry, or give it the test's new name" \
+    unrun "$MANUAL:1" "no ignored test is called \"$name\"" "delete the entry, or give it the test's new name" \
         "keeping it for later"
 done < <(comm -23 "$TMP/manual" "$TMP/ignored")
 while IFS= read -r name; do
-    violation "$MANUAL:1" "a CI job runs \"$name\"" "delete the entry" "taking the test out of the job"
+    unrun "$MANUAL:1" "a CI job runs \"$name\"" "delete the entry" "taking the test out of the job"
 done < <(comm -12 "$TMP/manual" "$TMP/run")
 while IFS= read -r name; do
-    violation "$MANUAL:1" "\"$name\" has no reason" "say what it needs that no runner has" "a filler reason"
+    unrun "$MANUAL:1" "\"$name\" has no reason" "say what it needs that no runner has" "a filler reason"
 done <"$TMP/unexplained"
 
 [ "$failures" = 0 ]

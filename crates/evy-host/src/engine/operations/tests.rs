@@ -401,6 +401,12 @@ fn operations_unknown_result_can_be_reconciled() {
         .record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)
         .unwrap();
     assert_eq!(store.unresolved().unwrap(), [send.id()]);
+    // Still unknown is no news: the history does not repeat it.
+    let audit = audit_dump(&store);
+    store
+        .record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)
+        .unwrap();
+    assert_eq!(audit_dump(&store), audit);
     store
         .record_outcome(
             send.id(),
@@ -581,4 +587,43 @@ fn operations_unavailable_storage_pauses_protected_work() {
 
     assert_eq!(store.state(send.id()).unwrap(), None);
     assert!(dispatch(&store, &send, &authority, FX.now_ms).is_ok());
+}
+
+/// An operation that needed both checks is named by the one for its effect, and its dispatch by what
+/// covered that check.
+#[test]
+fn operations_dispatch_is_recorded_under_the_check_for_its_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let authority = [
+        (Kind::Access, prompt()),
+        (Kind::Action, Authority::OwnerRequest),
+    ];
+    for (operation, expected) in [
+        (op("read-1", "inbox_read"), (Kind::Access, Source::Prompt)),
+        (op("send-1", "send"), (Kind::Action, Source::OwnerRequest)),
+    ] {
+        dispatch(&store, &operation, &authority, FX.now_ms).unwrap();
+        let (kind, source): (String, String) = (store.lock())
+            .query_row(
+                "SELECT kind, source FROM audit WHERE operation = ?1 AND outcome = ?2",
+                params![operation.id(), word(&AuditOutcome::Dispatched)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((kind, source), (word(&expected.0), word(&expected.1)));
+    }
+}
+
+#[test]
+fn operations_denial_names_who_prohibited_it() {
+    let category = category(&op("send-1", "send"));
+    for (reason, source) in [
+        (Reason::OwnerProhibited, Source::OwnerRequest),
+        (Reason::ScheduledMutation, Source::Policy),
+    ] {
+        let event = Event::denied(category.clone(), AuditReason::Policy(reason));
+        assert_eq!(event.source, source, "{reason:?}");
+        assert_eq!(event.verdict, Verdict::Denied);
+    }
 }

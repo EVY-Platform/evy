@@ -7,26 +7,9 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-# A git hook that runs this must not point it at the real repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX CARGO_TARGET_DIR EVY_BASE
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-REPO=$TMP/repo
+# shellcheck source=scripts/lib/test-harness.sh
+. "$ROOT/scripts/lib/test-harness.sh"
 export STUB=$TMP/stub
-failures=0
-tests=0
-
-flunk() {
-    echo "test-gates-test: $*" >&2
-    failures=$((failures + 1))
-}
-
-commit() {
-    git add -A
-    git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm "$1" --allow-empty
-}
 
 # The stand-in: `nextest list` prints the tests, `nextest run` and `mutants` write their arguments
 # down and end as $STUB/status says. With -E it lists $STUB/count tests.
@@ -46,7 +29,7 @@ case "$1 $2" in
     "mutants --in-diff")
         echo "$*" >>"$STUB/ran"
         mkdir -p target/mutants-report/mutants.out
-        cp "$STUB/missed.txt" target/mutants-report/mutants.out/
+        [ ! -e "$STUB/missed.txt" ] || cp "$STUB/missed.txt" "$STUB/timeout.txt" target/mutants-report/mutants.out/
         exit "$(cat "$STUB/status")"
         ;;
     *) exit 99 ;;
@@ -66,11 +49,11 @@ suites() {
 }
 
 mkdir -p "$REPO"/{scripts/lib,.config,.cargo,.github/workflows,config/fixtures} \
-    "$REPO"/crates/{a,test-support}/src "$REPO"/crates/a/{src/engine/deep,src/bin/tool,tests/engine,tests/support}
+    "$REPO"/crates/{a,test-support}/src "$REPO"/crates/a/{src/engine/deep,src/bin/tool,tests/engine,tests/support,examples/bench}
 cd "$REPO"
 git init -q -b main
 cp "$ROOT"/scripts/{ignored-tests,stress-changed,mutants-changed}.sh scripts/
-cp "$ROOT"/scripts/lib/{base-branch.sh,diff-lines.sh,source-lines.awk,test-modules.awk,changed-tests.awk} scripts/lib/
+cp "$ROOT"/scripts/lib/{common.sh,base-branch.sh,diff-lines.sh,source-lines.awk,test-modules.awk,changed-tests.awk} scripts/lib/
 cat >.cargo/mutants.toml <<'END'
 examine_globs = [
     "crates/a/src/engine.rs",
@@ -83,24 +66,18 @@ printf '[package]\nname = "support"\n' >crates/test-support/Cargo.toml
 echo 'fn wait() {}' >crates/test-support/src/lib.rs
 printf 'fn run() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n' | tee crates/a/src/lib.rs crates/a/src/bin/tool/main.rs >crates/a/src/engine.rs
 echo 'fn t() {}' | tee crates/a/src/engine/tests.rs crates/a/src/engine/deep/tests.rs crates/a/tests/engine/turns.rs \
-    crates/a/tests/support/live.rs >crates/a/tests/support/only.rs
+    crates/a/tests/support/live.rs crates/a/src/contests.rs crates/a/examples/bench/cases.rs >crates/a/tests/support/only.rs
 echo 'pub(crate) mod live;' >crates/a/tests/support/mod.rs
 echo 'mod support;' >crates/a/tests/engine.rs
-printf '#[path = "support/only.rs"]\nmod only;\nconst F: &str = include_str!("../../../config/fixtures/store.json");\n' >crates/a/tests/store.rs
+printf '#[path = "support/only.rs"]\nmod only;\n#[path = "../examples/bench/cases.rs"]\nmod cases;\nconst F: &str = include_str!("../../../config/fixtures/store.json");\n' >crates/a/tests/store.rs
 echo '{}' >config/fixtures/store.json
 suites "a lib a a run,tests::t,engine::tests::t,engine::deep::t,!engine::tests::cost" \
     "a bin tool a::bin/tool tests::t" "a test engine a::engine turns::t,root" \
     "a test store a::store t" "a test live a::live !real" "support lib support support t"
-commit start
-git update-ref refs/remotes/origin/main HEAD
-git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-cp -R "$REPO" "$TMP/template"
+save_template
 
 fresh() {
-    cd "$TMP"
-    rm -rf "$REPO"
-    cp -R "$TMP/template" "$REPO"
-    cd "$REPO"
+    fresh_repo
     echo 5 >"$STUB/count"
     echo 0 >"$STUB/status"
     : >"$STUB/ran"
@@ -130,10 +107,12 @@ touches crates/a/tests/engine/turns.rs "((binary_id(=a::engine)) & test(/^turns:
 touches crates/a/tests/engine.rs "(binary_id(=a::engine))"
 touches crates/a/tests/support/live.rs "" "((binary_id(=a::engine)))"
 touches crates/a/tests/support/only.rs "" "((binary_id(=a::store)))"
+touches crates/a/examples/bench/cases.rs "" "((binary_id(=a::store)))"
 touches config/fixtures/store.json "(binary_id(=a::store))"
 touches crates/test-support/src/lib.rs "" \
     "((binary_id(=support)) | (binary_id(=a) | binary_id(=a::bin/tool) | binary_id(=a::engine) | binary_id(=a::live) | binary_id(=a::store)))"
 touches crates/a/src/lib.rs ""
+touches crates/a/src/contests.rs ""
 grep -q 'no test changed' "$TMP/out" || flunk "a change outside the tests is not reported: $(cat "$TMP/out")"
 
 for file in lib:tests bin/tool/main:tests engine:engine::tests; do
@@ -179,7 +158,8 @@ stress || flunk "a clean run of all failed"
 ran "very many tests" '--stress-count 3 '
 echo 100 >"$STUB/status"
 if stress; then flunk "a failing run passed"; fi
-grep -qE '  T6: .+ Fix: .+ Not: .+ See docs/rules\.md#t6$' "$TMP/out" || flunk "T6 has the wrong message"
+grep -qE '  T6: a test this branch adds or touches failed' "$TMP/out" || flunk "T6 has the wrong message"
+well_formed "a failing run" < <(grep '  T6: ' "$TMP/out")
 
 fresh
 echo '// changed' >>crates/a/tests/live.rs
@@ -190,9 +170,39 @@ grep -q 'live.rs: 0 tests to repeat, 1 that this run cannot start' "$TMP/out" ||
 suites "a test live a::live @real"
 stress --profile live || flunk "the live run failed: $(cat "$TMP/out")"
 ran "a live test" '--profile live --run-ignored only --stress-count 3 '
+echo 6 >"$STUB/count"
+stress --profile live || flunk "the live run of six failed"
+ran "as many live tests as are repeated" '--stress-count 3 '
 echo 7 >"$STUB/count"
-stress --profile live || flunk "the live run failed"
-ran "many live tests" '--stress-count 1 '
+: >"$STUB/ran"
+tests=$((tests + 1))
+stress --profile live || flunk "the live run of seven failed"
+[ ! -s "$STUB/ran" ] || flunk "too many live tests were repeated"
+grep -q 'NOT REPEATED: 7 changed tests' "$TMP/out" || flunk "the skipped repeat is not reported: $(cat "$TMP/out")"
+
+# A changed test file that selects no test.
+untested() {
+    tests=$((tests + 1))
+    if stress; then flunk "$1 passed: $(cat "$TMP/out")"; fi
+    grep -qE "^$2:1  T6: this changed test file selects no test" "$TMP/out" || flunk "$1: $(cat "$TMP/out")"
+    well_formed "$1" < <(grep '  T6: ' "$TMP/out")
+}
+fresh
+suites "a lib a a t"
+echo 'fn t() {}' >crates/a/tests/gone.rs
+git add -A
+untested "a test binary nextest does not list" crates/a/tests/gone.rs
+fresh
+echo 'fn help() {}' >crates/a/tests/support/unused.rs
+git add -A
+untested "a support file no test takes in" crates/a/tests/support/unused.rs
+fresh
+sed 's|^NOT_LISTED=.*|NOT_LISTED="a/shots\|it draws"|' "$ROOT/scripts/stress-changed.sh" >scripts/stress-changed.sh
+echo 'fn main() {}' >crates/a/tests/shots.rs
+git add -A
+tests=$((tests + 1))
+stress || flunk "a file that is known to have no test failed: $(cat "$TMP/out")"
+grep -q 'shots is not repeated: it draws' "$TMP/out" || flunk "the reason is not reported: $(cat "$TMP/out")"
 
 # --- ignored-tests.sh
 
@@ -210,9 +220,7 @@ ignored() {
     while IFS= read -r line; do
         grep -qF -- "$line" "$TMP/out" || flunk "$what: no \"$line\" in $(cat "$TMP/out")"
     done <<<"$want"
-    if grep '  T2: ' "$TMP/out" | grep -vE '^[^ :]+:[0-9]+  T2: .+\. Fix: .+\. Not: .+\. See docs/rules\.md#t2$'; then
-        flunk "$what: a line has the wrong shape"
-    fi
+    well_formed "$what" < <(grep '  T2: ' "$TMP/out")
 }
 run='cargo nextest run --run-ignored only --profile live'
 
@@ -259,6 +267,7 @@ touched() {
 }
 fresh
 : >"$STUB/missed.txt"
+: >"$STUB/timeout.txt"
 echo 'fn a() {}' >>crates/a/src/lib.rs
 touched "a file no glob names" false
 mutants || flunk "nothing to mutate failed"
@@ -272,7 +281,9 @@ mutants --shard 1/3 || flunk "no missed mutant, but it failed: $(cat "$TMP/out")
 ran "a shard" '--in-diff .* --shard 1/3'
 [ -d target/mutants ] || flunk "cargo-mutants does not build in target/mutants"
 echo 3 >"$STUB/status"
+echo 'crates/a/src/engine.rs:9:1: replace wait with ()' >"$STUB/timeout.txt"
 mutants || flunk "a mutant that only timed out failed: $(cat "$TMP/out")"
+grep -q '^  crates/a/src/engine.rs:9:1: replace wait' "$TMP/out" || flunk "a mutant that timed out is not named: $(cat "$TMP/out")"
 # cargo-mutants ends with 3 as well when others were missed.
 for status in 3:1 2:1 4:1; do
     tests=$((tests + 1))
@@ -282,13 +293,15 @@ for status in 3:1 2:1 4:1; do
     mutants || got=$?
     [ "$got" = "${status#*:}" ] || flunk "cargo-mutants' status ${status%:*} gives $got"
     if [ "${status%:*}" != 4 ]; then
-        grep -qE '^crates/a/src/engine\.rs:7  T5: .*replace == with != in a\. Fix: .+\. Not: .+\. See docs/rules\.md#t5$' "$TMP/out" ||
+        grep -qE '^crates/a/src/engine\.rs:7  T5: .*replace == with != in a\.' "$TMP/out" ||
             flunk "T5 has the wrong message: $(cat "$TMP/out")"
+        well_formed "a missed mutant" < <(grep '  T5: ' "$TMP/out")
     fi
 done
 
-[ "$failures" = 0 ] || {
-    echo "test-gates-test: $failures failures" >&2
-    exit 1
-}
-echo "test-gates-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"
+rm "$STUB/missed.txt"
+echo 0 >"$STUB/status"
+tests=$((tests + 1))
+mutants || flunk "a run without a mutant read the report of the last one: $(cat "$TMP/out")"
+
+finish

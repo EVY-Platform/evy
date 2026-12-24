@@ -231,17 +231,19 @@ runtimes"]` in `tests/live_approvals.rs`.
 
 ### T2
 
-**Every ignored test is run by a named CI job.**
+**Every ignored test is run by a named CI job, except the ones listed with a reason.**
 
 **Why:** a test that only runs by hand stops being run, and then stops being true.
 **Checked by:** `scripts/ignored-tests.sh`. A job selects its ignored tests with a profile of
 `.config/nextest.toml`, and the script asks nextest which tests that is. A test no job selects must
 be in `scripts/manual-tests.json`, with what it needs that no hosted runner has. An entry fails when
-its test is gone or a job runs it.
+its test is gone or a job runs it. Both Rust legs run the script, as each compiles its own platform's
+tests. The limit: it proves that a command in a workflow selects the test, not that the step runs. An
+`if: false` or a `continue-on-error` passes it; `.github/` needs the owner's label, so that part is
+review.
 **Fix:** remove what keeps the test out of CI, then add it to a job's profile. `live_browser` needed
-browser paths for Linux; with those, the `EVY Live (scripted model)` job runs it. What is not a test
-does not belong among them: the test that wrote `.env.example` is `examples/env_example.rs`, and the
-one that only slept, as another test's child process, is gone: that test starts `evy-fake-agent`.
+browser paths for Linux; with those, the `EVY Live (scripted model)` job runs it. What is not a test,
+such as a generator, is a cargo example.
 **Not:** an entry in the list for a test a runner could run.
 
 ### T3
@@ -251,7 +253,8 @@ one that only slept, as another test's child process, is gone: that test starts 
 **Why:** a test that skips itself passes, so a missing part looks like a success.
 **Checked by:** `scripts/rules.sh`. No line shows whether a read configures a test or decides that it
 runs, so test code reads no variable at all. Only `crates/test-support/src/environment.rs` does, and
-its functions return what the test needs or panic; none returns an `Option` or a `bool`. The rule
+its functions return what the test needs or panic; none returns an `Option` or a `bool`, and a change to
+it needs the owner's label. The rule
 covers `crates/*/tests/`, `test-support`, `tests.rs` files and inline test modules. `env!` is fixed by
 the build and passes. The limits: a test that looks for a file or a port and returns early is not
 seen, nor is one that asks the settings the host resolved.
@@ -282,10 +285,10 @@ someone edits one of them, and then asks for the same edit twice.
 **A new or changed test fails when the code it covers is broken.**
 
 **Why:** a test that cannot fail costs time and gives false confidence.
-**Checked by:** `scripts/mutants-changed.sh`, on a pull request that changes approval, policy, grants or
-facts in the engine. cargo-mutants breaks each changed line in turn, and a change no test notices
-fails the job. `.cargo/mutants.toml` names the files and tests. Elsewhere, and for a test changed
-without its code, this is a matter of review.
+**Checked by:** `scripts/mutants-changed.sh`, on a pull request that changes a file `.cargo/mutants.toml`
+names. cargo-mutants breaks each changed line in turn, and a change no test notices fails the job. A
+test that hangs has failed; a mutant that outlasts the limit for the whole suite counts as caught, and
+the job names it. In other files, and for a test changed without its code, this is a matter of review.
 **Fix:** add an assertion that fails with the change the message shows. Every test passed with
 `Core::allow_own` doing nothing, so nothing outside the live tests knew that EVY allows its own tools:
 `approval_evys_own_tool_is_allowed_and_not_recorded` checks one. Elsewhere, break the code by hand
@@ -298,9 +301,10 @@ once and watch the test fail.
 
 **Why:** a test that fails at random teaches everyone to rerun, and can hide a real race.
 **Checked by:** `scripts/stress-changed.sh`, on pull requests. It runs the tests in the files and modules
-the branch changes 20 times, and those that share a changed support file as well; past 2,400 runs it
-runs them fewer times, never under 3, and says so. Live tests run 3 times more in their own job, or
-once more when over 6 changed. It does not repeat the tests of code that changed without them.
+the branch changes 20 times, and those that share a changed support file as well. When they are too
+many it runs them fewer times, or for live tests not again, and says so; the script's header has the
+limits. A changed test file that selects no test fails. It does not repeat the tests of code that
+changed without them.
 **Fix:** find the race; it may be in the product. `grants_two_first_opens_at_once_create_one_schema`
 failed with "database is locked" because SQLite does not apply the busy timeout to the switch to WAL.
 `set_pragma` in `store.rs` waits for the other writer, and the test did not need to change.

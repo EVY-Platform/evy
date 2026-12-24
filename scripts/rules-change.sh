@@ -7,9 +7,10 @@
 #   scripts/rules-change.sh --base <ref> --head <ref> [--allow-pin-bumps]
 #
 # Everything under scripts/, .github/ and .claude/ and every file in the root counts, so a new check
-# is protected from the start; so do docs/rules.md and the settings of a lint tool in any folder.
-# The first two lines of the list below name what is exempt. A Cargo.toml counts only when its lint
-# tables change, and scripts/versions.env only when a coverage setting does.
+# is protected from the start; so do docs/rules.md, the one test file that may read the environment and
+# the settings of a lint or test tool in any folder. The first two lines of the list below name what is
+# exempt. A Cargo.toml counts only when its lint tables change or what makes cargo leave tests out, and
+# scripts/versions.env only when a coverage setting does.
 #
 # --allow-pin-bumps is for the commits Dependabot made: it lets through a file under .github/,
 # .pre-commit-config.yaml or rust-toolchain.toml whose only change is the commit and version of
@@ -43,21 +44,36 @@ exists() {
     git cat-file -e "$1:$2" 2>/dev/null
 }
 
-# The lint settings of a Cargo.toml: its lint tables, and dotted `lints` keys.
-lints() {
+# The settings of a Cargo.toml that can hide a finding or a test: its lint tables and dotted `lints`
+# keys; each target (`[lib]`, `[[test]]` and the like) that sets whether or how it is tested; and
+# `autotests` and its kin. What stands before the first table counts whole, as each of these can be
+# written inline there.
+settings() {
     git cat-file blob "$1:$2" | awk '
+        function flush() { if (kept) printf "%s", table; table = ""; target = kept = 0 }
         /^[ \t]*(#.*)?$/ { next }
-        /^[ \t]*\[/ { inside = ($0 ~ /^[ \t]*\[+[ \t]*("?workspace"?[ \t]*\.[ \t]*)?"?lints"?[ \t]*[].]/) }
-        inside || /^[ \t]*(workspace[ \t]*\.[ \t]*)?"?lints"?[ \t]*[.=]/
+        /^[ \t]*\[/ {
+            flush()
+            headed = 1
+            inside = ($0 ~ /^[ \t]*\[+[ \t]*("?workspace"?[ \t]*\.[ \t]*)?"?lints"?[ \t]*[].]/)
+            target = ($0 ~ /^[ \t]*\[+[ \t]*["\047]?(lib|bin|test|bench|example)["\047]?[ \t]*\]/)
+        }
+        target {
+            table = table $0 "\n"
+            if ($0 ~ /^[ \t]*["\047]?(required-features|test|doctest|harness)["\047]?[ \t]*=/) kept = 1
+            next
+        }
+        !headed || inside || /^[ \t]*(workspace[ \t]*\.[ \t]*)?"?lints"?[ \t]*[.=]/ || /^[ \t]*["\047]?auto(lib|bins|tests|benches|examples)["\047]?[ \t]*=/
+        END { flush() }
     '
 }
 
 # A new crate has to take the workspace's lints; a deleted one has none to weaken.
-lints_changed() {
+settings_changed() {
     exists "$head" "$1" || return 1
     local before=$'[lints]\nworkspace = true'
-    if exists "$base" "$1"; then before=$(lints "$base" "$1"); fi
-    [ "$before" != "$(lints "$head" "$1")" ]
+    if exists "$base" "$1"; then before=$(settings "$base" "$1"); fi
+    [ "$before" != "$(settings "$head" "$1")" ]
 }
 
 floors() {
@@ -95,7 +111,7 @@ while IFS= read -r -d '' file; do
         README.md | Cargo.lock | .env.example | .gitignore) ;;
         scripts/dev-two-hosts.sh | scripts/fetch-classifier.sh) ;;
         Cargo.toml | */Cargo.toml)
-            if lints_changed "$file"; then touch_file "$file" " (lint settings)"; fi
+            if settings_changed "$file"; then touch_file "$file" " (lint or test target settings)"; fi
             ;;
         scripts/versions.env)
             if [ "$(floors "$base")" != "$(floors "$head")" ]; then
@@ -105,6 +121,8 @@ while IFS= read -r -d '' file; do
         .github/* | .pre-commit-config.yaml | rust-toolchain.toml)
             if ! pin_bump "$file"; then touch_file "$file"; fi
             ;;
+        # The one test file that may read the environment (T3).
+        crates/test-support/src/environment.rs) touch_file "$file" ;;
         scripts/* | .claude/* | docs/rules.md) touch_file "$file" ;;
         */*)
             # A tool reads its settings from any folder above the file it checks.

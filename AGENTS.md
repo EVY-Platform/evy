@@ -30,7 +30,7 @@ failure. (r) means no check exists: nothing will catch you.
 - [F2](docs/rules.md#f2) Changed code does not say "fallback", "falls back", "degraded", "best effort", "for now" or "carry on without".
 - [F3](docs/rules.md#f3) (r) A failed required part stops the host; it is never logged and passed over.
 - [T1](docs/rules.md#t1) `#[ignore]` gives a reason.
-- [T2](docs/rules.md#t2) Every ignored test is run by a named CI job.
+- [T2](docs/rules.md#t2) Every ignored test is run by a named CI job, except the ones listed with a reason.
 - [T3](docs/rules.md#t3) A test does not read the environment to decide whether to run.
 - [T4](docs/rules.md#t4) Every fixture is read by a test, and none is a copy of another tracked file.
 - [T5](docs/rules.md#t5) A new or changed test fails when the code it covers is broken.

@@ -8,21 +8,18 @@
 # counts, staged or not. --shard tests one part of the mutants, from 0/<n>. --touched only prints whether
 # the branch changes a file the mutants are made in, `true` or `false`, and needs no cargo.
 #
-# cargo-mutants works on a copy of the repository and builds in target/mutants, so the checkout is
-# not changed; CI sets CARGO_TARGET_DIR to share its cached dependencies. The report is in
-# target/mutants-report.
+# cargo-mutants works on a copy of the repository and builds in target/mutants (or CARGO_TARGET_DIR),
+# dependencies included, so the checkout is not changed. The report is in target/mutants-report.
 #
-# A mutant that makes the tests hang counts as caught: the test that waits for it fails at its own
-# deadline, after cargo-mutants stopped waiting.
+# A test that hangs on a mutant is stopped by the `mutants` profile of .config/nextest.toml and has
+# failed. A mutant that still outlasts the limit for the whole suite counts as caught, as it is not
+# known which test would fail; the output names each one, because on a slow machine it may be a miss.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
 cd "$ROOT"
-
-fail() {
-    echo "mutants-changed: $*" >&2
-    exit 1
-}
 
 base="" shard="" touched=0
 while [ $# -gt 0 ]; do
@@ -34,8 +31,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ -n "$base" ] || base=$(scripts/lib/base-branch.sh)
-base=$(git merge-base "$base" HEAD) || fail "no merge base with the base branch"
+base=$(merge_base "$base")
 
 paths=()
 while IFS= read -r glob; do paths+=(":(glob)$glob"); done \
@@ -63,16 +59,22 @@ fi
 # Each mutant changes one line of one crate: reuse the rest of it, and leave out debug info.
 export CARGO_INCREMENTAL=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
+out=target/mutants-report/mutants.out
+# When the change has nothing to break, cargo-mutants leaves the last run's report there.
+rm -rf "$out"
 status=0
 cargo mutants --in-diff "$diff" --output target/mutants-report --colors never \
     ${shard:+--shard "$shard"} || status=$?
-missed=target/mutants-report/mutants.out/missed.txt
 # 2: some were missed; 3: some timed out, whether or not others were missed.
-case "$status" in
-    0) exit 0 ;;
-    2 | 3) [ -s "$missed" ] || exit 0 ;;
-    *) fail "cargo-mutants failed with exit status $status (above; logs in target/mutants-report/mutants.out)" ;;
-esac
-sed -E 's|^([^:]+:[0-9]+):[0-9]+: (.*)$|\1  T5: the tests pass with this change: \2. Fix: add or strengthen a test that fails when this line is wrong. Not: deleting the code path'"'"'s test, or marking the function with a skip attribute. See docs/rules.md#t5|' \
-    "$missed"
+case "$status" in 0 | 2 | 3) ;; *) fail "cargo-mutants failed with exit status $status (above; logs in $out)" ;; esac
+if [ -s "$out/timeout.txt" ]; then
+    echo "mutants-changed: over the time limit and counted as caught; check these by hand:"
+    sed 's/^/  /' "$out/timeout.txt"
+fi
+[ -s "$out/missed.txt" ] || exit 0
+while IFS=: read -r file line _ change; do
+    violation "$file:$line" T5 "the tests pass with this change:$change" \
+        "add or strengthen a test that fails when this line is wrong" \
+        "deleting the code path's test, or marking the function with a skip attribute"
+done <"$out/missed.txt"
 exit 1

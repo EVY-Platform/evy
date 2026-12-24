@@ -103,7 +103,7 @@ pub fn kill(pid: u32) {
 }
 
 /// `(pid, command line)` of every process of this user, other than this one, whose working
-/// folder is inside one of `roots`.
+/// folder is inside one of `roots`. Panics when the system cannot list them.
 pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     // The working folders the system reports are canonical (`/private/var/…` on macOS).
@@ -111,9 +111,7 @@ pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
         .iter()
         .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
         .collect();
-    let Ok(mut system) = System::new() else {
-        return Vec::new();
-    };
+    let mut system = System::new().expect("a system monitor");
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -122,6 +120,11 @@ pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
             .with_cmd(UpdateKind::Always),
     );
     let own = std::process::id();
+    // An empty list would pass for "nothing left running".
+    assert!(
+        system.process(sysinfo::Pid::from_u32(own)).is_some(),
+        "the system monitor did not list this process"
+    );
     system
         .processes()
         .iter()

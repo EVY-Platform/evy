@@ -39,6 +39,8 @@ set -euo pipefail
 export LC_ALL=C
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
 SEP=$'\034'
 CHECKS="check_lines check_fixtures check_same_checks"
 BASE_CHECKS="check_growth"
@@ -47,11 +49,6 @@ MAX_FILE_LINES=1000
 
 # Generated data and lock files.
 SKIP='^(Cargo\.lock|config/classifier/bundle/.*|training/permissions/split_manifest\.json|.*\.(lock|jsonl|csv|cbm|sha256))$'
-
-fail() {
-    echo "rules: $*" >&2
-    exit 1
-}
 
 usage() {
     fail "usage: $0 --files <paths...> | --staged | --all [--base <ref>] [--allow-increase]"
@@ -76,11 +73,6 @@ S2|move out a part that has its own name, with its tests, to offset the increase
 L5|write the path from crate::|a re-export that hides the distance
 B2|run the check in both places and mark its CI step, as the header of scripts/rules.sh says|marking a check "not a check"
 END
-}
-
-# matching <command...>: a search that may find nothing (exit status 1). Any other failure fails.
-matching() {
-    "$@" || [ $? = 1 ]
 }
 
 # scan <folder> <list of files> <counts file> [<awk options>]: runs rules.awk over the files.
@@ -256,13 +248,11 @@ check_same_checks() {
 }
 
 print_violations() {
-    advice >"$TMP/advice"
-    awk -F "$SEP" '
-        FILENAME == ARGV[1] { split($0, part, "|"); fix[part[1]] = part[2]; wrong[part[1]] = part[3]; next }
-        {
-            printf "%s:%s  %s: %s. Fix: %s. Not: %s. See docs/rules.md#%s\n", $1, $2, $3, $4,
-                fix[$3], wrong[$3], tolower($3)
-        }' "$TMP/advice" "$1"
+    local place line id what fix wrong
+    while IFS=$SEP read -r place line id what; do
+        IFS='|' read -r _ fix wrong < <(advice | grep "^$id|")
+        violation "$place:$line" "$id" "$what" "$fix" "$wrong"
+    done <"$1"
 }
 
 # The paths given to --files, relative to the root. Those outside it or ignored by git are not the
@@ -346,8 +336,7 @@ case "$mode" in
             git checkout-index --prefix="$SRC/" --stdin
         ;;
     all)
-        [ -n "$base" ] || base=$(scripts/lib/base-branch.sh)
-        base=$(git merge-base "$base" HEAD) || fail "no merge base with the base branch"
+        base=$(merge_base "$base")
         scripts/lib/diff-lines.sh "$base" >"$TMP/changed"
         # A tracked file may be deleted and not staged yet.
         while IFS= read -r path; do
