@@ -76,7 +76,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::TurnEvent;
-use crate::api::{ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot};
+use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
@@ -932,15 +932,7 @@ impl Core {
         self.snap.selected_runtime = self.selected;
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.state = self.runtime_state();
-        self.snap.active_turn = self.turn.as_ref().map(|t| ActiveTurn {
-            conversation_id: t.conversation_id.clone(),
-            message_id: t.message_id.clone(),
-            runtime: t.runtime,
-            user_text: t.user_text.clone(),
-            started_at_ms: t.started_at_ms,
-            cancelling: t.cancelling,
-            scheduled: t.scheduled.is_some(),
-        });
+        self.snap.active_turn = self.turn.as_ref().and_then(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
         if let Some(line) = self.waiting.changed() {

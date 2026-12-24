@@ -6,10 +6,27 @@
 
 use anyhow::Result;
 
+use super::turn::Turn;
 use super::turn_state::{HeldPrompt, Origin};
 use super::{Core, Exit};
-use crate::api::{PromptRefusal, WaitingPrompt};
+use crate::api::{ActiveTurn, Event, PromptRefusal, WaitingPrompt};
 use crate::config::Component;
+
+impl Turn {
+    /// The turn as the app sees it. `None` while I was not told of it: its message still waits, or
+    /// I took it back.
+    pub(super) fn shown(&self) -> Option<ActiveTurn> {
+        self.untold.is_none().then(|| ActiveTurn {
+            conversation_id: self.conversation_id.clone(),
+            message_id: self.message_id.clone(),
+            runtime: self.runtime,
+            user_text: self.user_text.clone(),
+            started_at_ms: self.started_at_ms,
+            cancelling: self.cancelling,
+            scheduled: self.scheduled.is_some(),
+        })
+    }
+}
 
 impl Core {
     /// A message I sent: it starts a turn, or waits in line while one runs.
@@ -42,9 +59,15 @@ impl Core {
             let line = format!("message withdrawn in {}", prompt.conversation_id);
             let held = (self.held.as_mut()).filter(|held| held.prompt.message_id == message_id);
             if let Some(held) = held {
-                held.withdrawn = true;
+                held.untold.withdrawn = true;
             } else if let Some(turn) = self.turn.as_mut() {
-                turn.steering.withdraw(prompt);
+                let own = turn.message_id.as_deref() == Some(message_id);
+                if let Some(untold) = turn.untold.as_mut().filter(|_| own) {
+                    untold.withdrawn = true;
+                    self.cancel_turn();
+                } else {
+                    turn.steering.withdraw(prompt);
+                }
             }
             line
         } else {
@@ -92,19 +115,52 @@ impl Core {
         }
     }
 
-    /// Starts the turn of the message the agent already runs. One I took back is stopped at once.
+    /// Starts the turn of the message the agent kept, which stays in line until I am told of that
+    /// turn ([`Self::tell_held`]). One I took back is stopped at once.
     fn start_held(&mut self, held: HeldPrompt) {
-        let withdrawn = held.withdrawn;
+        let withdrawn = held.untold.withdrawn;
         let prompt = held.prompt.clone();
         self.admit_prompt(prompt.conversation_id, prompt.text, Origin::Held(held));
-        self.leave_line(&prompt.message_id);
-        if withdrawn {
+        if self.turn.is_none() {
+            self.leave_line(&prompt.message_id);
+        } else if withdrawn {
             self.cancel_turn();
         }
     }
 
-    /// The message `message_id` starts the active turn, or was refused when there is none.
-    fn leave_line(&mut self, message_id: &str) {
+    /// The agent showed that it runs the message of the active turn, or that turn ends: I am told
+    /// that it started, if I was not yet. `false`: I am not told. I took the message back, or EVY
+    /// is closing, and then it still waits at the next start.
+    pub(super) fn tell_held(&mut self) -> bool {
+        let closing = self.closing.is_some();
+        let Some(turn) = self.turn.as_mut() else {
+            return false;
+        };
+        let Some(untold) = &turn.untold else {
+            return true;
+        };
+        if untold.withdrawn || closing {
+            return false;
+        }
+        turn.untold = None;
+        let started = turn.started_event();
+        let message_id = turn.message_id.clone();
+        self.emit(started);
+        if let Some(message_id) = message_id {
+            self.leave_line(&message_id);
+        }
+        true
+    }
+
+    /// Shows a piece of the active turn's reply, unless I was not told of that turn.
+    pub(super) fn emit_reply(&self, event: Event) {
+        if (self.turn.as_ref()).is_some_and(|turn| turn.untold.is_none()) {
+            self.emit(event);
+        }
+    }
+
+    /// The message `message_id` starts the active turn, or is done with when there is none.
+    pub(super) fn leave_line(&mut self, message_id: &str) {
         let left = match &self.turn {
             Some(turn) => self.waiting.hand(message_id, &turn.turn_id),
             None => self.waiting.withdraw(message_id),

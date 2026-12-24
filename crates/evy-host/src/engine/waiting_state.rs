@@ -24,8 +24,6 @@ pub(super) struct WaitingLine {
     prompts: VecDeque<WaitingPrompt>,
     /// `prompts` is not what [`Self::changed`] last returned.
     changed: bool,
-    /// The running turn has messages of the line, whose rows are still there.
-    handed: bool,
     /// The most messages the line holds (`engine.max_waiting`).
     limit: usize,
 }
@@ -39,7 +37,6 @@ impl WaitingLine {
             store,
             prompts,
             changed: true,
-            handed: false,
             limit,
         })
     }
@@ -75,21 +72,14 @@ impl WaitingLine {
             return Ok(None);
         };
         self.store.hand_waiting(message_id, turn_id)?;
-        (self.changed, self.handed) = (true, true);
+        self.changed = true;
         Ok(self.prompts.remove(at))
     }
 
-    /// The turn `turn_id` ended: the messages handed to it are done with.
-    pub(super) fn settle(&mut self, turn_id: &str) -> Result<()> {
-        if std::mem::take(&mut self.handed) {
-            self.store.settle_waiting(turn_id)?;
-        }
-        Ok(())
-    }
-
-    /// The running turn was saved, which removed the rows of its messages.
-    pub(super) fn saved_with_turn(&mut self) {
-        self.handed = false;
+    /// The turn `turn_id` ended: the messages handed to it are done with. The save of a turn has
+    /// already removed their rows.
+    pub(super) fn settle(&self, turn_id: &str) -> Result<()> {
+        self.store.settle_waiting(turn_id)
     }
 
     fn position(&self, message_id: &str) -> Option<usize> {

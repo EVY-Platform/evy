@@ -12,7 +12,7 @@ use evy_contracts::record::said;
 
 use super::intent::Failure;
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReading};
-use super::turn_state::{AbortOnDrop, HeldPrompt, SentTo};
+use super::turn_state::{AbortOnDrop, HeldPrompt, SentTo, Untold};
 use super::{Core, TaskMsg};
 use crate::acp::Steered;
 use crate::api::{Event, WaitingPrompt};
@@ -78,8 +78,9 @@ impl Core {
     }
 
     /// Gives the running agent the next message about its task. Called after every input, so a
-    /// message waits for the prompt to be sent, for the one before it, and for me to answer every
-    /// permission question: it is never itself such an answer.
+    /// message waits for the prompt to be sent, for the agent to show that it runs a message it kept,
+    /// for the one before it, and for me to answer every permission question: it is never itself
+    /// such an answer.
     pub(super) fn steer_next(&mut self) {
         let Some(conn) = self.conn().cloned() else {
             return;
@@ -89,7 +90,7 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if turn.cancelling || held || turn.approvals.asking() {
+        if turn.cancelling || held || turn.untold.is_some() || turn.approvals.asking() {
             return;
         }
         let Some(session_id) = turn.streaming_session().map(str::to_owned) else {
@@ -132,13 +133,16 @@ impl Core {
                     self.held = Some(HeldPrompt {
                         session_id,
                         conn_id,
-                        // The agent sends nothing more for this turn: its reply stands at its end.
-                        sent_to: SentTo {
-                            turn_id: turn.turn_id.clone(),
-                            message: turn.steering_message(prompt.text.clone()),
+                        untold: Untold {
+                            // The agent sends nothing more for this turn: its reply stands at its
+                            // end.
+                            sent_to: SentTo {
+                                turn_id: turn.turn_id.clone(),
+                                message: turn.steering_message(prompt.text.clone()),
+                            },
+                            withdrawn: was_withdrawn,
                         },
                         stream,
-                        withdrawn: was_withdrawn,
                         prompt,
                     });
                 }
@@ -168,22 +172,23 @@ impl Core {
         }
     }
 
-    /// The turn of a message the agent had held never ran: the turn before had taken the message at
-    /// its end. If that one is saved, the message is saved with it.
+    /// The turn of a message the agent had held never ran, and I was not told of it: the turn before
+    /// had taken the message at its end. If that one is saved, the message is saved with it.
     pub(super) fn on_taken_before(&mut self) {
-        let turn = self.turn.as_mut();
-        let Some((sent_to, message_id)) =
-            turn.and_then(|turn| turn.sent_to.take().zip(turn.message_id.clone()))
+        let turn = self.turn.as_ref();
+        let Some((untold, message_id)) =
+            turn.and_then(|turn| turn.untold.as_ref().zip(turn.message_id.clone()))
         else {
             return self.fail_turn("EVY lost track of this message.".to_owned());
         };
-        let SentTo { turn_id, message } = sent_to;
+        let SentTo { turn_id, message } = untold.sent_to.clone();
         if let Err(e) = self.store.add_steering(&turn_id, &message) {
             let error = format!("saving a message with turn {turn_id}: {e:#}");
             self.log.error(Component::Engine, error);
             return self.fail_turn(format!("EVY couldn't save this message: {e:#}"));
         }
         self.retire_turn();
+        self.leave_line(&message_id);
         let line = format!("turn {turn_id} had taken a message as it ended");
         self.log.info(Component::Engine, line);
         self.emit(Event::PromptSteered {

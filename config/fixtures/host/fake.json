@@ -11,6 +11,7 @@
     "prompted_file": "prompted",
     "steered_file": "steered",
     "kept_file": "kept",
+    "kept_hold_file": "kept.hold",
     "corrupt": "{ this is not a session",
     "user_role": "user",
     "assistant_role": "assistant"

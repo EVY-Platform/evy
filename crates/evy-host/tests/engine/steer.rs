@@ -136,8 +136,32 @@ impl Working {
     }
 
     fn starts_seen(&self) -> usize {
-        let started = |e: &&Event| matches!(e, Event::TurnStarted { .. });
-        self.host.seen.iter().filter(started).count()
+        self.started().len()
+    }
+
+    /// The text of each turn the app was told of.
+    fn started(&self) -> Vec<&str> {
+        let events = self.host.seen.iter();
+        events
+            .filter_map(|e| match e {
+                Event::TurnStarted { user_text, .. } => Some(user_text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Ends the task while Hermes says nothing yet about the message it kept: EVY works, and the
+    /// app has only the line.
+    async fn finish_before_kept(&mut self, line: &[&WaitingPrompt]) {
+        self.fake().hold_kept().unwrap();
+        self.finish().await;
+        self.host
+            .wait_snap("the kept message has its turn", |s| {
+                s.runtime.state == RuntimeState::Busy && s.active_turn.is_none()
+            })
+            .await;
+        self.host.wait_line(line).await;
+        assert_eq!(self.started(), [TASK]);
     }
 
     /// Every message is done with by now, so none runs again at the next start.
@@ -407,6 +431,55 @@ async fn a_message_hermes_queued_runs_once() {
     w.end().await;
 }
 
+/// The app has the message in line until Hermes shows that it runs it, by an event or by a step
+/// that overtakes the first one.
+#[tokio::test]
+async fn a_message_hermes_queued_waits_until_hermes_runs_it() {
+    for by_a_step in [false, true] {
+        let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
+        w.finish_before_kept(&[&later, &kept]).await;
+        let line = [OTHER, CORRECTION].map(|text| (text.to_owned(), false));
+        assert_eq!(saved_line(&w.fixture.dir), line);
+        if by_a_step {
+            let session = w.host.snap().runtime.session_id.unwrap();
+            let step = w.host.hook(session).ask("page", call("mail_page"));
+            let question = w.host.questions(1).await;
+            let snap = w.host.wait_line(&[&later]).await;
+            assert_eq!(snap.active_turn.unwrap().user_text, CORRECTION);
+            w.host.answer(&question, OwnerDecision::Decline);
+            assert!(denied(&step.await.unwrap().unwrap(), reason("declined")));
+        }
+        w.fake().release_kept().unwrap();
+        w.host.echoes_next(&kept).await;
+        w.host.echoes_next(&later).await;
+        assert_eq!(w.started(), [TASK, CORRECTION, OTHER]);
+        w.end().await;
+    }
+}
+
+/// As any message in line: Hermes had not shown that it ran it.
+#[tokio::test]
+async fn a_message_hermes_queued_waits_again_after_quitting() {
+    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
+    w.finish_before_kept(&[&later, &kept]).await;
+    w.host.send(Command::Shutdown);
+    w.host.wait_logged("shutdown requested").await;
+    w.fake().release_kept().unwrap();
+    w.host.wait_done().await;
+    assert_eq!(w.started(), [TASK]);
+    let failed = |e: &Event| matches!(e, Event::TurnFailed { .. });
+    assert!(!w.host.seen.iter().any(failed));
+    let Working { fixture, host, .. } = w;
+    drop(host);
+
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting, [later.clone(), kept.clone()]);
+    host.echoes_next(&later).await;
+    host.echoes_next(&kept).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
 /// The Hermes that kept it is gone, so EVY sends it again, in the order I sent it.
 #[tokio::test]
 async fn a_message_hermes_queued_waits_again_after_a_crash() {
@@ -456,6 +529,7 @@ async fn a_message_the_ended_task_had_taken_is_not_run_again() {
         tool_calls: 0,
     };
     assert_eq!(saved[0].steering, [steering]);
+    assert_eq!(w.started(), [TASK, OTHER], "no turn of its own");
     w.end().await;
 }
 
@@ -469,26 +543,40 @@ async fn a_message_the_stopped_task_had_taken_is_not_run_again() {
     assert_eq!(w.wait_steered().await.0, kept.message_id);
     w.host.echoes_next(&later).await;
     assert_eq!(w.saved_texts(), [OTHER]);
+    assert_eq!(w.started(), [TASK, OTHER], "no turn of its own");
     w.end().await;
 }
 
-/// Hermes has the message when I take it back, so it is stopped as soon as Hermes starts it.
+/// Hermes has the message when I take it back, before or after the task ended. Its turn is stopped,
+/// and the app is told nothing of it.
 #[tokio::test]
-async fn a_withdrawn_message_hermes_queued_is_stopped() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-    w.host.send(Command::WithdrawWaiting {
-        message_id: kept.message_id,
-    });
-    w.host.wait_line(&[&later]).await;
-    // The turns that follow would run to their end; the one I took back does not.
-    w.finish().await;
-    w.host
-        .wait_snap("the line is empty and nothing runs", |s| {
-            s.waiting.is_empty() && s.active_turn.is_none()
-        })
-        .await;
-    assert_eq!(w.saved_texts(), [TASK, OTHER]);
-    w.end().await;
+async fn a_withdrawn_message_hermes_queued_is_stopped_unseen() {
+    for task_ended in [false, true] {
+        let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
+        if task_ended {
+            w.finish_before_kept(&[&later, &kept]).await;
+        }
+        w.host.send(Command::WithdrawWaiting {
+            message_id: kept.message_id,
+        });
+        w.host.wait_line(&[&later]).await;
+        if task_ended {
+            w.fake().release_kept().unwrap();
+        } else {
+            w.finish().await;
+        }
+        let after_task = w.host.pos;
+        w.host.echoes_next(&later).await;
+        let shown = |e: &&Event| !matches!(e, Event::Log(_) | Event::StoreChanged);
+        let next = w.host.seen[after_task..].iter().find(shown);
+        assert!(
+            matches!(next, Some(Event::TurnStarted { user_text, .. }) if user_text == OTHER),
+            "{next:?}"
+        );
+        assert_eq!(w.started(), [TASK, OTHER]);
+        assert_eq!(w.saved_texts(), [TASK, OTHER]);
+        w.end().await;
+    }
 }
 
 #[tokio::test]

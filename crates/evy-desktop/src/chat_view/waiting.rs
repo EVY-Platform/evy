@@ -32,7 +32,6 @@ impl ChatView {
     /// The message of a turn that runs, but that no event told of yet.
     pub(super) fn starting_row(&self) -> Option<Row> {
         let turn = (self.snapshot.active_turn.as_ref())
-            .filter(|turn| !turn.cancelling)
             .filter(|turn| self.open.as_deref() == Some(turn.conversation_id.as_str()))?;
         let message_id = (turn.message_id.as_ref()).filter(|id| !self.told.contains(*id))?;
         Some(my_row(message_id, &turn.user_text, false, None))
@@ -59,9 +58,8 @@ impl ChatView {
         });
     }
 
-    /// I take a waiting message back. The agent may have it already, and then it can still start.
+    /// I take a waiting message back. It can still start, if EVY starts it before it hears that.
     fn withdraw(&mut self, message_id: &str) {
-        self.withdrawn.insert(message_id.to_owned());
         self.commands.tell(Command::WithdrawWaiting {
             message_id: message_id.to_owned(),
         });

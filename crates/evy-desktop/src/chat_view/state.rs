@@ -61,8 +61,6 @@ pub(super) struct ActiveReply {
     pub(super) tools: Vec<ToolView>,
     /// The messages of mine the turn took, in order.
     pub(super) steering: Vec<SteeringMessage>,
-    /// I took back its message, which the agent had by then: EVY stops it, not me.
-    pub(super) withdrawn: bool,
 }
 
 /// A reply that failed or was stopped, so it is not stored.

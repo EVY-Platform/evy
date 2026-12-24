@@ -93,7 +93,9 @@ pub enum ChunkKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
-    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
+    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime. For a
+    /// message the agent had kept: the agent showed that it runs it. Until then the message is in
+    /// [`HostSnapshot::waiting`], and one I take back by then never has a turn here.
     TurnStarted {
         conversation_id: String,
         /// The id this turn is saved under if it commits; `TurnFinished` carries the same id.
@@ -107,8 +109,7 @@ pub enum Event {
         title: String,
     },
     /// The turn took this waiting message, which stands in its reply where `message` says. That
-    /// turn runs, or it has ended and [`Event::TurnStarted`] already told of a turn for the
-    /// message: the agent never ran that one, and no other event ends it.
+    /// turn runs, or it has just ended.
     PromptSteered {
         message_id: String,
         turn_id: String,
@@ -483,10 +484,11 @@ pub struct HostSnapshot {
     pub cursors: BTreeMap<String, u64>,
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
+    /// The turn [`Event::TurnStarted`] told of, or a scheduled one that is being prepared.
     pub active_turn: Option<ActiveTurn>,
     /// Why EVY takes no message now. One sent all the same is refused for this reason.
     pub refuses: Option<PromptRefusal>,
-    /// The messages waiting for the active turn to end, the next one to run first.
+    /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A

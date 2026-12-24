@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use agent_client_protocol_schema::v1::{PromptResponse, SessionUpdate, StopReason};
 use evy_contracts::{ACP, HERMES_SESSION, RPC, fill};
-use evy_host::runtime::fake::{FAKE, FakeSteering, kept_path, steered_path};
+use evy_host::runtime::fake::{FAKE, FakeSteering, kept_hold_path, kept_path, steered_path};
 use serde_json::{Value, json};
 
 use crate::wire::{RpcResult, notify_update, respond, text_chunk, to_value};
@@ -150,7 +150,8 @@ impl Agent {
         }
         message["params"]["prompt"][0]["text"] = text.into();
         tokio::spawn(async move {
-            while running.with(|running| running) {
+            let hold = kept_hold_path(&self.args.state_dir);
+            while running.with(|running| running) || hold.exists() {
                 pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
             }
             if self.steering() == FakeSteering::TakesLate {

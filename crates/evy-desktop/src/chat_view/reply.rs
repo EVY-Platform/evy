@@ -19,11 +19,7 @@ struct Part {
 
 impl ChatView {
     /// A turn started. A reply that ended without being saved stays above the turn that follows it.
-    pub(super) fn start_reply(&mut self, mut next: ActiveReply, cx: &mut Context<Self>) {
-        // The agent runs a message it kept as soon as the turn it was sent to ends, so what I took
-        // back before this turn and is not its message never runs.
-        let withdrawn = std::mem::take(&mut self.withdrawn);
-        next.withdrawn = (next.message_id.as_ref()).is_some_and(|id| withdrawn.contains(id));
+    pub(super) fn start_reply(&mut self, next: ActiveReply, cx: &mut Context<Self>) {
         for ended in &mut self.ended {
             if ended.reply.conversation_id == next.conversation_id {
                 ended.before.get_or_insert_with(|| next.turn_id.clone());
@@ -38,28 +34,21 @@ impl ChatView {
         self.rebuild_rows(cx);
     }
 
-    /// The reply in progress ended without being saved. It stays in the chat, unless it was only
-    /// stopped because I had taken its message back.
+    /// The reply in progress ended without being saved. It stays in the chat.
     pub(super) fn end_reply(&mut self, error: String, cancelled: bool) {
         let Some(reply) = self.active.take() else {
             return;
         };
-        self.forget_turn(&reply.turn_id);
-        if !(cancelled && reply.withdrawn) {
-            self.ended.push(EndedReply {
-                reply,
-                error,
-                cancelled,
-                before: None,
-            });
-        }
-    }
-
-    /// The turn `turn_id` is not saved, so no reply that ended has its place above it.
-    fn forget_turn(&mut self, turn_id: &str) {
+        // Its turn is not saved, so no reply that ended has its place above it.
         for ended in &mut self.ended {
-            ended.before.take_if(|turn| turn == turn_id);
+            ended.before.take_if(|turn| *turn == reply.turn_id);
         }
+        self.ended.push(EndedReply {
+            reply,
+            error,
+            cancelled,
+            before: None,
+        });
     }
 
     /// I leave the chat `id`: what failed there was shown, and is saved nowhere.
@@ -84,13 +73,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.told.insert(message_id.to_owned());
-        // A turn of its own that the agent never ran.
-        let unrun = self.active.take_if(|reply| {
-            reply.turn_id != turn_id && reply.message_id.as_deref() == Some(message_id)
-        });
-        if let Some(unrun) = unrun {
-            self.forget_turn(&unrun.turn_id);
-        }
         let reply = (self.active.iter_mut())
             .chain(self.ended.iter_mut().map(|ended| &mut ended.reply))
             .find(|reply| reply.turn_id == turn_id);

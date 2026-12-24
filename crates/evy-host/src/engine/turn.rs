@@ -25,7 +25,7 @@ use super::approval::Approvals;
 use super::launched::{Launched, ToolCalls};
 use super::steer_state::Steering;
 use super::texts::TEXT;
-use super::turn_state::{Origin, ScheduledTurn, SentTo, TurnEnd, TurnPhase};
+use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase, Untold};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, PromptRefusal, ToolView};
@@ -63,8 +63,8 @@ pub(super) struct Turn {
     pub calls: ToolCalls,
     /// The messages I sent about this task while it runs.
     pub steering: Steering,
-    /// Set in the turn of a message the agent had held.
-    pub sent_to: Option<SentTo>,
+    /// Set in the turn of a message the agent had held, while I was not told of that turn.
+    pub untold: Option<Untold>,
     /// A turn the native session holds after `base` that was never saved, so the session stays
     /// dirty.
     pub unsaved: Option<String>,
@@ -345,18 +345,18 @@ impl Core {
                 return;
             }
             Origin::Held(held) => {
-                turn.unsaved = (!whole).then(|| held.sent_to.turn_id.clone());
-                turn.sent_to = Some(held.sent_to);
+                turn.unsaved = (!whole).then(|| held.untold.sent_to.turn_id.clone());
+                turn.untold = Some(held.untold);
                 Some((held.session_id, held.stream))
             }
             Origin::Owner { .. } => None,
         };
-        let event = turn.started_event();
+        let started = turn.started_event();
         self.turn = Some(turn);
         self.defer_intent(text);
-        self.emit(event);
-        if let Some((session_id, stream)) = held {
-            self.stream_prompt(session_id, Some(stream));
+        match held {
+            Some((session_id, stream)) => self.stream_prompt(session_id, Some(stream)),
+            None => self.emit(started),
         }
     }
 
@@ -431,7 +431,7 @@ impl Core {
             approvals: Approvals::default(),
             calls: ToolCalls::default(),
             steering: Steering::default(),
-            sent_to: None,
+            untold: None,
             unsaved: None,
         }
     }
@@ -618,18 +618,25 @@ impl Core {
     }
 
     pub(super) fn on_turn_event(&mut self, event: Option<TurnEvent>) -> Option<Exit> {
+        // Every other event shows that the agent runs the turn's own message.
+        if !matches!(
+            event,
+            Some(TurnEvent::Usage { .. } | TurnEvent::Done(TurnOutcome::TakenBefore))
+        ) {
+            self.tell_held();
+        }
         let turn = self.turn.as_mut()?;
         let conversation_id = turn.conversation_id.clone();
         match event {
             Some(TurnEvent::MessageChunk(text)) => {
                 turn.reply.push_str(&text);
-                self.emit(Event::Chunk {
+                self.emit_reply(Event::Chunk {
                     conversation_id,
                     kind: ChunkKind::Message,
                     text,
                 });
             }
-            Some(TurnEvent::ThoughtChunk(text)) => self.emit(Event::Chunk {
+            Some(TurnEvent::ThoughtChunk(text)) => self.emit_reply(Event::Chunk {
                 conversation_id,
                 kind: ChunkKind::Thought,
                 text,
@@ -703,7 +710,7 @@ impl Core {
         } else {
             return;
         };
-        self.emit(Event::ToolActivity {
+        self.emit_reply(Event::ToolActivity {
             conversation_id,
             activity,
         });
@@ -748,7 +755,6 @@ impl Core {
         );
         match result {
             Ok(_) => {
-                self.waiting.saved_with_turn();
                 self.snap.runtime.last_turn_ms =
                     Some((body.completed_at_ms - body.started_at_ms) as u64);
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
@@ -816,9 +822,9 @@ impl Core {
 
     /// Takes the turn out of the engine with everything that acts for it: its checks, the open
     /// in flight, its stamp on the tool routes, what its calls kept and its messages' place in the
-    /// saved line. Reports nothing:
-    /// [`Self::finish_turn`] does that, except for a scheduled turn withdrawn before its claim,
-    /// which nobody saw, and at shutdown, which sends its own event.
+    /// saved line. Reports nothing: [`Self::finish_turn`] does that, except for a turn nobody saw
+    /// (a scheduled one withdrawn before its claim, or one whose message the turn before had
+    /// taken), and at shutdown, which sends its own event.
     pub(super) fn retire_turn(&mut self) -> Option<Turn> {
         self.cancel_approvals();
         if let Some(launched) = self.launched.as_mut() {
@@ -832,8 +838,10 @@ impl Core {
         Some(turn)
     }
 
-    /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner.
+    /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner,
+    /// unless they are never told of that turn.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
+        let told = self.tell_held();
         let Some(turn) = self.retire_turn() else {
             return;
         };
@@ -858,6 +866,9 @@ impl Core {
                         if cancelled { "cancelled" } else { "failed" }
                     ),
                 );
+                if !told {
+                    return;
+                }
                 if let Some(run) = turn.scheduled {
                     if !run.claimed && !cancelled && self.defer_scheduled_setup(&run) {
                         return;

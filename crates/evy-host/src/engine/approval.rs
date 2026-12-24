@@ -395,6 +395,8 @@ impl Core {
             };
             return deny(reply, reason);
         }
+        // A step can overtake the first event of its turn.
+        self.tell_held();
         // Each call id is checked once in a turn, whatever was answered, and not again in its
         // session while an allowed call under it waits for its report.
         let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {
@@ -451,11 +453,8 @@ impl Core {
         key: &str,
         observed: Option<Observation>,
     ) {
-        let Some(turn) = self
-            .turn
-            .as_mut()
-            .filter(|turn| turn.generation == generation)
-        else {
+        let turn = self.turn.as_mut();
+        let Some(turn) = turn.filter(|turn| turn.generation == generation) else {
             return;
         };
         let looking = &mut turn.approvals.looking;

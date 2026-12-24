@@ -130,6 +130,7 @@ pub struct FakeSessionFiles {
     pub steered_file: String,
     /// Each message the agent kept to run once the running turn ends, one JSON string per line.
     pub kept_file: String,
+    pub kept_hold_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -460,6 +461,10 @@ pub fn kept_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.kept_file)
 }
 
+pub fn kept_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.kept_hold_file)
+}
+
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
@@ -679,6 +684,18 @@ impl FakeAdapter {
     /// The messages running turns took to steer them, in order.
     pub fn steered(&self) -> Result<Vec<String>> {
         recorded(&steered_path(&self.state_dir))
+    }
+
+    /// Keep the agent silent about the messages it kept, also once the running turn ended, until
+    /// [`Self::release_kept`].
+    pub fn hold_kept(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(kept_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    pub fn release_kept(&self) -> Result<()> {
+        remove_if_present(&kept_hold_path(&self.state_dir))
     }
 
     /// The messages the agent kept to run once the running turn ends, in order.

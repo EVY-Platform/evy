@@ -46,12 +46,19 @@ pub(super) struct HeldPrompt {
     pub(super) session_id: String,
     pub(super) conn_id: u64,
     pub(super) stream: PromptStream,
+    pub(super) untold: Untold,
+}
+
+/// What the turn of a held message has until I am told of it, which is once the agent shows that it
+/// runs the message ([`Core::tell_held`](super::Core::tell_held)).
+pub(super) struct Untold {
     pub(super) sent_to: SentTo,
-    /// I took it back: the agent is told to stop as soon as it starts it.
+    /// I took the message back: its turn is stopped, and I am never told of it.
     pub(super) withdrawn: bool,
 }
 
 /// The turn that a held message was sent to steer.
+#[derive(Clone)]
 pub(super) struct SentTo {
     pub(super) turn_id: String,
     /// The message as part of that turn, at the end of its reply: it may have had it after all

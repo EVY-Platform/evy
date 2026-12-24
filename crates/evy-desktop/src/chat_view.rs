@@ -100,8 +100,6 @@ pub struct ChatView {
     /// turn or refused. A snapshot that still has one waiting is behind. [`Self::follow_line`] drops
     /// them.
     told: HashSet<String>,
-    /// The ids of the messages I took back since a turn last started.
-    withdrawn: HashSet<String>,
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
@@ -166,7 +164,6 @@ impl ChatView {
             active: None,
             ended: Vec::new(),
             told: HashSet::new(),
-            withdrawn: HashSet::new(),
             requests: Requests::new(false),
             loading: None,
             scroll_on_load: false,
@@ -380,7 +377,6 @@ impl ChatView {
                     scheduled: *scheduled,
                     tools: Vec::new(),
                     steering: Vec::new(),
-                    withdrawn: false,
                 };
                 self.start_reply(reply, cx);
             }
@@ -534,9 +530,6 @@ impl ChatView {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.commands.tell(Command::CancelTurn);
-        if let Some(active) = &mut self.active {
-            active.withdrawn = false;
-        }
         cx.notify();
     }
 
