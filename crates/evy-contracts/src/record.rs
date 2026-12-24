@@ -87,8 +87,10 @@ pub struct TurnBody {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SteeringMessage {
     pub text: String,
-    /// When the turn took it.
-    pub at_ms: i64,
+    /// Where the reply stood when the turn took it: this many bytes of `assistant_text` and this
+    /// many calls of `tool_activity` come before the message.
+    pub reply_bytes: usize,
+    pub tool_calls: usize,
 }
 
 /// All I asked for in one turn: the message that started it, then what I added while it ran.

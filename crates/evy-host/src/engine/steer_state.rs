@@ -1,10 +1,9 @@
 //! The messages I sent while a turn ran, as that turn knows them: being read, on their way to the
-//! agent, taken by it, or kept by it for later.
+//! agent, or taken by it.
 
 use evy_contracts::record::SteeringMessage;
 
 use super::turn_state::AbortOnDrop;
-use crate::acp::{PromptStream, TurnOutcome};
 use crate::api::WaitingPrompt;
 
 /// What may still steer one turn, and what did.
@@ -15,9 +14,6 @@ pub(super) struct Steering {
     in_flight: Option<InFlight>,
     /// What the agent took, in order.
     pub taken: Vec<SteeringMessage>,
-    /// The agent ended the turn while a message was in flight. Whether the turn had that message
-    /// has to be known before the turn is saved.
-    ended: Option<TurnOutcome>,
 }
 
 struct Candidate {
@@ -59,7 +55,7 @@ impl Steering {
     /// The next message to give the agent, which is in flight from now on. One at a time, and none
     /// overtakes a message sent before it that is still being read.
     pub(super) fn send_next(&mut self) -> Option<String> {
-        if self.in_flight.is_some() || self.ended.is_some() {
+        if self.in_flight.is_some() {
             return None;
         }
         let read = (self.candidates.first()).is_some_and(|first| first.reading.is_none());
@@ -81,80 +77,10 @@ impl Steering {
         }
     }
 
-    /// The agent answered for the message in flight. Returns the message if I took it back
-    /// meanwhile.
-    pub(super) fn landed(&mut self) -> Option<WaitingPrompt> {
-        self.in_flight.take()?.withdrawn
-    }
-
-    /// The agent ended the turn: `outcome`, or `None` when it is kept for
-    /// [`take_end`](Self::take_end).
-    pub(super) fn end(&mut self, outcome: TurnOutcome) -> Option<TurnOutcome> {
-        if self.in_flight.is_none() {
-            return Some(outcome);
-        }
-        self.ended = Some(outcome);
-        None
-    }
-
-    pub(super) fn has_ended(&self) -> bool {
-        self.ended.is_some()
-    }
-
-    /// The end that was kept, once nothing is in flight.
-    pub(super) fn take_end(&mut self) -> Option<TurnOutcome> {
-        self.ended.take_if(|_| self.in_flight.is_none())
-    }
-}
-
-/// A message the agent kept instead of taking it into the running turn. It runs it by itself once
-/// that turn ends, so it must not be sent again.
-pub(super) struct HeldPrompt {
-    pub message_id: String,
-    pub session_id: String,
-    pub conn_id: u64,
-    /// The message, once I took it back: the agent is told to stop as soon as it starts it.
-    pub withdrawn: Option<WaitingPrompt>,
-    /// The turn it was sent to steer.
-    pub sent_to: String,
-    pub stream: PromptStream,
-}
-
-/// The turn of a [`HeldPrompt`] before the agent showed any of it. If nothing comes, the turn it
-/// was sent to had the message after all.
-pub(super) struct Unannounced {
-    pub message_id: String,
-    pub sent_to: String,
-    pub withdrawn: bool,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn read(message_id: &str) -> Candidate {
-        Candidate {
-            message_id: message_id.to_owned(),
-            reading: None,
-        }
-    }
-
-    /// The agent can end the turn before its answer about a message reaches the loop.
-    #[test]
-    fn the_end_of_a_turn_waits_for_the_message_in_flight() {
-        let mut steering = Steering::default();
-        assert_eq!(
-            steering.end(TurnOutcome::EndTurn),
-            Some(TurnOutcome::EndTurn)
-        );
-        steering.candidates = vec![read("first"), read("second")];
-        assert_eq!(steering.send_next().as_deref(), Some("first"));
-        assert_eq!(steering.send_next(), None, "one at a time");
-
-        assert_eq!(steering.end(TurnOutcome::EndTurn), None);
-        assert_eq!(steering.take_end(), None);
-        assert_eq!(steering.landed(), None);
-        assert_eq!(steering.send_next(), None, "the turn is over");
-        assert_eq!(steering.take_end(), Some(TurnOutcome::EndTurn));
+    /// Nothing is in flight any more. Returns the id of what was, and the message itself if I took
+    /// it back meanwhile.
+    pub(super) fn landed(&mut self) -> Option<(String, Option<WaitingPrompt>)> {
+        let sent = self.in_flight.take()?;
+        Some((sent.message_id, sent.withdrawn))
     }
 }

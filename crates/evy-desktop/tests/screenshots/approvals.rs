@@ -79,6 +79,7 @@ fn asking_in_ferry(
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: ferry().into(),
+            message_id: None,
             runtime,
             user_text: prompt.into(),
             started_at_ms: now_ms() - 3_000,
@@ -235,6 +236,7 @@ pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: quiz.into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: prompt.into(),
             started_at_ms: now - 4_000,
@@ -249,6 +251,7 @@ pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
     scene.send(Event::TurnStarted {
         conversation_id: quiz.into(),
         turn_id: format!("{quiz}-scheduled"),
+        message_id: None,
         user_text: prompt.into(),
         runtime: RuntimeKind::Pi,
         scheduled: true,

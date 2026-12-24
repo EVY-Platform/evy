@@ -9,7 +9,7 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     let mut host = Host::start(&fixture.dir, fakes, Opts::default());
 
     let snap = host.wait_ready(RuntimeKind::Pi).await;
-    assert!(snap.can_send());
+    assert_eq!(snap.refuses, None);
     assert_eq!(snap.runtime.agent.as_ref().unwrap().name, FX.agent_names.pi);
     assert_eq!(fakes.pi.cleanups(), 1);
     assert_eq!(fakes.hermes.cleanups(), 1);

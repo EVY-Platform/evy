@@ -13,6 +13,7 @@ use crate::config::defaults::EnvTarget;
 use crate::config::environment::name;
 use crate::config::timing::millis;
 use crate::engine::intent::Unavailable;
+use crate::engine::intent::steer::SteerAbout;
 use crate::engine::scripts::SteerScript;
 
 /// `config/fixtures/host/intent.json`.
@@ -566,7 +567,7 @@ async fn steer_with(
     let fake = Fake::new(reply);
     let endpoint = serve(fake.clone()).await;
     let reading = OllamaExtractor::new(&settings(&endpoint, timeout))
-        .read_steer(question)
+        .read(question.clone())
         .await;
     (reading, fake)
 }
@@ -672,7 +673,7 @@ async fn steer_a_remote_origin_receives_nothing() {
         settings.model().timing(),
     );
     assert_eq!(
-        extractor.read_steer(&steer_question()).await,
+        extractor.read(steer_question()).await,
         unsure(Failure::NotLoopback)
     );
     assert_eq!(fake.hits(), 0);

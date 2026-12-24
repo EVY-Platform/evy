@@ -5,9 +5,9 @@
 //! promptly and a late answer for an abandoned operation is recognised and dropped.
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
-//! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in `supervise.rs`, runtime
-//! switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
-//! `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
+//! `supervise.rs`, runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and permission
+//! history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
 mod admission;
 mod approval;
@@ -41,6 +41,7 @@ mod texts;
 mod turn;
 mod turn_state;
 mod waiting;
+mod waiting_state;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -75,9 +76,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::TurnEvent;
-use crate::api::{
-    ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot, WaitingPrompt,
-};
+use crate::api::{ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
@@ -115,7 +114,7 @@ use supervise::{AfterStop, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
-use waiting::WaitingLine;
+use waiting_state::WaitingLine;
 
 #[derive(Debug)]
 pub struct EngineHandle {
@@ -295,8 +294,9 @@ fn start_inner<T>(
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;
-    let waiting = WaitingLine::open(store.clone(), config.settings.engine().limits.max_waiting)?;
-    snap.waiting = waiting.views();
+    let mut waiting =
+        WaitingLine::open(store.clone(), config.settings.engine().limits.max_waiting)?;
+    snap.waiting = waiting.changed().unwrap_or_default();
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
@@ -422,13 +422,6 @@ enum TaskMsg {
         message_id: String,
         result: intent::steer::SteerReading,
     },
-    /// What the agent did with the message `message_id`, given to the turn `generation`.
-    Steered {
-        generation: u64,
-        conn_id: u64,
-        message_id: String,
-        steered: crate::acp::Steered,
-    },
     /// What the local model named a site's subject. An error is a failure's reason code only.
     PageSubject {
         site: String,
@@ -540,7 +533,7 @@ pub(crate) struct Core {
     turn: Option<Turn>,
     waiting: WaitingLine,
     /// The waiting message the agent runs by itself once the active turn ends.
-    held: Option<steer_state::HeldPrompt>,
+    held: Option<turn_state::HeldPrompt>,
     steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
@@ -691,9 +684,6 @@ impl Core {
     async fn next_input(&mut self) -> Input {
         let conn = self.conn().cloned();
         let deadline = self.next_deadline();
-        if let Some(end) = (self.turn.as_mut()).and_then(|turn| turn.steering.take_end()) {
-            return Input::Turn(Some(TurnEvent::Done(end)));
-        }
         let (stream, waiting) = match self.turn.as_mut() {
             Some(turn) => turn.watch(),
             None => (None, Vec::new()),
@@ -721,12 +711,9 @@ impl Core {
             Input::Command(None) => return Some(Exit::Abort("every command sender was dropped")),
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
-            Input::Turn(event) => return self.on_stream_event(event),
+            Input::Turn(event) => return self.on_turn_event(event),
             Input::Tool(Some(request)) => self.on_tool_request(request),
-            Input::Permission(Some(request)) => {
-                self.announce_held();
-                self.on_permission(request);
-            }
+            Input::Permission(Some(request)) => self.on_permission(request),
             Input::Tool(None) | Input::Permission(None) => {
                 return Some(Exit::Abort("the tool server stopped"));
             }
@@ -757,15 +744,7 @@ impl Core {
 
     fn on_command(&mut self, cmd: Command) {
         match cmd {
-            Command::SendPrompt {
-                message_id,
-                conversation_id,
-                text,
-            } => self.take_prompt(WaitingPrompt {
-                message_id,
-                conversation_id,
-                text,
-            }),
+            Command::SendPrompt(prompt) => self.take_prompt(prompt),
             Command::WithdrawWaiting { message_id } => self.withdraw_waiting(&message_id),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
@@ -806,12 +785,6 @@ impl Core {
                 message_id,
                 result,
             } => self.on_steer_read(generation, conn_id, &message_id, result),
-            TaskMsg::Steered {
-                generation,
-                conn_id,
-                message_id,
-                steered,
-            } => self.on_steered(generation, conn_id, &message_id, steered),
             TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified {
@@ -961,6 +934,7 @@ impl Core {
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().map(|t| ActiveTurn {
             conversation_id: t.conversation_id.clone(),
+            message_id: t.message_id.clone(),
             runtime: t.runtime,
             user_text: t.user_text.clone(),
             started_at_ms: t.started_at_ms,
@@ -968,7 +942,10 @@ impl Core {
             scheduled: t.scheduled.is_some(),
         });
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
-        self.snap.waiting = self.waiting.views();
+        self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
+        if let Some(line) = self.waiting.changed() {
+            self.snap.waiting = line;
+        }
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }

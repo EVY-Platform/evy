@@ -10,7 +10,6 @@ impl Core {
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
     /// release the lock. Ollama keeps running.
     pub(super) async fn shutdown(&mut self) {
-        self.announce_held();
         if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,

@@ -20,7 +20,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::acp::{AcpConnection, Steered};
+use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
@@ -533,8 +533,8 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     /// Pi delivers the message once the tool calls under way finish, before its next model call.
-    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
-        conn.steer_by_method(session_id, text).await
+    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
+        conn.steer_by_method(session_id, text)
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {

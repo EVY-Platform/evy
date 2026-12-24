@@ -2,7 +2,7 @@
 //! model holds and with no turn running.
 
 use evy_contracts::HERMES_SESSION;
-use evy_host::acp::{AcpConnection, PromptStream, Steered, TurnEvent, TurnOutcome};
+use evy_host::acp::{PromptStream, Steered, TurnEvent, TurnOutcome};
 use evy_host::config::HostConfig;
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
@@ -10,16 +10,21 @@ use evy_host::runtime::pi::PiAdapter;
 use evy_test_support::timing::TIMING;
 
 use super::sessions::Harness;
-use super::support::live::{LIVE, refuse_approval};
+use super::support::live::{LIVE, assert_steered, refuse_approval};
 
-const CORRECTION: &str = "Make it a steamboat instead.";
+/// What a stream says.
+enum Next {
+    Text(String),
+    Steered(Steered),
+}
 
-/// The next piece of the reply, or `None` once the turn ended well.
-async fn next_chunk(stream: &mut PromptStream) -> Option<String> {
+/// The next piece of the reply or the answer to the steer, or `None` once the turn ended well.
+async fn next(stream: &mut PromptStream) -> Option<Next> {
     loop {
         let event = tokio::time::timeout(TIMING.live(), stream.recv()).await;
         match event.expect("the turn went silent").unwrap() {
-            TurnEvent::MessageChunk(text) => return Some(text),
+            TurnEvent::MessageChunk(text) => return Some(Next::Text(text)),
+            TurnEvent::Steered(steered) => return Some(Next::Steered(steered)),
             TurnEvent::Done(outcome) => {
                 assert_eq!(outcome, TurnOutcome::EndTurn);
                 return None;
@@ -27,11 +32,6 @@ async fn next_chunk(stream: &mut PromptStream) -> Option<String> {
             other => refuse_approval(&other),
         }
     }
-}
-
-async fn steer<A: RuntimeAdapter>(h: &Harness<A>, conn: &AcpConnection, session: &str) -> Steered {
-    let steer = h.adapter.steer(conn, session, CORRECTION);
-    (tokio::time::timeout(TIMING.live(), steer).await).expect("the steer was not answered")
 }
 
 /// The turn takes the message and goes on: what the model said stays, the model gets the
@@ -44,32 +44,32 @@ async fn a_reply_is_steered<A: RuntimeAdapter>(adapter: fn(&HostConfig) -> A) {
     let mut stream = conn.prompt(&session, &LIVE.held.prompt);
     let mut reply = String::new();
     while reply.trim().is_empty() {
-        reply += &next_chunk(&mut stream)
-            .await
-            .expect("ended before the steer");
-    }
-    let steered = steer(&h, &conn, &session).await;
-    assert!(matches!(steered, Steered::Taken), "{steered:?}");
-    assert_eq!(h.hold.open(), 1, "the reply was not restarted");
-    h.hold.release();
-    while let Some(text) = next_chunk(&mut stream).await {
+        let Some(Next::Text(text)) = next(&mut stream).await else {
+            panic!("no reply before the steer");
+        };
         reply += &text;
     }
-    let after = (reply.strip_prefix(&LIVE.held.whole()))
-        .unwrap_or_else(|| panic!("the reply under way was changed: {reply:?}"));
-    // Hermes sends the reply to a correction twice when the turn calls no more tools
-    // (docs/upstream/hermes-structured-steering.md).
-    let mut answers = after.split("\n\n").map(str::trim);
-    assert!(
-        answers.all(|answer| answer == LIVE.other_answer),
-        "{reply:?}"
-    );
+    let steers = || (h.adapter).steer(&conn, &session, &LIVE.correction);
+    assert!(steers(), "no turn runs");
+    let steered = loop {
+        match next(&mut stream).await.expect("ended before its answer") {
+            Next::Text(text) => reply += &text,
+            Next::Steered(steered) => break steered,
+        }
+    };
+    assert_eq!(steered, Steered::Taken);
+    assert_eq!(h.hold.open(), 1, "the reply was not restarted");
+    h.hold.release();
+    while let Some(event) = next(&mut stream).await {
+        let Next::Text(text) = event else {
+            panic!("a second answer to the steer");
+        };
+        reply += &text;
+    }
+    assert_steered(&reply);
     assert!(!reply.contains(HERMES_SESSION.steer.taken.trim()));
-    assert_eq!(h.model.messages_for(CORRECTION).len(), 1);
-
-    let steered = steer(&h, &conn, &session).await;
-    assert!(matches!(steered, Steered::NotRunning), "{steered:?}");
-    assert_eq!(h.model.messages_for(CORRECTION).len(), 1);
+    assert!(!steers(), "a turn runs");
+    assert_eq!(h.model.messages_for(&LIVE.correction).len(), 1);
     h.stop(conn).await;
 }
 

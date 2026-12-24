@@ -28,6 +28,10 @@ use tokio::time::timeout;
 use evy_test_support::processes::{alive, assert_exits, read_pid_file};
 use evy_test_support::timing::TIMING;
 
+#[path = "support/prompt_stream.rs"]
+mod prompt_stream;
+use prompt_stream::{collect, message_text};
+
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
 /// `connection` in `config/fixtures/host/acp.json`.
@@ -217,31 +221,6 @@ async fn spawn_script(script: &str, settings: &evy_host::config::AcpSettings) ->
 }
 
 /// Reads the stream to its end and checks the contract: exactly one `Done`, last, then closed.
-async fn collect(mut rx: PromptStream) -> (Vec<TurnEvent>, TurnOutcome) {
-    let mut events = Vec::new();
-    loop {
-        match timeout(t(), rx.recv()).await.expect("stream stalled") {
-            Some(TurnEvent::Done(outcome)) => {
-                let after = timeout(t(), rx.recv()).await.expect("stream not closed");
-                assert_eq!(after, None, "an event followed Done");
-                return (events, outcome);
-            }
-            Some(ev) => events.push(ev),
-            None => panic!("stream ended without Done; got {events:?}"),
-        }
-    }
-}
-
-fn message_text(events: &[TurnEvent]) -> String {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            TurnEvent::MessageChunk(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Waits until a log line matching `pred` arrives (lines before it are discarded).
 async fn wait_log(
     logs: &mut mpsc::UnboundedReceiver<LogLine>,
@@ -781,7 +760,7 @@ async fn permission_withdrawn_on_shutdown() {
     let (_, request) = next_request(&mut rx).await;
     a.conn.shutdown(t()).await;
     let (events, outcome) = collect(rx).await;
-    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    assert!(matches!(outcome, TurnOutcome::Closed(_)), "{outcome:?}");
     assert_eq!(withdrawn(&events), [&request.key], "{events:?}");
 }
 
@@ -886,7 +865,7 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
 
     let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.crash)).await;
     assert_eq!(message_text(&events), FAKE.replies.crash);
-    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    assert!(matches!(outcome, TurnOutcome::Closed(_)), "{outcome:?}");
 
     let reason = timeout(t(), a.conn.closed()).await.unwrap();
     assert!(reason.contains("exit"), "{reason}");
@@ -920,7 +899,7 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
     );
     assert!(!alive(pid), "child {pid} still exists");
     let (_, outcome) = collect(rx).await;
-    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    assert!(matches!(outcome, TurnOutcome::Closed(_)), "{outcome:?}");
 }
 
 /// The engine stops a connection that a session task may still hold: the stop does not wait
@@ -1099,7 +1078,7 @@ async fn write_to_a_deaf_agent(then: &str) -> (AcpConnection, String) {
     let reason = timeout(t(), conn.closed()).await.unwrap();
     assert!(format!("{err:#}").contains(&reason), "{err:#}");
     assert!(
-        matches!(&outcome, TurnOutcome::Failed(why) if why.contains(&reason)),
+        matches!(&outcome, TurnOutcome::Closed(why) if why.contains(&reason)),
         "{outcome:?}"
     );
     (conn, reason)

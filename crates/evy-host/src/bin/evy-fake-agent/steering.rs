@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol_schema::v1::{PromptResponse, SessionUpdate, StopReason};
-use evy_contracts::{ACP, RPC, fill};
+use evy_contracts::{ACP, HERMES_SESSION, RPC, fill};
 use evy_host::runtime::fake::{FAKE, FakeSteering, kept_path, steered_path};
 use serde_json::{Value, json};
 
@@ -41,27 +41,38 @@ impl Running {
     }
 }
 
-/// The text of a `session/prompt`'s first block.
-fn text(message: &Value) -> &str {
-    let block = &message["params"]["prompt"][0];
-    block["text"].as_str().unwrap_or_default()
+/// The text of the prompt in `message`.
+pub(crate) fn prompt_text(message: &Value) -> String {
+    let blocks = message["params"]["prompt"].as_array().into_iter().flatten();
+    blocks.filter_map(|block| block["text"].as_str()).collect()
 }
 
-/// The message a prompt with the steering command holds.
-fn commanded(message: &Value) -> Option<&str> {
-    let rest = text(message).strip_prefix(&FAKE.steering.command)?;
-    rest.starts_with(' ').then(|| rest.trim())
+/// The message a prompt with Hermes' steering command holds.
+fn commanded(message: &Value) -> Option<String> {
+    let command = fill(&HERMES_SESSION.steer.command, &[("text", "")]);
+    let text = prompt_text(message);
+    Some(text.strip_prefix(&command)?.trim().to_owned())
 }
 
 pub(crate) fn is_command(message: &Value) -> bool {
     commanded(message).is_some()
 }
 
-/// Appends `text` as one JSON string on a line of its own.
-fn record(path: &Path, text: &str) {
+pub(crate) fn append_line(path: &Path, line: &str) {
     let mut options = std::fs::OpenOptions::new();
     let mut file = options.create(true).append(true).open(path).unwrap();
-    std::io::Write::write_all(&mut file, format!("{}\n", json!(text)).as_bytes()).unwrap();
+    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// Appends `text` as one JSON string on a line of its own.
+fn record(path: &Path, text: &str) {
+    append_line(path, &json!(text).to_string());
+}
+
+/// Answers the prompt `id` with one piece of text and a normal end.
+fn say(id: &Value, session: &str, line: &str) {
+    notify_update(session, SessionUpdate::AgentMessageChunk(text_chunk(line)));
+    respond(id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
 }
 
 impl Agent {
@@ -93,7 +104,7 @@ impl Agent {
                 if !running {
                     return outcome("promptRequired");
                 }
-                self.record_steered(text(message));
+                self.record_steered(&prompt_text(message));
                 outcome("injected")
             }),
             FakeSteering::Refuses => outcome("failed"),
@@ -111,23 +122,21 @@ impl Agent {
             Ok(running) => running,
             Err(e) => return respond(&id, Err(e)),
         };
-        let text = commanded(&message).unwrap_or_default().to_owned();
+        let text = commanded(&message).unwrap_or_default();
         let session = message["params"]["sessionId"].as_str().unwrap_or_default();
-        let say = |line: &str| {
-            notify_update(session, SessionUpdate::AgentMessageChunk(text_chunk(line)));
-            respond(&id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
-        };
+        let session = session.to_owned();
+        let notice = format!("{}{text}\n", HERMES_SESSION.steer.taken);
         let texts = &FAKE.steering;
         match self.steering() {
             FakeSteering::Refuses => {
                 return respond(&id, Err((RPC.codes.internal_error, texts.refused.clone())));
             }
-            FakeSteering::Unrecognised => return say(&texts.unrecognised),
+            FakeSteering::Unrecognised => return say(&id, &session, &texts.unrecognised),
             FakeSteering::Takes | FakeSteering::Unadvertised => {
                 let taken = running.with(|running| {
                     if running {
                         self.record_steered(&text);
-                        say(&fill(&texts.taken, &[("text", &text)]));
+                        say(&id, &session, &notice);
                     }
                     running
                 });
@@ -139,19 +148,13 @@ impl Agent {
                 record(&kept_path(&self.args.state_dir), &text);
             }
         }
-        let notice = fill(&texts.taken, &[("text", &text)]);
-        let session = session.to_owned();
         message["params"]["prompt"][0]["text"] = text.into();
         tokio::spawn(async move {
             while running.with(|running| running) {
                 pause(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
             }
             if self.steering() == FakeSteering::TakesLate {
-                notify_update(
-                    &session,
-                    SessionUpdate::AgentMessageChunk(text_chunk(&notice)),
-                );
-                return respond(&id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
+                return say(&id, &session, &notice);
             }
             self.start_prompt(&id, &message);
         });

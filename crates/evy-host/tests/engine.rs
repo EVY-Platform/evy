@@ -26,7 +26,7 @@ use evy_contracts::{Denial, MCP, RPC, fill};
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState,
+    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, WaitingPrompt,
 };
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
@@ -773,8 +773,8 @@ impl Host {
     }
 
     fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
-        let conversation_id = conversation_id.map(str::to_owned);
-        self.send(Command::prompt(conversation_id, text.to_owned()));
+        let prompt = WaitingPrompt::new(conversation_id.map(str::to_owned), text.to_owned());
+        self.send(Command::SendPrompt(prompt));
     }
 
     async fn wait_started(&mut self) -> (String, RuntimeKind) {

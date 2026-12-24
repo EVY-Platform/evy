@@ -29,7 +29,7 @@ use evy_contracts::record::{ToolActivity, TurnBody, said};
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
-use crate::acp::{AcpConnection, AgentInfo, Steered};
+use crate::acp::{AcpConnection, AgentInfo};
 use crate::log::LogSink;
 use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
@@ -169,9 +169,10 @@ pub trait RuntimeAdapter: Send + Sync {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str);
 
     /// Hand `text`, the owner's message, to the turn running in `session_id`, by the runtime's own
-    /// steering. Nothing is stopped or started for it. The caller awaits one before it sends the
-    /// next, so they arrive in order.
-    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered;
+    /// steering. Nothing is stopped or started for it. That turn's stream says what became of it
+    /// ([`TurnEvent::Steered`](crate::acp::TurnEvent::Steered)), and the caller waits for that
+    /// before it sends the next one, so they arrive in order. `false` when no turn runs there.
+    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool;
 
     /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
     /// What the runtime's commands left running that EVY could not end is returned (and logged).

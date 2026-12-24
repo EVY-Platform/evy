@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
+use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
@@ -19,7 +19,8 @@ use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
-    RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView, WaitingPrompt,
+    PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
+    WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -228,6 +229,7 @@ impl Scene {
         self.send(Event::TurnStarted {
             conversation_id: conversation.into(),
             turn_id: format!("{conversation}-streaming"),
+            message_id: Some(format!("{conversation}-message")),
             user_text: user.into(),
             runtime,
             scheduled: false,
@@ -336,6 +338,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
         RuntimeKind::Pi,
     );
     s.runtime.state = RuntimeState::Ready;
+    s.refuses = None;
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
     s
@@ -617,6 +620,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
             conversation_id: conversation.into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: prompt.clone(),
             started_at_ms: now,
@@ -629,6 +633,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
         turn_id: format!("{conversation}-scheduled"),
+        message_id: None,
         title: evy_contracts::record::title_from_prompt(
             &prompt,
             evy_host::config::Settings::defaults()
@@ -664,6 +669,7 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: ferry().into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: "And what was my booking code again?".into(),
             started_at_ms: now_ms() - 1_200,
@@ -717,6 +723,12 @@ fn scene_steered(scene: &mut Scene) -> Result<()> {
     scene.send(Event::PromptSteered {
         message_id: "m1".into(),
         turn_id: format!("{}-streaming", ferry()),
+        message: SteeringMessage {
+            text: "Then remind me an hour before boarding".into(),
+            reply_bytes: "Your booking code is **ZX-4471**. Show it at the gate together with"
+                .len(),
+            tool_calls: 0,
+        },
     });
     scene.send(Event::Chunk {
         conversation_id: ferry().into(),
@@ -739,6 +751,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: new_chat.into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: prompt.into(),
             started_at_ms: now_ms() - 2_400,
@@ -767,6 +780,9 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.selected_runtime = RuntimeKind::Pi;
         s.runtime = evy_host::api::RuntimeStatus::new(RuntimeKind::Hermes);
         s.runtime.state = RuntimeState::Starting;
+        s.refuses = Some(PromptRefusal::Switching {
+            to: RuntimeKind::Hermes,
+        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,

@@ -11,7 +11,7 @@ use evy_contracts::os::Os;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::{AppAction, LayoutSettings, desktop};
-use evy_host::api::{Command, Event, RuntimeState};
+use evy_host::api::{Command, Event, PromptRefusal, RuntimeState};
 use evy_host::log::{LogLevel, LogLine};
 use gpui::{TestAppContext, VisualTestContext, point, px};
 use gpui_kit::base::TextSelection;
@@ -620,6 +620,7 @@ fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     failed.runtime.state = RuntimeState::Failed {
         error: "exited".into(),
     };
+    failed.refuses = Some(PromptRefusal::RuntimeFailed);
     let (app, cx, fx) = open_app_with(cx, failed, settings);
 
     let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());

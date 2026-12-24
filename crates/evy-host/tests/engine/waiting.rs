@@ -7,34 +7,26 @@ use super::steer::reader;
 use super::*;
 
 pub(super) fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
-    WaitingPrompt {
-        message_id: new_id(),
-        conversation_id: conversation_id.to_owned(),
-        text: text.to_owned(),
-    }
+    WaitingPrompt::new(Some(conversation_id.to_owned()), text.to_owned())
 }
 
-/// The text and state of each message the host in `dir` saved, in line order.
-pub(super) fn saved_line(dir: &Path) -> Vec<(String, String)> {
+/// The text of each message the host in `dir` saved, in line order, and whether a turn has it.
+pub(super) fn saved_line(dir: &Path) -> Vec<(String, bool)> {
     let db = rusqlite::Connection::open(DataLayout::new(dir).db()).unwrap();
     let mut query = db
-        .prepare("SELECT text, state FROM waiting_prompts ORDER BY position")
+        .prepare("SELECT text, turn_id IS NOT NULL FROM waiting_prompts ORDER BY position")
         .unwrap();
     let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
     rows.unwrap().map(Result::unwrap).collect()
 }
 
-fn saved(message: &WaitingPrompt, state: &str) -> (String, String) {
-    (message.text.clone(), state.to_owned())
+fn saved(message: &WaitingPrompt, in_a_turn: bool) -> (String, bool) {
+    (message.text.clone(), in_a_turn)
 }
 
 impl Host {
     pub(super) fn send_message(&self, message: &WaitingPrompt) {
-        self.send(Command::SendPrompt {
-            message_id: message.message_id.clone(),
-            conversation_id: message.conversation_id.clone(),
-            text: message.text.clone(),
-        });
+        self.send(Command::SendPrompt(message.clone()));
     }
 
     /// Waits until exactly `messages` are in line, in this order.
@@ -50,16 +42,20 @@ impl Host {
         self.wait_started().await;
         let Event::TurnStarted {
             conversation_id,
+            message_id,
             user_text,
-            scheduled,
             ..
         } = &self.seen[self.started_at]
         else {
             unreachable!()
         };
         assert_eq!(
-            (conversation_id, user_text, scheduled),
-            (&message.conversation_id, &message.text, &false)
+            (conversation_id, message_id.as_ref(), user_text),
+            (
+                &message.conversation_id,
+                Some(&message.message_id),
+                &message.text
+            )
         );
         self.finish(&message.conversation_id).await
     }
@@ -370,7 +366,7 @@ async fn a_message_handed_to_a_task_that_never_saved_waits_again_after_a_crash()
     assert!(host.stop(&chat).await.cancelled);
     host.wait_started().await;
     host.wait_line(&[&next]).await;
-    let line = [saved(&handed, "sent"), saved(&next, "waiting")];
+    let line = [saved(&handed, true), saved(&next, false)];
     assert_eq!(saved_line(&fixture.dir), line);
     hooks.die_before_commit.store(true, Ordering::SeqCst);
     fixture.fakes.pi.release_turns().unwrap();
@@ -399,7 +395,7 @@ async fn a_waiting_row_is_removed_after_the_turn_is_saved() {
         assert!(host.stop(&chat).await.cancelled);
         host.wait_started().await;
         host.wait_line(&[]).await;
-        assert_eq!(saved_line(&fixture.dir), [saved(&next, "sent")]);
+        assert_eq!(saved_line(&fixture.dir), [saved(&next, true)]);
         if stopped {
             assert!(host.stop(&chat).await.cancelled);
         } else {
@@ -433,7 +429,7 @@ async fn a_message_that_steered_waits_again_after_a_crash() {
     host.send_message(&steering);
     host.wait_event(|e| matches!(e, Event::PromptSteered { .. }))
         .await;
-    let line = [saved(&elsewhere, "waiting"), saved(&steering, "sent")];
+    let line = [saved(&elsewhere, false), saved(&steering, true)];
     assert_eq!(saved_line(&fixture.dir), line);
     host.kill().await;
     drop(host);

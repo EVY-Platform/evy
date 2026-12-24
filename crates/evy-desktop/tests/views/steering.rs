@@ -13,19 +13,25 @@ use crate::harness::{
 };
 use crate::waiting::replying_in_ferry_plans;
 
-fn steered(message_id: &str, turn_id: &str) -> Event {
+/// A message taken after `reply_bytes` of the reply and `tool_calls` tool calls.
+fn at(reply_bytes: usize, tool_calls: usize, text: &str) -> SteeringMessage {
+    SteeringMessage {
+        text: text.into(),
+        reply_bytes,
+        tool_calls,
+    }
+}
+
+fn steered(message_id: &str, message: SteeringMessage) -> Event {
     Event::PromptSteered {
         message_id: message_id.into(),
-        turn_id: turn_id.into(),
+        turn_id: "t2".into(),
+        message,
     }
 }
 
 /// Saves the turn `t2` of `c1`, which took `steering`.
-fn save_steered_turn(fx: &Harness, reply: &str, steering: &[&str]) {
-    let steering = (steering.iter().zip(2_100..)).map(|(text, at_ms)| SteeringMessage {
-        text: (*text).into(),
-        at_ms,
-    });
+fn save_steered_turn(fx: &Harness, reply: &str, steering: &[SteeringMessage]) {
     let body = RecordBody::Turn(TurnBody {
         id: "t2".into(),
         conversation_id: "c1".into(),
@@ -35,7 +41,7 @@ fn save_steered_turn(fx: &Harness, reply: &str, steering: &[&str]) {
         user_text: "first".into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
-        steering: steering.collect(),
+        steering: steering.to_vec(),
         scheduled: None,
         started_at_ms: 2_000,
         completed_at_ms: 3_000,
@@ -67,7 +73,7 @@ fn a_steering_message_moves_into_the_reply_in_progress(cx: &mut TestAppContext) 
     cx.run_until_parked();
 
     // The event may come before the snapshot without the message, or after it.
-    fx.send(steered("m1", "t2"));
+    fx.send(steered("m1", at(3, 1, "the blue one")));
     cx.run_until_parked();
     let taken = [
         "me: first",
@@ -86,7 +92,7 @@ fn a_steering_message_moves_into_the_reply_in_progress(cx: &mut TestAppContext) 
     fx.send(tool("after"));
     fx.set_snapshot(|s| s.waiting.clear());
     cx.run_until_parked();
-    fx.send(steered("m2", "t2"));
+    fx.send(steered("m2", at(7, 2, "later")));
     fx.send(message("c1", " two"));
     cx.run_until_parked();
     assert_eq!(
@@ -119,7 +125,11 @@ fn a_steering_message_moves_into_the_reply_in_progress(cx: &mut TestAppContext) 
     );
 
     // What I saw stays where it was once the reply is saved.
-    save_steered_turn(&fx, "One and two", &["the blue one", "later"]);
+    save_steered_turn(
+        &fx,
+        "One and two",
+        &[at(3, 1, "the blue one"), at(7, 2, "later")],
+    );
     fx.send(finished("c1", "t2"));
     cx.run_until_parked();
     assert_eq!(
@@ -135,11 +145,18 @@ fn a_steering_message_moves_into_the_reply_in_progress(cx: &mut TestAppContext) 
     );
 }
 
+/// As after a restart, or from another host, whose places can be anything.
 #[gpui::test]
 fn a_saved_steered_turn_shows_its_steering_messages(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    save_steered_turn(&fx, "Done", &["the blue one", "and last week"]);
+    let steering = [
+        at(0, 0, "the blue one"),
+        at(5, 0, "and last week"),
+        at(2, 9, "again"),
+        at(99, 0, "at last"),
+    ];
+    save_steered_turn(&fx, "Done été", &steering);
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
     click(cx, "conversation-c1");
@@ -148,27 +165,57 @@ fn a_saved_steered_turn_shows_its_steering_messages(cx: &mut TestAppContext) {
         [
             "me: first",
             "me: the blue one",
-            "me: and last week",
             "evy[Pi]: Done",
+            "me: and last week",
+            "me: again",
+            "evy[Pi]: été",
+            "me: at last",
         ]
     );
 }
 
-/// The agent kept the message, and only after the turn showed that the turn had it.
+/// The agent seemed to run the message by itself, then showed that the turn before had it.
 #[gpui::test]
 fn a_message_taken_as_the_turn_ended_stays_under_its_reply(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
-    replying_in_ferry_plans(&fx, cx);
-    fx.set_snapshot(|s| s.waiting = vec![waiting("m1", "c1", "the blue one")]);
-    cx.run_until_parked();
-    save_steered_turn(&fx, "One", &[]);
-    fx.send(finished("c1", "t2"));
-    fx.set_snapshot(|s| s.waiting.clear());
-    cx.run_until_parked();
-    fx.send(steered("m1", "t2"));
-    cx.run_until_parked();
-    assert_eq!(
-        summary(&rows(&app, cx)).split_off(2),
-        ["me: first", "evy[Pi]: One", "me: the blue one"]
-    );
+    for stopped in [false, true] {
+        let (app, cx, fx) = open_app(cx, ready_snapshot());
+        replying_in_ferry_plans(&fx, cx);
+        let prompt = waiting("m1", "c1", "the blue one");
+        fx.set_snapshot(|s| s.waiting = vec![prompt.clone()]);
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
+        let taken = at(3, 0, "the blue one");
+        let ended: &[&str] = if stopped {
+            fx.send(Event::TurnFailed {
+                conversation_id: "c1".into(),
+                error: "Stopped.".into(),
+                cancelled: true,
+            });
+            &[
+                "me: first",
+                "streaming: One",
+                "notice: I stopped this reply.",
+            ]
+        } else {
+            save_steered_turn(&fx, "One", &[]);
+            fx.send(finished("c1", "t2"));
+            &["me: first", "evy[Pi]: One"]
+        };
+        fx.start_turn_of(&prompt, "t3", RuntimeKind::Pi);
+        fx.set_snapshot(|s| s.waiting.clear());
+        cx.run_until_parked();
+        assert_eq!(
+            shown(cx),
+            [ended, &["me: the blue one", "streaming: "]].concat()
+        );
+
+        if !stopped {
+            fx.store.add_steering("t2", &taken).unwrap();
+        }
+        fx.send(steered("m1", taken));
+        cx.run_until_parked();
+        let mut expected = ended.to_vec();
+        expected.insert(2, "me: the blue one");
+        assert_eq!(shown(cx), expected);
+    }
 }

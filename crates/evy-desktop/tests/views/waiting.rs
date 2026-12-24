@@ -4,6 +4,7 @@
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{
     Command, Event, HostSnapshot, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
+    WaitingPrompt,
 };
 use gpui::{TestAppContext, VisualTestContext};
 
@@ -70,7 +71,8 @@ fn a_queued_message_shows_under_the_reply_in_progress(cx: &mut TestAppContext) {
         error: "Stopped.".into(),
         cancelled: true,
     });
-    fx.start_user_turn("c1", "t3", "second", RuntimeKind::Pi);
+    let second = waiting("m1", "c1", "second");
+    fx.start_turn_of(&second, "t3", RuntimeKind::Pi);
     fx.set_snapshot(|s| s.waiting = vec![waiting("m3", "c1", "third")]);
     cx.run_until_parked();
     assert_eq!(
@@ -102,7 +104,7 @@ fn i_can_send_while_evy_is_replying(cx: &mut TestAppContext) {
         .commands()
         .into_iter()
         .map(|command| match command {
-            Command::SendPrompt { message_id, .. } => message_id,
+            Command::SendPrompt(prompt) => prompt.message_id,
             other => panic!("not a prompt: {other:?}"),
         })
         .collect();
@@ -143,9 +145,11 @@ fn i_can_send_until_a_switch_waits_for_the_reply_to_end(cx: &mut TestAppContext)
     fx.set_snapshot(|s| s.switch = Some(switch(SwitchStep::Prepare)));
     cx.run_until_parked();
     assert_eq!(reason(cx), None);
+    let to = RuntimeKind::Hermes;
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Draining;
         s.switch = Some(switch(SwitchStep::Drain));
+        s.refuses = Some(PromptRefusal::Switching { to });
     });
     cx.run_until_parked();
     assert!(reason(cx).is_some());
@@ -280,11 +284,11 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");
     let [
-        Command::SendPrompt {
+        Command::SendPrompt(WaitingPrompt {
             message_id,
             conversation_id,
             text,
-        },
+        }),
     ] = &fx.commands()[..]
     else {
         panic!("one prompt");
@@ -470,22 +474,25 @@ fn a_new_chat_stays_listed_until_it_is_saved(cx: &mut TestAppContext) {
     assert!(!has(cx, "conversation-other"));
 }
 
-/// The agent held the message: it left the line, and no event says yet that its turn started.
+/// The snapshot may come first: the message left the line, and no event says yet that its turn
+/// started.
 #[gpui::test]
 fn a_message_that_is_about_to_run_stays_in_the_chat(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     replying_in_ferry_plans(&fx, cx);
-    fx.set_snapshot(|s| s.waiting = vec![waiting("m1", "c1", "second")]);
+    let second = waiting("m1", "c1", "second");
+    fx.set_snapshot(|s| s.waiting = vec![second.clone()]);
     cx.run_until_parked();
     fx.send(finished("c1", "t2"));
     fx.set_snapshot(|s| {
         s.waiting.clear();
-        s.active_turn.as_mut().unwrap().user_text = "second".into();
+        let turn = s.active_turn.as_mut().unwrap();
+        (turn.message_id, turn.user_text) = (Some("m1".into()), "second".into());
     });
     cx.run_until_parked();
     let last = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
     assert_eq!(last(cx), ["me: second"]);
-    fx.start_user_turn("c1", "t3", "second", RuntimeKind::Pi);
+    fx.start_turn_of(&second, "t3", RuntimeKind::Pi);
     cx.run_until_parked();
     assert_eq!(last(cx), ["me: second", "streaming: "]);
 }

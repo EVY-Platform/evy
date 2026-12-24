@@ -132,8 +132,6 @@
     }
   },
   "steering": {
-    "command": "/steer",
-    "taken": "⏩ Steer queued for the active turn: {text}\n",
     "unrecognised": "/steer is not available right now\n",
     "refused": "unsupported_control"
   },

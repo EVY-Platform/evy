@@ -1,8 +1,9 @@
 //! Messages about the task in hand: they join the running turn, by both forms of steering (Pi's
 //! method and Hermes' command), and everything else waits.
 
-use evy_contracts::record::said;
-use evy_host::api::WaitingPrompt;
+use evy_contracts::HERMES_SESSION;
+use evy_contracts::record::{SteeringMessage, said};
+use evy_host::api::{ChunkKind, WaitingPrompt};
 use evy_host::runtime::fake::FakeSteering;
 
 use super::waiting::{message, saved_line};
@@ -106,6 +107,7 @@ impl Working {
         let Event::PromptSteered {
             message_id,
             turn_id,
+            ..
         } = event
         else {
             unreachable!()
@@ -447,7 +449,26 @@ async fn a_message_the_ended_task_had_taken_is_not_run_again() {
     assert_eq!(w.wait_steered().await, (kept.message_id, ended));
     w.host.echoes_next(&later).await;
     assert_eq!(w.saved_texts(), [TASK, OTHER]);
-    assert_eq!(w.starts_seen(), 2);
+    let saved = w.host.saved_turns(&w.chat);
+    let steering = SteeringMessage {
+        text: CORRECTION.to_owned(),
+        reply_bytes: saved[0].assistant_text.len(),
+        tool_calls: 0,
+    };
+    assert_eq!(saved[0].steering, [steering]);
+    w.end().await;
+}
+
+/// It goes with the task I stopped, which is not saved.
+#[tokio::test]
+async fn a_message_the_stopped_task_had_taken_is_not_run_again() {
+    let (mut w, later, kept) = kept_by_hermes(FakeSteering::TakesLate).await;
+    let chat = w.chat.clone();
+    assert!(w.host.stop(&chat).await.cancelled);
+    w.fake().release_turns().unwrap();
+    assert_eq!(w.wait_steered().await.0, kept.message_id);
+    w.host.echoes_next(&later).await;
+    assert_eq!(w.saved_texts(), [OTHER]);
     w.end().await;
 }
 
@@ -590,7 +611,7 @@ async fn the_notice_line_is_never_shown() {
     w.finish().await;
     let saved = w.host.saved_turns(&w.chat);
     assert_eq!(saved[0].assistant_text, FAKE.replies.echo(TASK));
-    let (notice, _) = FAKE.steering.taken.split_once('{').unwrap();
+    let notice = &HERMES_SESSION.steer.taken;
     let shown = |e: &Event| format!("{e:?}").contains(notice.trim());
     assert!(!w.host.seen.iter().any(shown));
     w.end().await;
@@ -606,8 +627,23 @@ async fn a_steered_turn_is_saved_with_its_steering_messages() {
     assert_eq!(turn.user_text, TASK);
     let texts: Vec<_> = turn.steering.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(texts, [CORRECTION, DETAIL]);
-    let taken = turn.started_at_ms..=turn.completed_at_ms;
-    assert!(turn.steering.iter().all(|m| taken.contains(&m.at_ms)));
+    // The app was told the same, each message after the text it stands behind.
+    let (mut shown, mut told) = (0, Vec::new());
+    for event in &w.host.seen {
+        match event {
+            Event::Chunk {
+                kind: ChunkKind::Message,
+                text,
+                ..
+            } => shown += text.len(),
+            Event::PromptSteered { message, .. } => {
+                assert_eq!((message.reply_bytes, message.tool_calls), (shown, 0));
+                told.push(message.clone());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(told, turn.steering);
     // The app reads the same.
     let history = w.host.open(&w.chat).await;
     assert_eq!(history.turns[0].steering, turn.steering);

@@ -43,6 +43,7 @@ impl Harness {
         self.events.send(event).unwrap();
     }
 
+    /// Starts the turn `turn_id` for a message that did not wait.
     pub(crate) fn start_user_turn(
         &self,
         conversation_id: &str,
@@ -50,9 +51,21 @@ impl Harness {
         text: &str,
         runtime: RuntimeKind,
     ) {
+        let prompt = waiting(&format!("{turn_id}-message"), conversation_id, text);
+        self.start_turn_of(&prompt, turn_id, runtime);
+    }
+
+    pub(crate) fn start_turn_of(
+        &self,
+        prompt: &WaitingPrompt,
+        turn_id: &str,
+        runtime: RuntimeKind,
+    ) {
+        let text = prompt.text.as_str();
         self.send(Event::TurnStarted {
-            conversation_id: conversation_id.into(),
+            conversation_id: prompt.conversation_id.clone(),
             turn_id: turn_id.into(),
+            message_id: Some(prompt.message_id.clone()),
             user_text: text.into(),
             runtime,
             scheduled: false,
@@ -70,6 +83,7 @@ impl Harness {
         self.send(Event::TurnStarted {
             conversation_id: conversation_id.into(),
             turn_id: turn_id.into(),
+            message_id: None,
             user_text: text.into(),
             runtime: RuntimeKind::Pi,
             scheduled: true,
@@ -99,11 +113,7 @@ impl Harness {
     /// The conversation and text of each prompt sent. Fails on any other command.
     fn sent(&mut self) -> Vec<(String, String)> {
         let sent = self.commands().into_iter().map(|command| match command {
-            Command::SendPrompt {
-                conversation_id,
-                text,
-                ..
-            } => (conversation_id, text),
+            Command::SendPrompt(prompt) => (prompt.conversation_id, prompt.text),
             other => panic!("not a prompt: {other:?}"),
         });
         sent.collect()
@@ -136,6 +146,7 @@ impl Harness {
 pub(crate) fn ready_snapshot() -> HostSnapshot {
     let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
+    s.refuses = None;
     s.model.state = ModelState::Ready;
     let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
@@ -419,6 +430,7 @@ pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
             conversation_id: conversation,
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: String::new(),
             started_at_ms: 0,

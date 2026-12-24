@@ -1,19 +1,12 @@
-//! The replies the host has not saved: the one in progress, the ones that ended without being saved,
-//! and the messages of mine that a running turn took ([`Event::PromptSteered`]).
-//!
-//! A saved turn says when it took a message, not where its reply stood. This view knows where for the
-//! turns it saw run, so those keep my messages in place after they are saved.
-//!
-//! [`Event::PromptSteered`]: evy_host::api::Event::PromptSteered
-
-use std::iter;
+//! The replies the host has not saved: the one in progress and the ones that ended without being
+//! saved. And the rows of every reply, cut where its turn took a message of mine.
 
 use evy_contracts::record::SteeringMessage;
 use evy_host::api::{ConversationTurn, ToolView};
 use gpui::{Context, SharedString};
 
 use super::ChatView;
-use super::state::{ActiveReply, Cut, EndedReply, Row, Steered};
+use super::state::{ActiveReply, EndedReply, Row};
 
 /// What a reply has between two of my messages.
 struct Part {
@@ -28,9 +21,7 @@ impl ChatView {
     /// A turn started. A reply that ended without being saved stays above the turn that follows it.
     pub(super) fn start_reply(&mut self, next: ActiveReply, cx: &mut Context<Self>) {
         if let Some(reply) = self.active.take_if(|reply| reply.failure.is_some()) {
-            for ended in &mut self.ended {
-                ended.before.take_if(|turn| *turn == reply.turn_id);
-            }
+            self.forget_turn(&reply.turn_id);
             self.ended.push(EndedReply {
                 reply,
                 before: None,
@@ -41,13 +32,20 @@ impl ChatView {
                 ended.before.get_or_insert_with(|| next.turn_id.clone());
             }
         }
-        self.forget_sent(&next.conversation_id, &next.user_text);
+        self.told.extend(next.message_id.clone());
         let shown = self.open.as_deref() == Some(next.conversation_id.as_str());
         self.active = Some(next);
         if shown {
             self.refresh(cx);
         }
         self.rebuild_rows(cx);
+    }
+
+    /// The turn `turn_id` is not saved, so no reply that ended has its place above it.
+    fn forget_turn(&mut self, turn_id: &str) {
+        for ended in &mut self.ended {
+            ended.before.take_if(|turn| turn == turn_id);
+        }
     }
 
     /// I leave the chat `id`: what failed there was shown, and is saved nowhere.
@@ -67,31 +65,31 @@ impl ChatView {
         }
     }
 
-    /// The turn `turn_id` took a message of mine, where its reply stands now. One that has ended took
-    /// it at its end.
-    pub(super) fn steered(&mut self, message_id: &str, turn_id: &str, cx: &mut Context<Self>) {
-        let Some(at) = (self.sent.iter()).position(|prompt| prompt.message_id == message_id) else {
-            return;
-        };
-        let prompt = self.sent.remove(at);
-        let running = self
-            .active
-            .as_ref()
-            .filter(|reply| reply.turn_id == turn_id);
-        self.steered.push(Steered {
-            message_id: prompt.message_id,
-            turn_id: turn_id.to_owned(),
-            text: prompt.text,
-            at: running.map_or(Cut::END, |reply| Cut {
-                text: reply.text.len(),
-                tools: reply.tools.len(),
-            }),
+    /// The turn `turn_id` took a message of mine.
+    pub(super) fn steered(
+        &mut self,
+        message_id: &str,
+        turn_id: &str,
+        message: &SteeringMessage,
+        cx: &mut Context<Self>,
+    ) {
+        self.told.insert(message_id.to_owned());
+        // A turn of its own that the agent never ran.
+        let unrun = self.active.take_if(|reply| {
+            reply.turn_id != turn_id && reply.message_id.as_deref() == Some(message_id)
         });
+        if let Some(unrun) = unrun {
+            self.forget_turn(&unrun.turn_id);
+        }
+        let reply = (self.active.iter_mut())
+            .chain(self.ended.iter_mut().map(|ended| &mut ended.reply))
+            .find(|reply| reply.turn_id == turn_id);
+        match reply {
+            Some(reply) => reply.steering.push(message.clone()),
+            // Its saved copy has the message.
+            None => self.refresh(cx),
+        }
         self.rebuild_rows(cx);
-    }
-
-    pub(super) fn has_steered(&self, message_id: &str) -> bool {
-        (self.steered.iter()).any(|message| message.message_id == message_id)
     }
 
     /// The rows of the open chat's ended replies whose next turn `follows` accepts.
@@ -130,16 +128,16 @@ impl ChatView {
         let mut rows = vec![my_row(&t.id, &t.user_text, t.scheduled)];
         let empty = t.assistant_text.is_empty() && t.tool_activity.is_empty();
         let reply = (t.assistant_text.as_str(), t.tool_activity.as_slice());
-        rows.extend(
-            self.reply_rows(&t.id, reply, &t.steering, empty, |part| Row::Reply {
+        rows.extend(reply_rows(&t.id, reply, &t.steering, empty, |part| {
+            Row::Reply {
                 key: part.key,
                 text: part.text,
                 runtime: t.runtime,
                 from: from.cloned(),
                 tools: part.tools,
                 carries_on: part.carries_on,
-            }),
-        );
+            }
+        }));
         rows
     }
 
@@ -148,19 +146,21 @@ impl ChatView {
         let mut rows = vec![my_row(&reply.turn_id, &reply.user_text, reply.scheduled)];
         let replying = reply.failure.is_none();
         let content = (reply.text.as_str(), reply.tools.as_slice());
-        rows.extend(
-            self.reply_rows(&reply.turn_id, content, &[], replying, |part| {
-                Row::Streaming {
-                    key: part.key,
-                    text: part.text,
-                    runtime: reply.runtime,
-                    thinking: reply.thinking,
-                    replying,
-                    tools: part.tools,
-                    carries_on: part.carries_on,
-                }
-            }),
-        );
+        rows.extend(reply_rows(
+            &reply.turn_id,
+            content,
+            &reply.steering,
+            replying,
+            |part| Row::Streaming {
+                key: part.key,
+                text: part.text,
+                runtime: reply.runtime,
+                thinking: reply.thinking,
+                replying,
+                tools: part.tools,
+                carries_on: part.carries_on,
+            },
+        ));
         if let Some((error, cancelled)) = &reply.failure {
             rows.push(Row::Notice {
                 text: if *cancelled {
@@ -173,67 +173,59 @@ impl ChatView {
         }
         rows
     }
+}
 
-    /// A reply cut where its turn took a message of mine, with the messages between the parts.
-    /// Without a known place, the `saved` messages come first. `last` keeps the last part when there
-    /// is nothing in it.
-    fn reply_rows(
-        &self,
-        turn_id: &str,
-        (text, tools): (&str, &[ToolView]),
-        saved: &[SteeringMessage],
-        last: bool,
-        row: impl Fn(Part) -> Row,
-    ) -> Vec<Row> {
-        let taken: Vec<&Steered> = (self.steered.iter())
-            .filter(|message| message.turn_id == turn_id)
-            .collect();
-        let mut rows = Vec::new();
-        if taken.is_empty() {
-            let messages = saved.iter().enumerate();
-            rows.extend(messages.map(|(n, m)| my_row(&format!("{turn_id}-{n}"), &m.text, false)));
+/// A reply cut where its turn took a message of mine, with the messages between the parts. `last`
+/// keeps the last part when there is nothing in it.
+fn reply_rows(
+    turn_id: &str,
+    (text, tools): (&str, &[ToolView]),
+    steering: &[SteeringMessage],
+    last: bool,
+    row: impl Fn(Part) -> Row,
+) -> Vec<Row> {
+    let mut parts = Vec::new();
+    let (mut from_byte, mut from_tool) = (0, 0);
+    let mut rest = text;
+    for n in 0..=steering.len() {
+        // The record can come from another host, so its places are not trusted to be in order.
+        let (to_byte, to_tool) = steering
+            .get(n)
+            .map_or((text.len(), tools.len()), |message| {
+                (
+                    text.floor_char_boundary(message.reply_bytes).max(from_byte),
+                    message.tool_calls.clamp(from_tool, tools.len()),
+                )
+            });
+        let (mut piece, below) = rest.split_at(to_byte - from_byte);
+        rest = below;
+        if from_byte > 0 {
+            piece = piece.trim_start();
         }
-
-        let mut parts = Vec::new();
-        let mut from = Cut::START;
-        let mut rest = text;
-        for (n, to) in (taken.iter().map(|message| message.at))
-            .chain(iter::once(Cut::END))
-            .enumerate()
-        {
-            let to = Cut {
-                text: text.floor_char_boundary(to.text),
-                tools: to.tools.min(tools.len()),
-            };
-            let (mut piece, below) = rest.split_at(to.text - from.text);
-            rest = below;
-            if from.text > 0 {
-                piece = piece.trim_start();
-            }
-            if !rest.is_empty() {
-                piece = piece.trim_end();
-            }
-            let tools = &tools[from.tools..to.tools];
-            let kept = (last && n == taken.len()) || !piece.is_empty() || !tools.is_empty();
-            parts.push(kept.then(|| Part {
-                key: format!("reply-{turn_id}-{n}").into(),
-                text: piece.to_owned().into(),
-                tools: tools.to_vec(),
-                carries_on: true,
-            }));
-            from = to;
+        if !rest.is_empty() {
+            piece = piece.trim_end();
         }
-        if let Some(end) = parts.iter_mut().rev().flatten().next() {
-            end.carries_on = false;
-        }
-
-        let mut messages = taken.into_iter();
-        for part in parts {
-            rows.extend(part.map(&row));
-            rows.extend((messages.next()).map(|m| my_row(&m.message_id, &m.text, false)));
-        }
-        rows
+        let tools = &tools[from_tool..to_tool];
+        let kept = (last && n == steering.len()) || !piece.is_empty() || !tools.is_empty();
+        parts.push(kept.then(|| Part {
+            key: format!("reply-{turn_id}-{n}").into(),
+            text: piece.to_owned().into(),
+            tools: tools.to_vec(),
+            carries_on: true,
+        }));
+        (from_byte, from_tool) = (to_byte, to_tool);
     }
+    if let Some(end) = parts.iter_mut().rev().flatten().next() {
+        end.carries_on = false;
+    }
+
+    let mut rows = Vec::new();
+    for (n, part) in parts.into_iter().enumerate() {
+        rows.extend(part.map(&row));
+        let message = steering.get(n);
+        rows.extend(message.map(|m| my_row(&format!("{turn_id}-{n}"), &m.text, false)));
+    }
+    rows
 }
 
 /// A message of mine that waits for nothing. `id` is its own, or its turn's.

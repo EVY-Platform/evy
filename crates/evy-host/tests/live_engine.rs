@@ -26,7 +26,7 @@ use serde::Deserialize;
 mod support;
 use evy_test_support::processes::{RuntimeGuard, kill};
 use evy_test_support::timing::TIMING;
-use support::live::{Dir, LIVE, RECALL, fixture};
+use support::live::{Dir, LIVE, RECALL, assert_steered, fixture};
 use support::live_host::{Build, Host, Reply};
 use support::scripted_model::{Hold, ModelFixture, Remembers};
 
@@ -55,8 +55,6 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
         include_str!("../../../config/fixtures/host/live_engine.json"),
     )
 });
-
-const CORRECTION: &str = "Make it a steamboat instead.";
 
 fn free_loopback_addr() -> SocketAddr {
     let socket = UdpSocket::bind(FX.loopback).unwrap();
@@ -474,26 +472,22 @@ async fn a_task_is_steered_mid_reply(kind: RuntimeKind) {
     let host = &mut rig.host;
     let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
 
-    host.send_prompt(Some(&conv), CORRECTION);
+    host.send_prompt(Some(&conv), &LIVE.correction);
     host.wait_event("the task takes the correction", TIMING.live(), |e| {
         matches!(e, Event::PromptSteered { .. })
     })
     .await;
     assert_eq!(rig.hold.open(), 1, "the task was restarted");
-    assert!(host.snapshot.borrow().waiting.is_empty());
+    // The snapshot is published after the event.
+    host.wait_snap("the line is empty", TIMING.timeout(), |s| {
+        s.waiting.is_empty()
+    })
+    .await;
 
     rig.hold.release();
     let reply = host.finish(&conv, start, began).await;
-    let after = (reply.ok().strip_prefix(&LIVE.held.whole()))
-        .unwrap_or_else(|| panic!("the reply under way was changed: {reply:?}"));
-    // Hermes sends the reply to a late correction twice
-    // (docs/upstream/hermes-structured-steering.md).
-    let mut answers = after.split("\n\n").map(str::trim);
-    assert!(
-        answers.all(|answer| answer == LIVE.other_answer),
-        "{reply:?}"
-    );
-    assert_eq!(rig.model.messages_for(CORRECTION).len(), 1);
+    assert_steered(reply.ok());
+    assert_eq!(rig.model.messages_for(&LIVE.correction).len(), 1);
 
     let turns = host.store.turns(&conv).unwrap();
     assert_eq!(turns.len(), 1, "the correction ran as a turn of its own");
@@ -501,7 +495,7 @@ async fn a_task_is_steered_mid_reply(kind: RuntimeKind) {
     let steering: Vec<&str> = (turns[0].steering.iter())
         .map(|message| message.text.as_str())
         .collect();
-    assert_eq!(steering, [CORRECTION]);
+    assert_eq!(steering, [&LIVE.correction]);
 
     host.shutdown().await;
     rig.guard.assert_none_left().await;

@@ -9,8 +9,7 @@ use crate::api::WaitingPrompt;
 
 fn insert_in(conn: &Connection, prompt: &WaitingPrompt) -> Result<()> {
     conn.execute(
-        "INSERT INTO waiting_prompts(id, conversation_id, text, state)
-         VALUES (?1, ?2, ?3, 'waiting')",
+        "INSERT INTO waiting_prompts(id, conversation_id, text) VALUES (?1, ?2, ?3)",
         params![prompt.message_id, prompt.conversation_id, prompt.text],
     )
     .context("saving a waiting message")?;
@@ -28,8 +27,7 @@ impl Store {
         let handed = self
             .lock()
             .execute(
-                "UPDATE waiting_prompts SET state = 'sent', turn_id = ?2
-                 WHERE id = ?1 AND state = 'waiting'",
+                "UPDATE waiting_prompts SET turn_id = ?2 WHERE id = ?1 AND turn_id IS NULL",
                 params![message_id, turn_id],
             )
             .context("handing a waiting message to a turn")?;
@@ -51,30 +49,35 @@ impl Store {
     }
 
     /// Every saved message, all waiting again, the next one to run first. For the start of the
-    /// host, when no turn runs: a message still `sent` was in a turn that the last run neither
+    /// host, when no turn runs: a message that still has a turn was in one that the last run neither
     /// saved nor ended, so it goes to the front.
     pub(crate) fn restore_waiting(&self) -> Result<Vec<WaitingPrompt>> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prompts = tx
             .prepare(
-                "SELECT id, conversation_id, text FROM waiting_prompts
-                 ORDER BY state = 'sent' DESC, position",
+                "SELECT id, conversation_id, text, turn_id IS NOT NULL AS handed
+                 FROM waiting_prompts ORDER BY handed DESC, position",
             )?
             .query_map([], |row| {
-                Ok(WaitingPrompt {
+                let prompt = WaitingPrompt {
                     message_id: row.get(0)?,
                     conversation_id: row.get(1)?,
                     text: row.get(2)?,
-                })
+                };
+                Ok((prompt, row.get(3)?))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        // Written again in this order, which the next start then finds too.
-        tx.execute("DELETE FROM waiting_prompts", [])?;
-        for prompt in &prompts {
-            insert_in(&tx, prompt)?;
+            .collect::<rusqlite::Result<Vec<(_, bool)>>>()?;
+        let handed = prompts.first().is_some_and(|(_, handed)| *handed);
+        let prompts: Vec<_> = prompts.into_iter().map(|(prompt, _)| prompt).collect();
+        if handed {
+            // Written again in this order, which the next start then finds too.
+            tx.execute("DELETE FROM waiting_prompts", [])?;
+            for prompt in &prompts {
+                insert_in(&tx, prompt)?;
+            }
+            tx.commit().context("committing")?;
         }
-        tx.commit().context("committing")?;
         Ok(prompts)
     }
 }

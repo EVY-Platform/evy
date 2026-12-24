@@ -236,7 +236,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             kill: CancellationToken::new(),
             pid: None,
             capabilities: Value::Null,
-            steering: false,
+            steering: true,
             log: log.clone(),
         },
         dispatcher: Dispatcher {
@@ -777,7 +777,7 @@ async fn close_withdraws_waiting_permission_requests() {
         TurnEvent::PermissionWithdrawn(request.key.clone())
     );
     assert!(
-        matches!(&events[1], TurnEvent::Done(TurnOutcome::Failed(reason)) if reason.contains(&p.close_reason)),
+        matches!(&events[1], TurnEvent::Done(TurnOutcome::Closed(reason)) if *reason == p.close_reason),
         "{events:?}"
     );
     assert_eq!(w.answers(&p.ids.number), [cancelled()]);

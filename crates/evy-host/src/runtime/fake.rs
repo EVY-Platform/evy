@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::acp::{AcpConnection, Steered};
+use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
@@ -180,13 +180,11 @@ pub struct FakeExitCodes {
     pub crash: i32,
 }
 
-/// The agent's second form of steering: a prompt that starts with `command`, as Hermes has it.
+/// What the agent alone answers to a steering command. Everything else is Hermes' own words
+/// (`steer` in `config/contracts/hermes-session.json`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FakeSteeringTexts {
-    pub command: String,
-    /// The answer once the running turn has `{text}`.
-    pub taken: String,
     /// The answer of [`FakeSteering::Unrecognised`].
     pub unrecognised: String,
     /// The error of [`FakeSteering::Refuses`].
@@ -890,10 +888,10 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     /// As the runtime it stands in for.
-    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
+    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
         match self.kind {
-            RuntimeKind::Pi => conn.steer_by_method(session_id, text).await,
-            RuntimeKind::Hermes => super::hermes::steer(conn, session_id, text).await,
+            RuntimeKind::Pi => conn.steer_by_method(session_id, text),
+            RuntimeKind::Hermes => super::hermes::steer(conn, session_id, text),
         }
     }
 

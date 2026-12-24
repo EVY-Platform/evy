@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, PeerStatus, RuntimeState, SwitchStep, WaitingPrompt,
+    HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
 };
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -44,9 +44,9 @@ mod waiting;
 pub use question::{ApprovalPrompt, ApprovalQuestion, choice_id};
 pub use state::Row;
 
-use notices::{CLOSING, getting_ready, not_sent, stopped_working, switching};
+use notices::{CLOSING, not_sent};
 use question::Approvals;
-use state::{ActiveReply, EndedReply, Permissions, Steered};
+use state::{ActiveReply, EndedReply, Permissions};
 
 use crate::chrome::WindowChrome as _;
 use crate::format::first_message_title;
@@ -96,10 +96,9 @@ pub struct ChatView {
     active: Option<ActiveReply>,
     /// Failed and stopped replies of any chat that another turn followed, oldest first.
     ended: Vec<EndedReply>,
-    /// The messages running turns took, in that order.
-    steered: Vec<Steered>,
-    /// The messages of mine that no event told the end of, in the order I sent them.
-    sent: Vec<WaitingPrompt>,
+    /// The ids of the messages of mine that an event told the fate of: started, taken by a running
+    /// turn or refused. A snapshot that still has one waiting is behind.
+    told: HashSet<String>,
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
@@ -152,7 +151,6 @@ impl ChatView {
             },
         )];
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let sent = snapshot.waiting.clone();
         ChatView {
             settings,
             commands,
@@ -164,8 +162,7 @@ impl ChatView {
             pending: Vec::new(),
             active: None,
             ended: Vec::new(),
-            steered: Vec::new(),
-            sent,
+            told: HashSet::new(),
             requests: Requests::new(false),
             loading: None,
             scroll_on_load: false,
@@ -224,37 +221,17 @@ impl ChatView {
     }
 
     pub fn disabled_reason(&self) -> Option<SharedString> {
-        let s = &self.snapshot;
         if self.engine == EngineLink::Closing {
             return Some(CLOSING.into());
         }
         if self.engine == EngineLink::Gone {
             return Some("EVY closed. Open EVY again to send.".into());
         }
-        // While the target prepares, the current runtime keeps answering; after that, admission
-        // is closed until the switch commits.
-        if let Some(switch) = &s.switch
-            && switch.error.is_none()
-            && switch.step != SwitchStep::Prepare
-        {
-            let (verb, who) = match switch.step {
-                SwitchStep::RollBack => ("going back to", switch.from),
-                _ => ("switching to", switch.to),
-            };
-            return Some(switching(verb, who).into());
-        }
-        let runtime = s.runtime.kind;
-        let reason = match &s.runtime.state {
-            RuntimeState::Ready | RuntimeState::Busy => None,
-            RuntimeState::Stopped | RuntimeState::Starting | RuntimeState::Preparing { .. } => {
-                Some(getting_ready(runtime))
-            }
-            RuntimeState::Draining => {
-                Some("EVY is finishing a reply before switching.".to_string())
-            }
-            RuntimeState::Failed { .. } => Some(stopped_working(runtime, self.settings)),
-        };
-        reason.map(Into::into)
+        (self.snapshot.refuses).map(|reason| self.refusal(reason).into())
+    }
+
+    fn refusal(&self, reason: PromptRefusal) -> String {
+        notices::refusal(reason, self.snapshot.runtime.kind, self.settings)
     }
 
     fn can_send(&self) -> bool {
@@ -307,7 +284,6 @@ impl ChatView {
         let line_changed = snapshot.waiting != self.snapshot.waiting
             || snapshot.active_turn != self.snapshot.active_turn;
         self.snapshot = snapshot;
-        self.keep_waiting();
         if host_changed || names_changed {
             self.rebuild_rows(cx);
         } else if line_changed {
@@ -382,10 +358,12 @@ impl ChatView {
                 runtime,
                 scheduled,
                 title,
+                message_id,
             } => {
                 let reply = ActiveReply {
                     conversation_id: conversation_id.clone(),
                     turn_id: turn_id.clone(),
+                    message_id: message_id.clone(),
                     user_text: user_text.clone(),
                     title: title.clone(),
                     runtime: *runtime,
@@ -394,6 +372,7 @@ impl ChatView {
                     failure: None,
                     scheduled: *scheduled,
                     tools: Vec::new(),
+                    steering: Vec::new(),
                 };
                 self.start_reply(reply, cx);
             }
@@ -464,8 +443,7 @@ impl ChatView {
                         runtime: active.runtime,
                         scheduled: active.scheduled,
                         tool_activity: active.tools,
-                        // `steered` has them, with their places.
-                        steering: Vec::new(),
+                        steering: active.steering,
                     });
                 }
                 self.refresh(cx);
@@ -500,7 +478,8 @@ impl ChatView {
             Event::PromptSteered {
                 message_id,
                 turn_id,
-            } => self.steered(message_id, turn_id, cx),
+                message,
+            } => self.steered(message_id, turn_id, message, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             Event::Log(_) => {}
@@ -516,28 +495,13 @@ impl ChatView {
         if text.is_empty() {
             return;
         }
-        let prompt = Command::prompt(self.open.clone(), text);
-        let sent = match &prompt {
-            Command::SendPrompt {
-                message_id,
-                conversation_id,
-                text,
-            } => Some(WaitingPrompt {
-                message_id: message_id.clone(),
-                conversation_id: conversation_id.clone(),
-                text: text.clone(),
-            }),
-            _ => None,
-        };
-        let new_chat = (sent.as_ref())
-            .filter(|_| self.open.is_none())
-            .map(|sent| sent.conversation_id.clone());
-        if self.commands.send(prompt).is_err() {
+        let prompt = WaitingPrompt::new(self.open.clone(), text);
+        let new_chat = (self.open.is_none()).then(|| prompt.conversation_id.clone());
+        if self.commands.send(Command::SendPrompt(prompt)).is_err() {
             self.notice = Some(not_sent("EVY is not running."));
             cx.notify();
             return;
         }
-        self.sent.extend(sent);
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.notice = None;

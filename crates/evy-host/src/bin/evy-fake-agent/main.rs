@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock,
+    AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
     Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
     NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
@@ -47,7 +47,7 @@ use tokio::io::AsyncBufReadExt;
 
 use crate::hook::Hook;
 use crate::permission::Questions;
-use crate::steering::Running;
+use crate::steering::{Running, append_line, prompt_text};
 use crate::wire::{RpcResult, notify_update, respond, send, text_chunk, to_value, write_line};
 
 #[derive(Debug, Parser)]
@@ -257,18 +257,7 @@ impl Agent {
         // in a task so cancels can be read meanwhile.
         match self.begin_prompt(id, message) {
             Ok(turn) => {
-                let prompted = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(prompted_path(&self.args.state_dir));
-                if let Err(e) = prompted.and_then(|mut file| {
-                    std::io::Write::write_all(
-                        &mut file,
-                        format!("{}\n", turn.session_id).as_bytes(),
-                    )
-                }) {
-                    eprintln!("evy-fake-agent: recording the prompt: {e}");
-                }
+                append_line(&prompted_path(&self.args.state_dir), &turn.session_id);
                 tokio::spawn(self.run_prompt(turn));
             }
             Err(e) => respond(id, Err(e)),
@@ -485,14 +474,7 @@ impl Agent {
     fn begin_prompt(&self, id: &Value, message: &Value) -> Result<Turn, (i64, String)> {
         let request: PromptRequest = parse(message)?;
         let session_id = request.session_id.0.to_string();
-        let text: String = request
-            .prompt
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text(t) => Some(t.text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = prompt_text(message);
         let sessions = self.sessions.lock().unwrap();
         let session = sessions.get(&session_id).ok_or((
             RPC.codes.resource_not_found,

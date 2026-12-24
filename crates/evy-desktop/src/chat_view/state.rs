@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use evy_contracts::record::SteeringMessage;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{AuditView, ToolView};
 use gpui::{ScrollHandle, SharedString, Task};
@@ -48,6 +49,8 @@ pub(super) struct ActiveReply {
     pub(super) conversation_id: String,
     /// The id the engine saves this turn under; its stored copy replaces the stream.
     pub(super) turn_id: String,
+    /// The message that started it. `None` for a scheduled turn.
+    pub(super) message_id: Option<String>,
     pub(super) user_text: String,
     /// The title the engine derived for a new chat from this prompt.
     pub(super) title: String,
@@ -58,6 +61,8 @@ pub(super) struct ActiveReply {
     pub(super) failure: Option<(String, bool)>,
     pub(super) scheduled: bool,
     pub(super) tools: Vec<ToolView>,
+    /// The messages of mine the turn took, in order.
+    pub(super) steering: Vec<SteeringMessage>,
 }
 
 /// A reply that failed or was stopped, and that another turn followed.
@@ -66,30 +71,6 @@ pub(super) struct EndedReply {
     pub(super) reply: ActiveReply,
     /// The turn that followed it in its chat, once there is one.
     pub(super) before: Option<String>,
-}
-
-/// A message of mine that a turn took.
-#[derive(Debug)]
-pub(super) struct Steered {
-    pub(super) message_id: String,
-    pub(super) turn_id: String,
-    pub(super) text: String,
-    pub(super) at: Cut,
-}
-
-/// A place in a reply: the bytes of text and the number of tool calls above it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Cut {
-    pub(super) text: usize,
-    pub(super) tools: usize,
-}
-
-impl Cut {
-    pub(super) const START: Cut = Cut { text: 0, tools: 0 };
-    pub(super) const END: Cut = Cut {
-        text: usize::MAX,
-        tools: usize::MAX,
-    };
 }
 
 #[derive(Debug, Default)]

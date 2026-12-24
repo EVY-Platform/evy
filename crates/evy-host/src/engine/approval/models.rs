@@ -113,14 +113,11 @@ impl Core {
         conn_id: Option<u64>,
         result: Result<(String, Candidates), String>,
     ) {
-        let current = self.conn().map(|conn| conn.id());
-        let Some(turn) = self.turn.as_mut() else {
+        let log = self.log.clone();
+        let Some(turn) = self.turn_of(generation, conn_id) else {
             return;
         };
-        if turn.generation != generation
-            || current != conn_id
-            || turn.approvals.extraction.take().is_none()
-        {
+        if turn.approvals.extraction.take().is_none() {
             return;
         }
         let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
@@ -134,7 +131,7 @@ impl Core {
             }
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.
-                self.log.info(
+                log.info(
                     Component::Engine,
                     format!(
                         "could not read what was asked in this turn ({reason}); ordinary \

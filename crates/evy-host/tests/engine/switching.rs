@@ -81,7 +81,7 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
         .await;
     assert_eq!(snap.switch.as_ref().unwrap().step, SwitchStep::Drain);
     assert!(snap.active_turn.is_some());
-    assert!(!snap.can_send());
+    assert!(snap.refuses.is_some());
 
     let error = host.refused(None, &FX.prompts.probe).await;
     assert!(error.contains("switching to Hermes"), "{error}");

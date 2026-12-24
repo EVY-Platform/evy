@@ -418,7 +418,8 @@ async fn a_steered_turn_syncs_to_another_host() {
         id: new_id(),
         steering: vec![SteeringMessage {
             text: "use the blue one instead".into(),
-            at_ms: plain.completed_at_ms,
+            reply_bytes: 4,
+            tool_calls: 0,
         }],
         ..plain.clone()
     };

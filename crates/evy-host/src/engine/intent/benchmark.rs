@@ -65,7 +65,7 @@ pub fn steer_versions() -> (String, String) {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Steering {
+pub struct SteerSample {
     /// `now`, `later` or `unsure`.
     pub about: &'static str,
     /// Why the model gave no answer.
@@ -76,7 +76,7 @@ pub struct Steering {
 
 /// Ask the host's steer reader once whether `message`, sent while EVY works on `task`, is about
 /// that task.
-pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> Steering {
+pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> SteerSample {
     let reader = OllamaExtractor::new(settings);
     let question = SteerQuestion {
         task: task.to_owned(),
@@ -84,7 +84,7 @@ pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> Steer
     };
     let started = Instant::now();
     let reading = reader.read(question).await;
-    Steering {
+    SteerSample {
         about: reading.about.as_str(),
         failure: reading.failure,
         elapsed: started.elapsed(),

@@ -13,6 +13,10 @@ use evy_test_support::timing::TIMING;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+#[path = "support/prompt_stream.rs"]
+mod prompt_stream;
+use prompt_stream::{collect, message_text};
+
 const TASK: &str = "paint the fence red";
 const CORRECTION: &str = "use the blue one instead";
 
@@ -45,23 +49,31 @@ impl Rig {
     }
 
     /// Starts [`TASK`], which runs until [`FakeAdapter::release_turns`].
-    async fn running(&self) -> PromptStream {
+    async fn running(&self) -> Task {
         self.adapter.hold_turns().unwrap();
         let mut stream = self.conn.prompt(&self.session, TASK);
         let first = timeout(TIMING.timeout(), stream.recv()).await.unwrap();
         assert!(matches!(first, Some(TurnEvent::ThoughtChunk(_))));
-        stream
+        Task {
+            stream,
+            events: Vec::new(),
+        }
     }
 
-    async fn steer(&self, text: &str) -> Steered {
-        let steer = self.adapter.steer(&self.conn, &self.session, text);
-        timeout(TIMING.timeout(), steer).await.unwrap()
+    /// Whether the agent was given `text` for the running task.
+    fn send(&self, text: &str) -> bool {
+        self.adapter.steer(&self.conn, &self.session, text)
+    }
+
+    async fn steer(&self, task: &mut Task, text: &str) -> Steered {
+        assert!(self.send(text), "no task runs");
+        task.steered().await
     }
 
     /// Ends the task: its reply is whole and holds nothing of the steering.
-    async fn finishes_undisturbed(&self, task: PromptStream) {
+    async fn finishes_undisturbed(&self, task: Task) {
         self.adapter.release_turns().unwrap();
-        assert_eq!(reply(task).await, FAKE.replies.echo(TASK));
+        assert_eq!(task.reply().await, FAKE.replies.echo(TASK));
     }
 
     /// The log says why, and nothing in it is the owner's.
@@ -81,29 +93,43 @@ impl Rig {
     }
 }
 
-async fn reply(mut stream: PromptStream) -> String {
-    let mut text = String::new();
-    loop {
-        match timeout(TIMING.timeout(), stream.recv()).await.unwrap() {
-            Some(TurnEvent::MessageChunk(chunk)) => text.push_str(&chunk),
-            Some(TurnEvent::Done(outcome)) => {
-                assert_eq!(outcome, TurnOutcome::EndTurn);
-                return text;
+/// A running task, and what its stream has said since it was steered.
+struct Task {
+    stream: PromptStream,
+    events: Vec<TurnEvent>,
+}
+
+impl Task {
+    /// Reads on until the stream says what became of a message.
+    async fn steered(&mut self) -> Steered {
+        loop {
+            let event = timeout(TIMING.timeout(), self.stream.recv()).await;
+            match event.expect("the steer was not answered").unwrap() {
+                TurnEvent::Steered(steered) => return steered,
+                event => self.events.push(event),
             }
-            Some(_) => {}
-            None => panic!("the stream ended without Done"),
         }
     }
+
+    async fn reply(self) -> String {
+        message_text(&self.events) + &reply(self.stream).await
+    }
+}
+
+async fn reply(stream: PromptStream) -> String {
+    let (events, outcome) = collect(stream).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    message_text(&events)
 }
 
 #[tokio::test]
 async fn a_running_turn_takes_each_message_in_order() {
     for kind in RuntimeKind::ALL {
         let rig = Rig::start(kind, FakeSteering::Takes).await;
-        let task = rig.running().await;
+        let mut task = rig.running().await;
         for text in [CORRECTION, "two coats\nand {text}"] {
-            let steered = rig.steer(text).await;
-            assert!(matches!(steered, Steered::Taken), "{kind}: {steered:?}");
+            let steered = rig.steer(&mut task, text).await;
+            assert_eq!(steered, Steered::Taken, "{kind}");
         }
         let taken = [CORRECTION, "two coats\nand {text}"];
         assert_eq!(rig.adapter.steered().unwrap(), taken, "{kind}");
@@ -118,11 +144,7 @@ async fn an_idle_session_is_not_steered_and_starts_nothing() {
         let rig = Rig::start(kind, FakeSteering::Takes).await;
         let task = rig.running().await;
         rig.finishes_undisturbed(task).await;
-        let steered = rig.steer(CORRECTION).await;
-        assert!(
-            matches!(steered, Steered::NotRunning),
-            "{kind}: {steered:?}"
-        );
+        assert!(!rig.send(CORRECTION), "{kind}");
         // Answered after anything the steer could have started.
         rig.conn.list_sessions().await.unwrap();
         assert_eq!(rig.adapter.prompted().len(), 1, "{kind}");
@@ -140,12 +162,9 @@ async fn a_message_the_agent_does_not_take_is_refused_and_the_turn_goes_on() {
         (hermes, FakeSteering::Refuses, "not_confirmed"),
     ] {
         let mut rig = Rig::start(kind, steering).await;
-        let task = rig.running().await;
-        let steered = rig.steer(CORRECTION).await;
-        assert!(
-            matches!(steered, Steered::Refused),
-            "{steering:?}: {steered:?}"
-        );
+        let mut task = rig.running().await;
+        let steered = rig.steer(&mut task, CORRECTION).await;
+        assert_eq!(steered, Steered::Refused, "{steering:?}");
         rig.assert_logged(reason);
         rig.finishes_undisturbed(task).await;
         assert_eq!(rig.adapter.prompted().len(), 1, "{steering:?}");
@@ -157,19 +176,23 @@ async fn a_message_the_agent_does_not_take_is_refused_and_the_turn_goes_on() {
 #[tokio::test]
 async fn an_unknown_answer_to_the_command_is_no_confirmation() {
     let mut rig = Rig::start(RuntimeKind::Hermes, FakeSteering::Unrecognised).await;
-    let task = rig.running().await;
-    assert!(matches!(rig.steer(CORRECTION).await, Steered::Refused));
+    let mut task = rig.running().await;
+    let steered = rig.steer(&mut task, CORRECTION).await;
+    assert_eq!(steered, Steered::Refused);
     rig.assert_logged("not_confirmed");
     rig.adapter.release_turns().unwrap();
-    assert!(reply(task).await.contains(&FAKE.steering.unrecognised));
+    assert!(task.reply().await.contains(&FAKE.steering.unrecognised));
 }
 
-/// Hermes kept the message: its reply comes on the stream the steer returns, and it runs once.
+/// Hermes kept the message: its reply comes on a stream of its own, and it runs once.
 #[tokio::test]
-async fn a_message_the_agent_queued_runs_once_on_the_returned_stream() {
+async fn a_message_the_agent_queued_runs_once_on_its_own_stream() {
     let rig = Rig::start(RuntimeKind::Hermes, FakeSteering::Queues).await;
-    let task = rig.running().await;
-    let ((), steered) = tokio::join!(rig.finishes_undisturbed(task), rig.steer(CORRECTION));
+    let mut task = rig.running().await;
+    assert!(rig.send(CORRECTION));
+    rig.adapter.release_turns().unwrap();
+    let steered = task.steered().await;
+    assert_eq!(task.reply().await, FAKE.replies.echo(TASK));
     let Steered::Held(held) = steered else {
         panic!("not held: {steered:?}");
     };

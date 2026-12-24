@@ -1,99 +1,114 @@
-//! The line of messages I sent while EVY was working: host-wide, first in, first out.
+//! How the messages I send move through the line ([`WaitingLine`]): into it while a turn runs, out
+//! of it when I take one back, and on to a turn of their own once nothing runs. What makes one join
+//! the running turn instead is in [`super::steer`].
 //!
-//! The line is the only writer of the saved messages, apart from the save of a turn. It writes each
-//! change before it makes it, so a restart finds the line as it was:
-//!
-//! | The message | Its row |
-//! | --- | --- |
-//! | joins the line, or is kept by the agent for later | `waiting` |
-//! | starts a turn, or is taken by the running one | `sent`, with that turn's id |
-//! | is withdrawn or refused, or its turn ends in any way | removed |
-//!
-//! Only a host that dies leaves a `sent` row behind.
+//! [`WaitingLine`]: super::waiting_state::WaitingLine
 
-use std::collections::VecDeque;
-use std::sync::Arc;
+use anyhow::Result;
 
-use anyhow::{Context as _, Result};
+use super::turn_state::{HeldPrompt, Origin};
+use super::{Core, Exit};
+use crate::api::{PromptRefusal, WaitingPrompt};
+use crate::config::Component;
 
-use crate::api::WaitingPrompt;
-use crate::store::Store;
-
-pub(super) struct WaitingLine {
-    store: Arc<Store>,
-    prompts: VecDeque<WaitingPrompt>,
-    /// The most messages the line holds (`engine.max_waiting`).
-    limit: usize,
-}
-
-impl WaitingLine {
-    /// The line the last run left. What it handed to a turn that never ended is at the front.
-    pub(super) fn open(store: Arc<Store>, limit: usize) -> Result<Self> {
-        let prompts = store.restore_waiting();
-        let prompts = prompts.context("restoring the waiting messages")?.into();
-        Ok(WaitingLine {
-            store,
-            prompts,
-            limit,
-        })
-    }
-
-    /// Puts `prompt` at the end. `false`: the line is full.
-    pub(super) fn add(&mut self, prompt: &WaitingPrompt) -> Result<bool> {
-        if self.prompts.len() >= self.limit {
-            return Ok(false);
+impl Core {
+    /// A message I sent: it starts a turn, or waits in line while one runs.
+    pub(super) fn take_prompt(&mut self, prompt: WaitingPrompt) {
+        if self.turn.is_none() || self.admission_error().is_some() {
+            return self.admit_mine(prompt);
         }
-        self.store.add_waiting(prompt)?;
-        self.prompts.push_back(prompt.clone());
-        Ok(true)
-    }
-
-    /// Takes the message `message_id` out, wherever it stands. `None`: it is not in the line.
-    pub(super) fn withdraw(&mut self, message_id: &str) -> Result<Option<WaitingPrompt>> {
-        let Some(at) = self.position(message_id) else {
-            return Ok(None);
+        let refusal = match self.waiting.add(&prompt) {
+            Ok(true) => return self.read_steer(prompt),
+            Ok(false) => (PromptRefusal::LineFull, "the line is full".to_owned()),
+            Err(e) => (PromptRefusal::NotSaved, format!("{e:#}")),
         };
-        self.store.remove_waiting(message_id)?;
-        Ok(self.prompts.remove(at))
+        let message_id = prompt.message_id;
+        let origin = Origin::Owner { message_id };
+        self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, refusal);
     }
 
-    /// Makes the message `message_id` part of the turn `turn_id`. `None`: it is not in the line.
-    pub(super) fn hand(
-        &mut self,
-        message_id: &str,
-        turn_id: &str,
-    ) -> Result<Option<WaitingPrompt>> {
-        let Some(at) = self.position(message_id) else {
-            return Ok(None);
+    fn admit_mine(&mut self, prompt: WaitingPrompt) {
+        let message_id = prompt.message_id;
+        let origin = Origin::Owner { message_id };
+        self.admit_prompt(prompt.conversation_id, prompt.text, origin);
+    }
+
+    pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
+        let withdrawn = self.waiting.withdraw(message_id);
+        let Some(withdrawn) = self.line_saved(withdrawn) else {
+            return;
         };
-        self.store.hand_waiting(message_id, turn_id)?;
-        Ok(self.prompts.remove(at))
+        let line = if let Some(prompt) = withdrawn {
+            let line = format!("message withdrawn in {}", prompt.conversation_id);
+            let held = (self.held.as_mut()).filter(|held| held.prompt.message_id == message_id);
+            if let Some(held) = held {
+                held.withdrawn = true;
+            } else if let Some(turn) = self.turn.as_mut() {
+                turn.steering.withdraw(prompt);
+            }
+            line
+        } else {
+            "message not withdrawn: it is not waiting".to_owned()
+        };
+        self.log.info(Component::Engine, line);
     }
 
-    /// The turn `turn_id` ended: the messages handed to it are done with.
-    pub(super) fn settle(&self, turn_id: &str) -> Result<()> {
-        self.store.settle_waiting(turn_id)
+    /// What a change of the line returned. One that could not be written stops the host: the next
+    /// start would lose a message or run one twice.
+    pub(super) fn line_saved<T>(&mut self, changed: Result<T>) -> Option<T> {
+        match changed {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.log.error(Component::Engine, format!("{e:#}"));
+                self.stop = Some(Exit::Abort("the waiting messages could not be saved"));
+                None
+            }
+        }
     }
 
-    fn position(&self, message_id: &str) -> Option<usize> {
-        (self.prompts.iter()).position(|prompt| prompt.message_id == message_id)
+    /// Starts the next message once nothing runs and EVY takes prompts: the one the agent holds,
+    /// else the front of the line. Called after every input, so the line moves on after a turn, a
+    /// switch or a restart alike, and never while one of them is half done. A message that cannot
+    /// start is refused, and the next one gets its turn.
+    pub(super) fn start_waiting(&mut self) {
+        if self.turn.is_some() || self.stop.is_some() {
+            return;
+        }
+        // A connection that ended took what its agent held with it, and the message still waits.
+        if let Some(held) = self.held.take()
+            && self.admission_error().is_none()
+            && (self.conn()).is_some_and(|conn| conn.id() == held.conn_id)
+        {
+            self.start_held(held);
+        }
+        while self.turn.is_none()
+            && self.stop.is_none()
+            && let Some(prompt) = self.waiting.front().cloned()
+            && self.admission_error().is_none()
+        {
+            let message_id = prompt.message_id.clone();
+            self.admit_mine(prompt);
+            self.leave_line(&message_id);
+        }
     }
 
-    /// The message whose turn it is.
-    pub(super) fn front(&self) -> Option<&WaitingPrompt> {
-        self.prompts.front()
+    /// Starts the turn of the message the agent already runs. One I took back is stopped at once.
+    fn start_held(&mut self, held: HeldPrompt) {
+        let withdrawn = held.withdrawn;
+        let prompt = held.prompt.clone();
+        self.admit_prompt(prompt.conversation_id, prompt.text, Origin::Held(held));
+        self.leave_line(&prompt.message_id);
+        if withdrawn {
+            self.cancel_turn();
+        }
     }
 
-    pub(super) fn get(&self, message_id: &str) -> Option<&WaitingPrompt> {
-        (self.prompts.iter()).find(|prompt| prompt.message_id == message_id)
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.prompts.is_empty()
-    }
-
-    /// Every waiting message, the next one to run first.
-    pub(super) fn views(&self) -> Vec<WaitingPrompt> {
-        self.prompts.iter().cloned().collect()
+    /// The message `message_id` starts the active turn, or was refused when there is none.
+    fn leave_line(&mut self, message_id: &str) {
+        let left = match &self.turn {
+            Some(turn) => self.waiting.hand(message_id, &turn.turn_id),
+            None => self.waiting.withdraw(message_id),
+        };
+        self.line_saved(left);
     }
 }

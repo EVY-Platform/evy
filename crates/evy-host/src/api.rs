@@ -48,13 +48,9 @@ impl Commands {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// A message of mine, under ids the app made ([`Command::prompt`]). It starts a turn, or waits
-    /// in [`HostSnapshot::waiting`] while one runs. A conversation that is not saved yet is new.
-    SendPrompt {
-        message_id: String,
-        conversation_id: String,
-        text: String,
-    },
+    /// A message of mine. It starts a turn, or waits in [`HostSnapshot::waiting`] while one runs.
+    /// A conversation that is not saved yet is new.
+    SendPrompt(WaitingPrompt),
     /// Take a message out of the line. Ignored once it has left it or the agent has it.
     WithdrawWaiting {
         message_id: String,
@@ -88,17 +84,6 @@ pub enum Command {
     Shutdown,
 }
 
-impl Command {
-    /// Sends `text` in `conversation_id`, or in a new conversation, under a fresh message id.
-    pub fn prompt(conversation_id: Option<String>, text: String) -> Command {
-        Command::SendPrompt {
-            message_id: new_id(),
-            conversation_id: conversation_id.unwrap_or_else(new_id),
-            text,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChunkKind {
@@ -113,18 +98,21 @@ pub enum Event {
         conversation_id: String,
         /// The id this turn is saved under if it commits; `TurnFinished` carries the same id.
         turn_id: String,
+        /// The message that starts it. `None` for a scheduled prompt.
+        message_id: Option<String>,
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
         /// The title a new chat gets from this prompt.
         title: String,
     },
-    /// The running turn took this waiting message: it left the line and is part of that turn's reply
-    /// from here on. It comes after the turn's end when only then the agent showed that the turn
-    /// had it.
+    /// The turn took this waiting message, which stands in its reply where `message` says. That
+    /// turn runs, or it has ended and [`Event::TurnStarted`] already told of a turn for the
+    /// message: the agent never ran that one, and no other event ends it.
     PromptSteered {
         message_id: String,
         turn_id: String,
+        message: SteeringMessage,
     },
     /// EVY did not take this message. The turn that runs, if any, is not affected.
     PromptRefused {
@@ -179,6 +167,10 @@ pub enum PromptRefusal {
     LineFull,
     Closing,
     Switching {
+        to: RuntimeKind,
+    },
+    /// A switch failed, and the runtime from before it starts again.
+    SwitchingBack {
         to: RuntimeKind,
     },
     /// The runtime is starting, or starting again.
@@ -492,6 +484,8 @@ pub struct HostSnapshot {
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
+    /// Why EVY takes no message now. One sent all the same is refused for this reason.
+    pub refuses: Option<PromptRefusal>,
     /// The messages waiting for the active turn to end, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
@@ -536,16 +530,13 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
+            refuses: Some(PromptRefusal::NotReady),
             waiting: Vec::new(),
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
         }
-    }
-
-    pub fn can_send(&self) -> bool {
-        self.runtime.state == RuntimeState::Ready && self.active_turn.is_none()
     }
 }
 
@@ -759,6 +750,8 @@ pub enum SwitchStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ActiveTurn {
     pub conversation_id: String,
+    /// The message that started it. `None` for a scheduled turn.
+    pub message_id: Option<String>,
     pub runtime: RuntimeKind,
     pub user_text: String,
     pub started_at_ms: i64,
@@ -767,12 +760,24 @@ pub struct ActiveTurn {
     pub scheduled: bool,
 }
 
-/// A message I sent while EVY was working, until its turn starts or the running one takes it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// A message I send. While EVY is working it waits, until its turn starts or the running one takes
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingPrompt {
     pub message_id: String,
     pub conversation_id: String,
     pub text: String,
+}
+
+impl WaitingPrompt {
+    /// `text` in `conversation_id`, or in a new conversation, under a fresh message id.
+    pub fn new(conversation_id: Option<String>, text: String) -> WaitingPrompt {
+        WaitingPrompt {
+            message_id: new_id(),
+            conversation_id: conversation_id.unwrap_or_else(new_id),
+            text,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

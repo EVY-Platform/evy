@@ -28,7 +28,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{PREFLIGHT, Verb};
-use evy_host::acp::{AcpConnection, Steered};
+use evy_host::acp::AcpConnection;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::log::LogSink;
@@ -199,8 +199,8 @@ impl RuntimeAdapter for Hooked {
         self.inner.discard_session(conn, session_id).await;
     }
 
-    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
-        self.inner.steer(conn, session_id, text).await
+    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
+        self.inner.steer(conn, session_id, text)
     }
 
     fn file_home(&self) -> Option<PathBuf> {

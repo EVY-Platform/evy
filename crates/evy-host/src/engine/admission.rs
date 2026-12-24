@@ -2,7 +2,7 @@
 
 use super::turn_state::Origin;
 use super::{AfterStop, Core, Runtime, TEXT};
-use crate::api::{Event, PromptRefusal};
+use crate::api::{Event, PromptRefusal, SwitchStep};
 use crate::config::Component;
 
 impl Core {
@@ -15,16 +15,20 @@ impl Core {
         if let Some(s) = &self.switch
             && s.admission_closed()
         {
-            let why = format!("EVY is switching to {}. Try again in a moment.", s.to);
-            return Some((PromptRefusal::Switching { to: s.to }, why));
+            return Some(if s.step == SwitchStep::RollBack {
+                let why = format!("EVY is going back to {}. Try again in a moment.", s.from);
+                (PromptRefusal::SwitchingBack { to: s.from }, why)
+            } else {
+                let why = format!("EVY is switching to {}. Try again in a moment.", s.to);
+                (PromptRefusal::Switching { to: s.to }, why)
+            });
         }
         let failed = |why: &str| {
             let why = format!("EVY can't answer right now: {why}");
             Some((PromptRefusal::RuntimeFailed, why))
         };
         match &self.runtime {
-            // An exited agent ends its prompt before the loop hears that it exited.
-            Runtime::Running(conn) if !conn.is_closed() => None,
+            Runtime::Running(_) => None,
             Runtime::Failed { error } => failed(error),
             Runtime::Stopping {
                 then: AfterStop::Fail { why },
@@ -47,14 +51,14 @@ impl Core {
     ) {
         self.log
             .info(Component::Engine, format!("prompt refused: {why}"));
-        self.emit(match origin {
-            Origin::Owner { message_id } => Event::PromptRefused {
-                message_id: message_id.clone(),
+        self.emit(match origin.message_id() {
+            Some(message_id) => Event::PromptRefused {
+                message_id: message_id.to_owned(),
                 conversation_id,
                 text,
                 reason,
             },
-            Origin::Schedule(_) => Event::TurnFailed {
+            None => Event::TurnFailed {
                 conversation_id,
                 error: why,
                 cancelled: false,

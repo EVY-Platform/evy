@@ -27,7 +27,7 @@ use evy_contracts::{HERMES_SESSION, fill};
 use serde::Deserialize;
 use tokio::time::Instant;
 
-use crate::acp::{AcpConnection, AgentInfo, Steered};
+use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
@@ -515,11 +515,10 @@ where
 ///
 /// WORKAROUND(docs/upstream/hermes-structured-steering.md): only the text of Hermes' answer says
 /// that the running turn has the message.
-pub(super) async fn steer(conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
+pub(super) fn steer(conn: &AcpConnection, session_id: &str, text: &str) -> bool {
     let steer = &HERMES_SESSION.steer;
     let command = fill(&steer.command, &[("text", text)]);
     conn.steer_by_command(session_id, &command, &steer.taken)
-        .await
 }
 
 #[async_trait]
@@ -622,8 +621,8 @@ impl RuntimeAdapter for HermesAdapter {
         // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
     }
 
-    async fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> Steered {
-        steer(conn, session_id, text).await
+    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
+        steer(conn, session_id, text)
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {

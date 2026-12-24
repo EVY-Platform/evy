@@ -323,8 +323,9 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn_state.rs"><code>engine/turn_state.rs</code></a></td><td>Where a turn is, how it ends and the schedule occurrence it runs.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/steer.rs"><code>engine/steer.rs</code></a></td><td>Messages sent during a turn: the line, the reading, steering and the message an agent keeps.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/waiting.rs"><code>engine/waiting.rs</code></a></td><td>The line itself, saved before every change.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/steer.rs"><code>engine/steer.rs</code></a></td><td>Messages about the task in hand: the reading, steering, and what the agent did with the message.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/waiting.rs"><code>engine/waiting.rs</code></a></td><td>How a message moves through the line: in, out, and on to a turn of its own.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/waiting_state.rs"><code>engine/waiting_state.rs</code></a></td><td>The line itself, saved before every change.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/steer_state.rs"><code>engine/steer_state.rs</code></a></td><td>What may still steer a turn, what is on its way and what it took.</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, the due turn, missed runs, claims and recovery.</td></tr>
@@ -460,7 +461,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Table</th><th>Holds</th><th>Synced</th></tr></thead>
       <tbody>
-        <tr><td class="k"><code>records</code></td><td>The append-only log. <code>id</code>, <code>origin</code> (host ID that created it), <code>seq</code> (per origin, contiguous from 1), <code>kind</code> (<code>conversation</code>, <code>turn</code>, <code>schedule</code> or <code>run</code>), JSON <code>body</code>. Records are create-only.</td><td>Yes</td></tr>
+        <tr><td class="k"><code>records</code></td><td>The append-only log. <code>id</code>, <code>origin</code> (host ID that created it), <code>seq</code> (per origin, contiguous from 1), <code>kind</code> (<code>conversation</code>, <code>turn</code>, <code>schedule</code> or <code>run</code>), JSON <code>body</code>. A record is not changed once it is written, with one exception: a turn whose agent shows only after its end that it had <a href="#steering">taken a message</a> gets that message in its <code>steering</code>. Its <code>seq</code> stays, so a peer that already has the turn does not get the message.</td><td>Yes</td></tr>
         <tr><td class="k"><code>conversations</code>, <code>turns</code></td><td>Projections of the log, updated in the same transaction as the record. A turn holds the prompt, reply, runtime, model, timestamps, tool activity and optional scheduled occurrence.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedules</code></td><td>One revision per schedule ID. Removal wins, then the higher revision number, then the greater version ID. A removed schedule stays in the store so a late edit cannot revive it.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
@@ -469,7 +470,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
         <tr><td class="k"><code>peers</code></td><td>The host IDs the owner added in the debug panel, one row each. Peers named with <code>--peer</code> are not saved.</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
-        <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>state</code>. A <code>waiting</code> one has no turn yet. A <code>sent</code> one also has the <code>turn_id</code> it started or steered, and is removed when that turn is saved or ends otherwise.</td><td>No</td></tr>
+        <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
       </tbody>
     </table>
   </div>
@@ -608,9 +609,9 @@ sequenceDiagram
     <table>
       <thead><tr><th>What the agent answers</th><th>What the engine does</th></tr></thead>
       <tbody>
-        <tr><td class="k">It took the message</td><td>The message leaves the line and joins the turn: <code>PromptSteered</code> says so, and the saved turn lists it under <code>steering</code>. What I asked for is read again from everything I said in the turn, and steps wait for that reading. A request that already covered a step does not cover another.</td></tr>
+        <tr><td class="k">It took the message</td><td>The message leaves the line and joins the turn: <code>PromptSteered</code> says so, and the saved turn lists it under <code>steering</code> with its place in the reply. What I asked for is read again from everything I said in the turn, and steps wait for that reading. A request that already covered a step does not cover another.</td></tr>
         <tr><td class="k">It did not, or no turn runs there</td><td>The message stays in line and runs next as a turn of its own.</td></tr>
-        <tr><td class="k">It keeps the message and runs it next (Hermes)</td><td>EVY does not send it again. When the turn ends, the next turn is that message's, on the prompt Hermes already has. If nothing comes of that prompt, the ended turn had taken the message.</td></tr>
+        <tr><td class="k">It keeps the message and runs it next (Hermes)</td><td>EVY does not send it again. When the turn ends, the next turn is that message's, on the prompt Hermes already has. If Hermes then says that the ended turn had taken the message, the new turn goes without a trace and the message joins the ended one.</td></tr>
       </tbody>
     </table>
   </div>

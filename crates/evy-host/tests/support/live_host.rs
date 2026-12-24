@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Command, Event, HostSnapshot, RuntimeState};
+use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, WaitingPrompt};
 use evy_host::config::Settings;
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::log::LogLevel;
@@ -250,8 +250,8 @@ impl Host {
     }
 
     pub(crate) fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
-        let conversation_id = conversation_id.map(str::to_owned);
-        self.send(Command::prompt(conversation_id, text.to_owned()));
+        let prompt = WaitingPrompt::new(conversation_id.map(str::to_owned), text.to_owned());
+        self.send(Command::SendPrompt(prompt));
     }
 
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).

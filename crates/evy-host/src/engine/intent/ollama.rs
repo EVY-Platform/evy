@@ -17,6 +17,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::{OLLAMA, fill};
 use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
@@ -29,9 +30,7 @@ use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{
     Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
 };
-use crate::engine::intent::steer::{
-    STEER, SteerAbout, SteerQuestion, SteerReader, SteerReading, SteerReply,
-};
+use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
@@ -222,7 +221,7 @@ impl OllamaExtractor {
     }
 
     #[cfg(feature = "test-support")]
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Ok(self
             .http
             .get(self.url(path))
@@ -264,42 +263,33 @@ impl OllamaExtractor {
     /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
     /// (a permission category, or the unknown word).
     pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
-        let chat = PAGE_SUBJECT.chat();
         let limits = &self.page.limits;
         let user = page_turn(page, limits.max_field_bytes);
-        let request = (self.request(&chat, user, limits.max_request_bytes)?)
-            .ok_or(Failure::OversizedRequest)?;
-        let reply = (self.chat(&request, self.page.timeout, limits.max_response_bytes)).await?;
-        if reply.used() >= chat.options.num_ctx {
-            return Err(Failure::Truncated);
-        }
-        let named: PageSubjectReply = serde_json::from_str(&reply.message.content)
-            .map_err(|_invalid| Failure::InvalidReply)?;
+        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
+        let named: PageSubjectReply =
+            (self.ask(&PAGE_SUBJECT.chat(), user, bytes, self.page.timeout)).await?;
         if !PERMISSIONS.vocabulary.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)
     }
 
-    /// Whether the new message is about the task in hand. Every failure reads as
-    /// [`SteerAbout::Unsure`] with its reason code; a message that does not fit is never
-    /// shortened and never sent.
-    pub(crate) async fn read_steer(&self, question: &SteerQuestion) -> SteerReading {
-        self.ask_steer(question).await.into()
-    }
-
-    async fn ask_steer(&self, question: &SteerQuestion) -> Result<SteerAbout, Failure> {
-        let chat = STEER.chat();
-        let limits = &self.steer.limits;
-        let request = (self.request(&chat, STEER.user_turn(question), limits.max_request_bytes)?)
-            .ok_or(Failure::OversizedRequest)?;
-        let reply = (self.chat(&request, self.steer.timeout, limits.max_response_bytes)).await?;
+    /// The model's reply to `user` under `chat`. A request or a reply over its size of `max_bytes`
+    /// is a failure; neither is ever shortened.
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        chat: &Chat<'_>,
+        user: String,
+        max_bytes: (usize, usize),
+        timeout: Duration,
+    ) -> Result<T, Failure> {
+        let (max_request, max_response) = max_bytes;
+        let request = (self.request(chat, user, max_request)?).ok_or(Failure::OversizedRequest)?;
+        let reply = self.chat(&request, timeout, max_response).await?;
         if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let read: SteerReply = serde_json::from_str(&reply.message.content)
-            .map_err(|_invalid| Failure::InvalidReply)?;
-        Ok(read.about)
+        serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
     }
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. `None` when the request is
@@ -410,7 +400,14 @@ impl PageNamer for OllamaExtractor {
 #[async_trait]
 impl SteerReader for OllamaExtractor {
     async fn read(&self, question: SteerQuestion) -> SteerReading {
-        self.read_steer(&question).await
+        let limits = &self.steer.limits;
+        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
+        let user = STEER.user_turn(&question);
+        (self
+            .ask(&STEER.chat(), user, bytes, self.steer.timeout)
+            .await)
+            .map(|read: SteerReply| read.about)
+            .into()
     }
 }
 
