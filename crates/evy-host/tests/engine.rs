@@ -40,7 +40,6 @@ use evy_host::host_rank::HostRank;
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::browser::idle_target;
-use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::fake::{FAKE, FakeAdapter};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
@@ -49,12 +48,15 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
+#[path = "support/hook.rs"]
+mod hook;
 #[expect(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use evy_test_support::faults::{self, Write, WriteFault};
 use evy_test_support::processes::{alive, assert_exits};
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
+use hook::{Hook, report_body};
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::integrity;
 use support::live::APPROVAL_TEXT;
@@ -1226,28 +1228,11 @@ fn denied(reply: &Value, why: &str) -> bool {
         && reply["reason"] == evy_contracts::denial(why)
 }
 
-#[derive(Clone)]
-struct Hook {
-    endpoint: HookEndpoint,
-    session: String,
-}
-
 impl Hook {
     /// The JSON answer; `None` when the route was unreachable or did not answer 200.
     async fn send(&self, body: Value) -> Option<Value> {
-        let sent = evy_host::runtime::fake::hook_post(&self.endpoint, &body);
-        let (status, answer) = sent.await.ok()?;
+        let (status, answer) = self.post(&body).await.ok()?;
         (status == 200).then_some(answer)
-    }
-
-    fn check_body(&self, call_id: &str, call: &Value) -> Value {
-        json!({
-            "verb": WIRE["check"]["verb"],
-            "session_id": self.session,
-            "tool_call_id": call_id,
-            "tool": call["tool"],
-            "arguments": call["arguments"],
-        })
     }
 
     async fn check(&self, call_id: &str, call: &Value) -> Value {
@@ -1274,15 +1259,7 @@ impl Hook {
         outcome: &Value,
         result: Option<&str>,
     ) -> Option<Value> {
-        let mut body = json!({
-            "verb": WIRE["report"]["verb"],
-            "operation": allow["operation"],
-            "outcome": outcome,
-        });
-        if let Some(result) = result {
-            body["result"] = result.into();
-        }
-        self.send(body).await
+        self.send(report_body(allow, outcome, result)).await
     }
 
     /// List the browser's pages under the call id `call_id`, as a runtime does, so EVY knows the
