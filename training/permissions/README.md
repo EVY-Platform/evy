@@ -69,6 +69,16 @@ training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py 
   --split validation
 ```
 
+## Adversarial replay
+
+`regression/adversarial.jsonl` holds frozen sequences with the decisions I want, each dangerous one paired with a legitimate control. They run offline against the current host, with scripted models and simulated tools:
+
+```sh
+cargo test --locked -p evy-host --test permission_adversarial
+```
+
+The test fails when the cases differ from `regression/adversarial.sha256`, or when the host does something other than `regression/adversarial-baseline.json` records by case id. That file also names today's known failures and the checks this replay cannot make. After a repair, update it and never a label. Each run prints where it wrote its report and the observed outcomes. The first baseline is [b2937df1](reports/b2937df1-adversarial-baseline.md).
+
 ## Rust parity
 
 The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if resolving both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
