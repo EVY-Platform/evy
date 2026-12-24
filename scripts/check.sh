@@ -2,46 +2,178 @@
 # Run the code-quality checks CI runs, in parallel where they do not share a Cargo build, and
 # print one line per check: passed or failed, how many warnings, and where its log is.
 #
-#   scripts/check.sh [--changed] [--base <ref>]
+#   scripts/check.sh [--changed]
+#   scripts/check.sh --only <name>... [--allow-increase]
+#   scripts/check.sh --list
 #
 # Logs and results go to target/check under the repository root. The coverage report
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
-# --changed also checks what this branch changes: the coverage of its lines (diff-cover), its tests, run
-# again and again (stress), and its lines in the files .cargo/mutants.toml names, each broken in turn (mutants).
+# --changed also checks what this branch changes: the coverage of its lines (diff-cover) and its
+# tests, run again and again (stress).
 #
-# Those and the rules compare with <ref>, as CI does with the pull request's base. By default it is what
-# scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's
-# default branch.
+# Those and the rules compare with the branch scripts/lib/base-branch.sh finds, as CI does with the pull
+# request's base: $EVY_BASE, the branch this one is stacked on, or the remote's default branch.
+#
+# --only runs the named checks one after the other, in the order given, with their output on stdout. It
+# is how CI runs each of them (rule B2), so it asks only for what those checks need. The tests build
+# as the environment says; with `coverage` or `diff-cover` among the names they build instrumented.
+# --allow-increase goes to scripts/rules.sh.
+#
+# --list prints the names, those that only --changed runs included. The checks only CI runs, which
+# --only takes too, are left out: ONE_SIDED in scripts/rules.sh has the reasons.
 #
 # Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
 # A missing tool, a failed download or git hooks that are not installed (`prek install`) are errors:
 # no check is skipped.
 
-# The check functions are passed to run() by name, which shellcheck cannot follow.
+# The check functions are called by a name made from the table, which shellcheck cannot follow.
 # shellcheck disable=SC2329
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT=$ROOT/target/check
 VENV=$ROOT/training/permissions/artifacts/venv
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
 
-fail() {
-    echo "check: $*" >&2
-    exit 1
+# Every check: its name, its group and what it needs. The check `a-b` is the function check_a_b.
+# The groups run beside each other: those of `quick` all at once, those of another one by one.
+#   python    share the training environment
+#   build     share Cargo's own target directory
+#   coverage  share target/llvm-cov-target, where the tests build instrumented
+#   ci        only CI runs them
+# A need is a command on PATH, or one of these:
+#   @changed     it runs only with --changed
+#   @base        it compares with the base branch
+#   @classifier  the library scripts/fetch-classifier.sh downloads
+#   @profiles    it reads what the instrumented tests wrote
+CHECKS="
+fmt              quick     cargo
+prek             quick     prek
+rules            quick     git @base
+layers           quick     git jq
+test-gates       quick     git jq
+deny             quick     cargo-deny
+advisories       quick     cargo-deny
+audit-pins       quick     npm jq
+pi-hook          quick     npm node jq
+python-env       python
+python-tests     python    cargo jq @classifier
+clippy           build     cargo
+doctests         build     cargo
+shear            build     cargo-shear
+shipped          build     cargo
+docs             build     cargo
+tests            coverage  cargo-nextest @classifier
+ignored-tests    coverage  cargo-nextest jq
+screenshots      coverage  cargo
+coverage         coverage  cargo-llvm-cov @profiles
+diff-cover       coverage  cargo-llvm-cov @profiles @base @changed
+stress           coverage  cargo-nextest jq @classifier @base @changed
+live-scripted    ci        cargo-nextest @classifier
+live-stress      ci        cargo-nextest jq @classifier @base
+classifier-cost  ci        cargo-nextest @classifier
+"
+
+check_fmt() {
+    cargo fmt --all -- --check
 }
 
+# `fmt` and `rules` are checks of their own. CI leaves gitleaks out with SKIP, as it is a local hook.
+check_prek() {
+    SKIP="cargo-fmt,rules${SKIP:+,$SKIP}" prek run --all-files --show-diff-on-failure
+}
+
+# The self-tests report on stderr: what a check finds is all CI puts in the job's summary.
+check_rules() {
+    scripts/rules-test.sh >&2
+    scripts/rules.sh --all ${allow_increase:+"$allow_increase"}
+}
+
+check_layers() {
+    scripts/layers-test.sh >&2
+    scripts/layers.sh
+}
+
+check_test_gates() { scripts/test-gates-test.sh; }
+
+# --locked: fail rather than change Cargo.lock.
+check_deny() { cargo deny --locked check licenses bans sources; }
+check_advisories() { cargo deny --locked check advisories; }
+check_audit_pins() { scripts/audit-pins.sh "$OUT/audit-pins"; }
+check_pi_hook() { scripts/pi-hook-check.sh "$OUT/pi-hook"; }
+
+# CI's runners have Python and no uv. Both install the same locked packages.
+check_python_env() {
+    local locked=(--require-hashes -r training/permissions/requirements.lock
+        -r training/permissions/requirements-dev.lock)
+    if command -v uv >/dev/null; then
+        [ -x "$VENV/bin/python" ] || uv venv --python "$PYTHON_VERSION" "$VENV"
+        uv pip install --python "$VENV/bin/python" "${locked[@]}"
+    else
+        [ -x "$VENV/bin/python" ] || "python$PYTHON_VERSION" -m venv "$VENV"
+        "$VENV/bin/python" -m pip install "${locked[@]}"
+    fi
+}
+
+check_python_tests() { scripts/python-tests.sh "$VENV"; }
+
+check_clippy() { scripts/clippy.sh; }
+check_doctests() { cargo test --workspace --locked --doc; }
+check_shear() { cargo shear --locked; }
+check_shipped() { scripts/shipped-check.sh; }
+check_docs() { cargo doc --workspace --no-deps --locked; }
+
+check_tests() { cargo nextest run --workspace --locked --no-fail-fast; }
+# After the tests, as it reads the binaries they built.
+check_ignored_tests() { scripts/ignored-tests.sh; }
+check_screenshots() { cargo test --workspace --locked --test screenshots; }
+
+# Prints Markdown, for the job's summary, and writes the report even when the floor fails.
+check_coverage() {
+    local status=0
+    echo "### Line coverage (floor $COVERAGE_FLOOR%)"
+    echo '```'
+    cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
+        --ignore-filename-regex "$COVERAGE_IGNORE" || status=$?
+    echo '```'
+    cargo llvm-cov report --html --output-dir target/llvm-cov --ignore-filename-regex "$COVERAGE_IGNORE" >&2
+    return "$status"
+}
+
+# Its paths are absolute; diff-cover maps them to the repository's. Prints Markdown too.
+check_diff_cover() {
+    local status=0
+    cargo llvm-cov report --lcov --output-path "$OUT/lcov.info" --ignore-filename-regex "$COVERAGE_IGNORE"
+    scripts/changed-lines.sh "$OUT/lcov.info" "$EVY_BASE" --format "markdown:$OUT/diff-cover.md" >&2 || status=$?
+    cat "$OUT/diff-cover.md"
+    return "$status"
+}
+
+check_stress() { scripts/stress-changed.sh; }
+
+# The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
+# reads the command.
+check_live_scripted() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted; }
+check_classifier_cost() { cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost; }
+
+check_live_stress() { scripts/stress-changed.sh --profile live-scripted; }
+
+# execute <name>: the check, in a shell of its own. `set -e` applies inside it, so do not call this
+# under `if`, `!` or `||`.
+execute() (
+    set -e
+    cd "$ROOT"
+    "check_${1//-/_}"
+)
+
 # Run one check: output to its log, result to its status file. Never stops the script, so the
-# checks after it still run. `set -e` applies inside the check (it would not under `if` or `||`).
+# checks after it still run.
 run() {
     local name=$1 status
-    shift
     set +e
-    (
-        set -e
-        cd "$ROOT"
-        "$@"
-    ) >"$OUT/$name.log" 2>&1
+    execute "$name" >"$OUT/$name.log" 2>&1
     status=$?
     set -e
     if [ "$status" = 0 ]; then
@@ -56,99 +188,72 @@ passed() {
     [ "$(cat "$OUT/$1.status" 2>/dev/null)" = pass ]
 }
 
-rules() {
-    scripts/rules-test.sh
-    scripts/rules.sh --all --base "$base"
+# names [<group>]: the checks of this run.
+names() {
+    awk -v group="${1:-}" 'group == "" || $2 == group { print $1 }' <<<"$rows"
 }
 
-layers() {
-    scripts/layers-test.sh
-    scripts/layers.sh
+# has <word>: whether this run has a check with that name, or one that needs it.
+has() {
+    grep -qwF -- "$1" <<<"$rows"
 }
 
-python_env() {
-    [ -x "$VENV/bin/python" ] || uv venv --python "$PYTHON_VERSION" "$VENV"
-    uv pip install --python "$VENV/bin/python" --require-hashes \
-        -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
+# From here on, cargo builds the workspace instrumented. CI sets this up for the whole job. The
+# setting is not CARGO_TARGET_DIR, as the tests would look for the classifier library there.
+instrument() {
+    local settings
+    [ -z "${CARGO_LLVM_COV_SHOW_ENV:-}" ] || return 0
+    export CARGO_BUILD_TARGET_DIR=$ROOT/target/llvm-cov-target
+    settings=$(cargo llvm-cov show-env --sh)
+    eval "$settings"
+    if grep -qx tests <<<"$(names)"; then cargo llvm-cov clean --workspace; fi
 }
 
-screenshots() {
-    cargo llvm-cov --no-report test --workspace --locked --test screenshots
+in_order() {
+    local name
+    for name in $(names "$1"); do run "$name"; done
 }
 
-# The tests run once, instrumented; the two later steps add to and read the same profiles.
-tests() {
-    cargo llvm-cov clean --workspace
-    cargo llvm-cov --no-report nextest --workspace --locked --no-fail-fast
+usage() {
+    fail "usage: $0 [--changed] | --only <name>... [--allow-increase] | --list"
 }
 
-coverage() {
-    cargo llvm-cov report --html --ignore-filename-regex "$COVERAGE_IGNORE"
-    cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
-        --ignore-filename-regex "$COVERAGE_IGNORE"
-}
-
-diff_cover() {
-    cargo llvm-cov report --lcov --output-path "$OUT/lcov.info" \
-        --ignore-filename-regex "$COVERAGE_IGNORE"
-    scripts/changed-lines.sh "$OUT/lcov.info" "$base"
-}
-
-# No Cargo build: every check at once. `rules` checks every file, so prek leaves its hook out.
-group_quick() {
-    run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
-    run rules rules &
-    run layers layers &
-    run test-gates scripts/test-gates-test.sh &
-    run deny cargo deny --locked check &
-    run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
-    run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
-    run python-env python_env
-    if passed python-env; then
-        run python-tests scripts/python-tests.sh "$VENV"
-    fi
-    wait
-}
-
-# Cargo's own target directory: one command at a time.
-group_build() {
-    run clippy scripts/clippy.sh
-    run doctests cargo test --workspace --locked --doc
-    run shear cargo shear --locked
-    run shipped scripts/shipped-check.sh
-    run docs cargo doc --workspace --no-deps --locked
-    run ignored-tests scripts/ignored-tests.sh
-    if [ "$changed" = 1 ]; then run stress scripts/stress-changed.sh --base "$base"; fi
-    if [ "$changed" = 1 ]; then run mutants scripts/mutants-changed.sh --base "$base"; fi
-}
-
-# cargo-llvm-cov's target directory (target/llvm-cov-target), beside the group above.
-group_coverage() {
-    run tests tests
-    run screenshots screenshots
-    run coverage coverage
-    if [ "$changed" = 1 ]; then run diff-cover diff_cover; fi
-}
-
-changed=0
+changed=0 list=0 allow_increase="" only=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --changed) changed=1 ;;
-        --base)
-            [ $# -gt 1 ] || fail "usage: $0 [--changed] [--base <ref>]"
-            EVY_BASE=$2
-            shift
+        --list) list=1 ;;
+        --allow-increase) allow_increase=$1 ;;
+        --only)
+            [[ "${2:-}" =~ ^[a-z] ]] || usage
+            while [[ "${2:-}" =~ ^[a-z] ]]; do
+                only+=("$2")
+                shift
+            done
             ;;
-        *) fail "usage: $0 [--changed] [--base <ref>]" ;;
+        *) usage ;;
     esac
     shift
 done
 
-# The name of every `run <name> <command>` line above, to report one that did not run.
-checks=$(sed -nE 's/^ +(.*then )?run ([a-z-]+) .*/\2/p' "$ROOT/scripts/check.sh")
-tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
-if [ "$changed" = 0 ]; then checks=$(grep -vxE 'diff-cover|stress|mutants' <<<"$checks"); else tools="$tools cargo-mutants"; fi
+# rows: the lines of the table this run is about.
+if [ "$list" = 1 ]; then
+    rows=$(awk 'NF && $2 != "ci"' <<<"$CHECKS")
+    names
+    exit 0
+elif [ "${#only[@]}" -gt 0 ]; then
+    rows=$(awk -v only=" ${only[*]} " 'NF && index(only, " " $1 " ")' <<<"$CHECKS")
+    for name in "${only[@]}"; do
+        grep -qx -- "$name" <<<"$(names)" || fail "no check is called \"$name\""
+    done
+else
+    [ -z "$allow_increase" ] || usage
+    rows=$(awk -v changed="$changed" 'NF && $2 != "ci" && (changed || !/ @changed( |$)/)' <<<"$CHECKS")
+fi
 
+tools=$(awk '{ for (i = 3; i <= NF; i++) if ($i !~ /^@/) print $i }' <<<"$rows" | sort -u)
+# Without it, a run on a computer would find out only in the middle that some checks need it.
+[ "${#only[@]}" -gt 0 ] || tools="$tools uv"
 missing=""
 for tool in $tools; do
     command -v "$tool" >/dev/null || missing="$missing $tool"
@@ -159,26 +264,48 @@ done
 . "$ROOT/scripts/versions.env"
 
 cd "$ROOT"
-base=$(EVY_BASE=${EVY_BASE:-} scripts/lib/base-branch.sh)
-
-scripts/lib/git-hooks.sh
-
-scripts/fetch-classifier.sh
-
+if has @base; then
+    EVY_BASE=$(scripts/lib/base-branch.sh)
+    export EVY_BASE
+fi
+[ "${#only[@]}" -gt 0 ] || scripts/lib/git-hooks.sh
+if has @classifier; then scripts/fetch-classifier.sh >&2; fi
 mkdir -p "$OUT"
-rm -f "$OUT"/*.log "$OUT"/*.status
-echo "check: comparing with $base, logs in $OUT"
 
-group_quick &
-group_build &
-group_coverage &
+if [ "${#only[@]}" -gt 0 ]; then
+    if has @profiles; then instrument >&2; fi
+    failed=0
+    for name in "${only[@]}"; do
+        [ "${#only[@]}" = 1 ] || echo "check: $name" >&2
+        set +e
+        execute "$name"
+        status=$?
+        set -e
+        if [ "$status" != 0 ]; then
+            echo "check: $name failed" >&2
+            failed=1
+        fi
+    done
+    exit "$failed"
+fi
+
+rm -f "$OUT"/*.log "$OUT"/*.status
+echo "check: comparing with $EVY_BASE, logs in $OUT"
+
+for name in $(names quick); do run "$name" & done
+in_order python &
+in_order build &
+{
+    instrument >&2
+    in_order coverage
+} &
 wait
 
 echo
 failed=0
 report() {
     local want=$1 name status warnings
-    for name in $checks; do
+    for name in $(names); do
         if passed "$name"; then
             status=pass
         elif [ -f "$OUT/$name.status" ]; then

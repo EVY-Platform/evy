@@ -143,6 +143,9 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<Gate>,
+    /// Each operation waits on this gate as it reaches the store to be recorded as dispatched, so
+    /// a test can act before its file is looked at once more. It holds the engine loop.
+    pub dispatch_gate: Option<Gate>,
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,

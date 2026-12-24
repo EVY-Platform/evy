@@ -586,7 +586,7 @@ pub struct HostEnvironment {
 impl HostEnvironment {
     pub fn from_process() -> HostEnvironment {
         HostEnvironment {
-            vars: std::env::vars_os().collect(),
+            vars: crate::config::environment::process_vars().collect(),
         }
     }
 

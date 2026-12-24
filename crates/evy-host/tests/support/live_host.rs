@@ -66,7 +66,7 @@ impl std::ops::Deref for Reply {
 
 pub(crate) struct Host {
     pub name: &'static str,
-    commands: Option<mpsc::UnboundedSender<Command>>,
+    commands: Option<evy_host::api::Commands>,
     events: mpsc::UnboundedReceiver<Event>,
     pub seen: Vec<Event>,
     pub pos: usize,

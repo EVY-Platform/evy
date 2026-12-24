@@ -8,8 +8,9 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 ## How to read an entry
 
 - **Checked by** says what fails. "Review" means that no program can check the rule.
-- `scripts/rules.sh` prints the right fix and the wrong one with each violation. The entries of its
-  rules do not repeat them: they give the reason and an example.
+- **Fix** and **Not** are the right fix and the tempting wrong one. The scripts print both with each
+  violation, joined to one line, so each is one paragraph that makes sense alone. **Example** has the
+  rest.
 - `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the base
   branch: the one a branch is stacked on, else the default branch. On the default branch itself there
   is nothing to compare: the pull request was the check.
@@ -32,6 +33,8 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 
 **Why:** a marker without a link has no owner and nothing ever closes it.
 **Checked by:** `scripts/rules.sh`.
+**Fix:** do it now, or put the link of its issue on the same line.
+**Not:** rewording the marker so the check misses it.
 **Example:** `// TODO(https://github.com/<owner>/<repo>/issues/<n>): <what is left>`.
 
 ### C2
@@ -41,6 +44,8 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 **Why:** the reader has only the present code. What it replaced is in git, and a comment about it is
 wrong at the next change.
 **Checked by:** `scripts/rules.sh`, on changed lines.
+**Fix:** say what the code does today, and leave its history to the commit message.
+**Not:** a synonym that still tells the history.
 **Example:** in `host_rank.rs`, two probes run together:
 
 ```rust
@@ -55,6 +60,8 @@ wrong at the next change.
 **Why:** a long header repeats the docs of the items below it. Only the copy beside the code is
 maintained, so the header goes stale.
 **Checked by:** `scripts/rules.sh`. A line over 100 columns counts as the lines it would wrap to.
+**Fix:** say what the module owns, and move each detail to the item it describes.
+**Not:** the overflow in a `//` block, or lines joined to fit.
 **Example:** the fake agent's flags are documented on its `Args` fields, and its header only points
 there.
 
@@ -64,6 +71,8 @@ there.
 
 **Why:** it is never compiled or tested, and the reader cannot tell whether it matters.
 **Checked by:** `scripts/rules.sh`, by a heuristic, and Ruff's `ERA001` for Python.
+**Fix:** delete it, git keeps it.
+**Not:** `#[cfg(any())]`, `if false`, or an unused function that holds it.
 **Example:** for prose that only looks like code, write a sentence with the code in backticks.
 
 ### C5
@@ -104,6 +113,8 @@ kind, and `type: ignore` (`ty: ignore` too).
 
 **Why:** without the reason, nobody can tell when the suppression can go.
 **Checked by:** `scripts/rules.sh`.
+**Fix:** fix the finding, or write the reason after the directive or on the comment line above it.
+**Not:** a filler reason such as "needed".
 **Example:** `import_session.py` names the one code and says why:
 
 ```python
@@ -115,11 +126,14 @@ import hermes_bootstrap  # noqa: F401  (PM dependency activation, as every Herme
 **The number of suppressions does not rise.**
 
 **Why:** each suppression is easy to justify alone, and together they turn the lints off.
-**Checked by:** `scripts/rules.sh --all`, against the merge base. It counts `#[allow]`, `#[expect]`,
-`#[mutants::skip]` and the directives of [W2](#w2); the total may not rise unless the owner applies
-the `rules-change` label. Left out is the
+**Checked by:** `scripts/rules.sh --all`, against the merge base. It counts `#[allow]`, `#[expect]`
+and the directives of [W2](#w2); the total may not rise unless the owner applies the `rules-change`
+label. Left out is the
 `#![expect(clippy::unwrap_used, reason = "...")]` that heads a file under `crates/*/tests/` or
 `crates/*/src/bin/`, which each new test binary needs.
+**Fix:** write code the lint accepts, or offset the increase; one that is needed takes the owner's
+`rules-change` label.
+**Not:** one existing suppression widened to cover more code.
 **Example:** `text::head` replaced the `string_slice` suppressions around byte-index slicing, because
 it cannot cut inside a character:
 
@@ -137,6 +151,8 @@ text.split_at(text.floor_char_boundary(max)).0
 request to look at.
 **Checked by:** `scripts/rules.sh`: the tag's file must exist, and a comment that says "workaround" or
 "works around" needs the tag on that line or earlier in the same comment.
+**Fix:** write `WORKAROUND(docs/upstream/<file>)` with the file that describes the limitation.
+**Not:** rewording the comment, or an empty file.
 **Example:** first check that the limitation is upstream's; if the cause is in this repo, fix it here.
 The pi-acp call that never shows its end has its request in `pi-and-pi-acp-requests.md`:
 
@@ -151,10 +167,11 @@ The pi-acp call that never shows its end has its request in `pi-and-pi-acp-reque
 **Why:** a sleep in a test guesses how long something takes. It fails on a slow machine and wastes
 time on a fast one.
 **Checked by:** Clippy `disallowed_methods`, configured in `clippy.toml`.
-**Fix:** wait for the state itself, under a deadline. `tests/sync.rs` does this through one helper:
+**Fix:** wait for the state itself, under a deadline. `tests/sync.rs` does this with
+`evy_test_support::waits`:
 
 ```rust
-wait_until("A and B connect", T.timeout(), || /* both report the connection */);
+waits::until("A and B connect", T.timeout(), || /* both report the connection */).await;
 ```
 
 If no state shows it, add a seam that does. In product code that has to wait, such as a poll
@@ -171,7 +188,11 @@ interval, use `#[expect(clippy::disallowed_methods, reason = "...")]`.
 **Checked by:** Clippy `let_underscore_must_use`, `let_underscore_future`, `unused_result_ok`, and
 `scripts/rules.sh` for the patterns that hide a result from them: `let (Ok(()) | Err(_)) =` and the
 match arm `Ok(()) | Err(_) => {}`, with `_` or `..` in either as well.
-**Fix:** propagate the error with its context. The engine's start does this for the saved counts:
+**Fix:** handle or propagate the error; where discarding it is right, use `let _ =` under
+`#[expect(clippy::let_underscore_must_use, reason = "...")]`, or a helper such as `channel::tell`.
+**Not:** another pattern Clippy does not see, `drop(result)`, `.ok()`, `unwrap_or_default()`, an unused
+`_name` binding, or an empty `if let Err(_)`.
+**Example:** the engine's start propagates the error of the saved counts with its context:
 
 ```rust
 // Wrong
@@ -181,9 +202,8 @@ snap.counts = store.counts().context("counting the saved chats")?;
 ```
 
 If a failure is harmless, handle it by name in one place and say why. `queue` in `acp.rs` returns
-whether the line was taken, and its doc says why a caller may ignore a `false`.
-**Not:** `drop(result)`, `.ok()`, `unwrap_or_default()`, an unused `_name` binding, or an empty
-`if let Err(_)`. Clippy does not catch all of these; they break the rule all the same.
+whether the line was taken, and its doc says why a caller may ignore a `false`. Clippy does not catch
+all the wrong fixes above; they break the rule all the same.
 
 ### F2
 
@@ -192,6 +212,8 @@ whether the line was taken, and its doc says why a caller may ignore a `false`.
 **Why:** these words usually mark the place where a missing required part is passed over.
 **Checked by:** `scripts/rules.sh`, on changed lines, comments and text included. It also matches
 "fall back to" and "falling back". A call to someone else's `.fallback(` method passes.
+**Fix:** repair the missing part or stop with an error, and in prose name what really happens.
+**Not:** a synonym for the same behaviour.
 **Example:** check what the code does. If it goes on without a required part, make that terminal
 ([F3](#f3)). If it does not, say what happens: a comment in `acp.rs` that called a branch "a
 fallback" says "The dispatcher publishes a reason before it ends, so it died without one."
@@ -241,34 +263,36 @@ its test is gone or a job runs it. Both Rust legs run the script, as each compil
 tests. The limit: it proves that a command in a workflow selects the test, not that the step runs. An
 `if: false` or a `continue-on-error` passes it; `.github/` needs the owner's label, so that part is
 review.
-**Fix:** remove what keeps the test out of CI, then add it to a job's profile. `live_browser` needed
-browser paths for Linux; with those, the `EVY Live (scripted model)` job runs it. What is not a test,
-such as a generator, is a cargo example.
+**Fix:** remove what keeps the test out of CI, then add it to the profile of a job that has what it
+needs.
 **Not:** an entry in the list for a test a runner could run.
+**Example:** `live_browser` needed browser paths for Linux; with those, the `EVY Live (scripted model)`
+job runs it. What is not a test, such as a generator, is a cargo example.
 
 ### T3
 
 **A test does not read the environment to decide whether to run.**
 
 **Why:** a test that skips itself passes, so a missing part looks like a success.
-**Checked by:** `scripts/rules.sh`. No line shows whether a read configures a test or decides that it
-runs, so test code reads no variable at all. Only `crates/test-support/src/environment.rs` does, and
-its functions return what the test needs or panic; none returns an `Option` or a `bool`, and a change to
-it needs the owner's label. The rule
-covers `crates/*/tests/`, `test-support`, `tests.rs` files and inline test modules. `env!` is fixed by
+**Checked by:** Clippy `disallowed_methods` and `disallowed_macros`, configured in `clippy.toml`, for
+`std::env::var` and its kin and for `option_env!`. No line shows whether a read configures a test or
+decides that it runs, so test code reads no variable at all. Only
+`crates/test-support/src/environment.rs` does, and its functions return what the test needs or panic;
+none returns an `Option` or a `bool`, and a change to it needs the owner's label. `env!` is fixed by
 the build and passes. The limits: a test that looks for a file or a port and returns early is not
 seen, nor is one that asks the settings the host resolved.
-**Fix:** let the test fail when its part is missing. The classifier's tests ask for theirs, and the
-failure says which script fetches it:
+**Fix:** let the test fail when its part is missing: ask `crates/test-support/src/environment.rs` for
+it, and use `#[ignore]` with a reason and a CI job if not every machine has it.
+**Not:** an early `return`, with or without a printed line, or the same read behind a helper elsewhere.
+**Example:** the classifier's tests ask for their parts, and the failure says which script fetches
+them:
 
 ```rust
 environment::required_part("EVY_TEST_CATBOOST_LIBRARY", place, "run scripts/fetch-classifier.sh")
 ```
 
-If a test cannot run everywhere, use `#[ignore]` with a reason and a CI job. The desktop scenes behind
-`EVY_LIVE=1` printed "skipped" and passed when their setting was invalid; they and their switch were
-deleted.
-**Not:** an early `return`, with or without a printed line.
+The desktop scenes behind `EVY_LIVE=1` printed "skipped" and passed when their setting was invalid;
+they and their switch were deleted.
 
 ### T4
 
@@ -276,7 +300,11 @@ deleted.
 
 **Why:** an unread fixture proves nothing. A test that compares a file with its copy fails only when
 someone edits one of them, and then asks for the same edit twice.
-**Checked by:** `scripts/rules.sh`.
+**Checked by:** `scripts/rules.sh`. `scripts/lib/fixture-readers.awk` lists what counts as a read:
+`include_str!`, a file read, or a path that code uses. A comment, a message, and a path bound to a
+name nothing uses do not count.
+**Fix:** load the fixture in the test that needs it, or delete the file; read the original of a copy.
+**Not:** a mention that loads nothing, or a changed byte in a copy.
 **Example:** the desktop settings test reads the packaged `config/desktop.json`, not a copy under
 `config/fixtures/`.
 
@@ -285,14 +313,9 @@ someone edits one of them, and then asks for the same edit twice.
 **A new or changed test fails when the code it covers is broken.**
 
 **Why:** a test that cannot fail costs time and gives false confidence.
-**Checked by:** `scripts/mutants-changed.sh`, on a pull request that changes a file `.cargo/mutants.toml`
-names. cargo-mutants breaks each changed line in turn, and a change no test notices fails the job. A
-test that hangs has failed; a mutant that outlasts the limit for the whole suite counts as caught, and
-the job names it. In other files, and for a test changed without its code, this is a matter of review.
-**Fix:** add an assertion that fails with the change the message shows. Every test passed with
-`Core::allow_own` doing nothing, so nothing outside the live tests knew that EVY allows its own tools:
-`approval_evys_own_tool_is_allowed_and_not_recorded` checks one. Elsewhere, break the code by hand
-once and watch the test fail.
+**Checked by:** review.
+**Fix:** break the code by hand once and watch the test fail; if it passes, add the assertion that
+fails.
 **Not:** asserting that a call returned, or copying the code's output into the expected value unread.
 
 ### T6
@@ -305,10 +328,11 @@ the branch changes 20 times, and those that share a changed support file as well
 many it runs them fewer times, or for live tests not again, and says so; the script's header has the
 limits. A changed test file that selects no test fails. It does not repeat the tests of code that
 changed without them.
-**Fix:** find the race; it may be in the product. `grants_two_first_opens_at_once_create_one_schema`
-failed with "database is locked" because SQLite does not apply the busy timeout to the switch to WAL.
-`set_pragma` in `store.rs` waits for the other writer, and the test did not need to change.
+**Fix:** find the race, in the test or in the product, and wait for the state itself.
 **Not:** a retry, a longer timeout, or running the test alone.
+**Example:** `grants_two_first_opens_at_once_create_one_schema` failed with "database is locked" because
+SQLite does not apply the busy timeout to the switch to WAL. `set_pragma` in `store.rs` waits for the
+other writer, and the test did not need to change.
 
 ### T7
 
@@ -316,6 +340,8 @@ failed with "database is locked" because SQLite does not apply the busy timeout 
 
 **Why:** long inline tests hide the size of the code and get in the way of reading it.
 **Checked by:** `scripts/rules.sh`.
+**Fix:** move the module to a sibling `tests.rs`.
+**Not:** a split into two inline modules.
 **Example:** the tests of `engine/policy.rs` are in `engine/policy/tests.rs`, behind one declaration:
 
 ```rust
@@ -354,6 +380,9 @@ tests already compare the written files with a separate render.
 **Why:** a large file collects unrelated things because it is the easiest place to add one more.
 **Checked by:** `scripts/rules.sh --all`, against the file's length at the merge base. A renamed file
 keeps its length there. The owner's `rules-change` label lets an increase through.
+**Fix:** move out a part that has its own name, with its tests, to offset the increase; one that is
+needed takes the owner's `rules-change` label.
+**Not:** a `helpers.rs`, or lines joined to fit.
 **Example:** `engine/policy.rs` went from 2,762 lines to 730 when its operation type moved to
 `policy/operation.rs` and its tests to `policy/tests.rs`.
 
@@ -366,11 +395,12 @@ keeps its length there. The owner's `rules-change` label lets an increase throug
 the desktop depend on, so Cargo refuses the way back as a cycle. Cargo would still allow a crate
 that does not use it, and a dev-dependency even on the host; the script refuses every crate of the
 workspace, of any kind.
-**Fix:** move the type to its only user, or move the shared name down. The intent contract is in
-`engine/intent/contract.rs`, beside the code that uses it, and `RuntimeKind` is in
-`evy_contracts::runtime_names`. `now_ms` and `new_id` read the clock, so they are in the host's
-`fresh.rs` and not beside the records they stamp.
-**Not:** a `pub use` at the old path, which hides the owner, or a trait that only hides the import.
+**Fix:** move what needs the other crate out of `evy-contracts`, to its user.
+**Not:** a rename of the dependency, a copy of its code, a `pub use` at the old path, which hides the
+owner, or a trait that only hides the import.
+**Example:** the intent contract is in `engine/intent/contract.rs`, beside the code that uses it, and
+`RuntimeKind` is in `evy_contracts::runtime_names`. `now_ms` and `new_id` read the clock, so they are in
+the host's `fresh.rs` and not beside the records they stamp.
 
 ### L2
 
@@ -381,10 +411,11 @@ workspace, of any kind.
 lowest first. The files of one module may import each other; L3 covers them. A new module needs its
 place, and `#[path]` is refused outside the tests, since the script knows a module by where its file
 is. The host's binaries are not checked: nothing imports them.
-**Fix:** put what is shared in the lower module, or move the code that needs it up. `Verb`,
-`Outcome` and `Denial` are words of the hook contract, so they are in `evy-contracts`, and both the
-engine and the HTTP route import them from there.
-**Not:** a second copy of the type, a callback passed down only to avoid the import, or a new order.
+**Fix:** move what is shared to the lower module, or the code that needs it to the higher one.
+**Not:** a second copy, a callback that only hides the import, a new order that fits the import, a
+module put in another's folder to avoid its place in the order, or `include!`, which hides a file too.
+**Example:** `Verb`, `Outcome` and `Denial` are words of the hook contract, so they are in
+`evy-contracts`, and both the engine and the HTTP route import them from there.
 
 ### L3
 
@@ -397,12 +428,13 @@ it; every other import inside the cycle is in `edges`, with its reason. An entry
 true fails too. The limit: the engine's steps also call each other's methods on `Core`, which is no
 import, so the script does not see that. It does not judge imports to and from the hub either. L3 is
 all a new crate gets, and the host's binaries are outside it.
-**Fix:** move what two modules share into a third that imports neither. `chat_view/question.rs`
-holds what a question asks, so `approval.rs` and `chat_view.rs` both import it.
-`engine/turn_state.rs` does the same for the turn, the scheduler and the supervisor. A new engine
-file takes what it needs as arguments and returns a result, as `engine/clock.rs` and
+**Fix:** move what both need into a module that imports neither, or pass it as an argument.
+**Not:** a longer list of cycles or edges, the same import through the hub, or reaching into `Core`
+from a helper because the field is visible.
+**Example:** `chat_view/question.rs` holds what a question asks, so `approval.rs` and `chat_view.rs` both
+import it. `engine/turn_state.rs` does the same for the turn, the scheduler and the supervisor. A new
+engine file takes what it needs as arguments and returns a result, as `engine/clock.rs` and
 `engine/facts.rs` do. Only the loop's own steps add an `impl Core` block.
-**Not:** a longer list, or reaching into `Core` from a helper because the field is visible.
 
 ### L4
 
@@ -413,10 +445,12 @@ file takes what it needs as arguments and returns a result, as `engine/clock.rs`
 for each path; one that nothing uses any more fails too. So that nothing gets round it, `api` has no
 `pub use`, and `evy-host` and `evy-contracts` are the only crates of the workspace among the app's
 `[dependencies]`. The desktop's `tests/` and dev-dependencies are outside this rule.
-**Fix:** add what the view needs to `api` as display data. The transcript shows `api::ToolView`, not
-the tool record the store keeps. What is plain data for both goes in `evy-contracts`, as `short_id`
-did.
-**Not:** making a host module `pub` for one view, or rebuilding a host rule in the desktop.
+**Fix:** add what the view needs to `evy_host::api` as display data, or put what is plain data for both
+in `evy-contracts`.
+**Not:** a longer list, a re-export or a type alias, a crate that passes the host on, a host module made
+`pub` for one view, or a host rule rebuilt in the desktop.
+**Example:** the transcript shows `api::ToolView`, not the tool record the store keeps, and `short_id`
+is in `evy-contracts`.
 
 ### L5
 
@@ -424,16 +458,16 @@ did.
 
 **Why:** a path that climbs two levels breaks when a file moves. A `pub` that nothing outside can
 reach tells the reader about an interface that does not exist.
-**Checked by:** `scripts/rules.sh`; rustc `unreachable_pub`.
-**Fix:** name the module from the crate root, and give the item the smallest visibility that compiles:
+**Checked by:** `scripts/rules.sh`, also where a `use` tree splits the path; rustc `unreachable_pub`.
+**Fix:** write the path from `crate::`, and give the item the smallest visibility that compiles:
+`pub(super)` for the parent module and `pub(crate)` for the crate.
+**Not:** a re-export that hides the distance or makes the item reachable, or `super::{super::x}`.
+**Example:**
 
 ```rust
 // Wrong: use super::super::{inside, normalize, resolve};
 use crate::engine::facts::{inside, normalize, resolve};
 ```
-
-Use `pub(super)` for the parent module and `pub(crate)` for the crate.
-**Not:** a `pub use` that makes the item reachable, or `super::{super::x}`.
 
 ### L6
 
@@ -469,18 +503,20 @@ it with whatever only it used.
 **`check.sh` and CI run the same checks.**
 
 **Why:** a check in only one of them is found too late or not at all.
-**Checked by:** `scripts/rules.sh`. Each CI step that runs a command says in a comment on its name
-which check of `scripts/check.sh` it is, and the step and the check must share a telling word of the
-command. The script's header lists the markers.
-**Fix:** put the check in a script, call it from both, and mark the CI step. Clippy is
-`scripts/clippy.sh` in `scripts/check.sh`, in CI and in the pre-push hook:
+**Checked by:** `scripts/rules.sh`. The names `scripts/check.sh --list` prints have to be the ones the
+workflows run with `scripts/check.sh --only <name>`. `ONE_SIDED` in `scripts/rules.sh` names the
+exceptions, each with its reason. The limits: a step that `if: false` skips passes, and a step that
+runs a command of its own is not seen; `.github/` needs the owner's label, so both are review.
+**Fix:** make it a check of `scripts/check.sh`, and run it in CI with `scripts/check.sh --only <name>` as
+the whole command.
+**Not:** the check's command written out in the workflow, or an entry in `ONE_SIDED` for a check that can
+run on both sides.
+**Example:**
 
 ```yaml
-- name: Clippy # check: clippy
-  run: scripts/clippy.sh
+- name: Clippy
+  run: scripts/check.sh --only clippy
 ```
-
-**Not:** `# CI only` on a step that can run locally.
 
 ### B3
 

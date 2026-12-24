@@ -332,7 +332,7 @@ impl SwitchHistory {
         let recorded: Vec<RecordedTurn> = serde_json::from_value(recorded).unwrap();
         let count = i64::try_from(recorded.len()).unwrap();
         let first = now_ms() - count * self.turn_gap_ms;
-        let chat = uuid::Uuid::now_v7().to_string();
+        let chat = evy_host::fresh::new_id();
         let mut record = |id: &str, kind: RecordKind, body: serde_json::Value| {
             *seq += 1;
             Record {
@@ -356,7 +356,7 @@ impl SwitchHistory {
         let mut parent = None;
         for (turn, index) in recorded.into_iter().zip(0_i64..) {
             let completed_at_ms = first + index * self.turn_gap_ms;
-            let id = uuid::Uuid::now_v7().to_string();
+            let id = evy_host::fresh::new_id();
             let body = TurnBody {
                 id: id.clone(),
                 conversation_id: chat.clone(),
@@ -474,6 +474,7 @@ fn shared_installs(mut config: HostConfig) -> HostConfig {
     config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
     config.classifier_library = Some(evy_host::engine::fetched_library_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        evy_test_support::environment::cargo_target_dir,
     ));
     config
 }

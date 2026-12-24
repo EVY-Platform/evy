@@ -510,14 +510,13 @@ impl FirstStep {
         }
     }
 
-    fn result(kind: RuntimeKind, failed: bool, text: &str) -> String {
+    fn result(kind: RuntimeKind, outcome: Outcome, text: &str) -> String {
         match &FAKE.streams[&kind].result_envelope {
             None => text.to_owned(),
             Some(envelope) => {
-                let key = if failed {
-                    &envelope.error
-                } else {
-                    &envelope.result
+                let key = match outcome {
+                    Outcome::Completed => &envelope.result,
+                    Outcome::Failed => &envelope.error,
                 };
                 json!({ key: text }).to_string()
             }
@@ -525,14 +524,12 @@ impl FirstStep {
     }
 
     /// Lists the pages under `id` and reports the listing ended as `outcome` with `text`.
-    async fn report(&self, hook: &Hook, kind: RuntimeKind, id: &str, outcome: usize, text: &str) {
+    async fn report(&self, hook: &Hook, kind: RuntimeKind, id: &str, outcome: Outcome, text: &str) {
         let allow = hook.check(id, call("list_pages")).await;
         assert!(allowed(&allow), "{kind} {id}: {allow}");
         assert_eq!(allow["result"], wanted_result(), "{kind} {id}: {allow}");
-        let failed = outcome == 1;
-        let result = FirstStep::result(kind, failed, text);
-        let outcome = json!(Outcome::ALL[outcome]);
-        let recorded = hook.report_with(&allow, &outcome, Some(&result)).await;
+        let result = FirstStep::result(kind, outcome, text);
+        let recorded = (hook.report_with(&allow, &json!(outcome), Some(&result))).await;
         assert!(recorded.is_some(), "{kind} {id}");
     }
 
@@ -553,7 +550,7 @@ impl FirstStep {
 #[tokio::test]
 async fn hooks_a_browser_that_cannot_be_reached_shows_the_owner_its_first_step_once() {
     let step = FirstStep::preferred();
-    let (completed, failed) = (0, 1);
+    let (completed, failed) = (Outcome::Completed, Outcome::Failed);
     let unreachable = format!("Error: {}. Is it running?", step.marker);
     let other = &FX.prompts.greeting;
     for kind in RuntimeKind::ALL {
@@ -697,7 +694,16 @@ async fn hooks_hermes_file_tools_need_an_absolute_path() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let held = Gate::new();
+    let hooks = EngineHooks {
+        dispatch_gate: Some(held.gate.clone()),
+        ..EngineHooks::default()
+    };
+    let opts = Opts {
+        hooks,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let mut write = call("workspace_write").clone();
     let existing = publish_fake_write(&fixture.fakes.pi, &write);
@@ -707,10 +713,9 @@ async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
     let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     host.answer(&question, OwnerDecision::Approve);
-    // Nothing shows that the answer waits for the store. Changed before it does, the write is
-    // refused just the same, so too short a time makes this check less, never fail.
-    waits::elapse(TIMING.settle()).await;
+    held.wait_held().await;
     std::fs::write(&existing, FX.approvals.changed_content.as_bytes()).unwrap();
+    held.release_one();
     db.execute_batch("ROLLBACK").unwrap();
     let reply = waiting.await.unwrap().unwrap();
     assert!(denied(&reply, reason("changed")), "{reply}");

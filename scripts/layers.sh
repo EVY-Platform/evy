@@ -33,28 +33,9 @@ export LC_ALL=C
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=scripts/lib/common.sh
 . "$ROOT/scripts/lib/common.sh"
-SEP=$'\034'
 
 [ $# = 0 ] || fail "usage: $0"
-for tool in git awk jq; do
-    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
-done
-
-# <id or topic>: `<the right fix>|<the wrong one>`.
-advice() {
-    case "$1" in
-        L1) echo "move what needs the other crate out of evy-contracts, to its user|a rename of the dependency, or a copy of its code" ;;
-        L2) echo "move what is shared to the lower module, or the code that needs it to the higher one|a second copy, a callback that only hides the import, or a new order that fits the import" ;;
-        order) echo "give each top-level module of evy-host one place in the order, above all it imports|a folder of another module to put it in" ;;
-        path) echo "put the file where its module's name says|include!, which hides it too" ;;
-        L3) echo "move what both need into a module that imports neither, or pass it as an argument, and take a cycle that is gone out of scripts/layers.json|a longer list of cycles" ;;
-        edge) echo "move the type both need into a file below them, as engine/turn_state.rs is, and take an edge that is gone out of scripts/layers.json|a longer list, or the same import through the hub" ;;
-        L4) echo "add what the view needs to evy_host::api as display data, and take a path no view uses out of scripts/layers.json|a longer list, or a re-export through api" ;;
-        api) echo "define the type in api, as the view needs it|a type alias, or a re-export somewhere else" ;;
-        crate) echo "get it from evy_host::api, or put plain data in evy-contracts|a crate that passes the host on, or a rename of the dependency" ;;
-        *) fail "no advice for $1" ;;
-    esac
-}
+require_tools git awk jq
 
 # L1, and the part of L4 about crates. Prints the crates of the workspace that a manifest depends
 # on: by path, by name, or through an entry of the workspace's own table that has a path.
@@ -73,9 +54,9 @@ check_manifests() {
             if (FILENAME == "Cargo.toml") { is_local[name] = 1; return }
             if ((FILENAME, table, name) in seen) return
             seen[FILENAME, table, name] = 1
-            if (FILENAME ~ /contracts/) print FILENAME SEP FNR SEP "L1" SEP "evy-contracts depends on " name ", a crate of the workspace" SEP "L1"
+            if (FILENAME ~ /contracts/) print FILENAME SEP FNR SEP "L1" SEP "evy-contracts depends on " name ", a crate of the workspace"
             else if (table !~ /dev-dependencies/ && name != "evy-host" && name != "evy-contracts")
-                print FILENAME SEP FNR SEP "L4" SEP "the desktop depends on " name ", a crate of the workspace" SEP "crate"
+                print FILENAME SEP FNR SEP "L4" SEP "the desktop depends on " name ", a crate of the workspace: get what it needs from evy_host::api"
         }
         FNR == 1 { table = "" }
         { sub(/^[ \t]+/, ""); sub(/(^|[ \t])#.*$/, "") }
@@ -103,17 +84,14 @@ trap 'rm -rf "$TMP"' EXIT
 cd "$ROOT"
 
 git -c core.quotePath=false ls-files --cached --others --exclude-standard -- 'crates/*/src/*.rs' | sort -u |
-    while IFS= read -r file; do
-        # A tracked file may be deleted and not staged yet.
-        if [ -f "$file" ]; then echo "$file"; fi
-    done >"$TMP/files"
+    existing >"$TMP/files"
 [ -s "$TMP/files" ] || fail "no Rust files under crates/*/src"
 
 jq -e '
     [(.order[] | .module, .why), (.desktop[] | .path, .why), (.cycles[] | .crate, .why, .hub, .modules[]),
         (.cycles[].edges[] | .from, .to, .why)]
     | all(type == "string" and . != "")
-' scripts/layers.json >"$TMP/valid" || fail "scripts/layers.json needs a name and a why for every entry"
+' scripts/layers.json >/dev/null || fail "scripts/layers.json needs a name and a why for every entry"
 
 # The entries, each with the line scripts/layers.json has it on.
 jq -r --arg sep "$SEP" --rawfile text scripts/layers.json '
@@ -129,10 +107,7 @@ jq -r --arg sep "$SEP" --rawfile text scripts/layers.json '
 
 check_manifests >"$TMP/found"
 awk -v changed=/dev/null -v files="$TMP/files" -v layers="$TMP/layers" \
-    -f scripts/lib/source-lines.awk -f scripts/lib/layers.awk >>"$TMP/found"
+    -f scripts/lib/source-lines.awk -f scripts/lib/imports.awk -f scripts/lib/layers.awk >>"$TMP/found"
 [ -s "$TMP/found" ] || exit 0
-sort -t "$SEP" -k 1,1 -k 2,2n -k 3,3 "$TMP/found" | while IFS=$SEP read -r file line id what topic; do
-    IFS='|' read -r fix wrong < <(advice "$topic")
-    violation "$file:$line" "$id" "$what" "$fix" "$wrong"
-done
+print_violations <"$TMP/found"
 exit 1

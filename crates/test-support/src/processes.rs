@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
 
 use crate::timing::TIMING;
@@ -58,11 +59,7 @@ fn kill_under(roots: &[PathBuf]) {
             continue;
         };
         if let Ok(group) = getpgid(Some(pid)) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a group that ended meanwhile is what this wants"
-            )]
-            let _ = kill_process_group(group, Signal::KILL);
+            signal_group(group, Signal::KILL);
         }
         kill(id);
     }
@@ -94,11 +91,42 @@ pub fn read_pid_file(file: &Path) -> u32 {
 /// Kills process `pid`, if it still runs.
 pub fn kill(pid: u32) {
     if let Some(pid) = raw_pid(pid) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a process that ended meanwhile is what this wants"
-        )]
-        let _ = kill_process(pid, Signal::KILL);
+        sent("process", pid, kill_process(pid, Signal::KILL));
+    }
+}
+
+/// Sends `signal` to process group `group`, if any of it still runs.
+pub fn signal_group(group: Pid, signal: Signal) {
+    let result = kill_process_group(group, signal);
+    // What macOS answers for a group whose processes all ended and are not reaped yet.
+    #[cfg(target_os = "macos")]
+    let result = match result {
+        Err(Errno::PERM) if !group_runs(group) => Ok(()),
+        result => result,
+    };
+    sent("process group", group, result);
+}
+
+/// Whether process group `group` has a process that did not end; one that only waits to be reaped
+/// ended. Only macOS needs to ask: Linux kernel threads have no group, which `getpgid` asserts on.
+#[cfg(target_os = "macos")]
+fn group_runs(group: Pid) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new().expect("a system monitor");
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    (system.processes().values())
+        .filter(|process| process.status() != sysinfo::ProcessStatus::Zombie)
+        .filter_map(|process| raw_pid(process.pid().as_u32()))
+        .any(|pid| getpgid(Some(pid)) == Ok(group))
+}
+
+/// Panics when a signal was not `sent`, unless its target is gone, which is what the caller wants.
+fn sent(what: &str, id: Pid, result: rustix::io::Result<()>) {
+    match result {
+        Ok(()) | Err(Errno::SRCH) => {}
+        // A guard drops while a failed test unwinds: a second panic would hide the first.
+        Err(e) if std::thread::panicking() => eprintln!("signalling {what} {id:?}: {e}"),
+        Err(e) => panic!("signalling {what} {id:?}: {e}"),
     }
 }
 
@@ -141,4 +169,49 @@ pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+    use super::*;
+
+    #[test]
+    fn a_group_that_ended_needs_no_signal_reaped_or_not() {
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        let group = Pid::from_child(&child);
+        // Waits for the end and leaves the child unreaped.
+        let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        waitid(WaitId::Pid(group), ended).unwrap();
+        signal_group(group, Signal::KILL);
+        child.wait().unwrap();
+        signal_group(group, Signal::KILL);
+        kill(child.id());
+    }
+
+    #[test]
+    fn a_group_that_runs_is_signalled() {
+        let mut child = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = Pid::from_child(&child);
+        #[cfg(target_os = "macos")]
+        assert!(group_runs(group));
+        signal_group(group, Signal::KILL);
+        assert!(!child.wait().unwrap().success());
+        #[cfg(target_os = "macos")]
+        assert!(!group_runs(group));
+    }
+
+    #[test]
+    #[should_panic(expected = "signalling process")]
+    fn a_signal_that_is_not_allowed_fails() {
+        sent("process", Pid::INIT, Err(Errno::PERM));
+    }
 }

@@ -3,6 +3,9 @@
 # in the repository of the current folder. scripts/check.sh runs it before its checks.
 set -euo pipefail
 
+# shellcheck source=scripts/lib/common.sh
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
 # prek registers its hooks in git's config, or writes files where git is too old for that.
 installed() {
     git config --get "hook.prek-managed-$1.command" >/dev/null ||
@@ -11,7 +14,7 @@ installed() {
 
 for hook in pre-commit pre-push; do
     installed "$hook" || {
-        echo ".pre-commit-config.yaml:1  B3: the $hook hook is not installed. Fix: run \`prek install\`. Not: committing with --no-verify. See docs/rules.md#b3" >&2
+        echo ".pre-commit-config.yaml${SEP}1${SEP}B3${SEP}the $hook hook is not installed" | print_violations >&2
         exit 1
     }
 done

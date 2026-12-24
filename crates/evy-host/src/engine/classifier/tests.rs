@@ -104,7 +104,7 @@ pub(super) fn real_library() -> PathBuf {
     let library = CONTRACT.this_library().unwrap();
     environment::required_part(
         "EVY_TEST_CATBOOST_LIBRARY",
-        fetched_library_dir(&repo()).join(&library.file),
+        fetched_library_dir(&repo(), environment::cargo_target_dir).join(&library.file),
         &format!("run {}", CONTRACT.fetch.script),
     )
 }

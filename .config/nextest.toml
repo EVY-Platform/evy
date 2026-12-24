@@ -1,6 +1,6 @@
-# Which ignored tests a CI job runs. The job names a profile, and scripts/ignored-tests.sh (rule T2)
-# reads the same filter to find the tests that no job runs, so a filter stands here and nowhere else.
-# The last profile is for the mutants.
+# Which ignored tests a CI job runs. The job's check in scripts/check.sh names a profile, and
+# scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that no job runs, so a
+# filter stands here and nowhere else.
 
 # EVY Live (scripted model). The tests share one set of runtime installs and check that nothing goes
 # to Ollama's default port: one at a time.
@@ -12,8 +12,3 @@ fail-fast = false
 # EVY Rust macOS, in a release build: the budgets are for one, and were measured on Apple silicon.
 [profile.classifier-cost]
 default-filter = 'package(evy-host) & kind(lib) & test(=engine::classifier::replay::classifier_cost)'
-
-# EVY Mutants (.cargo/mutants.toml). A test that waits for what the mutant removed is stopped and has
-# failed. The slowest of these tests takes 6 seconds on a Mac.
-[profile.mutants]
-slow-timeout = { period = "60s", terminate-after = 1 }

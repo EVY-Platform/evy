@@ -10,7 +10,7 @@
 //! finished. GPUI's `on_app_quit` allows only 200 ms ([`gpui::SHUTDOWN_TIMEOUT`]), so a quit that
 //! bypasses the window waits for the engine that long at most; the next start cleans up what is left.
 
-use evy_host::api::{Command, Event, HostSnapshot};
+use evy_host::api::{Command, Commands, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
@@ -42,7 +42,7 @@ pub enum ShutdownState {
 #[derive(Debug)]
 pub struct AppView {
     settings: &'static DesktopSettings,
-    commands: mpsc::UnboundedSender<Command>,
+    commands: Commands,
     sidebar: Entity<Sidebar>,
     chat: Entity<ChatView>,
     debug: Entity<DebugPanel>,
@@ -115,7 +115,7 @@ impl AppView {
             let mut stopping = None;
             if this.shutdown == ShutdownState::Running {
                 this.shutdown = ShutdownState::Closing;
-                gone::command(&this.commands, Command::Shutdown);
+                this.commands.tell(Command::Shutdown);
                 stopping = this.done.take();
             }
             async move {
@@ -260,7 +260,7 @@ impl AppView {
             return;
         }
         self.shutdown = ShutdownState::Closing;
-        gone::command(&self.commands, Command::Shutdown);
+        self.commands.tell(Command::Shutdown);
         self.chat.update(cx, ChatView::set_closing);
         self.sidebar.update(cx, Sidebar::set_closing);
         let done = self.done.take();

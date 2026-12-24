@@ -7,7 +7,3 @@ docs/plans/
 .env
 .env.*
 !.env.example
-# Coverage output (README, "Run tests")
-/lcov.info
-/coverage.txt
-/diff-cover.md

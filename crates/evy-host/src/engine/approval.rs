@@ -813,24 +813,24 @@ impl Core {
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
         let category = &entry.assessment.category;
+        if let Some(gate) = &self.hooks.dispatch_gate {
+            gate.pass();
+        }
         self.approvals
             .store
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
-            .map_err(|refusal| match refusal {
-                Refusal::Refused(code) => {
-                    self.log.warn(
-                        Component::Engine,
-                        format!("commit of operation {id} refused: {}", wire_name(&code)),
-                    );
-                    code.into()
-                }
-                Refusal::Unavailable(e) => {
-                    self.log.warn(
-                        Component::Engine,
-                        format!("commit of operation {id} failed: {e}"),
-                    );
-                    Denial::StoreUnavailable.into()
-                }
+            .map_err(|refusal| {
+                let (ended, why) = match refusal {
+                    Refusal::Refused(code) => {
+                        (format!("refused: {}", wire_name(&code)), code.into())
+                    }
+                    Refusal::Unavailable(e) => {
+                        (format!("failed: {e}"), Denial::StoreUnavailable.into())
+                    }
+                };
+                let line = format!("commit of operation {id} {ended}");
+                self.log.warn(Component::Engine, line);
+                why
             })
     }
 

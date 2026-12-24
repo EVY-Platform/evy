@@ -46,51 +46,40 @@ pub async fn never_within(what: &str, window: Duration, happened: impl FnMut() -
 
 async fn reached_every(poll: Duration, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + limit;
-    while !done() {
+    let mut looks = tokio::time::interval(poll);
+    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        looks.tick().await;
+        if done() {
+            return true;
+        }
         if tokio::time::Instant::now() >= deadline {
             return false;
         }
-        elapse(poll).await;
     }
-    true
 }
 
 /// [`reached`] without a runtime, as in a `Drop`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the pause between two looks of a thread that has no runtime"
+)]
 pub fn reached_blocking(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + limit;
     while !done() {
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        elapse_blocking(TIMING.poll());
+        std::thread::sleep(TIMING.poll());
     }
     true
-}
-
-/// Lets `span` pass, where the passing of time is itself the scenario: a server that is slow, a
-/// delay under test. Never a guess at how long something takes: that is [`until`].
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place where test time passes by itself; the callers above and the docs say when"
-)]
-pub async fn elapse(span: Duration) {
-    tokio::time::sleep(span).await;
-}
-
-/// [`elapse`] on a thread of its own.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place where a test thread waits for time alone; see `elapse`"
-)]
-pub fn elapse_blocking(span: Duration) {
-    std::thread::sleep(span);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn never_looks_until_the_window_ends() {
         let mut looks = 0;
         never("nothing", || {
@@ -101,7 +90,7 @@ mod tests {
         assert!(looks > 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[should_panic(expected = "it happened: a second look")]
     async fn never_fails_once_it_happens() {
         let mut looks = 0;

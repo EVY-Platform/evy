@@ -47,6 +47,21 @@ well_formed() {
     fi
 }
 
+# expect_violations <what> <"file:line id" lines, or empty> <command...>: it prints exactly these
+# violations, on stdout and in their shape, and its exit status says whether there are any. What it
+# printed stays in $TMP/out and $TMP/err.
+expect_violations() {
+    local what=$1 want=$2 got status=0
+    shift 2
+    tests=$((tests + 1))
+    "$@" >"$TMP/out" 2>"$TMP/err" || status=$?
+    got=$(sed -E 's/^([^ ]+)  ([A-Z][0-9]+): .*/\1 \2/' "$TMP/out")
+    diff <(echo "$want") <(echo "$got") >&2 ||
+        flunk "$what: expected the lines marked <, got the ones marked > $(cat "$TMP/err")"
+    [ "$status" = "$([ -z "$want" ] && echo 0 || echo 1)" ] || flunk "$what: exit status $status"
+    well_formed "$what" <"$TMP/out"
+}
+
 finish() {
     [ "$failures" = 0 ] || {
         echo "$(basename "$0" .sh): $failures failures" >&2

@@ -12,3 +12,23 @@ reason = "wait on the event (a channel, a Notify, a process exit, a readiness pr
 [[disallowed-methods]]
 path = "tokio::time::sleep_until"
 reason = "wait on the event (a channel, a Notify, a process exit, a readiness probe), with tokio::time::timeout_at around that wait; in tests use evy_test_support::waits or tokio's paused time"
+
+[[disallowed-methods]]
+path = "std::env::var"
+reason = "a test asks evy_test_support::environment, and the host reads its variables once, in config/environment.rs (docs/rules.md#t3)"
+
+[[disallowed-methods]]
+path = "std::env::var_os"
+reason = "a test asks evy_test_support::environment, and the host reads its variables once, in config/environment.rs (docs/rules.md#t3)"
+
+[[disallowed-methods]]
+path = "std::env::vars"
+reason = "a test asks evy_test_support::environment, and the host reads its variables once, in config/environment.rs (docs/rules.md#t3)"
+
+[[disallowed-methods]]
+path = "std::env::vars_os"
+reason = "a test asks evy_test_support::environment, and the host reads its variables once, in config/environment.rs (docs/rules.md#t3)"
+
+[[disallowed-macros]]
+path = "std::option_env"
+reason = "a part that may be missing at build time is a missing part (docs/rules.md#t3)"

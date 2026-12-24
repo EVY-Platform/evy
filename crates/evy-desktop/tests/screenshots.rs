@@ -261,7 +261,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     let (done_tx, done_rx) = oneshot::channel();
     let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
     let handle = EngineHandle {
-        commands: commands_tx,
+        commands: evy_host::api::Commands::new(commands_tx),
         events: events_rx,
         snapshot: snapshot_rx,
         history: history_tx,

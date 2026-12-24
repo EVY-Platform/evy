@@ -505,13 +505,11 @@ pub(crate) fn verified(vector: &[String]) -> bool {
         .is_some_and(|evidence| *evidence == CONTRACT.evidence.verified)
 }
 
-/// Where `scripts/fetch-classifier.sh` puts the library by default for the repository at
-/// `root`: in Cargo's target directory, as the script finds it.
+/// Where `scripts/fetch-classifier.sh` puts the library by default for the repository at `root`:
+/// in Cargo's target directory, which `target_dir` finds given its default place.
 #[cfg(feature = "test-support")]
-pub fn fetched_library_dir(root: &Path) -> PathBuf {
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join(&CONTRACT.fetch.target), PathBuf::from);
-    target.join(&CONTRACT.fetch.dir)
+pub fn fetched_library_dir(root: &Path, target_dir: impl FnOnce(PathBuf) -> PathBuf) -> PathBuf {
+    target_dir(root.join(&CONTRACT.fetch.target)).join(&CONTRACT.fetch.dir)
 }
 
 #[cfg(test)]

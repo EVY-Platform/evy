@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use evy_contracts::runtime_names::ToolGroup;
 use serde_json::{Value, json};
 
-use super::import::{import_spec, message_uid};
+use super::import::{import_spec, imported, message_uid};
 use super::*;
 use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
@@ -467,6 +467,27 @@ async fn the_staging_file_never_outlives_the_import() {
     }
 }
 
+/// A script the child did not take in whole is an error of its own only when the child's exit does
+/// not explain it, and either error carries what the child said.
+#[test]
+fn an_import_script_that_was_not_handed_over_is_an_error() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let said = &FX.staging.fail_stderr;
+    let ended = |code: i32| std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: Vec::new(),
+        stderr: said.clone().into_bytes(),
+    };
+    let broken = || Err(std::io::ErrorKind::BrokenPipe.into());
+    imported("s", Ok(()), &ended(0)).unwrap();
+    let unread = format!("{:#}", imported("s", broken(), &ended(0)).unwrap_err());
+    assert!(unread.contains("handing the import script"), "{unread}");
+    assert!(unread.contains(said), "{unread}");
+    let failed = format!("{:#}", imported("s", broken(), &ended(1)).unwrap_err());
+    assert!(failed.contains("failed (exit status: 1)"), "{failed}");
+    assert!(failed.contains(said), "{failed}");
+}
+
 /// What stands where the staging file was cannot be deleted, so a copy of the chat may be left.
 #[tokio::test]
 async fn a_staging_file_that_cannot_be_removed_is_an_error() {
@@ -505,7 +526,9 @@ async fn readiness_probes_are_sequential_and_a_poll_apart() {
             &log,
             move || async move {
                 starts_ref.borrow_mut().push(started.elapsed());
-                waits::elapse(case.probe).await;
+                // A gateway that never answers holds the probe for its whole length.
+                let answer = std::future::pending::<()>();
+                assert!(tokio::time::timeout(case.probe, answer).await.is_err());
                 ends_ref.borrow_mut().push(started.elapsed());
                 Err(failed())
             },

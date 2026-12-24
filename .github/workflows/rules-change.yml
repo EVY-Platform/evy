@@ -44,8 +44,8 @@ jobs:
       # toolchain's version, and merge by themselves. They need no label when Dependabot opened the
       # pull request and GitHub verified the signature of every commit on it as Dependabot's, up to
       # the commit checked here. A commit someone else pushes to its branch fails that, and so does
-      # one that only claims its name.
-      - name: Check for a rules change # CI only: it reads the pull request's label
+      # one that only claims its name. scripts/check.sh has no such check: a label is only in GitHub.
+      - name: Check for a rules change
         if: ${{ !contains(github.event.pull_request.labels.*.name, 'rules-change') }}
         shell: bash
         env:

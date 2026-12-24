@@ -4,10 +4,13 @@
 #
 #   scripts/ignored-tests.sh
 #
-# A CI job runs ignored tests with `cargo nextest run ... --run-ignored only --profile <name>`. The
-# profile's `default-filter` in .config/nextest.toml selects them, and nextest itself says here which
-# tests that is. The command may take --release, --locked, --workspace, -p <package> and --lib;
-# another way to select tests on the command line fails, as this script would not see it.
+# A CI job runs ignored tests as a check of scripts/check.sh, whose function is one line:
+#   check_<name>() { cargo nextest run ... --run-ignored only --profile <profile>; }
+# The profile's `default-filter` in .config/nextest.toml selects them, and nextest itself says here
+# which tests that is. The command may take --release, --locked, --workspace, -p <package> and --lib;
+# another way to select tests on the command line fails, as this script would not see it. So does a
+# workflow that runs ignored tests with a command of its own. scripts/lib/ci-checks.awk finds the
+# checks the workflows run.
 #
 # An entry of the list fails when no ignored test has its name, or when a job runs it.
 set -euo pipefail
@@ -18,15 +21,15 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/lib/common.sh"
 cd "$ROOT"
 MANUAL=scripts/manual-tests.json
+CHECKS=scripts/check.sh
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+: >"$TMP/found"
 
-failures=0
-# unrun <file:line> <what is wrong> <the right fix> <the wrong one>
+# unrun <file:line> <what is wrong>
 unrun() {
-    violation "$1" T2 "$2" "$3" "$4" >&2
-    failures=$((failures + 1))
+    echo "${1%:*}${SEP}${1##*:}${SEP}T2${SEP}$2" >>"$TMP/found"
 }
 
 # where <binary and test>: the file and line of its function.
@@ -39,38 +42,42 @@ list() {
     cargo nextest list --workspace --locked --run-ignored only --message-format json ${2:+--profile "$2"} >"$1"
 }
 
-# Each command of a workflow that runs ignored tests: `file:line<TAB>job<TAB>command`. A command goes
-# on over lines that end with a backslash, and in a folded `run: >-` over the lines indented as deep.
-awk '
-    function flush() {
-        if (command ~ /--run-ignored/ || command ~ /cargo test .*--(include-)?ignored/)
-            print at "\t" job "\t" command
-        command = ""
-    }
-    FNR == 1 { flush(); job = ""; folded = 0 }
-    /^ *#/ { next }
-    { match($0, /^ */); indent = RLENGTH }
-    /^  [A-Za-z0-9_-]+:$/ { flush(); job = $1; sub(/:$/, "", job) }
-    # A name from the matrix says less than the key of the job.
-    /^    name: / && !/\$\{\{/ { job = substr($0, 11) }
-    folded && indent > fold { command = command " " substr($0, indent + 1); next }
-    { folded = 0 }
-    continued { continued = /\\$/; sub(/\\$/, ""); command = command " " substr($0, indent + 1); next }
-    { flush() }
-    /run: >-?$/ { folded = 1; fold = indent; if ($0 ~ /^ *- /) fold += 2; at = FILENAME ":" FNR; next }
-    /cargo (nextest run|test) / { at = FILENAME ":" FNR; command = $0; continued = sub(/\\$/, "", command) }
-    END { flush() }
-' .github/workflows/*.yml >"$TMP/commands"
+workflows=(.github/workflows/*.y*ml)
+awk -f scripts/lib/ci-checks.awk "${workflows[@]}" | cut -d "$SEP" -f 3 | sort -u >"$TMP/in-ci"
 
+# The commands that run ignored tests: `file:line<TAB>check<TAB>its arguments`. Without a check, one
+# this script cannot read.
+awk -v checks="$CHECKS" '
+    /^ *#/ || !/--(run-|include-)?ignored/ { next }
+    {
+        name = ""
+        if (FILENAME == checks && match($0, /^check_[a-z0-9_]+\(\) \{ cargo nextest run .*; \}$/)) {
+            name = $0; sub(/^check_/, "", name); sub(/\(.*$/, "", name); gsub(/_/, "-", name)
+            sub(/^.* cargo nextest run /, ""); sub(/; \}$/, "")
+        } else sub(/^ +/, "")
+        print FILENAME ":" FNR "\t" name "\t" $0
+    }' "$CHECKS" "${workflows[@]}" >"$TMP/commands"
+
+# A list of its own: one with a profile has no tests of the binaries the profile leaves out whole.
 list "$TMP/all.json" ""
 jq -r '."rust-suites"[] | ."binary-id" as $id | .testcases | to_entries[] | select(.value.ignored) | $id + " " + .key' \
     "$TMP/all.json" | sort >"$TMP/ignored"
 
 : >"$TMP/run"
-while IFS=$'\t' read -r at job command; do
+while IFS= read -r command; do
+    at=${command%%$'\t'*}
+    command=${command#*$'\t'}
+    name=${command%%$'\t'*}
+    command=${command#*$'\t'}
     profile="" package="" lib=0 unknown=""
-    read -ra words <<<"$(sed -E 's/^.*cargo (nextest run|test)( |$)//' <<<"$command")"
-    [[ "$command" == *"cargo nextest run"* ]] || unknown="cargo test"
+    if [ -n "$name" ]; then
+        # A check no workflow runs counts for nothing: its tests are reported below.
+        grep -qxF -- "$name" "$TMP/in-ci" || continue
+        read -ra words <<<"$command"
+    else
+        words=()
+        unknown=" $command"
+    fi
     i=0
     while [ "$i" -lt "${#words[@]}" ]; do
         case "${words[i]}" in
@@ -86,10 +93,9 @@ while IFS=$'\t' read -r at job command; do
         esac
         i=$((i + 1))
     done
-    [ -n "$profile" ] || unknown="$unknown no --profile"
+    [ -z "$name" ] || [ -n "$profile" ] || unknown="$unknown no --profile"
     if [ -n "$unknown" ]; then
-        unrun "$at" "$job runs ignored tests in a way this check cannot read (${unknown# })" \
-            "select them with a profile of .config/nextest.toml" "a second copy of the filter on the command line"
+        unrun "$at" "this runs ignored tests in a way scripts/ignored-tests.sh cannot read (${unknown# }); select them with a profile of .config/nextest.toml, in a check of $CHECKS written on one line"
         continue
     fi
     list "$TMP/profile.json" "$profile"
@@ -98,7 +104,7 @@ while IFS=$'\t' read -r at job command; do
         | ."binary-id" as $id | .testcases | to_entries[]
         | select(.value.ignored and .value."filter-match".status == "matches") | $id + " " + .key' \
         "$TMP/profile.json" | sort >"$TMP/selected"
-    echo "$job (profile $profile): $(awk 'END { print NR }' "$TMP/selected") ignored tests"
+    echo "$name (profile $profile): $(awk 'END { print NR }' "$TMP/selected") ignored tests"
     cat "$TMP/selected" >>"$TMP/run"
 done <"$TMP/commands"
 sort -u -o "$TMP/run" "$TMP/run"
@@ -108,19 +114,18 @@ jq -r 'keys[]' "$MANUAL" | sort >"$TMP/manual"
 echo "$MANUAL: $(awk 'END { print NR }' "$TMP/manual") tests run by hand"
 
 while IFS= read -r name; do
-    unrun "$(where "$name")" "no CI job runs the ignored test \"$name\"" \
-        "make it run by default, or select it in the profile of a job that has what it needs (.config/nextest.toml)" \
-        "an entry in $MANUAL for a test a runner could run"
+    unrun "$(where "$name")" "no CI job runs the ignored test \"$name\"; $MANUAL is only for what no runner can run"
 done < <(sort -u "$TMP/run" "$TMP/manual" | comm -23 "$TMP/ignored" -)
 while IFS= read -r name; do
-    unrun "$MANUAL:1" "no ignored test is called \"$name\"" "delete the entry, or give it the test's new name" \
-        "keeping it for later"
+    unrun "$MANUAL:1" "no ignored test is called \"$name\"; delete the entry, or give it the test's new name"
 done < <(comm -23 "$TMP/manual" "$TMP/ignored")
 while IFS= read -r name; do
-    unrun "$MANUAL:1" "a CI job runs \"$name\"" "delete the entry" "taking the test out of the job"
+    unrun "$MANUAL:1" "a CI job runs \"$name\"; delete the entry and leave the test in the job"
 done < <(comm -12 "$TMP/manual" "$TMP/run")
 while IFS= read -r name; do
-    unrun "$MANUAL:1" "\"$name\" has no reason" "say what it needs that no runner has" "a filler reason"
+    unrun "$MANUAL:1" "\"$name\" has no reason; say what it needs that no runner has"
 done <"$TMP/unexplained"
 
-[ "$failures" = 0 ]
+[ -s "$TMP/found" ] || exit 0
+print_violations <"$TMP/found" >&2
+exit 1

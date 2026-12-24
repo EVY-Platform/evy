@@ -18,9 +18,12 @@
 set -euo pipefail
 export LC_ALL=C
 
-fail() {
-    echo "rules-change: $*" >&2
-    exit 1
+# Beside this script, so it is the base branch's copy too.
+# shellcheck source=scripts/lib/common.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+usage() {
+    fail "usage: $0 --base <ref> --head <ref> [--allow-pin-bumps]"
 }
 
 base="" head="" pins=0
@@ -29,11 +32,11 @@ while [ $# -gt 0 ]; do
         --base) base=${2:-} && shift ;;
         --head) head=${2:-} && shift ;;
         --allow-pin-bumps) pins=1 ;;
-        *) fail "usage: $0 --base <ref> --head <ref> [--allow-pin-bumps]" ;;
+        *) usage ;;
     esac
     shift
 done
-[ -n "$base" ] && [ -n "$head" ] || fail "usage: $0 --base <ref> --head <ref> [--allow-pin-bumps]"
+[ -n "$base" ] && [ -n "$head" ] || usage
 for ref in "$base" "$head"; do
     git rev-parse --verify --quiet --end-of-options "$ref^{commit}" >/dev/null || fail "not a commit: $ref"
 done
@@ -129,7 +132,7 @@ while IFS= read -r -d '' file; do
             case "/$file" in
                 */clippy.toml | */.clippy.toml | */rustfmt.toml | */.rustfmt.toml | */ruff.toml | \
                     */.ruff.toml | */biome.json | */biome.jsonc | */.cargo/config | \
-                    */.cargo/config.toml | */.cargo/mutants.toml | */.config/nextest.toml) touch_file "$file" ;;
+                    */.cargo/config.toml | */.config/nextest.toml) touch_file "$file" ;;
             esac
             ;;
         *) touch_file "$file" ;;

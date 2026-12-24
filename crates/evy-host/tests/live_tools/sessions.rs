@@ -202,7 +202,7 @@ impl<A: RuntimeAdapter> Harness<A> {
 
 fn turn(user: &str, assistant: &str) -> HistoryTurn {
     HistoryTurn {
-        turn_id: uuid::Uuid::now_v7().to_string(),
+        turn_id: evy_host::fresh::new_id(),
         user_text: user.into(),
         assistant_text: assistant.into(),
         completed_at_ms: evy_host::fresh::now_ms(),

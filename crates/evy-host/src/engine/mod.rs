@@ -69,7 +69,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, PromptStream, TurnEvent};
-use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
+use crate::api::{ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
@@ -110,7 +110,7 @@ use turn::{SessionReady, Turn};
 pub struct EngineHandle {
     /// Dropping every sender before `Command::Shutdown` stops the engine abruptly (host death).
     /// After `Shutdown` the engine finishes the graceful stop with no sender left.
-    pub commands: mpsc::UnboundedSender<Command>,
+    pub commands: Commands,
     pub events: mpsc::UnboundedReceiver<Event>,
     pub snapshot: watch::Receiver<HostSnapshot>,
     /// Saved chats and local permission history, read by the engine's history worker off the UI thread. Dropping every sender
@@ -361,7 +361,7 @@ fn start_inner<T>(
     rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx));
 
     let handle = EngineHandle {
-        commands: commands_tx,
+        commands: Commands::new(commands_tx),
         events: events_rx,
         snapshot: snapshot_rx,
         history: history_tx,

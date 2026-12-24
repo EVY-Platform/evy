@@ -1,11 +1,14 @@
 name: Rust setup
-description: Linux build packages, the pinned toolchain, the build cache and the classifier library
+description: Linux build packages, the pinned toolchain, the build cache, the classifier library and cargo tools
 inputs:
   components:
     description: Extra rustup components, comma separated
     default: ""
   shared-key:
     description: Cache key shared by jobs that build with the same profile
+    default: ""
+  tools:
+    description: Cargo tools to install, separated by spaces, at the versions in scripts/versions.env
     default: ""
 runs:
   using: composite
@@ -52,3 +55,26 @@ runs:
     - name: Fetch the classifier library
       shell: bash
       run: scripts/fetch-classifier.sh
+
+    # nextest's version is NEXTEST_VERSION, cargo-shear's CARGO_SHEAR_VERSION.
+    - name: Read the cargo tool versions
+      id: tools
+      if: inputs.tools != ''
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        . scripts/versions.env
+        list=""
+        for tool in $TOOLS; do
+          version=$(tr 'a-z-' 'A-Z_' <<<"$tool")_VERSION
+          [ -n "${!version:-}" ] || { echo "scripts/versions.env has no $version" >&2; exit 1; }
+          list="$list,$tool@${!version}"
+        done
+        echo "list=${list#,}" >> "$GITHUB_OUTPUT"
+
+    - name: Install cargo tools
+      if: inputs.tools != ''
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: ${{ steps.tools.outputs.list }}

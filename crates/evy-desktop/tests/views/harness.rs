@@ -207,7 +207,7 @@ fn open_app_inner<'a>(
         history.hold();
     }
     let handle = EngineHandle {
-        commands: commands_tx,
+        commands: evy_host::api::Commands::new(commands_tx),
         events: events_rx,
         snapshot: snapshot_rx,
         history: history_tx,

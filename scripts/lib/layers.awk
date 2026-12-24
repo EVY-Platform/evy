@@ -1,11 +1,11 @@
 # Reads the imports of the Rust files and checks them against scripts/layers.json, for
-# scripts/layers.sh, which says what counts as an import. It runs after source-lines.awk.
+# scripts/layers.sh, which says what counts as an import. It runs after source-lines.awk and imports.awk.
 #   -v files=<file>   the files to read, one per line
 #   -v layers=<file>  scripts/layers.json as `<key>\034<line in it>\034<fields...>` lines
-# Prints `file\034line\034id\034what\034advice`; the last names an advice of layers.sh, by default the id.
+# Prints `file\034line\034id\034what`.
 # It must run on macOS awk, mawk and gawk: no regex intervals, no \b, no gensub. Each walks
 # `for (key in array)` in an order of its own, so nothing chosen in such a loop may depend on it, and
-# layers.sh sorts what is printed. Reading a missing element adds it: ask with `in` first.
+# print_violations sorts what is printed. Reading a missing element adds it: ask with `in` first.
 
 BEGIN {
     HOST = "evy-host"
@@ -50,10 +50,9 @@ function add_binary_root(file,    crate) {
 }
 
 FNR == 1 {
-    in_attribute = hash = pending = skipping = in_use = has_path = 0
+    in_attribute = hash = pending = skipping = has_path = 0
     depth = scopes = 0
     scope = path in is_binary ? "" : module_of[path]
-    word = before = before_that = ""
     skip_file = 0
 }
 
@@ -74,16 +73,7 @@ code ~ /feature *= *"/ {
     }
 }
 
-{
-    rest = code
-    while (!skip_file && match(rest, /[A-Za-z_][A-Za-z0-9_]*|::|[^ \t]/)) {
-        token = substr(rest, RSTART, RLENGTH)
-        rest = substr(rest, RSTART + RLENGTH)
-        read_token(token)
-        before_that = before
-        before = token
-    }
-}
+{ read_tokens() }
 
 function read_token(t) {
     if (in_attribute) { attribute(t); return }
@@ -98,8 +88,9 @@ function read_token(t) {
         }
     }
     if (skipping && skip(t)) return
-    if (in_use) { use_token(t); return }
-    path_token(t)
+    in_code = !in_use
+    import_token(t)
+    if (in_code) follow_modules(t)
 }
 
 # An attribute, up to its closing bracket. One that is there for tests only hides its item.
@@ -169,47 +160,21 @@ function join(module, name) { return module == "" ? name : module "::" name }
 
 function parent(module) { return sub(/::[^:]*$/, "", module) ? module : "" }
 
-# A `use` tree, over any number of lines and braces.
-function use_token(t) {
-    if (t == "<" && before == "use") { in_use = 0; return }
-    if (t == ";") { end_use(); in_use = 0 }
-    else if (t == ",") end_use()
-    else if (t == "{") { prefix[in_use + 1] = prefix[in_use] word; in_use++; word = "" }
-    else if (t == "}") { end_use(); in_use-- }
-    else if (t == "as") renaming = 1
-    else if (renaming) { renamed = t; renaming = 0 }
-    else if (t != "::" || word != "") { if (word == "") word_line = FNR; word = word t }
-}
-
-function end_use() {
-    if (word != "") import(prefix[in_use] word, renamed, word_line)
-    word = renamed = ""
-}
-
-# Everything outside a `use`: module scopes, and the paths code names.
-function path_token(t,    is_name) {
-    is_name = t ~ /^[A-Za-z_]/
-    if (t == "::") { if (word != "") word = word t; return }
-    if (is_name && before == "::" && word != "") { word = word t; return }
-    if (word ~ /::/ && word !~ /^[A-Z]/) import(word, "", word_line)
-    word = ""
+# Everything outside a `use`: the scopes of the modules, and what is said about one.
+function follow_modules(t) {
     if (t == "mod" && has_path) { moved++; moved_file[moved] = path; moved_line[moved] = FNR }
     if (t ~ /^[;{}]$/ || t == "mod") has_path = 0
     if (t == "use" && before == "pub") { forwards++; forward_file[forwards] = path; forward_line[forwards] = FNR }
-    if (t == "use") { in_use = 1; prefix[1] = ""; renamed = ""; renaming = 0; return }
     if (t == "{") {
         depth++
         if (before_that == "mod") { scopes++; scope_depth[scopes] = depth; outer[scopes] = scope; scope = join(scope, before) }
     } else if (t == "}") {
         if (scopes && scope_depth[scopes] == depth) scope = outer[scopes--]
         depth--
-    } else if (is_name && before == "crate" && before_that == "extern") import(t, "", FNR)
-    else if (is_name && before != "::") { word = t; word_line = FNR }
+    } else if (t ~ /^[A-Za-z_]/ && before == "crate" && before_that == "extern") import(t, "", FNR)
 }
 
 function import(name, alias, line) {
-    sub(/::$/, "", name)
-    sub(/::self$/, "", name)
     if (alias == "" && in_use) { alias = name; sub(/^.*::/, "", alias) }
     imports++
     from[imports] = path; path_in[imports] = scope; named[imports] = name
@@ -243,7 +208,7 @@ function in_tests(crate, module) {
     }
 }
 
-function violation(file, line, id, what, advice) { print file SEP line SEP id SEP what SEP (advice == "" ? id : advice) }
+function violation(file, line, id, what) { print file SEP line SEP id SEP what }
 
 function label(module) { return module == "" ? ROOT : module }
 
@@ -269,9 +234,9 @@ END {
     check_api()
     for (i = 1; i <= moved; i++)
         if (moved_file[i] in is_binary || (crate_of[moved_file[i]], module_of[moved_file[i]]) in node)
-            violation(moved_file[i], moved_line[i], "L2", "#[path] puts this module\047s file outside the place its name gives", "path")
+            violation(moved_file[i], moved_line[i], "L2", "#[path] puts this module\047s file outside the place its name gives: put the file there")
     for (i = 1; i <= uses; i++)
-        if (!(i in is_used)) violation("scripts/layers.json", use_line[i], "L4", DESKTOP " no longer uses evy_host::" use_path[i])
+        if (!(i in is_used)) violation("scripts/layers.json", use_line[i], "L4", DESKTOP " no longer uses evy_host::" use_path[i] ": take the path out of the list")
 }
 
 function read_import(i,    file, crate, module, target) {
@@ -309,10 +274,10 @@ function check_order(    key, part, has, k) {
         split(key, part, SEP)
         if (part[1] != HOST || part[2] == "") continue
         has[top(part[2])] = 1
-        if (part[2] !~ /::/ && !(part[2] in rank)) violation(node[key], 1, "L2", "module " part[2] " has no place in the order of scripts/layers.json, above what it imports", "order")
+        if (part[2] !~ /::/ && !(part[2] in rank)) violation(node[key], 1, "L2", "module " part[2] " has no place in the order of scripts/layers.json: give it one, above all it imports")
     }
     for (k = 1; k <= ranks; k++)
-        if (!(order_name[k] in has)) violation("scripts/layers.json", order_line[k], "L2", "the order lists " order_name[k] ", which is no module of " HOST, "order")
+        if (!(order_name[k] in has)) violation("scripts/layers.json", order_line[k], "L2", "the order lists " order_name[k] ", which is no module of " HOST ": take it out")
 }
 
 # L3. A cycle is a largest set of modules that all reach each other. Its members are sorted by the
@@ -350,11 +315,11 @@ function check_steps(    i, k, key, part, both) {
             if (listed_crate[i] != part[1] || !both || label(part[2]) == hub[i] || label(part[3]) == hub[i]) continue
             k = step_of[i, label(part[2]), label(part[3])]
             if (k) is_step[k] = 1
-            else violation(node[part[1], part[2]], edge[key], "L3", label(part[2]) " imports " label(part[3]) ", which scripts/layers.json does not list among the edges of their cycle", "edge")
+            else violation(node[part[1], part[2]], edge[key], "L3", label(part[2]) " imports " label(part[3]) ", which scripts/layers.json does not list among the edges of their cycle: move the type both need into a file below them, as engine/turn_state.rs is")
         }
     }
     for (i = 1; i <= steps; i++)
-        if (!(i in is_step)) violation("scripts/layers.json", step_line[i], "L3", "the listed edge " step_name[i] " is not there", "edge")
+        if (!(i in is_step)) violation("scripts/layers.json", step_line[i], "L3", "the listed edge " step_name[i] " is not there: take it out")
 }
 
 # L4. What api passes on with `pub use` would be out of the desktop's list.
@@ -362,7 +327,7 @@ function check_api(    i, file) {
     for (i = 1; i <= forwards; i++) {
         file = forward_file[i]
         if (crate_of[file] == HOST && !(file in is_binary) && (HOST, module_of[file]) in node && top(module_of[file]) == "api")
-            violation(file, forward_line[i], "L4", "api passes on another module with `pub use`", "api")
+            violation(file, forward_line[i], "L4", "api passes on another module with `pub use`: define the type in api, as the view needs it")
     }
 }
 
@@ -415,5 +380,5 @@ function check_gone(i,    n, k, name, crate) {
         if (!((crate, name[1], name[k]) in reaches && (crate, name[k], name[1]) in reaches)) break
     }
     if (n > 1 && k > n) return
-    violation("scripts/layers.json", listed_line[i], "L3", "the listed cycle of " listed_crate[i] " (" listed[i] ") is not there as listed")
+    violation("scripts/layers.json", listed_line[i], "L3", "the listed cycle of " listed_crate[i] " (" listed[i] ") is not there as listed: correct its entry, or take out one that is gone")
 }
