@@ -624,3 +624,28 @@ The GUI follows Linear's look exactly. Settings is aimed at technical users. Mos
 - [Linear design spec on shadcn.io](https://www.shadcn.io/design/linear)
 - [Linear DESIGN.md on getdesign.md](https://getdesign.md/linear.app/design-md)
 - [Linear brand guidelines](https://linear.app/brand)
+
+## Upstream work to come back to
+
+### Steering on Hermes
+
+EVY steers Pi through the bridge's `_session/steering` method, which answers `injected`, `promptRequired` or `failed`. Hermes has no such method over ACP, so EVY sends `/steer <text>` as a second prompt and reads the notice line to learn the outcome. [The upstream note](upstream/hermes-structured-steering.md) has the details.
+
+Hermes does have structured steering elsewhere: `if_busy: steer` on `POST /v1/runs` and the gateway's `session.steer`. Neither is reachable over ACP.
+
+| Upstream change | State on 25 Dec 2026 | What EVY does when it lands |
+| --- | --- | --- |
+| [hermes-agent#170980](https://github.com/NousResearch/hermes-agent/pull/170980): `_session/steering` over ACP, answering `injected` or `promptRequired`, and never queueing the text | Open, P3, one review comment | Move the Hermes pin, call the method as for Pi, and delete the notice match and the kept-message path (`Steered::Held`, `TurnOutcome::TakenBefore`, `Origin::Held`). |
+| [hermes-agent#161264](https://github.com/NousResearch/hermes-agent/pull/161264): durable `session.steer` on the gateway's own protocol | Open | Nothing, unless EVY stops using ACP for Hermes. |
+| [agent-client-protocol#1261](https://github.com/agentclientprotocol/agent-client-protocol/pull/1261): `delivery: "steer" \| "queue"` on `session/prompt` in protocol v2 | Open | Move both agents to the standard field and drop the extension call. |
+
+### Two Hermes races at the end of a task
+
+Both are open upstream. EVY's kept-message path exists because of them.
+
+| Race | Upstream fix | What EVY does today |
+| --- | --- | --- |
+| A steer that arrives after the task's last drain is accepted, then lost or picked up by an unrelated task. | [hermes-agent#169116](https://github.com/NousResearch/hermes-agent/pull/169116) | Treats a steer as taken only on the notice line. Without it the message stays in EVY's line. |
+| A steer that arrives just after the agent finished, while its reply is still being sent, goes to an agent that will never read it. The fix makes it my next message. | [hermes-agent#174625](https://github.com/NousResearch/hermes-agent/pull/174625) | When Hermes keeps the message and runs it by itself, EVY gives that reply a turn of its own and does not send the message again. A late notice puts the message on the task that took it. |
+
+EVY pins Hermes at a commit from 8 December 2026, before v1.0.8 and v1.1.0. Before moving the pin, run the live steering tests: the notice text and what Hermes does with a second prompt may have changed.
