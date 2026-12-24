@@ -14,8 +14,8 @@ pub enum Row {
         key: SharedString,
         text: SharedString,
         scheduled: bool,
-        /// The message id, while it waits for EVY to finish what it is doing.
-        waiting: Option<SharedString>,
+        /// Set while it waits for EVY to finish what it is doing.
+        waiting: Option<Waiting>,
     },
     /// A stored reply. `from` is the origin host's name when it came from another host.
     Reply {
@@ -41,6 +41,14 @@ pub enum Row {
     },
     /// Why a reply ended (not stored).
     Notice { text: SharedString, error: bool },
+}
+
+/// What the mark under a waiting message needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub message_id: SharedString,
+    /// Why it cannot join the reply in progress, on the first such message only.
+    pub note: Option<SharedString>,
 }
 
 /// The reply in progress. Once it ended, its saved copy is still to be read.

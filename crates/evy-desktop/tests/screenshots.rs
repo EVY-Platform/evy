@@ -119,10 +119,11 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 13] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 14] = [
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
+        ("queued-no-steering", scene_queued_no_steering, default),
         ("steered", scene_steered, default),
         ("reply-elsewhere", scene_reply_elsewhere, default),
         ("switching", scene_switching, default),
@@ -629,6 +630,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
             started_at_ms: now,
             cancelling: false,
             scheduled: true,
+            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);
@@ -678,6 +680,7 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
             started_at_ms: now_ms() - 1_200,
             cancelling: false,
             scheduled: false,
+            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);
@@ -711,6 +714,44 @@ fn scene_queued(scene: &mut Scene) -> Result<()> {
             ),
         ];
     });
+    Ok(())
+}
+
+/// Hermes replies and cannot take a correction: the first of the two waiting messages says so.
+fn scene_queued_no_steering(scene: &mut Scene) -> Result<()> {
+    seed(&scene.store, 2);
+    let snapshot = rich_snapshot(&scene.store);
+    let runtime = RuntimeKind::Hermes;
+    let prompt = "Plan a weekend on Aegina";
+    scene.set_snapshot(|s| {
+        *s = snapshot;
+        s.selected_runtime = runtime;
+        s.runtime.kind = runtime;
+        s.runtime.state = RuntimeState::Busy;
+        s.active_turn = Some(ActiveTurn {
+            conversation_id: ferry().into(),
+            message_id: None,
+            runtime,
+            user_text: prompt.into(),
+            started_at_ms: now_ms() - 1_800,
+            cancelling: false,
+            scheduled: false,
+            cannot_steer: vec!["m1".into(), "m2".into()],
+        });
+        s.waiting = vec![
+            waiting("m1", ferry(), "Make it Hydra instead"),
+            waiting("m2", ferry(), "And leave Sunday evening free"),
+        ];
+    });
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.open_conversation(ferry())?;
+    scene.stream(
+        ferry(),
+        prompt,
+        runtime,
+        &["Take the **08:00** ferry on Saturday and start with"],
+    );
     Ok(())
 }
 
@@ -755,6 +796,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
             started_at_ms: now_ms() - 2_400,
             cancelling: false,
             scheduled: false,
+            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);

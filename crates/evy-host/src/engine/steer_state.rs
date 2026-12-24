@@ -12,6 +12,9 @@ pub(super) struct Steering {
     /// In the order I sent them.
     candidates: Vec<Candidate>,
     in_flight: Option<InFlight>,
+    /// Those the turn's runtime cannot take, by id. Only a withdrawal takes one out of the line
+    /// while the turn runs.
+    unsteerable: Vec<String>,
     /// What the agent took, in order.
     pub taken: Vec<SteeringMessage>,
 }
@@ -35,6 +38,15 @@ impl Steering {
             message_id,
             reading: Some(reading),
         });
+    }
+
+    /// The turn's runtime cannot be steered, so `message_id` is not read and only waits in line.
+    pub(super) fn cannot_take(&mut self, message_id: String) {
+        self.unsteerable.push(message_id);
+    }
+
+    pub(super) fn unsteerable(&self) -> &[String] {
+        &self.unsteerable
     }
 
     /// The reading of `message_id` ended. Unless the message `steers`, it only waits in line.
@@ -70,6 +82,7 @@ impl Steering {
     /// I took `prompt` back. One in flight is kept: the agent may have it, and its answer decides.
     pub(super) fn withdraw(&mut self, prompt: WaitingPrompt) {
         self.forget(&prompt.message_id);
+        self.unsteerable.retain(|id| *id != prompt.message_id);
         if let Some(sent) = &mut self.in_flight
             && sent.message_id == prompt.message_id
         {

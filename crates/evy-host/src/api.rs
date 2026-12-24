@@ -760,6 +760,9 @@ pub struct ActiveTurn {
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+    /// The waiting messages, by id, that could be about this turn and that its runtime cannot take
+    /// while it runs (it lacks `Feature::Steering`), in the order I sent them.
+    pub cannot_steer: Vec<String>,
 }
 
 /// A message I send. While EVY is working it waits, until its turn starts or the running one takes

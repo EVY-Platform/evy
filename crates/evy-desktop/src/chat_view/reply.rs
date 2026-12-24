@@ -6,7 +6,7 @@ use evy_host::api::{ConversationTurn, ToolView};
 use gpui::{Context, SharedString};
 
 use super::ChatView;
-use super::state::{ActiveReply, EndedReply, Row};
+use super::state::{ActiveReply, EndedReply, Row, Waiting};
 
 /// What a reply has between two of my messages.
 struct Part {
@@ -227,12 +227,12 @@ fn reply_rows(
     rows
 }
 
-/// A message of mine. `id` is its own, or its turn's, and `waiting` its own if it waits in line.
-pub(super) fn my_row(id: &str, text: &str, scheduled: bool, waiting: Option<&str>) -> Row {
+/// A message of mine. `id` is its own, or its turn's, and `waiting` is set if it waits in line.
+pub(super) fn my_row(id: &str, text: &str, scheduled: bool, waiting: Option<Waiting>) -> Row {
     Row::Mine {
         key: format!("mine-{id}").into(),
         text: text.to_owned().into(),
         scheduled,
-        waiting: waiting.map(|id| id.to_owned().into()),
+        waiting,
     }
 }

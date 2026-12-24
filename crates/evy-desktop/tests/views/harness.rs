@@ -447,6 +447,7 @@ pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
             started_at_ms: 0,
             cancelling: false,
             scheduled: false,
+            cannot_steer: vec![],
         });
     }
 }

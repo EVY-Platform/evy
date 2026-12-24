@@ -126,7 +126,7 @@ impl ChatView {
                         })
                         .child(SelectableText::new(key, text)),
                 )
-                .children(waiting.map(|id| waiting_mark(t, &id, view.clone())))
+                .children(waiting.map(|waiting| waiting_mark(t, waiting, view.clone())))
                 .into_any_element(),
             Row::Reply {
                 key,

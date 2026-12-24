@@ -42,7 +42,7 @@ mod transcript;
 mod waiting;
 
 pub use question::{ApprovalPrompt, ApprovalQuestion, choice_id};
-pub use state::Row;
+pub use state::{Row, Waiting};
 
 use notices::{CLOSING, not_sent};
 use question::Approvals;

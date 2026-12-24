@@ -6,8 +6,10 @@
 
 use evy_host::api::{Command, HostSnapshot, PromptRefusal, WaitingPrompt};
 use gpui::{
-    Context, IntoElement, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    WeakEntity, Window, div,
 };
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -16,7 +18,7 @@ use gpui_kit::component::{
 
 use super::ChatView;
 use super::reply::my_row;
-use super::state::Row;
+use super::state::{Row, Waiting};
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -38,10 +40,27 @@ impl ChatView {
     }
 
     pub(super) fn waiting_rows(&self) -> impl Iterator<Item = Row> {
-        self.visible_waiting().map(|prompt| {
+        let mut note = self.cannot_steer_note();
+        self.visible_waiting().map(move |prompt| {
             let id = prompt.message_id.as_str();
-            my_row(id, &prompt.text, false, Some(id))
+            let waiting = Waiting {
+                message_id: id.to_owned().into(),
+                note: note.take_if(|(noted, _)| noted == id).map(|(_, note)| note),
+            };
+            my_row(id, &prompt.text, false, Some(waiting))
         })
+    }
+
+    /// The first message shown that the running task cannot take, and what its mark says of that.
+    fn cannot_steer_note(&self) -> Option<(String, SharedString)> {
+        let turn = self.snapshot.active_turn.as_ref()?;
+        let first = (self.visible_waiting())
+            .find(|prompt| turn.cannot_steer.contains(&prompt.message_id))?;
+        let note = format!(
+            "{} can't be corrected mid-task",
+            turn.runtime.display_name()
+        );
+        Some((first.message_id.clone(), note.into()))
     }
 
     /// Takes the next snapshot. An id in `told` is done with once a snapshot is without its message
@@ -90,9 +109,10 @@ impl ChatView {
 /// What stands under a waiting message.
 pub(super) fn waiting_mark(
     t: &ThemeSettings,
-    message_id: &SharedString,
+    waiting: Waiting,
     view: WeakEntity<ChatView>,
 ) -> impl IntoElement + use<> {
+    let Waiting { message_id, note } = waiting;
     let id = message_id.to_string();
     h_flex()
         .pt(t.spacing.xs)
@@ -100,6 +120,12 @@ pub(super) fn waiting_mark(
         .text_size(t.text.small)
         .text_color(t.palette.muted_foreground)
         .child(div().child("Queued ·"))
+        .children(note.map(|note| {
+            div()
+                .id(SharedString::from(format!("cannot-steer-{message_id}")))
+                .test_support()
+                .child(format!("{note} ·"))
+        }))
         .child(
             Button::new(SharedString::from(format!("withdraw-{message_id}")))
                 .text()

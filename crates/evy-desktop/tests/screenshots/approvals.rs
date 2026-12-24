@@ -85,6 +85,7 @@ fn asking_in_ferry(
             started_at_ms: now_ms() - 3_000,
             cancelling: false,
             scheduled: false,
+            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);
@@ -242,6 +243,7 @@ pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
             started_at_ms: now - 4_000,
             cancelling: false,
             scheduled: true,
+            cannot_steer: vec![],
         });
         s.pending_approvals = vec![ask.view()];
     });
