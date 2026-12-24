@@ -52,6 +52,10 @@
     "max_request_bytes": 16384,
     "max_response_bytes": 4096
   },
+  "steer": {
+    "max_request_bytes": 16384,
+    "max_response_bytes": 4096
+  },
   "install": {
     "output_tail_lines": 40,
     "max_app_bytes": 1073741824

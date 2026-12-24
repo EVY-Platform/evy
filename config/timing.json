@@ -40,6 +40,9 @@
   "page_subject": {
     "timeout_ms": 5000
   },
+  "steer": {
+    "timeout_ms": 10000
+  },
   "tools": {
     "body_wait_ms": 10000,
     "tool_wait_ms": 30000,

@@ -25,6 +25,7 @@ pub struct Limits {
     pub permissions: PermissionLimits,
     pub intent: IntentLimits,
     pub page_subject: PageSubjectLimits,
+    pub steer: SteerLimits,
     pub install: InstallLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
@@ -150,6 +151,14 @@ pub struct PageSubjectLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SteerLimits {
+    /// Largest request sent (prompt and both messages). Neither message is ever shortened.
+    pub max_request_bytes: usize,
+    pub max_response_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallLimits {
     /// Lines of a failed install command's output kept for its error message.
     pub output_tail_lines: usize,
@@ -220,6 +229,8 @@ impl Limits {
                 "page subject response limit",
                 self.page_subject.max_response_bytes,
             ),
+            ("steer request limit", self.steer.max_request_bytes),
+            ("steer response limit", self.steer.max_response_bytes),
             ("install output tail", self.install.output_tail_lines),
             ("session id length", self.session_id_bytes),
         ];

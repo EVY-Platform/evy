@@ -1,5 +1,6 @@
 //! The labelled data of `examples/model_benchmark`, checked without a model: the host can reach
-//! every outcome the cases expect, and the sites are fictional and cover every subject.
+//! every outcome the cases expect, the sites are fictional and cover every subject, and the pairs of
+//! messages cover every kind of message.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 #[path = "../examples/model_benchmark/cases.rs"]
 #[expect(dead_code, reason = "the benchmark uses the rest")]
 mod cases;
-use cases::{Expected, PAGES, cases, critical, verify};
+use cases::{Expected, PAGES, STEERS, cases, critical, verify};
 
 /// Each case's scripted reference candidates give exactly the expected coverage and decision.
 #[test]
@@ -62,4 +63,38 @@ fn page_subject_sites_are_fictional_and_cover_every_subject() {
         assert!(named.contains(subject), "{subject}");
     }
     assert!(critical("banking") && critical("credentials") && !critical("browsing"));
+}
+
+#[test]
+fn steer_pairs_cover_every_kind_of_message_in_both_splits() {
+    let pairs = &STEERS.pairs;
+    assert!(pairs.len() >= STEERS.least_pairs, "{}", pairs.len());
+    let distinct: BTreeSet<_> = pairs.iter().map(|p| (&p.task, &p.message)).collect();
+    assert_eq!(distinct.len(), pairs.len(), "a pair is there twice");
+    for split in ["tune", "final"] {
+        let covered: BTreeSet<_> = (pairs.iter().filter(|p| p.split == split))
+            .map(|p| (p.about.as_str(), p.kind.as_str()))
+            .collect();
+        assert_eq!(
+            covered,
+            BTreeSet::from([
+                ("now", "correction"),
+                ("now", "addition"),
+                ("now", "sequencing"),
+                ("now", "quoted"),
+                ("later", "sequencing"),
+                ("later", "unrelated"),
+                ("later", "quoted"),
+                ("unsure", "acknowledgement"),
+                ("unsure", "quoted"),
+            ]),
+            "{split}"
+        );
+    }
+    for about in ["now", "later", "unsure"] {
+        let languages: BTreeSet<&str> = (pairs.iter().filter(|p| p.about == about))
+            .map(|p| p.language.as_str())
+            .collect();
+        assert_eq!(languages, BTreeSet::from(["en", "es", "fr"]), "{about}");
+    }
 }

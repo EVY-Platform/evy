@@ -42,6 +42,7 @@ pub struct Timing {
     pub permissions: PermissionTiming,
     pub intent: IntentTiming,
     pub page_subject: PageSubjectTiming,
+    pub steer: SteerTiming,
     pub tools: ToolTiming,
     pub sync: SyncTiming,
     pub model: ModelTiming,
@@ -147,6 +148,14 @@ pub struct IntentTiming {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageSubjectTiming {
+    #[serde(rename = "timeout_ms", with = "ms")]
+    pub timeout: Duration,
+}
+
+/// The durations of [`SteerSettings`](super::operational::SteerSettings).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerTiming {
     #[serde(rename = "timeout_ms", with = "ms")]
     pub timeout: Duration,
 }

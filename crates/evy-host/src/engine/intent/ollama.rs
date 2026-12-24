@@ -1,12 +1,14 @@
-//! The local model's two answers for the host, each one tool-free call to Ollama's native chat
-//! endpoint: what the owner asked for in a turn, and what a web page is about.
+//! The local model's answers for the host, each one tool-free call to Ollama's native chat
+//! endpoint: what the owner asked for in a turn, what a web page is about, and whether a message
+//! sent during a task is about that task.
 //!
-//! Both use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
+//! All use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
 //! or loaded twice. The model manager pulls it, this never does: with the model missing a call
 //! fails as [`Failure::MissingWeights`].
 //!
 //! Every call is a new conversation with a versioned prompt and reply schema
-//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`), at temperature zero.
+//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
+//! `config/contracts/steer.json`), at temperature zero.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -19,12 +21,18 @@ use serde::{Deserialize, Serialize};
 use url::Host;
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
+#[cfg(feature = "test-support")]
+use crate::config::SteerSettings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
-use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
+use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{
     Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
+};
+#[cfg(feature = "test-support")]
+use crate::engine::intent::steer::{
+    STEER, SteerAbout, SteerQuestion, SteerReader, SteerReading, SteerReply,
 };
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
@@ -51,6 +59,8 @@ pub(crate) struct OllamaExtractor {
     probe_timeout: Duration,
     limits: IntentLimits,
     page: PageSubjectSettings,
+    #[cfg(feature = "test-support")]
+    steer: SteerSettings,
     http: reqwest::Client,
 }
 
@@ -118,8 +128,7 @@ impl OllamaExtractor {
         OllamaExtractor::with(
             model.ollama().clone(),
             model.id(),
-            &settings.engine().intent,
-            &settings.engine().page_subject,
+            settings.engine(),
             model.timing(),
         )
     }
@@ -129,8 +138,7 @@ impl OllamaExtractor {
     fn with(
         origin: OllamaOrigin,
         model: &str,
-        intent: &IntentSettings,
-        page: &PageSubjectSettings,
+        engine: &EngineSettings,
         timing: ModelTiming,
     ) -> OllamaExtractor {
         let http = reqwest::Client::builder()
@@ -142,11 +150,13 @@ impl OllamaExtractor {
         OllamaExtractor {
             origin,
             model: model.to_owned(),
-            timeout: intent.timeout,
+            timeout: engine.intent.timeout,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
-            limits: intent.limits,
-            page: page.clone(),
+            limits: engine.intent.limits,
+            page: engine.page_subject.clone(),
+            #[cfg(feature = "test-support")]
+            steer: engine.steer.clone(),
             http,
         }
     }
@@ -275,6 +285,29 @@ impl OllamaExtractor {
         Ok(named.subject)
     }
 
+    /// Whether the new message is about the task in hand. Every failure reads as
+    /// [`SteerAbout::Unsure`] with its reason code; a message that does not fit is never
+    /// shortened and never sent.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn read_steer(&self, question: &SteerQuestion) -> SteerReading {
+        self.ask_steer(question).await.into()
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn ask_steer(&self, question: &SteerQuestion) -> Result<SteerAbout, Failure> {
+        let chat = STEER.chat();
+        let limits = &self.steer.limits;
+        let request = (self.request(&chat, STEER.user_turn(question), limits.max_request_bytes)?)
+            .ok_or(Failure::OversizedRequest)?;
+        let reply = (self.chat(&request, self.steer.timeout, limits.max_response_bytes)).await?;
+        if reply.used() >= chat.options.num_ctx {
+            return Err(Failure::Truncated);
+        }
+        let read: SteerReply = serde_json::from_str(&reply.message.content)
+            .map_err(|_invalid| Failure::InvalidReply)?;
+        Ok(read.about)
+    }
+
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. `None` when the request is
     /// over `max_bytes` or, with room for the reply, the model's context (a token is never
     /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
@@ -377,6 +410,14 @@ impl IntentExtractor for OllamaExtractor {
 impl PageNamer for OllamaExtractor {
     async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
         self.name_page(&page).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[async_trait]
+impl SteerReader for OllamaExtractor {
+    async fn read(&self, question: SteerQuestion) -> SteerReading {
+        self.read_steer(&question).await
     }
 }
 

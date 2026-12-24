@@ -101,8 +101,8 @@ pub(crate) struct IntentUser {
     pub none: String,
 }
 
-/// What intent extraction and page naming each send the local model: a fresh, tool-free chat
-/// with the contract's system prompt and reply schema. The two contracts stay apart.
+/// What each of the host's questions sends the local model: a fresh, tool-free chat with its
+/// contract's system prompt and reply schema. The contracts stay apart.
 pub(crate) struct Chat<'a> {
     pub roles: &'a IntentRoles,
     pub system: &'a [String],
@@ -113,8 +113,8 @@ pub(crate) struct Chat<'a> {
 }
 
 impl Chat<'_> {
-    /// What both contracts hold to, with their `versions`; `task` names the call in errors.
-    fn validate(&self, task: &str, versions: [&str; 2]) -> Result<()> {
+    /// What every contract holds to, with their `versions`; `task` names the call in errors.
+    pub(super) fn validate(&self, task: &str, versions: [&str; 2]) -> Result<()> {
         ensure!(
             versions.iter().all(|version| !version.trim().is_empty()),
             "the prompt and schema need versions"
@@ -132,7 +132,7 @@ impl Chat<'_> {
         Ok(())
     }
 
-    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
+    pub(super) fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
         let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
         let Some(values) = values else {
             bail!("the schema has no enum at {pointer}");
@@ -196,8 +196,8 @@ pub(crate) struct PageSubjectContract {
     pub schema_version: String,
     pub stream: bool,
     pub think: bool,
-    /// The context is intent extraction's, so naming never reloads the shared model.
-    #[serde(deserialize_with = "naming_options")]
+    /// The context is intent extraction's, so this never reloads the shared model.
+    #[serde(deserialize_with = "options_in_shared_context")]
     pub options: IntentOptions,
     pub roles: IntentRoles,
     pub system: Vec<String>,
@@ -205,7 +205,10 @@ pub(crate) struct PageSubjectContract {
     pub schema: serde_json::Value,
 }
 
-fn naming_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IntentOptions, D::Error> {
+/// A contract's own options in the context intent extraction loads the model with.
+pub(super) fn options_in_shared_context<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<IntentOptions, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Own {

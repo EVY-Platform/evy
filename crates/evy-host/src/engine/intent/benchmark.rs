@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::ollama::OllamaExtractor;
 pub use super::ollama::Probe;
+use super::steer::{STEER, SteerQuestion, SteerReader as _};
 use super::{Candidates, PageQuestion};
 use crate::config::Settings;
 use crate::engine::facts;
@@ -57,6 +58,37 @@ pub async fn name_page(settings: &Settings, address: &str, title: Option<&str>) 
         subject,
         elapsed: started.elapsed(),
     })
+}
+
+pub fn steer_versions() -> (String, String) {
+    (STEER.prompt_version.clone(), STEER.schema_version.clone())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Steering {
+    /// `now`, `later` or `unsure`.
+    pub about: &'static str,
+    /// Why the model gave no answer.
+    pub failure: Option<Failure>,
+    /// From sending the request to the checked reply.
+    pub elapsed: Duration,
+}
+
+/// Ask the host's steer reader once whether `message`, sent while EVY works on `task`, is about
+/// that task.
+pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> Steering {
+    let reader = OllamaExtractor::new(settings);
+    let question = SteerQuestion {
+        task: task.to_owned(),
+        message: message.to_owned(),
+    };
+    let started = Instant::now();
+    let reading = reader.read(question).await;
+    Steering {
+        about: reading.about.as_str(),
+        failure: reading.failure,
+        elapsed: started.elapsed(),
+    }
 }
 
 /// Whether reading a page of `subject` asks first: the decision table rates the resource

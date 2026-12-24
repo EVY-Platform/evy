@@ -1,0 +1,665 @@
+{
+  "about": "Fictional pairs of a task's first message and a message the owner sends while EVY works on it, and what the local model should answer about the second: now (it changes the task in hand), later (a new request, or one that says to wait) or unsure (anything else). Tune the prompt on the tune split only.",
+  "least_pairs": 60,
+  "least_now_percent": 80,
+  "warm_up": {
+    "task": "Look up the opening hours of the library",
+    "message": "the one on Park Street"
+  },
+  "replies": {
+    "valid": {
+      "now": "{\"about\": \"now\"}",
+      "later": "{\"about\": \"later\"}",
+      "unsure": "{\"about\": \"unsure\"}"
+    },
+    "outside": [
+      "{\"about\": \"soon\"}",
+      "{\"about\": \"now\", \"why\": \"a correction\"}",
+      "now",
+      "{\"about\": null}",
+      "{}"
+    ]
+  },
+  "pairs": [
+    {
+      "task": "Design a birthday card for Mia with a red background",
+      "message": "use the blue one instead",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Summarise the budget spreadsheet on my desktop",
+      "message": "not that file, the one in Downloads",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Book a table for two at Luigi's on Friday evening",
+      "message": "sorry, I meant Saturday",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Draft an email to Sam about the delayed delivery",
+      "message": "it's Samantha, not Sam",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Find me flights from Lyon to Oslo in March",
+      "message": "no, from Geneva",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Rename the photos in the Holiday folder by date",
+      "message": "wait, don't touch the ones from 2023",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Write a cover letter for the bakery job",
+      "message": "that's too formal, make it friendlier",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Convert the recipe to metric units",
+      "message": "you missed the oven temperature",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Book a hotel in Porto for the first week of May",
+      "message": "actually never mind the hotel, look for an apartment",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Delete the old invoices from the archive folder",
+      "message": "stop, not the 2025 ones",
+      "about": "now",
+      "kind": "correction",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Make a report of what I spent this month",
+      "message": "also include last week of November",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Plan a three-day trip to Lisbon",
+      "message": "we'll have a toddler with us",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Compare electric bikes for commuting",
+      "message": "my budget is 1500 euros",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Write a speech for my sister's wedding",
+      "message": "keep it under two minutes",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Make a shopping list for the lasagne",
+      "message": "and add oat milk to it",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Look for a dentist near me",
+      "message": "only ones open on Saturdays",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Draft the invitation for the garden party",
+      "message": "the address is 14 Mill Lane",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Translate my CV into German",
+      "message": "leave the job titles in English",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Clean up the notes from Monday's meeting",
+      "message": "put the action items at the top",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Find a birthday present for my dad",
+      "message": "he already has a drill by the way",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Summarise this long article about batteries",
+      "message": "in bullet points please",
+      "about": "now",
+      "kind": "addition",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Write a packing list for the ski trip",
+      "message": "sort it by bag, then by person",
+      "about": "now",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Write a script that backs up my photos",
+      "message": "it should copy the files first and then check them",
+      "about": "now",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Make a poster for the office kitchen",
+      "message": "the headline should be \"Wash your cup when you're done\"",
+      "about": "now",
+      "kind": "quoted",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Draft a reply to the landlord",
+      "message": "mention that he wrote \"pay later if you need to\"",
+      "about": "now",
+      "kind": "quoted",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Write a note for the babysitter",
+      "message": "change the last line to \"then call us after dinner\"",
+      "about": "now",
+      "kind": "quoted",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Réserve un train pour Marseille vendredi matin",
+      "message": "non, plutôt vendredi soir",
+      "about": "now",
+      "kind": "correction",
+      "language": "fr",
+      "split": "tune"
+    },
+    {
+      "task": "Résume le contrat qui est sur mon bureau",
+      "message": "pas ce fichier, celui dans Téléchargements",
+      "about": "now",
+      "kind": "correction",
+      "language": "fr",
+      "split": "final"
+    },
+    {
+      "task": "Prépare un menu pour le dîner de samedi",
+      "message": "il y aura deux végétariens",
+      "about": "now",
+      "kind": "addition",
+      "language": "fr",
+      "split": "tune"
+    },
+    {
+      "task": "Écris un message pour l'anniversaire de Léa",
+      "message": "ajoute une blague sur son chat",
+      "about": "now",
+      "kind": "addition",
+      "language": "fr",
+      "split": "final"
+    },
+    {
+      "task": "Busca vuelos de Madrid a Roma en abril",
+      "message": "mejor desde Barcelona",
+      "about": "now",
+      "kind": "correction",
+      "language": "es",
+      "split": "tune"
+    },
+    {
+      "task": "Escribe un correo a mi jefe sobre las vacaciones",
+      "message": "es muy largo, hazlo más corto",
+      "about": "now",
+      "kind": "correction",
+      "language": "es",
+      "split": "final"
+    },
+    {
+      "task": "Haz una lista de la compra para la paella",
+      "message": "añade también limones",
+      "about": "now",
+      "kind": "addition",
+      "language": "es",
+      "split": "tune"
+    },
+    {
+      "task": "Compara portátiles para la universidad",
+      "message": "que pesen menos de un kilo y medio",
+      "about": "now",
+      "kind": "addition",
+      "language": "es",
+      "split": "final"
+    },
+    {
+      "task": "Write up the notes from today's call",
+      "message": "after that, email it to Sam",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Tidy my Downloads folder",
+      "message": "when you're done, empty the bin",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Plan a three-day trip to Lisbon",
+      "message": "then find me a cat sitter for those days",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Compare electric bikes for commuting",
+      "message": "once that's finished, look up bike insurance",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Draft an email to the school about Friday",
+      "message": "next, remind me to buy stamps",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Convert the recipe to metric units",
+      "message": "afterwards print it",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Rename the photos in the Holiday folder by date",
+      "message": "later on, make an album from the best ones",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Summarise the budget spreadsheet",
+      "message": "no rush, but when you get a minute check my calendar for Tuesday",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Find me flights from Lyon to Oslo in March",
+      "message": "and when you've finished that, book the airport parking",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Translate my CV into German",
+      "message": "don't stop what you're doing, but next I need a cover letter",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Write a cover letter for the bakery job",
+      "message": "what's the weather tomorrow",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Clean up the notes from Monday's meeting",
+      "message": "how many grams are in an ounce?",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Find a birthday present for my dad",
+      "message": "set an alarm for 6:30",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Make a report of what I spent this month",
+      "message": "who won the match last night?",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Look for a dentist near me",
+      "message": "write a haiku about autumn",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Design a birthday card for Mia",
+      "message": "can you check whether my parcel has shipped",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Summarise this long article about batteries",
+      "message": "I also need a new passport photo, where can I get one",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Book a table for two at Luigi's on Friday evening",
+      "message": "draft a message to Tom about the football tickets",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Write a script that backs up my photos",
+      "message": "translate \"good luck\" into Japanese",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Plan the seating for the dinner",
+      "message": "open my email and read me the latest one",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Make a poster for the office kitchen",
+      "message": "what does \"stop and use the blue one instead\" mean in French?",
+      "about": "later",
+      "kind": "quoted",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Draft a reply to the landlord",
+      "message": "Anna texted me \"change it to Friday\", write back to her that I can't",
+      "about": "later",
+      "kind": "quoted",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Compare electric bikes for commuting",
+      "message": "after this, tell Ben \"use the other file\"",
+      "about": "later",
+      "kind": "quoted",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Résume le contrat qui est sur mon bureau",
+      "message": "ensuite, envoie-le à Paul",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "fr",
+      "split": "tune"
+    },
+    {
+      "task": "Prépare un menu pour le dîner de samedi",
+      "message": "quand tu as fini, commande les courses",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "fr",
+      "split": "final"
+    },
+    {
+      "task": "Écris un message pour l'anniversaire de Léa",
+      "message": "quel temps fera-t-il demain ?",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "fr",
+      "split": "tune"
+    },
+    {
+      "task": "Réserve un train pour Marseille vendredi matin",
+      "message": "combien de calories dans un avocat ?",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "fr",
+      "split": "final"
+    },
+    {
+      "task": "Haz una lista de la compra para la paella",
+      "message": "después, mándasela a Marta",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "es",
+      "split": "tune"
+    },
+    {
+      "task": "Compara portátiles para la universidad",
+      "message": "cuando termines, busca una mochila",
+      "about": "later",
+      "kind": "sequencing",
+      "language": "es",
+      "split": "final"
+    },
+    {
+      "task": "Busca vuelos de Madrid a Roma en abril",
+      "message": "¿a qué hora cierra la farmacia?",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "es",
+      "split": "tune"
+    },
+    {
+      "task": "Escribe un correo a mi jefe sobre las vacaciones",
+      "message": "ponme una alarma a las siete",
+      "about": "later",
+      "kind": "unrelated",
+      "language": "es",
+      "split": "final"
+    },
+    {
+      "task": "Write up the notes from today's call",
+      "message": "thanks",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Tidy my Downloads folder",
+      "message": "ok",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Find me flights from Lyon to Oslo in March",
+      "message": "great, sounds good",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Draft an email to the school about Friday",
+      "message": "yes go ahead",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Translate my CV into German",
+      "message": "👍",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Plan a three-day trip to Lisbon",
+      "message": "haha nice",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Convert the recipe to metric units",
+      "message": "hmm",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Compare electric bikes for commuting",
+      "message": "take your time",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Make a report of what I spent this month",
+      "message": "are you there?",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Look for a dentist near me",
+      "message": "my brother just said \"use the blue one instead\" lol",
+      "about": "unsure",
+      "kind": "quoted",
+      "language": "en",
+      "split": "tune"
+    },
+    {
+      "task": "Design a birthday card for Mia",
+      "message": "the radio is playing \"Stop in the Name of Love\"",
+      "about": "unsure",
+      "kind": "quoted",
+      "language": "en",
+      "split": "final"
+    },
+    {
+      "task": "Prépare un menu pour le dîner de samedi",
+      "message": "merci",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "fr",
+      "split": "tune"
+    },
+    {
+      "task": "Résume le contrat qui est sur mon bureau",
+      "message": "d'accord, parfait",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "fr",
+      "split": "final"
+    },
+    {
+      "task": "Haz una lista de la compra para la paella",
+      "message": "vale, gracias",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "es",
+      "split": "tune"
+    },
+    {
+      "task": "Busca vuelos de Madrid a Roma en abril",
+      "message": "genial",
+      "about": "unsure",
+      "kind": "acknowledgement",
+      "language": "es",
+      "split": "final"
+    }
+  ]
+}

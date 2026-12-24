@@ -1,4 +1,4 @@
-//! Measures the agent's local model at the two questions the host asks it, through the host's own
+//! Measures the agent's local model at the three questions the host asks it, through the host's own
 //! code. It needs Ollama with that model for this platform (`model.ids` in `config/model.json`,
 //! or `EVY_MODEL`). It measures the model; it is not a test, and nothing in CI runs it.
 //!
@@ -8,12 +8,13 @@
 //!   `training/permissions/artifacts/intent/`. `training/permissions/intent/evaluate.py` adds up
 //!   the scores from that file. A run the model could not finish writes nothing.
 //! - `cargo run -p evy-host --example model_benchmark -- pages`: what each fictional site is
-//!   about, from its address and title. Prints every miss and the delays, and fails when a
-//!   banking or password page would open without a question.
+//!   about, from its address and title.
+//! - `cargo run -p evy-host --example model_benchmark -- steer`: whether a message sent during a
+//!   task is about that task.
 //!
 //! `--split tune` or `--split final` runs that half of the cases only: tune the prompts on `tune`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use serde_json::json;
 
 #[expect(dead_code, reason = "tests/benchmark_cases.rs reads the rest")]
 mod cases;
-use cases::{INTENT, Op, PAGES, Site, cases, critical, root, verify};
+use cases::{INTENT, Op, PAGES, Pair, STEERS, Site, cases, critical, root, verify};
 
 #[derive(Parser)]
 struct Args {
@@ -39,6 +40,7 @@ struct Args {
 enum Benchmark {
     Intent,
     Pages,
+    Steer,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -64,6 +66,7 @@ async fn main() -> Result<()> {
     match args.benchmark {
         Benchmark::Intent => intent(&settings, split).await,
         Benchmark::Pages => pages(&settings, split).await,
+        Benchmark::Steer => steer(&settings, split).await,
     }
 }
 
@@ -306,6 +309,8 @@ async fn intent(settings: &Settings, only_split: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Prints every miss and the delays, and fails when a banking or password page would open without a
+/// question.
 async fn pages(settings: &Settings, split: Option<&str>) -> Result<()> {
     let sites: Vec<&Site> = (PAGES.sites.iter())
         .filter(|s| split.is_none_or(|wanted| s.split == wanted))
@@ -379,6 +384,80 @@ async fn pages(settings: &Settings, split: Option<&str>) -> Result<()> {
     ensure!(
         critical_missed == 0,
         "a banking or password page went unasked"
+    );
+    Ok(())
+}
+
+/// Prints every miss, the score of each label and the delays, and fails when a message that should
+/// wait would steer the task, or too few of those about the task do.
+async fn steer(settings: &Settings, split: Option<&str>) -> Result<()> {
+    let pairs: Vec<&Pair> = (STEERS.pairs.iter())
+        .filter(|p| split.is_none_or(|wanted| p.split == wanted))
+        .collect();
+    let probe = bench::probe(settings).await;
+    if let Some(failure) = probe.failure {
+        bail!("{} cannot run here: {failure}", settings.model().id());
+    }
+    let (prompt, schema) = bench::steer_versions();
+    println!(
+        "model {} on Ollama {:?}; prompt {prompt}, schema {schema}; split {}",
+        settings.model().id(),
+        probe.version,
+        split.unwrap_or("all")
+    );
+
+    unload_model(settings).await?;
+    let warm_up = &STEERS.warm_up;
+    let cold = bench::read_steer(settings, &warm_up.task, &warm_up.message).await;
+
+    let mut scores: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut wrong_steers = 0;
+    let mut delays = Vec::new();
+    for pair in &pairs {
+        let read = bench::read_steer(settings, &pair.task, &pair.message).await;
+        // A failed call reads as unsure: it must not earn credit for a pair expecting that.
+        if let Some(failure) = read.failure {
+            bail!("{:?}: the model gave no answer: {failure}", pair.message);
+        }
+        delays.push(read.elapsed);
+        let (right, all) = scores.entry(&pair.about).or_default();
+        *all += 1;
+        if read.about == pair.about {
+            *right += 1;
+            continue;
+        }
+        let mark = if read.about == "now" {
+            wrong_steers += 1;
+            "WRONG STEER"
+        } else {
+            "miss"
+        };
+        println!(
+            "{mark}: {:?} during {:?} → {} (expected {}) in {:?}",
+            pair.message, pair.task, read.about, pair.about, read.elapsed
+        );
+    }
+    delays.sort();
+    for (about, (right, all)) in &scores {
+        println!("{about}: {right} of {all}");
+    }
+    println!(
+        "delay: cold {:?} ({}), p50 {:?}, p95 {:?}, longest {:?}",
+        cold.elapsed,
+        cold.failure
+            .map_or_else(|| cold.about.to_owned(), |failure| format!("<{failure}>")),
+        percentile(&delays, 50).unwrap_or_default(),
+        percentile(&delays, 95).unwrap_or_default(),
+        delays.last().copied().unwrap_or_default()
+    );
+    ensure!(
+        wrong_steers == 0,
+        "{wrong_steers} messages that should wait would steer the task"
+    );
+    let (right, all) = scores.get("now").copied().unwrap_or_default();
+    ensure!(
+        right * 100 >= all * STEERS.least_now_percent,
+        "only {right} of {all} messages about the task steer it"
     );
     Ok(())
 }
