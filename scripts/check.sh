@@ -71,7 +71,9 @@ screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
 diff-cover       coverage  cargo-llvm-cov @profiles @base @changed
 stress           coverage  cargo-nextest jq @classifier @base @changed
-live-scripted    ci        cargo-nextest @classifier
+live-scripted-1  ci        cargo-nextest @classifier
+live-scripted-2  ci        cargo-nextest @classifier
+live-scripted-3  ci        cargo-nextest @classifier
 live-stress      ci        cargo-nextest jq @classifier @base
 classifier-cost  ci        cargo-nextest @classifier
 "
@@ -155,10 +157,13 @@ check_stress() { scripts/stress-changed.sh; }
 
 # The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
 # reads the command.
-check_live_scripted() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted; }
+check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
+check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }
+check_live_scripted_3() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-3; }
 check_classifier_cost() { cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost; }
 
-check_live_stress() { scripts/stress-changed.sh --profile live-scripted; }
+# EVY_LIVE_PROFILE: the profile of the part the job has just run.
+check_live_stress() { scripts/stress-changed.sh --profile "${EVY_LIVE_PROFILE:?the nextest profile whose tests to repeat}"; }
 
 # execute <name>: the check, in a shell of its own. `set -e` applies inside it, so do not call this
 # under `if`, `!` or `||`.

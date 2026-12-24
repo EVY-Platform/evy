@@ -143,7 +143,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 **The test gates.** Two scripts check the tests themselves ([T2](docs/rules.md#t2) and [T6](docs/rules.md#t6) say how), and [`scripts/test-gates-test.sh`](scripts/test-gates-test.sh) tests them.
 
 - [`scripts/ignored-tests.sh`](scripts/ignored-tests.sh): every ignored test has a CI job. In both **EVY Rust** jobs.
-- [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted` repeats the live tests. In both **EVY Rust** jobs and **EVY Live (scripted model)**, on pull requests.
+- [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted-1` repeats the live tests of that part. In **EVY Rust Linux** and the three **EVY Live** jobs, on pull requests.
 
 **Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, the rules, the layers, the test gates, cargo-deny, the audit of the npm and Python pins, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs or the git hooks are not installed. `scripts/check.sh --changed` also checks what your branch changes: the coverage of its lines, with diff-cover, and its tests, run again and again. `scripts/check.sh --only <name>...` runs just the checks you name, with their output on the terminal, as the CI jobs do, and `scripts/check.sh --list` prints the names.
 
@@ -153,7 +153,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and the ones that need a model run only locally (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live 1/3** to **3/3** run the live tests that need no Ollama on Ubuntu, and the ones that need a model run only locally (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -252,14 +252,15 @@ cargo test --locked -p evy-host --test live_model -- --ignored --test-threads=1
 The other suites use a scripted model and need no Ollama; quit yours first, as some tests check that nothing goes to its default port. `live_engine` kills, stops and switches the runtimes in the middle of a reply and checks that the chat survives. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt longer than 32,768 tokens whole; no test checks that the real model reads that far. Every live test but those starts its runtime's browser server on a profile no browser runs on, never yours. The browser tests in `live_browser` also need Chrome in `/Applications` (`/usr/bin/google-chrome` on Linux) and fail without it. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
-cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted
+scripts/check.sh --only live-scripted-1 live-scripted-2 live-scripted-3
 ```
 
-**Live tests in CI.** **EVY Live (scripted model)** in [`ci.yml`](.github/workflows/ci.yml) runs
-`live_tools`, `live_approvals`, `live_engine` and `live_browser` on every push to `dev` and on every pull
+**Live tests in CI.** **EVY Live 1/3** to **3/3** in [`ci.yml`](.github/workflows/ci.yml) run
+`live_tools`, `live_approvals`, `live_engine` and `live_browser`, in three parts beside each other (the
+`live-scripted-1` to `-3` profiles of [`.config/nextest.toml`](.config/nextest.toml)), on every push to `dev` and on every pull
 request that changes `crates/` (but not only `crates/evy-desktop/`), `runtimes/`, `config/`, `Cargo.toml`,
-`Cargo.lock`, `.config/nextest.toml`, `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
-passes without running them. The runs share one
+`Cargo.lock`, `.config/nextest.toml`, `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests they
+pass without running them. **EVY Live (scripted model)** is the one check for all three. The runs share one
 set of runtime installs per set of pins, kept as a workflow artifact
 ([why](.github/actions/runtime-installs/action.yml)). `live_browser` uses the
 Chrome the runner image ships.
@@ -277,7 +278,7 @@ python3 training/permissions/intent/evaluate.py
 cargo run --locked -p evy-host --example model_benchmark -- pages --split final
 ```
 
-The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; **EVY Rust macOS** runs it. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:
+The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; **EVY Classifier cost** runs it, on macOS. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay

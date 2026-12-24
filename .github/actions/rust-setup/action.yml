@@ -24,6 +24,14 @@ runs:
           libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
           libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
 
+    # The classifier fetch below reads its pin with it. The Linux packages above include it.
+    - name: Verify jq
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        command -v jq || brew install jq
+        jq --version
+
     - name: Install Rust toolchain
       shell: bash
       env:

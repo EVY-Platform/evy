@@ -52,6 +52,7 @@ failure. (r) means no check exists: nothing will catch you.
 ## Commands
 
 - `scripts/rules.sh --staged`: the structural rules on staged files. `--all` checks the repo. No build.
+- `scripts/check.sh --only fmt clippy tests`: the checks to run while you work, in half a minute. `--list` names the others.
 - `scripts/check.sh --changed`: every check CI runs that can run here, and coverage of changed lines.
 
 ## Lint to fix

@@ -266,8 +266,7 @@ review.
 **Fix:** remove what keeps the test out of CI, then add it to the profile of a job that has what it
 needs.
 **Not:** an entry in the list for a test a runner could run.
-**Example:** `live_browser` needed browser paths for Linux; with those, the `EVY Live (scripted model)`
-job runs it. What is not a test, such as a generator, is a cargo example.
+**Example:** `live_browser` needed browser paths for Linux; with those, an `EVY Live` job runs it. What is not a test, such as a generator, is a cargo example.
 
 ### T3
 
@@ -323,10 +322,10 @@ fails.
 **A new or changed test is not flaky.**
 
 **Why:** a test that fails at random teaches everyone to rerun, and can hide a real race.
-**Checked by:** `scripts/stress-changed.sh`, on pull requests. It runs the tests in the files and modules
-the branch changes 20 times, and those that share a changed support file as well. When they are too
-many it runs them fewer times, or for live tests not again, and says so; the script's header has the
-limits. A changed test file that selects no test fails. It does not repeat the tests of code that
+**Checked by:** `scripts/stress-changed.sh`, on pull requests, in `EVY Rust Linux` and the `EVY Live`
+jobs. It runs the tests in the files and modules the branch changes 20 times, and those that share a
+changed support file as well. When they are too many it runs them fewer times, or for live tests not
+again, and says so; the script's header has the limits. A changed test file that selects no test fails. It does not repeat the tests of code that
 changed without them.
 **Fix:** find the race, in the test or in the product, and wait for the state itself.
 **Not:** a retry, a longer timeout, or running the test alone.

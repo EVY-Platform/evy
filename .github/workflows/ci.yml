@@ -120,15 +120,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Verify jq and xcodebuild
+      - name: Verify xcodebuild
         if: runner.os == 'macOS'
-        run: |
-          command -v jq || brew install jq
-          jq --version
-          xcodebuild -version
+        run: xcodebuild -version
 
-      # Its classifier fetch needs the jq installed above. cargo-shear and cargo-llvm-cov run on Linux
-      # only; installing them on both legs keeps one step.
+      # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
@@ -193,17 +189,36 @@ jobs:
           EVY_BASE: origin/${{ github.base_ref }}
         run: scripts/check.sh --only diff-cover | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # After the coverage report, which these runs are not part of.
+      # After the coverage report, which these runs are not part of. On one leg: the repeats take as
+      # long as the rest of the job, and Linux is the leg a pull request needs.
       - name: Repeat the changed tests
-        if: github.event_name == 'pull_request'
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
         shell: bash
         env:
           EVY_BASE: origin/${{ github.base_ref }}
         run: scripts/check.sh --only stress | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Check remaining disk space
+        if: always()
+        run: df -h .
+
+  # Whether a pull request changes what the classifier is made of. A push to dev always measures it.
+  classifier-changes:
+    name: EVY Classifier changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.classifier.outputs.run }}
+    steps:
+      # Full history: the next step diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
       - name: Decide whether to measure the classifier
         id: classifier
-        if: runner.os == 'macOS'
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -223,14 +238,27 @@ jobs:
             echo "No change to the classifier: its cost was not measured." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # On the platform its budgets were measured on.
-      - name: Classifier cost
-        if: steps.classifier.outputs.run == 'true'
-        run: scripts/check.sh --only classifier-cost
+  # A release build for one test, which takes six to eight minutes: a job of its own, beside the
+  # others. On macOS, the platform its budgets were measured on.
+  classifier-cost:
+    name: EVY Classifier cost
+    needs: classifier-changes
+    if: needs.classifier-changes.outputs.run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Check remaining disk space
-        if: always()
-        run: df -h .
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          tools: nextest
+
+      - name: Classifier cost
+        run: scripts/check.sh --only classifier-cost
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
   # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
@@ -238,11 +266,18 @@ jobs:
   # runner image ships, at the path config/fixtures/host/live_browser.json names, and fails if it
   # is not there. The job always starts, so it can become a required check; on a pull request that
   # touches nothing it tests, it skips its steps.
-  # The time limit: the tests take 9 to 19 minutes on the runner, and up to 6 of them run 3 times more.
-  live-scripted:
-    name: EVY Live (scripted model)
+  # Three parts, each a profile of .config/nextest.toml, on a runner of its own: one after the other
+  # the tests take 16 to 20 minutes. "EVY Live (scripted model)" below is the one check for all three.
+  # The time limit: a part takes about 6 minutes on the runner, at most twice that when the runtimes
+  # are installed first, and up to 6 of its tests run 3 times more.
+  live-scripted-parts:
+    name: EVY Live ${{ matrix.part }}/3
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     # actions: read lists and downloads the saved runtime installs.
     permissions:
       contents: read
@@ -290,10 +325,18 @@ jobs:
         with:
           mode: restore
 
-      - name: Scripted-model live tests
-        id: tests
-        if: steps.changes.outputs.run == 'true'
-        run: scripts/check.sh --only live-scripted
+      # One step for each part: rule B2 reads the check's name from the command, so it is written out.
+      - name: Scripted-model live tests, part 1
+        if: steps.changes.outputs.run == 'true' && matrix.part == 1
+        run: scripts/check.sh --only live-scripted-1
+
+      - name: Scripted-model live tests, part 2
+        if: steps.changes.outputs.run == 'true' && matrix.part == 2
+        run: scripts/check.sh --only live-scripted-2
+
+      - name: Scripted-model live tests, part 3
+        if: steps.changes.outputs.run == 'true' && matrix.part == 3
+        run: scripts/check.sh --only live-scripted-3
 
       # The step above ran each of them once. What repeats, and how often: the script's header.
       - name: Repeat the changed live tests
@@ -301,13 +344,15 @@ jobs:
         shell: bash
         env:
           EVY_BASE: origin/${{ github.base_ref }}
+          EVY_LIVE_PROFILE: live-scripted-${{ matrix.part }}
         run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
 
       # When nothing was restored: saved even if a test failed, once all three installs are complete.
-      # A fork's pull request saves nothing, as no run would take its artifact.
+      # By part 2 alone, whose tests use Pi, Hermes and the browser: three parts saving one artifact
+      # would overwrite each other. A fork's pull request saves nothing, as no run would take its artifact.
       - name: Save the runtime installs
         if: >-
-          ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.restored != 'true'
+          ${{ !cancelled() && matrix.part == 2 && steps.changes.outputs.run == 'true' && steps.installs.outputs.restored != 'true'
           && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/runtime-installs
         with:
@@ -316,3 +361,16 @@ jobs:
       - name: Disk left
         if: always()
         run: df -h .
+
+  # The check a pull request needs: it passes when every part above passed or skipped its steps.
+  live-scripted:
+    name: EVY Live (scripted model)
+    if: always()
+    needs: live-scripted-parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.live-scripted-parts.result }}
+        run: '[ "$RESULT" = success ]'
