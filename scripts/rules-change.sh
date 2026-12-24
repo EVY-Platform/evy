@@ -111,7 +111,7 @@ while IFS= read -r -d '' file; do
             case "/$file" in
                 */clippy.toml | */.clippy.toml | */rustfmt.toml | */.rustfmt.toml | */ruff.toml | \
                     */.ruff.toml | */biome.json | */biome.jsonc | */.cargo/config | \
-                    */.cargo/config.toml | */.config/nextest.toml) touch_file "$file" ;;
+                    */.cargo/config.toml | */.cargo/mutants.toml | */.config/nextest.toml) touch_file "$file" ;;
             esac
             ;;
         *) touch_file "$file" ;;

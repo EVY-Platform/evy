@@ -68,6 +68,7 @@ W3|write code the lint accepts, or offset the increase; one that is needed takes
 W4|write WORKAROUND(docs/upstream/<file>) with the file that describes the limitation|rewording the comment, or an empty file
 F1|handle or propagate the error; where discarding it is right, use `let _ =` under #[expect(clippy::let_underscore_must_use, reason = "...")], or a helper such as channel::tell|another pattern Clippy does not see
 F2|repair the missing part or stop with an error, and in prose name what really happens|a synonym for the same behaviour
+T3|let the test fail when its part is missing: ask crates/test-support/src/environment.rs for it, and use #[ignore] with a CI job if not every machine has it|an early return, or the same read behind a helper elsewhere
 T4|name the fixture's path in the test that reads it, or delete the file; read the original of a copy|a mention in a comment, or a changed byte in a copy
 T7|move the module to a sibling tests.rs|a split into two inline modules
 S2|move out a part that has its own name, with its tests, to offset the increase; one that is needed takes the owner's `rules-change` label|a helpers.rs, or lines joined to fit
@@ -90,7 +91,8 @@ scan() {
     matching grep -v '\.json$' "$list" | sed 's|^|./|' | tr '\n' '\0' >"$list.scan"
     [ -s "$list.scan" ] || return 0
     (cd "$dir" && xargs -0 awk -v changed="$TMP/changed" -v upstream="$TMP/upstream" -v counts="$counts" \
-        "$@" -f "$ROOT/scripts/lib/source-lines.awk" -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
+        "$@" -f "$ROOT/scripts/lib/source-lines.awk" -f "$ROOT/scripts/lib/test-modules.awk" \
+        -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
 }
 
 check_lines() {
@@ -256,22 +258,6 @@ print_violations() {
         }' "$TMP/advice" "$1"
 }
 
-# diff_lines <git diff arguments>: the added lines as `path\034line`.
-diff_lines() {
-    git -c core.quotePath=false diff --unified=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$@" |
-        awk -v SEP="$SEP" '
-        body > 0 && /^[-+]/ { body--; next }
-        /^\+\+\+ / { path = substr($0, 7); sub(/\t$/, "", path); next }
-        /^@@ / {
-            old = $2; new = $3
-            if (split(old, o, ",") < 2) o[2] = 1
-            if (split(new, n, ",") < 2) n[2] = 1
-            body = o[2] + n[2]
-            start = substr(n[1], 2)
-            for (i = 0; i < n[2]; i++) print path SEP start + i
-        }'
-}
-
 # The paths given to --files, relative to the root. Those outside it or ignored by git are not the
 # repository's; one that does not exist is a mistake.
 given_files() {
@@ -340,10 +326,10 @@ case "$mode" in
         comm -23 "$TMP/files" "$TMP/tracked" | sed "s/\$/$SEP*/" >"$TMP/changed"
         paths=()
         while IFS= read -r path; do paths+=("$path"); done <"$TMP/files"
-        diff_lines HEAD -- "${paths[@]}" >>"$TMP/changed"
+        scripts/lib/diff-lines.sh HEAD -- "${paths[@]}" >>"$TMP/changed"
         ;;
     staged)
-        diff_lines --cached >"$TMP/changed"
+        scripts/lib/diff-lines.sh --cached >"$TMP/changed"
         git -c core.quotePath=false diff --cached --name-only --no-renames | sort >"$TMP/names"
         comm -12 "$TMP/names" "$TMP/tracked" >"$TMP/files"
         SRC=$TMP/staged
@@ -355,7 +341,7 @@ case "$mode" in
     all)
         [ -n "$base" ] || base=$(scripts/lib/base-branch.sh)
         base=$(git merge-base "$base" HEAD) || fail "no merge base with the base branch"
-        diff_lines "$base" >"$TMP/changed"
+        scripts/lib/diff-lines.sh "$base" >"$TMP/changed"
         # A tracked file may be deleted and not staged yet.
         while IFS= read -r path; do
             if [ -f "$path" ]; then echo "$path"; fi

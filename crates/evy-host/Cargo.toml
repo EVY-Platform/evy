@@ -87,7 +87,7 @@ path = "tests/sync.rs"
 
 # Live tests drive the installed Pi and Hermes, which they install on first use (shared under
 # target/tmp). Every one is #[ignore]. Run a binary with:
-# cargo test -p evy-host --test live_<name> -- --ignored --test-threads=1
+# cargo nextest run -p evy-host --run-ignored only --profile live-scripted -E "binary(live_<name>)"
 # Only live_model needs Ollama and the real model; it never runs in CI. The others answer from a
 # scripted model and run in CI (EVY Live): live_engine here, and live_tools, live_approvals and
 # live_browser (which also needs Chrome), which Cargo finds by itself.

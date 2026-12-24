@@ -286,21 +286,14 @@ fn non_unicode_values() {
 }
 
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.
-/// Regenerate with `cargo test -p evy-host --test configuration -- --ignored write_env_example`.
+/// Regenerate with `cargo run -p evy-host --example env_example > .env.example`.
 #[test]
 fn env_example_matches_the_mapping() {
     let expected = evy_host::config::env_example();
     assert_eq!(
         ENV_EXAMPLE, expected,
-        ".env.example is stale; regenerate it (see this test's doc comment)"
+        ".env.example is stale: run `cargo run -p evy-host --example env_example > .env.example`"
     );
-}
-
-#[test]
-#[ignore = "manual: writes .env.example"]
-fn write_env_example() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env.example");
-    std::fs::write(path, evy_host::config::env_example()).unwrap();
 }
 
 #[tokio::test]

@@ -7,8 +7,9 @@
 # Logs and results go to target/check under the repository root. The coverage report
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
-# --changed also checks the coverage of the lines this branch changes against the remote's
-# default branch (diff-cover).
+# --changed also checks what this branch changes against the remote's default branch: the coverage
+# of its lines (diff-cover), its tests, run again and again (stress), and its lines in the permission
+# engine, each broken in turn (mutants).
 #
 # Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
 # A missing tool, a failed download or git hooks that are not installed (`prek install`) are errors:
@@ -95,6 +96,7 @@ group_quick() {
     run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
     run rules rules &
     run layers layers &
+    run test-gates scripts/test-gates-test.sh &
     run deny cargo deny --locked check &
     run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
@@ -112,6 +114,9 @@ group_build() {
     run shear cargo shear --locked
     run shipped scripts/shipped-check.sh
     run docs cargo doc --workspace --no-deps --locked
+    run ignored-tests scripts/ignored-tests.sh
+    if [ "$changed" = 1 ]; then run stress scripts/stress-changed.sh --base "$base"; fi
+    if [ "$changed" = 1 ]; then run mutants scripts/mutants-changed.sh --base "$base"; fi
 }
 
 # cargo-llvm-cov's target directory (target/llvm-cov-target), beside the group above.
@@ -134,7 +139,7 @@ done
 # The name of every `run <name> <command>` line above, to report one that did not run.
 checks=$(sed -nE 's/^ +(.*then )?run ([a-z-]+) .*/\2/p' "$ROOT/scripts/check.sh")
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
-if [ "$changed" = 0 ]; then checks=${checks/diff-cover/}; fi
+if [ "$changed" = 0 ]; then checks=$(grep -vxE 'diff-cover|stress|mutants' <<<"$checks"); else tools="$tools cargo-mutants"; fi
 
 missing=""
 for tool in $tools; do

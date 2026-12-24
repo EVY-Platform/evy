@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::ToolGroup;
+use evy_test_support::environment;
 use serde::Deserialize;
 
 use super::*;
@@ -175,7 +176,7 @@ fn launching(root: &Path) -> (PiAdapter, Installed) {
         .iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-    vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
+    vars.push(("PATH".into(), environment::search_path()));
     let config = config_in(root);
     let installer = Installer::new(
         config.layout().installs_dir(),
@@ -570,7 +571,7 @@ fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against()
     let ran = String::from_utf8(ran.stdout).unwrap();
     let home = a.file_home().unwrap();
     assert_eq!(home, Path::new(&FX.launch.host_env["HOME"]));
-    let path = std::env::var("PATH").unwrap();
+    let path = environment::search_path().into_string().unwrap();
     assert_eq!(
         ran.lines().collect::<Vec<_>>(),
         [
@@ -654,7 +655,7 @@ fn a_command_runs_as_the_owner_without_the_launchs_variables_and_with_the_mark()
     let value = std::fs::read_to_string(&mark.path).unwrap();
     for set in [
         format!("HOME={}", FX.launch.host_env["HOME"]),
-        format!("PATH={}", std::env::var("PATH").unwrap()),
+        format!("PATH={}", environment::search_path().into_string().unwrap()),
         format!("{}={value}", mark.variable),
     ] {
         assert!(ran.lines().any(|line| line == set), "{set}: {ran}");

@@ -11,6 +11,7 @@ use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{KillsGroup, in_install, started};
+use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
@@ -207,7 +208,7 @@ fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
         .iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-    vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
+    vars.push(("PATH".into(), environment::search_path()));
     let config = config_in(root).with_settings(settings);
     let installer = Installer::new(
         config.layout().installs_dir(),
