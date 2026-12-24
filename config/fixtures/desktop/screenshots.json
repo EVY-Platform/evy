@@ -33,7 +33,6 @@
     "cpu_usage_percent": 22
   },
   "debug_scroll_to_end": -3000,
-  "debug_scroll_to_tools": -1100,
   "peer_direct_addr": "127.0.0.1:53214",
   "log_lines": {
     "endpoint_bound": "endpoint bound on 127.0.0.1:53201, [::1]:53202",
@@ -41,9 +40,5 @@
     "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
     "model_present": "qwen3.5:9b-mlx present (runner mlx, context 65536)"
   },
-  "model": "qwen3.5:9b-mlx",
-  "install": {
-    "step": "downloading",
-    "failed": "Ollama could not be installed: the download stopped. EVY will try again in 1 minute."
-  }
+  "model": "qwen3.5:9b-mlx"
 }

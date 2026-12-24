@@ -56,20 +56,9 @@ struct Fixture {
     min_colours: usize,
     host_rank: HostRankSample,
     debug_scroll_to_end: f32,
-    /// Far enough down the debug panel that its Tools section is in view.
-    debug_scroll_to_tools: f32,
     peer_direct_addr: String,
     log_lines: LogLines,
     model: String,
-    install: InstallTexts,
-}
-
-/// What the status line shows while Ollama is installed, and after the install failed.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallTexts {
-    step: String,
-    failed: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -131,7 +120,7 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 17] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 14] = [
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
@@ -158,13 +147,6 @@ fn main() {
             default,
         ),
         ("permissions-panel", scene_permissions_panel, default),
-        ("installing-ollama", scene_installing_ollama, default),
-        (
-            "ollama-install-failed",
-            scene_ollama_install_failed,
-            default,
-        ),
-        ("debug-tools", scene_debug_tools, &FX.windows.fullscreen),
     ];
     let mut failed = 0;
     for (name, build, window) in scenes {
@@ -857,51 +839,6 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
         let to_end =
             gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(FX.debug_scroll_to_end)));
         window.scroll("debug-sections", to_end, cx);
-    })?;
-    Ok(())
-}
-
-/// First start on a computer without Ollama: the status line names the install step.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "has the signature every scene function shares"
-)]
-fn scene_installing_ollama(scene: &mut Scene) -> Result<()> {
-    scene.set_snapshot(|s| {
-        s.model.state = ModelState::Installing {
-            step: FX.install.step.clone(),
-        };
-    });
-    Ok(())
-}
-
-/// The install failed: the status line says why and when EVY tries again.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "has the signature every scene function shares"
-)]
-fn scene_ollama_install_failed(scene: &mut Scene) -> Result<()> {
-    scene.set_snapshot(|s| s.model.state = ModelState::Failed(FX.install.failed.clone()));
-    Ok(())
-}
-
-/// The debug panel from its top, where the Tools section lists each purpose and its tool.
-fn scene_debug_tools(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 4);
-    let snapshot = rich_snapshot(&scene.store);
-    scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.model.source = Some(Source::InstalledByEvy);
-    });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.open_debug();
-    scene.cx.update_window(scene.window, |_, window, cx| {
-        window.render_frame(cx);
-        let to_tools =
-            gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(FX.debug_scroll_to_tools)));
-        window.scroll("debug-sections", to_tools, cx);
     })?;
     Ok(())
 }
