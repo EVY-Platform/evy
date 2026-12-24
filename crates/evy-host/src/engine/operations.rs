@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use super::audit::{AuditReason, Code, Row, Source, append, from_word, unreadable, word};
 use super::grants::{PermissionStore, Refusal, StoreUnavailable, approval_kind, grant_in};
-use super::policy::{Category, Operation, TaskSource};
+use super::policy::{Category, Check, Operation, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
 use crate::engine::grants::PERMISSION_STORE;
-use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS};
+use crate::engine::policy::table::{CheckSource, Kind, PERMISSIONS, Reason};
 
 /// Where a dispatched operation is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -107,6 +107,45 @@ pub(crate) struct Event {
     pub verdict: Verdict,
     pub reason: Option<AuditReason>,
     pub check: Option<CheckSource>,
+}
+
+impl Event {
+    pub(super) fn decided(
+        category: Category,
+        source: Source,
+        verdict: Verdict,
+        reason: AuditReason,
+    ) -> Event {
+        Event {
+            kind: None,
+            category,
+            source,
+            verdict,
+            reason: Some(reason),
+            check: None,
+        }
+    }
+
+    /// A denial without a question: by the owner's own words when they prohibited it, else by
+    /// policy.
+    pub(super) fn denied(category: Category, reason: AuditReason) -> Event {
+        let source = match reason {
+            AuditReason::Policy(Reason::OwnerProhibited) => Source::OwnerRequest,
+            _ => Source::Policy,
+        };
+        Event::decided(category, source, Verdict::Denied, reason)
+    }
+
+    pub(super) fn prompted(check: &Check, verdict: Verdict) -> Event {
+        Event {
+            kind: Some(check.kind),
+            category: check.category.clone(),
+            source: Source::Prompt,
+            verdict,
+            reason: Some(AuditReason::Policy(check.reason)),
+            check: Some(check.source),
+        }
+    }
 }
 
 struct Record {

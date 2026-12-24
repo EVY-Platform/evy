@@ -3,15 +3,14 @@
 //! in `target/screenshots/`.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails, has the
-//! wrong size or shows too few colours to hold any text ([`check_drawn`]).
+//! wrong size or shows too few colours to hold any text ([`png::save`]).
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
@@ -39,6 +38,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 #[path = "support/history.rs"]
 mod history_support;
 use history_support::FakeHistory;
+#[path = "support/png.rs"]
+mod png;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,64 +306,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         viewport == size(px(w), px(h)),
         "the window is {viewport:?}, not {w}x{h}"
     );
-    save_png(&mut scene.cx, scene.window, path)
-}
-
-fn save_png(
-    cx: &mut HeadlessAppContext,
-    window: AnyWindowHandle,
-    path: &Path,
-) -> Result<(u32, u32)> {
-    cx.run_until_parked();
-    // Two frames: the message list measures rows on the first and settles at the tail on the next.
-    for _ in 0..2 {
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))?;
-        cx.run_until_parked();
-    }
-    let image = cx
-        .capture_screenshot(window)
-        .context("offscreen renderer")?;
-    image
-        .save(path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    // Checked after it is written, so a picture that fails can be looked at.
-    let expected = cx.update_window(window, |_, window, _| {
-        window
-            .viewport_size()
-            .to_device_pixels(window.scale_factor())
-    })?;
-    let expected = (
-        u32::try_from(expected.width.0)?,
-        u32::try_from(expected.height.0)?,
-    );
-    check_drawn(image.dimensions(), image.pixels().map(|p| p.0), expected)?;
-    Ok(image.dimensions())
-}
-
-/// Fails for an image of another size than the window, or one with too few colours to hold text:
-/// blank, or panels without their content.
-fn check_drawn(
-    dimensions: (u32, u32),
-    pixels: impl Iterator<Item = [u8; 4]>,
-    expected: (u32, u32),
-) -> Result<()> {
-    ensure!(
-        dimensions == expected,
-        "the picture is {dimensions:?} pixels, the window {expected:?}"
-    );
-    // Stops at enough colours: hashing every pixel is slow in a debug build.
-    let mut colours = HashSet::new();
-    for pixel in pixels {
-        colours.insert(pixel);
-        if colours.len() >= FX.min_colours {
-            return Ok(());
-        }
-    }
-    bail!(
-        "the picture has {} colours, fewer than {}: nothing was drawn",
-        colours.len(),
-        FX.min_colours
-    )
+    png::save(&mut scene.cx, scene.window, path, FX.min_colours)
 }
 
 fn ready<T: 'static>(task: gpui::Task<T>) -> Result<T> {

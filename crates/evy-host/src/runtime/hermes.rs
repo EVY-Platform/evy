@@ -35,7 +35,8 @@ use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
-use crate::runtime::install::{self, Installed, Installer, ProgressSink};
+use crate::runtime::install::progress::ProgressSink;
+use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{

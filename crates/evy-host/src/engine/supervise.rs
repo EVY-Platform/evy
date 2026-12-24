@@ -25,7 +25,7 @@ use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::runtime::StartedRuntime;
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
 
 pub(super) enum Runtime {

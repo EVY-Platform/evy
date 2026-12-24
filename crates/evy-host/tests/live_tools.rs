@@ -22,7 +22,7 @@ use evy_host::acp::TurnOutcome;
 use evy_host::api::{Command, Event};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::log::{LogLevel, LogSink};
-use evy_host::runtime::install::ProgressSink;
+use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{RuntimeAdapter, profiles};

@@ -3,7 +3,9 @@
 #   -v files=<file>   the files to read, one per line
 #   -v layers=<file>  scripts/layers.json as `<key>\034<line in it>\034<fields...>` lines
 # Prints `file\034line\034id\034what\034advice`; the last names an advice of layers.sh, by default the id.
-# It must run on macOS awk and on mawk: no regex intervals, no \b, no gensub.
+# It must run on macOS awk, mawk and gawk: no regex intervals, no \b, no gensub. Each walks
+# `for (key in array)` in an order of its own, so nothing chosen in such a loop may depend on it, and
+# layers.sh sorts what is printed. Reading a missing element adds it: ask with `in` first.
 
 BEGIN {
     HOST = "evy-host"
@@ -11,6 +13,7 @@ BEGIN {
     DESKTOP = "evy-desktop"
     ROOT = "lib"
     while ((getline entry < files) > 0) add_file(entry)
+    for (i = 1; i < ARGC; i++) add_binary_root(ARGV[i])
     while ((getline entry < layers) > 0) {
         split(entry, field, SEP)
         if (field[1] == "order") { ranks++; rank[field[3]] = ranks; order_line[ranks] = field[2]; order_name[ranks] = field[3] }
@@ -37,10 +40,19 @@ function add_file(file,    part, name) {
     file_of[part[2], name] = file
 }
 
+# The root of a crate is src/lib.rs, or src/main.rs in a crate without one.
+function add_binary_root(file,    crate) {
+    crate = crate_of[file]
+    if (file != "crates/" crate "/src/main.rs" || (crate, "") in file_of) return
+    delete is_binary[file]
+    module_of[file] = ""
+    file_of[crate, ""] = file
+}
+
 FNR == 1 {
     in_attribute = hash = pending = skipping = in_use = has_path = 0
     depth = scopes = 0
-    scope = module_of[path]
+    scope = path in is_binary ? "" : module_of[path]
     word = before = before_that = ""
     skip_file = 0
 }
@@ -98,7 +110,7 @@ function attribute(t) {
         at = 3
         if (part_of[1] != "cfg" || !tests_only()) return
         if (!inner) pending = 1
-        else if (scopes == 0) { skip_file = 1; test_module[crate_of[path], module_of[path]] = 1 }
+        else if (scopes == 0) { skip_file = 1; add_test_module(scope) }
         return
     }
     part_of[++parts] = t
@@ -142,13 +154,16 @@ function skip(t) {
         if (t == "<") angles++
         if (t == ">" && before != "-" && before != "=") angles--
         if (t == ";") {
-            if (first == "mod") test_module[crate_of[path], join(scope, second)] = 1
+            if (first == "mod") add_test_module(join(scope, second))
             skipping = 0
         }
         if (t == "," && !is_item && angles <= 0) skipping = 0
     }
     return 1
 }
+
+# A binary's modules are not those of the library beside it.
+function add_test_module(module) { if (!(path in is_binary)) test_module[crate_of[path], module] = 1 }
 
 function join(module, name) { return module == "" ? name : module "::" name }
 
@@ -235,7 +250,9 @@ function label(module) { return module == "" ? ROOT : module }
 function top(module) { sub(/::.*/, "", module); return label(module) }
 
 END {
-    for (file in module_of) {
+    for (i = 1; i < ARGC; i++) {
+        file = ARGV[i]
+        if (file in is_binary) continue
         crate = crate_of[file]; module = module_of[file]
         if (!in_tests(crate, module)) node[crate, module] = file
     }
@@ -298,12 +315,13 @@ function check_order(    key, part, has, k) {
         if (!(order_name[k] in has)) violation("scripts/layers.json", order_line[k], "L2", "the order lists " order_name[k] ", which is no module of " HOST, "order")
 }
 
-# L3. A cycle is a largest set of modules that all reach each other.
+# L3. A cycle is a largest set of modules that all reach each other. Its members are sorted by the
+# names scripts/layers.json has for them, as layers.sh sorts those.
 function check_cycles(crate,    key, part, n, i, j, name, seen, members, size, k) {
     for (key in node) { split(key, part, SEP); if (part[1] == crate) name[++n] = part[2] }
     for (i = 2; i <= n; i++) {
         key = name[i]
-        for (j = i - 1; j > 0 && name[j] > key; j--) name[j + 1] = name[j]
+        for (j = i - 1; j > 0 && label(name[j]) > label(key); j--) name[j + 1] = name[j]
         name[j + 1] = key
     }
     for (i = 1; i <= n; i++) reach(crate, name[i])
@@ -343,7 +361,7 @@ function check_steps(    i, k, key, part, both) {
 function check_api(    i, file) {
     for (i = 1; i <= forwards; i++) {
         file = forward_file[i]
-        if (crate_of[file] == HOST && (HOST, module_of[file]) in node && top(module_of[file]) == "api")
+        if (crate_of[file] == HOST && !(file in is_binary) && (HOST, module_of[file]) in node && top(module_of[file]) == "api")
             violation(file, forward_line[i], "L4", "api passes on another module with `pub use`", "api")
     }
 }

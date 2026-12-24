@@ -17,7 +17,7 @@ use crate::api::SwitchStep;
 use crate::channel;
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::store::settings_keys;
 
 impl Core {

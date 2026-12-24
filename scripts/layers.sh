@@ -23,8 +23,8 @@
 #
 # Not covered: a call of another file's method on a type both may name is no import, so the steps of
 # the engine use each other's `Core` methods unseen, and imports to and from the hub are not listed.
-# The host's binaries (src/bin) get no L2 and no L3, because nothing imports them. A new crate gets
-# only L3. The desktop's tests/ are outside L4.
+# The binaries beside a library (src/bin, and src/main.rs) get no L2 and no L3, because nothing
+# imports them; in a crate without src/lib.rs, src/main.rs is the root. A new crate gets only L3. The desktop's tests/ are outside L4.
 #
 # scripts/layers-test.sh has a failing and a passing example of each.
 set -euo pipefail

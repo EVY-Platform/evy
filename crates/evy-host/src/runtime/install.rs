@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -27,11 +27,12 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
+pub mod progress;
 
 use crate::config::{InstallSettings, Settings};
 use crate::digest::sha256_hex;
 use crate::runtime::files::{path_text, write_atomic};
-use std::fmt;
+use progress::ProgressSink;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
@@ -1202,47 +1203,6 @@ async fn lock(path: &Path) -> Result<std::fs::File> {
     })
     .await
     .context("waiting for the installs lock")?
-}
-
-/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
-/// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
-#[derive(Clone)]
-pub struct ProgressSink {
-    f: Option<Arc<dyn Fn(String) + Send + Sync>>,
-}
-
-impl ProgressSink {
-    pub fn new(f: impl Fn(String) + Send + Sync + 'static) -> Self {
-        ProgressSink {
-            f: Some(Arc::new(f)),
-        }
-    }
-
-    pub fn discard() -> Self {
-        ProgressSink { f: None }
-    }
-
-    pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (
-            ProgressSink::new(move |s| {
-                crate::channel::tell(&tx, s);
-            }),
-            rx,
-        )
-    }
-
-    pub fn report(&self, step: impl Into<String>) {
-        if let Some(f) = &self.f {
-            f(step.into());
-        }
-    }
-}
-
-impl fmt::Debug for ProgressSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ProgressSink")
-    }
 }
 
 #[cfg(test)]

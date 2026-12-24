@@ -12,8 +12,9 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
   rule applies now, and nothing will catch you.
 - `scripts/rules.sh` prints the right fix and the wrong one with each violation. The entries of its
   rules do not repeat them: they give the reason and an example.
-- `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the default
-  branch. On the default branch itself there is nothing to compare: the pull request was the check.
+- `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the base
+  branch: the one a branch is stacked on, else the default branch. On the default branch itself there
+  is nothing to compare: the pull request was the check.
 - Changing a check, a threshold or this file needs the owner and the `rules-change` label. The
   `EVY Rules change` job fails without it; `scripts/rules-change.sh` says which files count. The job
   runs the base branch's workflow and script, so a pull request cannot edit the check it has to pass,
