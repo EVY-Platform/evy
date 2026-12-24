@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use async_trait::async_trait;
@@ -146,12 +147,12 @@ pub(crate) struct Place {
 #[derive(Debug)]
 pub(crate) struct SystemTool {
     tool: &'static str,
-    spec: &'static SystemSpec,
+    spec: Arc<SystemSpec>,
     place: Place,
 }
 
 impl SystemTool {
-    pub(crate) fn new(tool: &'static str, spec: &'static SystemSpec, place: Place) -> SystemTool {
+    pub(crate) fn new(tool: &'static str, spec: Arc<SystemSpec>, place: Place) -> SystemTool {
         SystemTool { tool, spec, place }
     }
 

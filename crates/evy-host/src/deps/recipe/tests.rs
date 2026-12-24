@@ -624,7 +624,7 @@ fn the_packaged_recipes_resolve_on_every_listed_platform() {
             )
             .unwrap();
             let values = plan.values(root.path()).unwrap();
-            assert_eq!(versions(&plan, &values).unwrap(), case.versions);
+            assert_eq!(plan.recipe.versions(&values).unwrap(), case.versions);
             for step in &plan.recipe.steps {
                 if let Step::Unpack { unpack, .. } = step {
                     values.fill(&plan.archives[unpack].0).unwrap();

@@ -12,7 +12,7 @@ pub mod recipe;
 pub(crate) mod system;
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_contracts::runtime_names::RuntimeKind;
@@ -99,7 +99,7 @@ enum ProviderKind {
 #[derive(Debug)]
 enum Install {
     Recipe(Box<Plan>),
-    System(Box<SystemSpec>),
+    System(Arc<SystemSpec>),
 }
 
 #[derive(Debug)]
@@ -194,9 +194,9 @@ impl Registry {
     }
 
     /// How the `system` provider finds and installs `tool`.
-    pub(crate) fn system(&self, tool: &str) -> Result<&SystemSpec> {
+    pub(crate) fn system(&self, tool: &str) -> Result<Arc<SystemSpec>> {
         match &self.tool(tool)?.install {
-            Install::System(spec) => Ok(spec),
+            Install::System(spec) => Ok(spec.clone()),
             Install::Recipe(_) => bail!("{tool} has no official installer"),
         }
     }
@@ -224,7 +224,7 @@ impl Tool {
             }
             ProviderKind::System => {
                 let spec = SystemSpec::parse(spec).with_context(|| format!("{name}'s spec"))?;
-                Install::System(Box::new(spec))
+                Install::System(Arc::new(spec))
             }
         };
         Ok(Tool {

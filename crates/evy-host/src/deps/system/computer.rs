@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -209,8 +209,7 @@ impl Computer {
             settings,
             host: HostEnvironment::from_vars([("PATH".into(), environment::search_path())]),
         };
-        // A tool keeps its spec for good, as the registry does.
-        let spec = Box::leak(Box::new(SystemSpec::parse(&text).unwrap()));
+        let spec = Arc::new(SystemSpec::parse(&text).unwrap());
         SystemTool::new(OLLAMA, spec, place)
     }
 

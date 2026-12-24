@@ -22,12 +22,14 @@ use serde_json::Value;
 
 pub(crate) mod app;
 mod checks;
+mod values;
 
 use crate::config::{InstallSettings, Settings};
 use crate::deps::progress::ProgressSink;
 use crate::deps::{command, download};
 use crate::digest::sha256_hex;
-use crate::disk::{path_text, write_atomic};
+use crate::disk::{blocking, write_atomic};
+use values::Values;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 
@@ -162,6 +164,14 @@ struct Recipe {
     /// Read by the adapter ([`launch_section`]).
     #[serde(rename = "launch")]
     _launch: serde::de::IgnoredAny,
+}
+
+impl Recipe {
+    fn versions(&self, values: &Values) -> Result<BTreeMap<String, String>> {
+        (self.versions.iter())
+            .map(|(k, v)| Ok((k.clone(), values.fill(v)?)))
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -365,7 +375,14 @@ impl Plan {
         let identity = sha256_hex(
             &serde_json::to_vec(&identity_input).context("encoding the install identity")?,
         );
-        let mut plan = Plan {
+        let values = Values::new(
+            &toolchain.values,
+            &recipe.inputs,
+            toolchain.short_chars,
+            Path::new(""),
+        )?;
+        Ok(Plan {
+            versions: recipe.versions(&values)?,
             name: name.to_owned(),
             label: label.to_owned(),
             identity,
@@ -374,10 +391,7 @@ impl Plan {
             toolchain_values: toolchain.values.clone(),
             short_chars: toolchain.short_chars,
             identity_chars: toolchain.layout.identity_chars,
-            versions: BTreeMap::new(),
-        };
-        plan.versions = versions(&plan, &plan.values(Path::new(""))?)?;
-        Ok(plan)
+        })
     }
 
     pub fn versions(&self) -> &BTreeMap<String, String> {
@@ -399,82 +413,12 @@ impl Plan {
     }
 
     fn values(&self, root: &Path) -> Result<Values> {
-        let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
-        known.insert("root".to_owned(), path_text(root)?.to_owned());
-        known.extend(self.recipe.inputs.clone());
-        // Inputs may name each other; each pass resolves one more level.
-        for _ in 0..=self.recipe.inputs.len() {
-            let snapshot: Vec<(String, String)> =
-                known.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            for value in known.values_mut() {
-                *value = fill_pairs(value, &snapshot);
-            }
-        }
-        let shorts: Vec<(String, String)> = known
-            .iter()
-            .map(|(k, v)| {
-                (
-                    format!("{k}|short"),
-                    v.chars().take(self.short_chars).collect(),
-                )
-            })
-            .collect();
-        let mut pairs: Vec<(String, String)> = known.into_iter().collect();
-        pairs.extend(shorts);
-        let values = Values { pairs };
-        for value in &values.pairs {
-            values.check_filled(&value.1)?;
-        }
-        Ok(values)
-    }
-}
-
-fn fill_pairs(template: &str, pairs: &[(String, String)]) -> String {
-    pairs
-        .iter()
-        .fold(template.to_owned(), |text, (name, value)| {
-            text.replace(&format!("{{{name}}}"), value)
-        })
-}
-
-#[derive(Clone, Debug)]
-struct Values {
-    pairs: Vec<(String, String)>,
-}
-
-impl Values {
-    fn fill(&self, template: &str) -> Result<String> {
-        let text = fill_pairs(template, &self.pairs);
-        self.check_filled(&text)?;
-        Ok(text)
-    }
-
-    fn check_filled(&self, text: &str) -> Result<()> {
-        for (name, _) in &self.pairs {
-            ensure!(
-                !text.contains(&format!("{{{name}}}")),
-                "{text:?} still names {{{name}}}"
-            );
-        }
-        Ok(())
-    }
-
-    fn fill_json(&self, value: &Value) -> Result<Value> {
-        Ok(match value {
-            Value::String(text) => Value::String(self.fill(text)?),
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|v| self.fill_json(v))
-                    .collect::<Result<_>>()?,
-            ),
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| Ok((k.clone(), self.fill_json(v)?)))
-                    .collect::<Result<_>>()?,
-            ),
-            other => other.clone(),
-        })
+        Values::new(
+            &self.toolchain_values,
+            &self.recipe.inputs,
+            self.short_chars,
+            root,
+        )
     }
 }
 
@@ -668,7 +612,7 @@ impl Installer {
         let marker = Marker {
             identity: plan.identity.clone(),
             root: dir.clone(),
-            versions: versions(plan, &values).unwrap(),
+            versions: plan.recipe.versions(&values).unwrap(),
         };
         write_atomic(
             &dir.join(&TOOLCHAIN.layout.marker),
@@ -827,7 +771,7 @@ impl Installer {
         let marker = Marker {
             identity: plan.identity.clone(),
             root: dir.to_path_buf(),
-            versions: versions(plan, &values)?,
+            versions: plan.recipe.versions(&values)?,
         };
         let text = serde_json::to_vec_pretty(&marker).context("encoding the install marker")?;
         write_atomic(&dir.join(&TOOLCHAIN.layout.marker), &text)
@@ -895,14 +839,6 @@ impl Installer {
     async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
         command::run(&self.settings, argv, cwd, env).await
     }
-}
-
-fn versions(plan: &Plan, values: &Values) -> Result<BTreeMap<String, String>> {
-    plan.recipe
-        .versions
-        .iter()
-        .map(|(k, v)| Ok((k.clone(), values.fill(v)?)))
-        .collect()
 }
 
 fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
@@ -997,7 +933,7 @@ fn make_writable(dir: &Path) {
 /// Holds the installs lock until dropped; waits for another holder.
 async fn lock(path: &Path) -> Result<std::fs::File> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    blocking("waiting for the installs lock", move || {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1009,7 +945,6 @@ async fn lock(path: &Path) -> Result<std::fs::File> {
         Ok(file)
     })
     .await
-    .context("waiting for the installs lock")?
 }
 
 #[cfg(test)]
