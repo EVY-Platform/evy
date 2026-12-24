@@ -4,6 +4,9 @@
 //! Events and snapshots reach the view apart, so a message can leave that list before the event that
 //! says what became of it, or stay in it after. The view keeps the ids those events told of.
 
+use std::iter;
+
+use evy_contracts::runtime_names::Feature;
 use evy_host::api::{Command, HostSnapshot, PromptRefusal, WaitingPrompt};
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
@@ -40,27 +43,25 @@ impl ChatView {
     }
 
     pub(super) fn waiting_rows(&self) -> impl Iterator<Item = Row> {
-        let mut note = self.cannot_steer_note();
-        self.visible_waiting().map(move |prompt| {
+        // The first row says it for all of them.
+        let notes = iter::once(self.cannot_steer_note()).chain(iter::repeat(None));
+        self.visible_waiting().zip(notes).map(|(prompt, note)| {
             let id = prompt.message_id.as_str();
             let waiting = Waiting {
                 message_id: id.to_owned().into(),
-                note: note.take_if(|(noted, _)| noted == id).map(|(_, note)| note),
+                note,
             };
             my_row(id, &prompt.text, false, Some(waiting))
         })
     }
 
-    /// The first message shown that the running task cannot take, and what its mark says of that.
-    fn cannot_steer_note(&self) -> Option<(String, SharedString)> {
+    /// What a waiting message's mark says when the open chat's task is mine and its runtime takes no
+    /// message while it runs.
+    fn cannot_steer_note(&self) -> Option<SharedString> {
         let turn = self.snapshot.active_turn.as_ref()?;
-        let first = (self.visible_waiting())
-            .find(|prompt| turn.cannot_steer.contains(&prompt.message_id))?;
-        let note = format!(
-            "{} can't be corrected mid-task",
-            turn.runtime.display_name()
-        );
-        Some((first.message_id.clone(), note.into()))
+        let mine = self.open.as_deref() == Some(turn.conversation_id.as_str()) && !turn.scheduled;
+        (mine && !turn.runtime.supports(Feature::Steering))
+            .then(|| format!("{} can't be corrected mid-task", turn.runtime).into())
     }
 
     /// Takes the next snapshot. An id in `told` is done with once a snapshot is without its message

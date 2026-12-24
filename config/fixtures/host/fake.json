@@ -28,7 +28,6 @@
       "state_dir": "EVY_FAKE_STATE_DIR",
       "name": "EVY_FAKE_NAME",
       "chunk_delay_ms": "EVY_FAKE_CHUNK_DELAY_MS",
-      "no_close": "EVY_FAKE_NO_CLOSE",
       "ignore_eof": "EVY_FAKE_IGNORE_EOF"
     },
     "exit_codes": {

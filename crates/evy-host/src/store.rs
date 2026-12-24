@@ -43,7 +43,8 @@ use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
-    use evy_contracts::STORAGE;
+    use evy_contracts::runtime_names::RuntimeKind;
+    use evy_contracts::{STORAGE, fill};
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -51,6 +52,12 @@ pub mod settings_keys {
 
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
+    }
+
+    /// The install EVY rebuilt because its agent did not fit, until that agent runs.
+    pub fn reinstalled(kind: RuntimeKind) -> String {
+        let key = &STORAGE.settings_keys.reinstalled;
+        fill(key, &[("runtime", kind.as_str())])
     }
 }
 
@@ -505,6 +512,13 @@ impl Store {
             params![key, value],
         )
         .with_context(|| format!("saving setting {key}"))?;
+        Ok(())
+    }
+
+    pub fn remove_setting(&self, key: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM settings WHERE key = ?1", [key])
+            .with_context(|| format!("removing setting {key}"))?;
         Ok(())
     }
 

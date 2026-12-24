@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use evy_contracts::RPC;
 use evy_contracts::runtime_names::Feature;
+use evy_contracts::{ACP, RPC};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -61,23 +61,38 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// The agent did not advertise a feature EVY needs of its runtime.
+/// The installed agent is not the build EVY needs, so only another install can help.
 #[derive(Clone, Debug)]
-pub struct MissingFeature {
-    pub feature: Feature,
+pub struct UnfitInstall {
     /// The agent, as it names itself.
     pub agent: String,
+    pub why: Unfit,
 }
 
-impl fmt::Display for MissingFeature {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// It speaks this version of the protocol and not EVY's.
+    Protocol(u32),
+    /// It does not advertise a feature EVY needs of its runtime.
+    Lacks(Feature),
+}
+
+impl fmt::Display for UnfitInstall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} did not advertise {}, which EVY requires",
-            self.agent,
-            self.feature.as_str()
-        )
+        let UnfitInstall { agent, why } = self;
+        match why {
+            Unfit::Protocol(version) => write!(
+                f,
+                "{agent} speaks ACP protocol version {version}, EVY needs {}",
+                ACP.protocol_version
+            ),
+            Unfit::Lacks(feature) => write!(
+                f,
+                "{agent} did not advertise {}, which EVY requires",
+                feature.as_str()
+            ),
+        }
     }
 }
 
-impl std::error::Error for MissingFeature {}
+impl std::error::Error for UnfitInstall {}

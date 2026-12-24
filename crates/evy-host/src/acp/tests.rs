@@ -237,7 +237,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             closed_rx,
             kill: CancellationToken::new(),
             pid: None,
-            features: Vec::new(),
+            features: Feature::ALL.to_vec(),
             log: log.clone(),
         },
         dispatcher: Dispatcher {

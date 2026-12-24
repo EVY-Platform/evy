@@ -59,6 +59,17 @@ fn the_end_of_a_prompt_waits_for_the_answer_to_its_steer() {
 }
 
 #[test]
+fn a_connection_that_did_not_need_steering_does_not_steer() {
+    let session = &FX.permission.session;
+    let mut w = wire();
+    w.conn.features = vec![Feature::SessionLoad];
+    let (mut stream, _) = w.prompt(session);
+    assert!(!w.conn.steer(session, TEXT));
+    assert!(w.written().is_empty());
+    assert_eq!(seen(&mut stream), []);
+}
+
+#[test]
 fn a_steer_is_refused_when_the_connection_closes() {
     let reason = &FX.permission.close_reason;
     let mut s = sent();

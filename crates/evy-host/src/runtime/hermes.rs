@@ -561,6 +561,11 @@ impl RuntimeAdapter for HermesAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        let plan = install::packaged(RuntimeKind::Hermes)?;
+        self.installer.condemn(plan).await
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
@@ -593,10 +598,7 @@ impl RuntimeAdapter for HermesAdapter {
                 self.stop_gateway(),
             )
             .await;
-        let (conn, info) = match ready {
-            Ok(ready) => ready,
-            Err(e) => return Err(self.installer.after_failed_start(self.kind(), e).await),
-        };
+        let (conn, info) = ready?;
         Ok(StartedRuntime {
             conn,
             info,

@@ -19,7 +19,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
-use evy_contracts::runtime_names::{Feature, RuntimeKind, ToolGroup};
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_contracts::schedule::{Frequency, Recurrence, Schedule};
 use evy_contracts::utc::format_utc_ms;
 use evy_contracts::{Denial, MCP, RPC, fill};
@@ -238,11 +238,11 @@ struct Backoff {
 }
 
 impl Backoff {
-    fn hooks(&self, delay: Duration) -> EngineHooks {
-        EngineHooks {
-            restart_backoff: Some(vec![delay; self.attempts]),
-            ..EngineHooks::default()
-        }
+    /// A host that restarts its runtime after `delay` each time.
+    fn opts(&self, delay: Duration) -> Opts {
+        let mut opts = Opts::default();
+        opts.hooks.restart_backoff = Some(vec![delay; self.attempts]);
+        opts
     }
 }
 

@@ -5,6 +5,7 @@
 //! prompt makes the agent do is on [`FakeKeywords`], and the session files the two share are on
 //! [`FakeSessionFiles`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -43,7 +44,7 @@ pub struct FakeResource {
     pub permission: FakePermission,
     pub hook: FakeHook,
     /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
-    pub streams: std::collections::BTreeMap<RuntimeKind, evy_contracts::runtime_names::StreamFacts>,
+    pub streams: BTreeMap<RuntimeKind, evy_contracts::runtime_names::StreamFacts>,
 }
 
 /// What the agent's stand-in hook checks and runs.
@@ -51,9 +52,9 @@ pub struct FakeResource {
 #[serde(deny_unknown_fields)]
 pub struct FakeHook {
     /// The call `checked_call` checks, by runtime.
-    pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    pub calls: BTreeMap<RuntimeKind, FakeHookCall>,
     /// The command `checked_question_other` checks, by runtime.
-    pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    pub commands: BTreeMap<RuntimeKind, FakeHookCall>,
     pub unchecked: FakeUnchecked,
     pub steps: FakeSteps,
 }
@@ -166,7 +167,6 @@ pub struct FakeAgentEnv {
     pub state_dir: String,
     pub name: String,
     pub chunk_delay_ms: String,
-    pub no_close: String,
     pub ignore_eof: String,
 }
 
@@ -178,11 +178,12 @@ pub struct FakeExitCodes {
 }
 
 /// What the agent answers a `_session/steering` request while a turn runs. With none running it
-/// answers `promptRequired`. An agent started without one of these does not have the method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// answers `promptRequired`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FakeSteering {
     /// `injected`: the running turn takes the message.
+    #[default]
     Takes,
     /// `failed`.
     Refuses,
@@ -474,7 +475,9 @@ struct Knobs {
     refuse_settings: bool,
     fail_prepare: usize,
     fail_start: usize,
-    omit_steering: usize,
+    /// How many of the next agents lack each feature.
+    omit: BTreeMap<Feature, usize>,
+    other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
     corrupt_import: usize,
@@ -483,8 +486,7 @@ struct Knobs {
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
     skip_attach: bool,
-    /// `None`: as the contract says of the runtime it stands in for.
-    steering: Option<FakeSteering>,
+    steering: FakeSteering,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -504,6 +506,7 @@ pub struct FakeAdapter {
     starts: AtomicUsize,
     stops: AtomicUsize,
     cleanups: AtomicUsize,
+    condemns: AtomicUsize,
     knobs: Mutex<Knobs>,
     acp: AcpSettings,
     context_window: u64,
@@ -527,6 +530,7 @@ impl FakeAdapter {
             starts: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
+            condemns: AtomicUsize::new(0),
             knobs: Mutex::new(Knobs::default()),
             acp: Settings::defaults().engine().acp.clone(),
             context_window: Settings::defaults().model().ollama_context(),
@@ -566,9 +570,14 @@ impl FakeAdapter {
         self.knobs().fail_start += n;
     }
 
-    /// The next `n` agents do not advertise steering, whatever the contract says.
-    pub fn omit_steering_on_next_starts(&self, n: usize) {
-        self.knobs().omit_steering += n;
+    /// The next `n` agents lack `feature`, whatever the contract says.
+    pub fn omit_on_next_starts(&self, feature: Feature, n: usize) {
+        *self.knobs().omit.entry(feature).or_default() += n;
+    }
+
+    /// The next `n` agents speak a version of the protocol that EVY does not.
+    pub fn speak_other_protocol_on_next_starts(&self, n: usize) {
+        self.knobs().other_protocol += n;
     }
 
     pub fn fail_next_import(&self) {
@@ -605,7 +614,7 @@ impl FakeAdapter {
 
     /// What agents started from now on do with a steering message.
     pub fn set_steering(&self, steering: FakeSteering) {
-        self.knobs().steering = Some(steering);
+        self.knobs().steering = steering;
     }
 
     /// The next session opens end as `opens` says, one each, in a running agent too. Opens
@@ -697,6 +706,11 @@ impl FakeAdapter {
         self.cleanups.load(Ordering::SeqCst)
     }
 
+    /// Calls to `condemn_install`: how often the engine asked for a rebuild.
+    pub fn condemns(&self) -> usize {
+        self.condemns.load(Ordering::SeqCst)
+    }
+
     pub fn imports(&self) -> Vec<FakeImport> {
         self.knobs().imports.clone()
     }
@@ -779,6 +793,11 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        self.condemns.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         if take(&mut self.knobs().fail_start) {
@@ -797,16 +816,16 @@ impl RuntimeAdapter for FakeAdapter {
         cmd.envs(hook.env());
         {
             let mut knobs = self.knobs();
-            let omitted = take(&mut knobs.omit_steering);
-            let steering = knobs
-                .steering
-                .or_else(|| (self.kind.supports(Feature::Steering)).then_some(FakeSteering::Takes));
-            if let Some(steering) = steering.filter(|_| !omitted) {
-                cmd.arg("--steering")
-                    .arg(evy_contracts::wire_name(&steering));
+            cmd.arg("--steering")
+                .arg(evy_contracts::wire_name(&knobs.steering));
+            for feature in Feature::ALL {
+                let omitted = knobs.omit.get_mut(&feature).is_some_and(take);
+                if omitted || !self.kind.supports(feature) {
+                    cmd.arg("--without").arg(feature.as_str());
+                }
             }
-            if !self.kind.supports(Feature::SessionClose) {
-                cmd.arg("--no-close");
+            if take(&mut knobs.other_protocol) {
+                cmd.arg("--other-protocol");
             }
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");

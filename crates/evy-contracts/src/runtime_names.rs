@@ -31,7 +31,7 @@ crate::wire_enum! {
         Steering => "steering",
         /// `session/close`.
         SessionClose => "session_close",
-        /// `session/load`, which reopens a chat after a restart or an import.
+        /// `session/load`, which reopens a chat after a restart or an import. Every runtime has it.
         SessionLoad => "session_load",
     }
 }
@@ -197,6 +197,13 @@ impl RuntimesContract {
                     feature.as_str()
                 );
             }
+            // Every import and every restart loads a session. It is declared so that the
+            // handshake checks that the agent can.
+            ensure!(
+                self.features[&kind][&Feature::SessionLoad],
+                "{kind:?} must have the feature {}: EVY cannot run a runtime without it",
+                Feature::SessionLoad.as_str()
+            );
         }
         placeholders(&self.mcp_tools.name, &["server"])?;
         ensure!(
@@ -266,6 +273,20 @@ mod tests {
                 let error = validated(&silent).unwrap_err().to_string();
                 assert!(error.contains(feature.as_str()), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_load_sessions_is_rejected() {
+        for kind in RuntimeKind::ALL {
+            let mut json: serde_json::Value = serde_json::from_str(RUNTIMES_JSON).unwrap();
+            json["features"][kind.as_str()]["session_load"] = false.into();
+            let contract = RuntimesContract::deserialize(&json).unwrap();
+            let error = contract.validate().unwrap_err().to_string();
+            assert!(
+                error.contains("must have the feature session_load"),
+                "{error}"
+            );
         }
     }
 }

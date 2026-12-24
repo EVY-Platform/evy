@@ -7,8 +7,8 @@
 //!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. `RestartRuntime` resets the counter.
-//! - **Repair:** an agent that lacks a feature the contract gives its runtime is reinstalled once,
-//!   then the runtime fails ([`Core::repair`]).
+//! - **Repair:** a runtime whose agent is not the build EVY needs ([`UnfitInstall`]) is reinstalled
+//!   once, then fails ([`Core::repair`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,14 +21,15 @@ use tokio::time::Instant;
 use super::switch_state::Switch;
 use super::texts::TEXT;
 use super::turn_state::TurnEnd;
-use super::{Core, TaskMsg};
-use crate::acp::{AcpConnection, MissingFeature, Stopped};
+use super::{Core, Exit, TaskMsg};
+use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
-use crate::runtime::StartedRuntime;
 use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
+use crate::runtime::{RuntimeAdapter, StartedRuntime};
+use crate::store::{Store, settings_keys};
 
 pub(super) enum Runtime {
     Stopped,
@@ -67,17 +68,27 @@ pub(super) enum StartReason {
     RollBack,
 }
 
+/// What a launch does before it starts the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preparation {
+    Skip,
+    /// [`RuntimeAdapter::prepare`].
+    Ensure,
+    /// Prepares an install it marked for a rebuild ([`Core::repair`]).
+    Reinstall,
+}
+
 /// What follows a stop.
 pub(super) enum AfterStop {
     /// The runtime stays failed for a reason of EVY's own ([`Core::stop_runtime_itself`]), told
     /// with how the stop went.
     Fail { why: String },
-    /// `kind` starts, prepared first when `prepare`. A stop that failed starts nothing in a
-    /// switch: the old runtime may still be running.
+    /// `kind` starts, after `preparation`. A stop that failed starts nothing in a switch: the old
+    /// runtime may still be running.
     Start {
         kind: RuntimeKind,
         reason: StartReason,
-        prepare: bool,
+        preparation: Preparation,
     },
 }
 
@@ -188,7 +199,7 @@ impl Core {
             AfterStop::Start {
                 kind,
                 reason,
-                prepare,
+                preparation,
             } => match cleanup {
                 // A switch must not start the target while the old runtime may still be
                 // running: the selection would move to the target and quitting would stop only
@@ -201,38 +212,40 @@ impl Core {
                         let line = format!("stopping {stopped_kind}: {e}");
                         self.log.warn(Component::Engine, line);
                     }
-                    self.launch(kind, reason, prepare);
+                    self.launch(kind, reason, preparation);
                 }
             },
         }
     }
 
-    /// Starts `kind` (prepared first when `prepare`) in a task of its own.
-    pub(super) fn launch(&mut self, kind: RuntimeKind, why: StartReason, prepare: bool) {
+    /// Starts `kind`, after `preparation`, in a task of its own.
+    pub(super) fn launch(&mut self, kind: RuntimeKind, why: StartReason, preparation: Preparation) {
+        let prepares = preparation != Preparation::Skip;
         let op = self.next_op();
         self.show_starting(kind);
         self.runtime = Runtime::Starting {
             op,
             why,
-            step: prepare.then(|| preparing(kind)),
+            step: prepares.then(|| preparing(kind)),
         };
 
         let target = self.adapter(kind);
         let hook = self.issue_hook(kind);
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
+        let store = self.store.clone();
         let work = async move {
             // Every start passes here, a rollback to a runtime that never ran included.
             if let Err(e) = target.check_settings() {
                 let result = Err(e.context(format!("preparing {kind}")));
                 return TaskMsg::Started { op, result };
             }
-            if prepare {
+            if prepares {
                 let progress_tx = tx.clone();
                 let progress = ProgressSink::new(move |step| {
                     channel::tell(&progress_tx, TaskMsg::Progress { op, step });
                 });
-                if let Err(e) = target.prepare(&progress).await {
+                if let Err(e) = prepare(&*target, preparation, &store, &progress).await {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
@@ -294,25 +307,17 @@ impl Core {
         if result.is_err() {
             self.forget_hook();
         }
-        let missing = (result.as_ref().err())
-            .and_then(|e| e.downcast_ref::<MissingFeature>())
+        let unfit = (result.as_ref().err())
+            .and_then(|e| e.downcast_ref::<UnfitInstall>())
             .cloned();
-        let result = match missing {
-            Some(missing) if self.reinstalled != Some(self.kind) => {
-                self.repair(&missing, why);
-                return;
-            }
-            Some(missing) => {
-                let kind = self.kind;
-                let e =
-                    anyhow!("{missing} of {kind}. EVY reinstalled {kind} and it still does not.");
-                if why == StartReason::Supervised {
-                    self.fail_start(&e);
-                    return;
-                }
-                Err(e)
-            }
+        let result = match unfit {
             None => result,
+            Some(unfit) => match self.beyond_repair(&unfit) {
+                None => return self.repair(&unfit, why),
+                // Starting the same build again would not help.
+                Some(e) if why == StartReason::Supervised => return self.fail_start(&e),
+                Some(e) => Err(e),
+            },
         };
         match why {
             StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
@@ -332,16 +337,43 @@ impl Core {
         }
     }
 
-    /// Prepares and starts the runtime again, for `why`. Its adapter marked the install for a
-    /// rebuild before it reported `missing`, so preparing reinstalls it.
-    fn repair(&mut self, missing: &MissingFeature, why: StartReason) {
+    /// Why the runtime, whose agent is `unfit`, is not reinstalled: it was, and has not run since.
+    /// `None` when it can be.
+    fn beyond_repair(&self, unfit: &UnfitInstall) -> Option<anyhow::Error> {
         let kind = self.kind;
-        self.log.warn(
-            Component::Engine,
-            format!("{missing} of {kind}; reinstalling {kind}"),
-        );
-        self.reinstalled = Some(kind);
-        self.launch(kind, why, true);
+        match self.reinstalled(kind) {
+            Ok(false) => None,
+            Ok(true) => Some(anyhow!(
+                "{unfit}. EVY reinstalled {kind} and it still does not fit."
+            )),
+            Err(e) => Some(e.context(unfit.to_string())),
+        }
+    }
+
+    /// Reinstalls the runtime, whose agent is `unfit`, and starts it again, for `why`.
+    fn repair(&mut self, unfit: &UnfitInstall, why: StartReason) {
+        let kind = self.kind;
+        self.log
+            .warn(Component::Engine, format!("{unfit}; reinstalling {kind}"));
+        self.launch(kind, why, Preparation::Reinstall);
+    }
+
+    /// Whether EVY reinstalled `kind` because its agent did not fit, and it has not run since. An
+    /// install of other pins is another one.
+    fn reinstalled(&self, kind: RuntimeKind) -> Result<bool> {
+        let saved = self.store.get_setting(&settings_keys::reinstalled(kind));
+        let saved = saved.context("reading what EVY reinstalled")?;
+        Ok(saved.is_some_and(|install| install == self.adapter(kind).describe().install))
+    }
+
+    /// The runtime runs, so its install fits. Stops the host if that cannot be saved: a later
+    /// repair would not be made.
+    fn forget_reinstall(&mut self) {
+        let key = settings_keys::reinstalled(self.kind);
+        if let Err(e) = self.store.remove_setting(&key) {
+            self.log.error(Component::Engine, format!("{e:#}"));
+            self.stop = Some(Exit::Abort("a finished reinstall could not be saved"));
+        }
     }
 
     fn fail_start(&mut self, error: &anyhow::Error) {
@@ -351,7 +383,7 @@ impl Core {
     }
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
-        self.reinstalled = None;
+        self.forget_reinstall();
         let StartedRuntime {
             conn,
             info,
@@ -448,9 +480,17 @@ impl Core {
                 Component::Engine,
                 format!("restarting {} after it stopped", self.kind),
             );
-            // An install marked for a rebuild that did not end yet is only built by preparing.
-            let prepare = self.reinstalled == Some(self.kind);
-            self.launch(self.kind, StartReason::Supervised, prepare);
+            // A rebuild that failed is tried again, which only preparing does.
+            let reinstalled = match self.reinstalled(self.kind) {
+                Ok(reinstalled) => reinstalled,
+                Err(e) => return self.fail_start(&e),
+            };
+            let preparation = if reinstalled {
+                Preparation::Ensure
+            } else {
+                Preparation::Skip
+            };
+            self.launch(self.kind, StartReason::Supervised, preparation);
         }
     }
 
@@ -476,10 +516,9 @@ impl Core {
         let restart = AfterStop::Start {
             kind,
             reason: StartReason::Manual,
-            prepare: true,
+            preparation: Preparation::Ensure,
         };
         self.restart_failures = 0;
-        self.reinstalled = None;
         self.snap.runtime.restart_count = 0;
         if let Runtime::Stopping { then, .. } = &mut self.runtime {
             *then = restart;
@@ -509,7 +548,7 @@ impl Core {
                 then:
                     AfterStop::Start {
                         kind,
-                        prepare: true,
+                        preparation: Preparation::Ensure,
                         ..
                     },
                 ..
@@ -540,6 +579,26 @@ impl Core {
 /// The step the owner is shown until `kind`'s own preparation names one.
 fn preparing(kind: RuntimeKind) -> String {
     format!("preparing {kind}…")
+}
+
+/// Does what `preparation` says for `target`, which is about to start.
+async fn prepare(
+    target: &dyn RuntimeAdapter,
+    preparation: Preparation,
+    store: &Store,
+    progress: &ProgressSink,
+) -> Result<()> {
+    match preparation {
+        Preparation::Skip => return Ok(()),
+        Preparation::Ensure => {}
+        Preparation::Reinstall => {
+            target.condemn_install().await?;
+            // Only once the install is marked: a host that dies in between reinstalls again.
+            let key = settings_keys::reinstalled(target.kind());
+            store.set_setting(&key, &target.describe().install)?;
+        }
+    }
+    target.prepare(progress).await
 }
 
 fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {

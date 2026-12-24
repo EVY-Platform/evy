@@ -4,13 +4,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use anyhow::{Context as _, Error, Result, anyhow, ensure};
-use evy_contracts::runtime_names::RuntimeKind;
+use anyhow::{Context as _, Result, ensure};
 
-use super::{
-    Installer, MinimumCheck, Plan, TOOLCHAIN, Values, command_output, lock, packaged, remove_path,
-};
-use crate::acp::MissingFeature;
+use super::{Installer, MinimumCheck, Plan, TOOLCHAIN, Values, command_output, lock, remove_path};
 
 impl Installer {
     /// Runs `plan`'s `install_checks` on the install in `dir`.
@@ -60,28 +56,11 @@ impl Installer {
 
     /// Marks the install of `plan` for a rebuild: without its marker the next
     /// [`Installer::ensure`] builds it again.
-    pub(super) async fn condemn(&self, plan: &Plan) -> Result<()> {
+    pub(crate) async fn condemn(&self, plan: &Plan) -> Result<()> {
         let this = self.absolute()?;
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
         remove_path(&plan.dir(&this.installs).join(&TOOLCHAIN.layout.marker))
             .with_context(|| format!("marking {}'s install for a rebuild", plan.label))
-    }
-
-    /// The `error` a start of `kind` failed with. If its agent lacks a feature EVY needs, the
-    /// install is marked for a rebuild first; [`MissingFeature`] stays in the answer only if that
-    /// worked, so it always means that preparing `kind` again reinstalls it.
-    pub(crate) async fn after_failed_start(&self, kind: RuntimeKind, error: Error) -> Error {
-        if error.downcast_ref::<MissingFeature>().is_none() {
-            return error;
-        }
-        let condemned = match packaged(kind) {
-            Ok(plan) => self.condemn(plan).await,
-            Err(e) => Err(e),
-        };
-        match condemned {
-            Ok(()) => error,
-            Err(e) => anyhow!("{error:#}; {e:#}"),
-        }
     }
 }
 

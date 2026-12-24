@@ -200,7 +200,7 @@ fn acp_settings() -> evy_host::config::AcpSettings {
 }
 
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
-    spawn_needing(state_dir, extra, &[]).await
+    spawn_needing(state_dir, extra, &[Feature::SessionLoad]).await
 }
 
 async fn spawn_needing(state_dir: &Path, extra: &[&str], needs: &[Feature]) -> Agent {
@@ -332,7 +332,7 @@ async fn cancel_yields_cancelled() {
 #[tokio::test]
 async fn list_and_close_sessions() {
     let dir = tempfile::tempdir().unwrap();
-    let a = spawn_needing(dir.path(), &[], &[Feature::SessionClose]).await;
+    let a = spawn_needing(dir.path(), &[], &Feature::ALL).await;
     let s1 = a.conn.new_session(&FX.cwd).await.unwrap();
     let s2 = a.conn.new_session(&FX.cwd).await.unwrap();
     assert_ne!(s1, s2);

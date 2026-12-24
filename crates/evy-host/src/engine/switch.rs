@@ -12,7 +12,7 @@ use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 
 use super::switch_state::Switch;
-use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
+use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::api::SwitchStep;
 use crate::channel;
 use crate::config::Component;
@@ -153,7 +153,7 @@ impl Core {
         let start = AfterStop::Start {
             kind: to,
             reason: StartReason::Switch,
-            prepare: false,
+            preparation: Preparation::Skip,
         };
         self.stop(conn, from, start);
     }
@@ -217,7 +217,7 @@ impl Core {
         let start = AfterStop::Start {
             kind: from,
             reason: StartReason::RollBack,
-            prepare: false,
+            preparation: Preparation::Skip,
         };
         self.stop(target_conn, to, start);
     }

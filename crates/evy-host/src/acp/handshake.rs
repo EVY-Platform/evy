@@ -1,4 +1,4 @@
-//! `initialize`: what EVY says about itself, and what the agent answers.
+//! `initialize`: what EVY says about itself, what the agent answers, and what EVY then uses of it.
 
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
@@ -7,6 +7,8 @@ use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, APP_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::error::{Unfit, UnfitInstall};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -20,6 +22,36 @@ pub struct AgentInfo {
     /// The features the agent says it has. EVY uses those the contract gives its runtime
     /// (`RuntimeKind::features`).
     pub advertised: Vec<Feature>,
+}
+
+impl AgentInfo {
+    /// Whether this agent, started as `program`, is one EVY can use when it `needs` those features.
+    pub(super) fn fits(&self, needs: &[Feature], program: &str) -> Result<(), UnfitInstall> {
+        let why = if self.protocol_version == u32::from(ACP.protocol_version) {
+            let missing = needs.iter().find(|f| !self.advertised.contains(f));
+            missing.map(|feature| Unfit::Lacks(*feature))
+        } else {
+            Some(Unfit::Protocol(self.protocol_version))
+        };
+        let Some(why) = why else {
+            return Ok(());
+        };
+        let agent = if self.name.is_empty() {
+            program
+        } else {
+            &self.name
+        };
+        Err(UnfitInstall {
+            agent: agent.to_owned(),
+            why,
+        })
+    }
+
+    /// The features the agent advertises that EVY does not use, when it uses `needs`.
+    pub fn unused(&self, needs: &[Feature]) -> Vec<Feature> {
+        let advertised = self.advertised.iter().copied();
+        advertised.filter(|f| !needs.contains(f)).collect()
+    }
 }
 
 pub(super) fn initialize_request() -> InitializeRequest {

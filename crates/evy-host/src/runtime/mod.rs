@@ -156,6 +156,11 @@ pub trait RuntimeAdapter: Send + Sync {
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
+    /// agent that `start` found to be no build EVY can use
+    /// ([`UnfitInstall`](crate::acp::UnfitInstall)).
+    async fn condemn_install(&self) -> Result<()>;
+
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
     async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
 

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::import::{import_spec, imported, message_uid};
 use super::*;
-use crate::acp::MissingFeature;
+use crate::acp::{Unfit, UnfitInstall};
 use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
@@ -653,9 +653,10 @@ async fn acp_starts_once_while_the_gateway_becomes_ready() {
     }
 }
 
-/// The gateway is stopped with the start that failed, and the next `prepare` reinstalls Hermes.
+/// The gateway is stopped with the start that failed. The install stays until the engine condemns
+/// it.
 #[tokio::test]
-async fn an_acp_that_cannot_load_sessions_fails_the_start_and_condemns_the_install() {
+async fn an_acp_that_cannot_load_sessions_is_unfit_and_can_be_condemned() {
     let bin = &FX.fake_bin;
     let tmp = tempfile::tempdir().unwrap();
     let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
@@ -669,9 +670,11 @@ async fn an_acp_that_cannot_load_sessions_fails_the_start_and_condemns_the_insta
     a.installed().unwrap();
     let (result, group, _) = started(&a).await;
     let error = result.expect_err("the start fails");
-    let missing = error.downcast_ref::<MissingFeature>().expect("typed");
-    assert_eq!(missing.feature, Feature::SessionLoad);
+    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+    assert_eq!(unfit.why, Unfit::Lacks(Feature::SessionLoad));
     assert_nothing_left(&a, group).await;
+    a.installed().unwrap();
+    a.condemn_install().await.unwrap();
     a.installed().unwrap_err();
 }
 

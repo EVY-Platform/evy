@@ -20,20 +20,16 @@ use crate::api::{Event, WaitingPrompt};
 use crate::config::Component;
 
 impl Core {
-    /// Reads a message that waits for the running turn, off the loop. Not when it cannot be about
-    /// the task in hand: that task is in another chat, carries no instruction of mine, or is being
-    /// stopped. When its runtime cannot be steered, the message is noted as one that only waits. The
-    /// reading is cancelled when the turn is retired.
+    /// Reads a message that waits for the running turn, off the loop. Not when it cannot steer that
+    /// turn: the task is in another chat, carries no instruction of mine or is being stopped, or its
+    /// runtime cannot be steered. The reading is cancelled when the turn is retired.
     pub(super) fn read_steer(&mut self, prompt: WaitingPrompt) {
-        let Some(turn) = self.turn.as_mut() else {
+        let Some(turn) = &self.turn else {
             return;
         };
         let mine = turn.conversation_id == prompt.conversation_id && turn.scheduled.is_none();
-        if !mine || turn.cancelling {
+        if !mine || turn.cancelling || !turn.runtime.supports(Feature::Steering) {
             return;
-        }
-        if !turn.runtime.supports(Feature::Steering) {
-            return turn.steering.cannot_take(prompt.message_id);
         }
         let question = SteerQuestion {
             task: turn.user_text.clone(),

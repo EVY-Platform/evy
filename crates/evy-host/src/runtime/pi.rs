@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::PI_SESSION;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -419,6 +419,11 @@ impl RuntimeAdapter for PiAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        let plan = install::packaged(RuntimeKind::Pi)?;
+        self.installer.condemn(plan).await
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
@@ -457,10 +462,7 @@ impl RuntimeAdapter for PiAdapter {
                 self.stop(),
             )
             .await;
-        let (conn, info) = match ready {
-            Ok(ready) => ready,
-            Err(e) => return Err(self.installer.after_failed_start(self.kind(), e).await),
-        };
+        let (conn, info) = ready?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -499,7 +501,9 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
-        if let Err(e) = conn.close_session(session_id).await {
+        if self.kind().supports(Feature::SessionClose)
+            && let Err(e) = conn.close_session(session_id).await
+        {
             log.warn(
                 RuntimeKind::Pi.as_str(),
                 format!("closing session {session_id} failed: {e:#}"),

@@ -2,11 +2,12 @@
 //! that is refused or runs next. `steering` has the ones a running turn takes.
 
 use evy_contracts::runtime_names::RuntimeKind;
+use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_host::api::{
-    Command, Event, HostSnapshot, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
+    ActiveTurn, Command, Event, HostSnapshot, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
 };
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use crate::fixture::me;
 use crate::harness::{
@@ -91,12 +92,27 @@ fn a_queued_message_shows_under_the_reply_in_progress(cx: &mut TestAppContext) {
     assert!(!has(cx, "withdraw-m1"));
 }
 
-/// Two messages for the reply in progress and one for another chat, on `runtime`, which cannot take
-/// those in `cannot_steer`. Returns the note under each message shown.
-fn notes_under(
+/// The note under each message shown in the open chat.
+fn notes(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Vec<Option<String>> {
+    let marks: Vec<_> = (rows(app, cx).into_iter())
+        .filter_map(|row| match row {
+            Row::Mine { waiting, .. } => waiting,
+            _ => None,
+        })
+        .collect();
+    for mark in &marks {
+        let drawn = has(cx, &format!("cannot-steer-{}", mark.message_id));
+        assert_eq!(drawn, mark.note.is_some(), "{mark:?}");
+    }
+    let notes = marks.into_iter().map(|mark| mark.note);
+    notes.map(|note| note.map(String::from)).collect()
+}
+
+/// The notes under two messages in the open chat, behind one for another chat, during a turn as
+/// `adjust` leaves it.
+fn notes_during(
     cx: &mut TestAppContext,
-    runtime: RuntimeKind,
-    cannot_steer: &[&str],
+    adjust: impl FnOnce(&mut ActiveTurn),
 ) -> Vec<Option<String>> {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     replying_in_ferry_plans(&fx, cx);
@@ -107,37 +123,55 @@ fn notes_under(
             waiting("m3", "c1", "third"),
         ];
         let turn = s.active_turn.as_mut().unwrap();
-        turn.runtime = runtime;
-        turn.cannot_steer = cannot_steer.iter().map(|id| (*id).to_owned()).collect();
+        turn.runtime = RuntimeKind::Hermes;
+        adjust(turn);
     });
     cx.run_until_parked();
-    let marks: Vec<_> = (rows(&app, cx).into_iter())
-        .filter_map(|row| match row {
-            Row::Mine { waiting, .. } => waiting,
-            _ => None,
-        })
-        .collect();
-    assert_eq!(marks.len(), 2);
-    for mark in &marks {
-        let drawn = has(cx, &format!("cannot-steer-{}", mark.message_id));
-        assert_eq!(drawn, mark.note.is_some(), "{mark:?}");
-    }
-    let notes = marks.into_iter().map(|mark| mark.note);
-    notes.map(|note| note.map(String::from)).collect()
+    notes(&app, cx)
 }
 
 #[gpui::test]
-fn a_queued_message_says_once_that_the_task_cannot_be_corrected(cx: &mut TestAppContext) {
+fn only_my_task_in_the_open_chat_on_a_runtime_without_steering_has_the_note(
+    cx: &mut TestAppContext,
+) {
     let note = Some("Hermes can't be corrected mid-task".to_owned());
-    let hermes = RuntimeKind::Hermes;
-    assert_eq!(notes_under(cx, hermes, &["m2", "m3"]), [note.clone(), None]);
-    // The one above it was not sent during this task.
-    assert_eq!(notes_under(cx, hermes, &["m3"]), [None, note]);
+    assert_eq!(notes_during(cx, |_| {}), [note, None]);
+    let none = [None, None];
+    assert_eq!(notes_during(cx, |t| t.runtime = RuntimeKind::Pi), none);
+    assert_eq!(notes_during(cx, |t| t.scheduled = true), none);
+    let elsewhere = |t: &mut ActiveTurn| t.conversation_id = "elsewhere".into();
+    assert_eq!(notes_during(cx, elsewhere), none);
 }
 
+/// Withdrawn, or started as the next turn: the message after it is then the first.
 #[gpui::test]
-fn a_message_queued_on_pi_has_no_note(cx: &mut TestAppContext) {
-    assert_eq!(notes_under(cx, RuntimeKind::Pi, &[]), [None, None]);
+fn the_note_moves_to_the_next_message(cx: &mut TestAppContext) {
+    let note = Some("Hermes can't be corrected mid-task".to_owned());
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    let [second, third, fourth] = [("m1", "second"), ("m2", "third"), ("m3", "fourth")]
+        .map(|(id, text)| waiting(id, "c1", text));
+    fx.set_snapshot(|s| {
+        s.active_turn.as_mut().unwrap().runtime = RuntimeKind::Hermes;
+        s.waiting = vec![second, third.clone(), fourth.clone()];
+    });
+    cx.run_until_parked();
+    assert_eq!(notes(&app, cx), [note.clone(), None, None]);
+
+    click(cx, "withdraw-m1");
+    assert_eq!(fx.commands().len(), 1);
+    fx.set_snapshot(|s| s.waiting = vec![third.clone(), fourth.clone()]);
+    cx.run_until_parked();
+    assert_eq!(notes(&app, cx), [note.clone(), None]);
+
+    fx.send(finished("c1", "t2"));
+    fx.start_turn_of(&third, "t3", RuntimeKind::Hermes);
+    fx.set_snapshot(|s| {
+        s.active_turn.as_mut().unwrap().message_id = Some("m2".into());
+        s.waiting = vec![fourth];
+    });
+    cx.run_until_parked();
+    assert_eq!(notes(&app, cx), [note]);
 }
 
 #[gpui::test]

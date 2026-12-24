@@ -206,10 +206,7 @@ async fn a_failed_task_does_not_drop_the_line() {
     for (failing, starts) in [(&FAKE.keywords.fail, 1), (&FAKE.keywords.crash, 2)] {
         let fixture = HostFixture::new();
         let pi = &fixture.fakes.pi;
-        let opts = Opts {
-            hooks: backoff.hooks(backoff.delay),
-            ..Opts::default()
-        };
+        let opts = backoff.opts(backoff.delay);
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
         // The task fails only once its session opens, when the message is in line.
         pi.hold_sessions().unwrap();

@@ -53,8 +53,11 @@ pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
 pub static PREFLIGHT: LazyLock<PreflightContract> =
     LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
-pub static STORAGE: LazyLock<StorageContract> =
-    LazyLock::new(|| load(resource!("storage.json"), |_| Ok(())));
+pub static STORAGE: LazyLock<StorageContract> = LazyLock::new(|| {
+    load(resource!("storage.json"), |storage: &StorageContract| {
+        placeholders(&storage.settings_keys.reinstalled, &["runtime"])
+    })
+});
 pub static PI_SESSION: LazyLock<PiSessionContract> =
     LazyLock::new(|| load(resource!("pi-session.json"), PiSessionContract::validate));
 pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
@@ -583,6 +586,8 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     pub selected_runtime: String,
     pub name: String,
+    /// With `{runtime}`.
+    pub reinstalled: String,
 }
 
 #[derive(Debug)]

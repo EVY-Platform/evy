@@ -11,10 +11,6 @@ use serde_json::{Value, json};
 use crate::Agent;
 use crate::wire::RpcResult;
 
-pub(crate) fn parse(name: &str) -> Result<FakeSteering, String> {
-    serde_json::from_value(name.into()).map_err(|e| e.to_string())
-}
-
 /// Whether a session has a turn running. Its lock is held while the turn's end is written, so the
 /// client reads that after every message the turn took.
 #[derive(Clone, Default)]

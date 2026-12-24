@@ -1,6 +1,8 @@
 //! Starting, supervising, restarting and shutting down the runtime.
 
 use async_trait::async_trait;
+use evy_contracts::ACP;
+use evy_contracts::runtime_names::Feature;
 use evy_host::api::{ModelState, ModelStatus};
 use evy_host::log::LogSink;
 use evy_host::runtime::native_tools;
@@ -49,11 +51,7 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let backoff = &FX.restart_backoff;
-    let hooks = backoff.hooks(backoff.delay);
-    let opts = Opts {
-        hooks,
-        ..Opts::default()
-    };
+    let opts = backoff.opts(backoff.delay);
     let mut host = Host::ready(&fixture.dir, fakes, opts).await;
 
     fakes.pi.fail_next_starts(backoff.attempts);
@@ -78,48 +76,85 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     fixture.assert_intact();
 }
 
-/// An agent that lacks what the contract says of its runtime is reinstalled once, at every kind of
-/// start. Starting the same build again would not help, so a second miss fails at once.
+/// How often the engine had `fake` rebuilt, prepared and started.
+fn runs(fake: &FakeAdapter) -> [usize; 3] {
+    [fake.condemns(), fake.prepares(), fake.starts()]
+}
+
+/// Whether the runtime failed for good: Pi's agent did not fit because it `did`, before and after
+/// EVY reinstalled Pi.
+fn unfit(snap: &HostSnapshot, did: &str) -> bool {
+    let agent = FakeAdapter::new(RuntimeKind::Pi, "", "").agent_name();
+    let says = format!("{agent} {did}. EVY reinstalled Pi and it still does not fit.");
+    matches!(&snap.runtime.state, RuntimeState::Failed { error } if *error == says)
+}
+
+const NO_STEERING: &str = "did not advertise steering, which EVY requires";
+
+/// An unfit agent is reinstalled once, at every kind of start. Starting or building the same
+/// install again would not help, so nothing is rebuilt after that until the agent has run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_runtime_missing_a_declared_feature_is_reinstalled_once_then_fails() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
-    let runs = || (pi.prepares(), pi.starts());
-    let says = format!(
-        "{} did not advertise steering, which EVY requires of Pi. EVY reinstalled Pi and it \
-         still does not.",
-        pi.agent_name()
-    );
-    let failed = |s: &HostSnapshot| matches!(&s.runtime.state, RuntimeState::Failed { error } if *error == says);
-
-    pi.omit_steering_on_next_starts(1);
+    let failed = |s: &HostSnapshot| unfit(s, NO_STEERING);
     let backoff = &FX.restart_backoff;
-    let opts = Opts {
-        hooks: backoff.hooks(backoff.delay),
-        ..Opts::default()
-    };
+
+    pi.omit_on_next_starts(Feature::Steering, 1);
+    let opts = backoff.opts(backoff.delay);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    assert_eq!(runs(), (2, 2));
+    assert_eq!(runs(pi), [1, 2, 2]);
 
     // After a crash: one supervised restart, one reinstall, no further attempt.
-    pi.omit_steering_on_next_starts(2);
+    pi.omit_on_next_starts(Feature::Steering, 4);
     host.prompt(None, &FAKE.keywords.crash).await;
     let snap = host.wait_snap("failed after a crash", failed).await;
     assert_eq!(snap.runtime.restart_count, 1);
-    assert_eq!(runs(), (3, 4));
+    assert_eq!(runs(pi), [2, 3, 4]);
 
-    // The owner's restart may reinstall again.
-    pi.omit_steering_on_next_starts(2);
+    // The owner's restart and a new host each start it once, and rebuild nothing.
     host.send(Command::RestartRuntime);
-    wait_until("the reinstall", || runs() == (5, 6)).await;
+    wait_until("the restart", || runs(pi) == [2, 4, 5]).await;
     host.wait_snap("failed after a restart", failed).await;
-    pi.omit_steering_on_next_starts(1);
+    host.shutdown().await;
+    let opts = backoff.opts(backoff.delay);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+    host.wait_snap("failed in a new host", failed).await;
+    assert_eq!(runs(pi), [2, 5, 6]);
+
+    // Once it ran, it can be reinstalled again.
     host.send(Command::RestartRuntime);
     host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(runs(), (7, 8));
     host.prompt(None, &FX.prompts.greeting).await.ok();
+    pi.omit_on_next_starts(Feature::Steering, 1);
+    host.send(Command::RestartRuntime);
+    wait_until("the reinstall", || runs(pi) == [3, 8, 9]).await;
+    host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// Whatever makes the agent unfit takes the same path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_cannot_load_sessions_or_speaks_another_protocol_is_reinstalled_once() {
+    let needs = ACP.protocol_version;
+    let protocol = format!(
+        "speaks ACP protocol version {}, EVY needs {needs}",
+        needs + 1
+    );
+    let no_load = "did not advertise session_load, which EVY requires";
+    let omits: fn(&FakeAdapter) = |pi| pi.omit_on_next_starts(Feature::SessionLoad, 2);
+    let differs: fn(&FakeAdapter) = |pi| pi.speak_other_protocol_on_next_starts(2);
+    for (breaks, did) in [(omits, no_load), (differs, &protocol)] {
+        let fixture = HostFixture::new();
+        let pi = &fixture.fakes.pi;
+        breaks(pi);
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+        host.wait_snap(did, |s| unfit(s, did)).await;
+        assert_eq!(runs(pi), [1, 2, 2]);
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
 }
 
 /// A reinstall that failed is tried again by the next supervised restart, which prepares.
@@ -128,31 +163,29 @@ async fn a_reinstall_that_failed_is_tried_again() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     let backoff = &FX.restart_backoff;
-    let opts = Opts {
-        hooks: backoff.hooks(backoff.delay),
-        ..Opts::default()
-    };
+    let opts = backoff.opts(backoff.delay);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
 
-    pi.omit_steering_on_next_starts(1);
+    pi.omit_on_next_starts(Feature::Steering, 1);
     pi.fail_next_prepare();
     host.prompt(None, &FAKE.keywords.crash).await;
     host.wait_snap("restarted twice", |s| {
         s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 2
     })
     .await;
-    assert_eq!((pi.prepares(), pi.starts()), (3, 3));
+    assert_eq!(runs(pi), [1, 3, 3]);
     host.shutdown().await;
 }
 
-/// The target of a switch is reinstalled once too; then the switch goes back.
+/// The target of a switch is reinstalled once too; then the switch goes back. The next switch to it
+/// starts it without a rebuild.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_to_a_runtime_missing_a_feature_reinstalls_it_once_then_goes_back() {
     let fixture = HostFixture::new();
     let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
     let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
 
-    pi.omit_steering_on_next_starts(2);
+    pi.omit_on_next_starts(Feature::Steering, 2);
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
     let snap = host
         .wait_snap("back on Hermes", |s| {
@@ -162,13 +195,12 @@ async fn a_switch_to_a_runtime_missing_a_feature_reinstalls_it_once_then_goes_ba
         })
         .await;
     let error = snap.switch.unwrap().error.unwrap();
-    assert!(error.ends_with("it still does not."), "{error}");
-    assert_eq!((pi.prepares(), pi.starts()), (2, 2));
-    assert_eq!((hermes.prepares(), hermes.starts()), (1, 2));
+    assert!(error.ends_with("it still does not fit."), "{error}");
+    assert_eq!(runs(pi), [1, 2, 2]);
+    assert_eq!(runs(hermes), [0, 1, 2]);
 
-    pi.omit_steering_on_next_starts(1);
     host.switch(RuntimeKind::Pi).await;
-    assert_eq!((pi.prepares(), pi.starts()), (4, 4));
+    assert_eq!(runs(pi), [1, 3, 3]);
     host.shutdown().await;
     fixture.assert_intact();
 }
@@ -204,11 +236,7 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let backoff = &FX.restart_backoff;
-    let hooks = backoff.hooks(backoff.planned_stop_delay);
-    let opts = Opts {
-        hooks,
-        ..Opts::default()
-    };
+    let opts = backoff.opts(backoff.planned_stop_delay);
     let mut host = Host::ready(&fixture.dir, fakes, opts).await;
     let pi_pid = fakes.pi.agent_pid().unwrap();
 

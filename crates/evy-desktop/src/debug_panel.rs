@@ -278,7 +278,7 @@ impl DebugPanel {
         let mut rows = vec![
             kv(ui, "kind", r.kind.display_name()),
             kv_colored(ui, "state", state, color),
-            kv(ui, "features", feature_names(&r.features)),
+            kv(ui, "features", feature_names(&r.kind.features())),
         ];
         match &r.description {
             Some(d) => {
@@ -299,10 +299,8 @@ impl DebugPanel {
             Some(a) => {
                 rows.push(kv(ui, "agent", format!("{} {}", a.name, a.version)));
                 rows.push(kv(ui, "protocol", format!("v{}", a.protocol_version)));
-                let unused: Vec<Feature> = (a.advertised.iter().copied())
-                    .filter(|feature| !r.features.contains(feature))
-                    .collect();
-                rows.push(kv(ui, "advertised, not used", feature_names(&unused)));
+                let unused = feature_names(&a.unused(&r.kind.features()));
+                rows.push(kv(ui, "advertised, not used", unused));
                 // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
                 rows.push(kv_mono(ui, "capabilities", format!("{:#}", a.capabilities)));
             }

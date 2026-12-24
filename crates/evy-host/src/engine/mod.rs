@@ -110,7 +110,7 @@ use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
 use sources::{check_left, conn_closed, recv_turn, watch_changed};
-use supervise::{AfterStop, Runtime, StartReason};
+use supervise::{AfterStop, Preparation, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
@@ -360,7 +360,6 @@ fn start_inner<T>(
         steer_reader: parts.steer,
         switch: None,
         restart_failures: 0,
-        reinstalled: None,
         closing: None,
         stop: None,
         commands_closed: false,
@@ -535,8 +534,6 @@ pub(crate) struct Core {
     steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
-    /// The runtime EVY is reinstalling because its agent lacked a feature, until it runs.
-    reinstalled: Option<RuntimeKind>,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
     /// A required part failed while an input was handled: the loop ends with this.
@@ -665,7 +662,7 @@ impl Core {
             self.start_model();
         }
 
-        self.launch(self.selected, StartReason::Initial, true);
+        self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         self.recover_schedules();
     }
 
@@ -931,7 +928,6 @@ impl Core {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
         self.snap.runtime.kind = self.kind;
-        self.snap.runtime.features = self.kind.features();
         self.snap.runtime.state = self.runtime_state();
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());

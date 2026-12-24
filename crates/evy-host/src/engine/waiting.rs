@@ -23,7 +23,6 @@ impl Turn {
             started_at_ms: self.started_at_ms,
             cancelling: self.cancelling,
             scheduled: self.scheduled.is_some(),
-            cannot_steer: self.steering.unsteerable().to_vec(),
         }
     }
 }

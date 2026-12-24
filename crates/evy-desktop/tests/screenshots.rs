@@ -630,7 +630,6 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
             started_at_ms: now,
             cancelling: false,
             scheduled: true,
-            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);
@@ -667,35 +666,38 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
 }
 
 fn scene_streaming(scene: &mut Scene) -> Result<()> {
+    let chunks = [
+        "Your booking code is ",
+        "**ZX-4471**. Show it at the ",
+        "gate together with",
+    ];
+    let prompt = "And what was my booking code again?";
+    replying(scene, RuntimeKind::Pi, prompt, &chunks)
+}
+
+/// `runtime` is part way through its reply to `prompt` in the open chat.
+fn replying(scene: &mut Scene, runtime: RuntimeKind, prompt: &str, chunks: &[&str]) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
     scene.set_snapshot(|s| {
         *s = snapshot;
+        s.selected_runtime = runtime;
+        s.runtime.kind = runtime;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: ferry().into(),
             message_id: None,
-            runtime: RuntimeKind::Pi,
-            user_text: "And what was my booking code again?".into(),
+            runtime,
+            user_text: prompt.into(),
             started_at_ms: now_ms() - 1_200,
             cancelling: false,
             scheduled: false,
-            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
     scene.open_conversation(ferry())?;
-    scene.stream(
-        ferry(),
-        "And what was my booking code again?",
-        RuntimeKind::Pi,
-        &[
-            "Your booking code is ",
-            "**ZX-4471**. Show it at the ",
-            "gate together with",
-        ],
-    );
+    scene.stream(ferry(), prompt, runtime, chunks);
     Ok(())
 }
 
@@ -719,39 +721,15 @@ fn scene_queued(scene: &mut Scene) -> Result<()> {
 
 /// Hermes replies and cannot take a correction: the first of the two waiting messages says so.
 fn scene_queued_no_steering(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 2);
-    let snapshot = rich_snapshot(&scene.store);
-    let runtime = RuntimeKind::Hermes;
+    let chunks = ["Take the **08:00** ferry on Saturday and start with"];
     let prompt = "Plan a weekend on Aegina";
+    replying(scene, RuntimeKind::Hermes, prompt, &chunks)?;
     scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.selected_runtime = runtime;
-        s.runtime.kind = runtime;
-        s.runtime.state = RuntimeState::Busy;
-        s.active_turn = Some(ActiveTurn {
-            conversation_id: ferry().into(),
-            message_id: None,
-            runtime,
-            user_text: prompt.into(),
-            started_at_ms: now_ms() - 1_800,
-            cancelling: false,
-            scheduled: false,
-            cannot_steer: vec!["m1".into(), "m2".into()],
-        });
         s.waiting = vec![
             waiting("m1", ferry(), "Make it Hydra instead"),
             waiting("m2", ferry(), "And leave Sunday evening free"),
         ];
     });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.stream(
-        ferry(),
-        prompt,
-        runtime,
-        &["Take the **08:00** ferry on Saturday and start with"],
-    );
     Ok(())
 }
 
@@ -796,7 +774,6 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
             started_at_ms: now_ms() - 2_400,
             cancelling: false,
             scheduled: false,
-            cannot_steer: vec![],
         });
     });
     scene.send(Event::StoreChanged);

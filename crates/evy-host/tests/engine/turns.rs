@@ -401,19 +401,3 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     host.shutdown().await;
     fixture.assert_intact();
 }
-
-#[tokio::test]
-async fn the_snapshot_lists_what_the_runtime_can_do() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-    let (steering, close, load) = (
-        Feature::Steering,
-        Feature::SessionClose,
-        Feature::SessionLoad,
-    );
-    assert_eq!(host.snap().runtime.features, [steering, close, load]);
-    host.switch(RuntimeKind::Hermes).await;
-    assert_eq!(host.snap().runtime.features, [load]);
-    host.shutdown().await;
-    fixture.assert_intact();
-}

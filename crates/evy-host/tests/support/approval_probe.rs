@@ -191,6 +191,10 @@ impl RuntimeAdapter for Hooked {
         }
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        self.inner.condemn_install().await
+    }
+
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         self.inner.import_history(session_id, turns).await
     }

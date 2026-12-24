@@ -2,7 +2,9 @@
 //! of the message. ACP v1 has no steering of its own. The stream of the steered prompt says that
 //! answer ([`TurnEvent::Steered`]), before its `Done`.
 
+use anyhow::ensure;
 use evy_contracts::ACP;
+use evy_contracts::runtime_names::Feature;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -56,14 +58,28 @@ fn log_refusal(log: &LogSink, session_id: &str, reason: &str) {
 }
 
 impl AcpConnection {
-    /// Hands `text`, the owner's message, to the prompt in flight in `session_id`, for an agent
-    /// with [`Feature::Steering`](evy_contracts::runtime_names::Feature::Steering). Nothing is
+    /// Fails unless EVY uses `feature` of this connection's agent. The caller asks
+    /// `RuntimeKind::supports` first, so a failure is a mistake in EVY.
+    pub(super) fn require(&self, feature: Feature) -> anyhow::Result<()> {
+        let name = feature.as_str();
+        ensure!(
+            self.features.contains(&feature),
+            "EVY does not use {name} of this runtime"
+        );
+        Ok(())
+    }
+
+    /// Hands `text`, the owner's message, to the prompt in flight in `session_id`. Nothing is
     /// stopped or started for it.
     ///
     /// The stream of that prompt then has one [`TurnEvent::Steered`]. One message at a time: another
-    /// meanwhile is [`Steered::Refused`]. `false`, sending nothing, when no prompt runs there or it
-    /// is being cancelled.
+    /// meanwhile is [`Steered::Refused`]. `false`, sending nothing, when no prompt runs there, it is
+    /// being cancelled, or the connection did not need [`Feature::Steering`], which is logged.
     pub fn steer(&self, session_id: &str, text: &str) -> bool {
+        if let Err(e) = self.require(Feature::Steering) {
+            self.log.error(Component::Acp, format!("{e:#}"));
+            return false;
+        }
         // Checked and sent under one lock, so the prompt cannot end in between.
         let mut state = self.shared.lock();
         let live = (state.live_prompt()).filter(|prompt| prompt.session_id == session_id);

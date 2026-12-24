@@ -382,69 +382,6 @@ async fn a_message_on_a_runtime_without_steering_only_queues() {
     assert_eq!(*asked.lock().unwrap(), []);
 }
 
-/// Only those that would be read on a runtime with steering: not one in another chat, one I took
-/// back or one a restart put back in line.
-#[tokio::test]
-async fn the_snapshot_names_the_messages_hermes_cannot_take_mid_task() {
-    let cannot_steer = |snap: HostSnapshot| snap.active_turn.unwrap().cannot_steer;
-    let mut w = Working::start(RuntimeKind::Hermes, Opts::default()).await;
-    let elsewhere = message(&new_id(), OTHER);
-    w.host.send_message(&elsewhere);
-    let [withdrawn, first, second] = [OTHER, CORRECTION, DETAIL].map(|text| w.send(text));
-    let line = [&elsewhere, &withdrawn, &first, &second];
-    let snap = w.host.wait_line(&line).await;
-    let named = [&withdrawn, &first, &second].map(|sent| sent.message_id.clone());
-    assert_eq!(cannot_steer(snap), named);
-
-    for taken_back in [&withdrawn, &elsewhere] {
-        w.host.send(Command::WithdrawWaiting {
-            message_id: taken_back.message_id.clone(),
-        });
-    }
-    let snap = w.host.wait_line(&[&first, &second]).await;
-    assert_eq!(cannot_steer(snap), named[1..]);
-
-    // The first message runs after the restart, and the second waits for it.
-    w.host.shutdown().await;
-    let opts = Opts {
-        runtime: Some(w.kind),
-        ..Opts::default()
-    };
-    w.host = Host::start(&w.fixture.dir, &w.fixture.fakes, opts);
-    w.host.wait_started().await;
-    w.host.wait_chunk(&w.chat).await;
-    let typed = w.send(OTHER);
-    let snap = w.host.wait_line(&[&second, &typed]).await;
-    assert_eq!(cannot_steer(snap), [typed.message_id.as_str()]);
-
-    w.fake().release_turns().unwrap();
-    w.host.finish(&w.chat).await.ok();
-    w.host.echoes_next(&second).await;
-    w.host.echoes_next(&typed).await;
-    w.end().await;
-}
-
-#[tokio::test]
-async fn a_message_sent_during_a_scheduled_hermes_task_is_not_named() {
-    let fixture = HostFixture::new();
-    fixture.fakes.hermes.hold_turns().unwrap();
-    let opts = Opts {
-        runtime: Some(RuntimeKind::Hermes),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
-    let schedule = scheduled_turn(&mut host).await;
-    let mine = message(&schedule.conversation_id, CORRECTION);
-    host.send_message(&mine);
-    let turn = host.wait_line(&[&mine]).await.active_turn.unwrap();
-    assert!(turn.scheduled);
-    assert_eq!(turn.cannot_steer, [""; 0]);
-    fixture.fakes.hermes.release_turns().unwrap();
-    host.echoes_next(&mine).await;
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
 #[tokio::test]
 async fn no_steer_is_sent_while_a_permission_question_waits() {
     let mut w = Working::steered(Opts::default()).await;

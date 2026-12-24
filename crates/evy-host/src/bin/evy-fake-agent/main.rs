@@ -35,6 +35,7 @@ use agent_client_protocol_schema::v1::{
     UsageUpdate,
 };
 use clap::Parser;
+use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::{
     FAKE, FakeOpen, FakeSteering, opens_path, prompted_path, reply_release_path, session_hold_path,
@@ -72,10 +73,12 @@ struct Args {
     /// Delay between streamed chunks.
     #[arg(long, env = FAKE.agent.env.chunk_delay_ms.as_str(), default_value_t = FAKE.agent.chunk_delay_ms)]
     chunk_delay_ms: u64,
-    /// Do not advertise `sessionCapabilities.close`, and answer `session/close` with "method not
-    /// found".
-    #[arg(long, env = FAKE.agent.env.no_close.as_str())]
-    no_close: bool,
+    /// A feature not to advertise, and whose method to answer with "method not found". Repeatable.
+    #[arg(long, value_parser = wire::parse_name::<Feature>)]
+    without: Vec<Feature>,
+    /// Answer `initialize` with a version of the protocol that EVY does not speak.
+    #[arg(long)]
+    other_protocol: bool,
     /// Keep running after stdin closes (to test kill paths).
     #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
@@ -88,9 +91,8 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
-    /// What to answer a message that steers a running turn. Without it, steering is not advertised
-    /// and `_session/steering` is answered with "method not found".
-    #[arg(long, value_parser = steering::parse)]
+    /// What to answer a message that steers a running turn. Without it, the turn takes the message.
+    #[arg(long, value_parser = wire::parse_name::<FakeSteering>)]
     steering: Option<FakeSteering>,
     #[command(flatten)]
     hook: Hook,
@@ -217,6 +219,10 @@ impl Agent {
         Duration::from_millis(self.args.chunk_delay_ms)
     }
 
+    fn has(&self, feature: Feature) -> bool {
+        !self.args.without.contains(&feature)
+    }
+
     fn session_path(&self, id: &str) -> PathBuf {
         self.args
             .state_dir
@@ -284,7 +290,7 @@ impl Agent {
                     Err(e) => Err(e),
                 }
             }
-        } else if method == m.session_load {
+        } else if method == m.session_load && self.has(Feature::SessionLoad) {
             let scripted = self.next_open();
             if let Some(refusal) = self.refused(scripted) {
                 Err(refusal)
@@ -299,11 +305,9 @@ impl Agent {
             }
         } else if method == m.session_list {
             self.list_sessions(message)
-        } else if method == m.session_steering
-            && let Some(steering) = self.args.steering
-        {
-            self.steer(steering, message)
-        } else if method == m.session_close && !self.args.no_close {
+        } else if method == m.session_steering && self.has(Feature::Steering) {
+            self.steer(self.args.steering.unwrap_or_default(), message)
+        } else if method == m.session_close && self.has(Feature::SessionClose) {
             self.close_session(message)
         } else {
             Err((
@@ -364,14 +368,15 @@ impl Agent {
             "evy-fake-agent: initialize from {:?}",
             request.client_info.map(|i| i.name)
         );
+        let version = ACP.protocol_version + u16::from(self.args.other_protocol);
         let mut sessions = SessionCapabilities::new().list(SessionListCapabilities::new());
-        if !self.args.no_close {
+        if self.has(Feature::SessionClose) {
             sessions = sessions.close(SessionCloseCapabilities::new());
         }
-        let response = InitializeResponse::new(ProtocolVersion::from(ACP.protocol_version))
+        let response = InitializeResponse::new(ProtocolVersion::from(version))
             .agent_capabilities(
                 AgentCapabilities::new()
-                    .load_session(true)
+                    .load_session(self.has(Feature::SessionLoad))
                     .session_capabilities(sessions),
             )
             .agent_info(Implementation::new(
@@ -379,7 +384,7 @@ impl Agent {
                 env!("CARGO_PKG_VERSION"),
             ));
         let mut answer = to_value(&response);
-        if self.args.steering.is_some() {
+        if self.has(Feature::Steering) {
             answer["_meta"] = json!({"steering": {"supported": true}});
         }
         Ok(answer)

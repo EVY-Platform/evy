@@ -629,9 +629,9 @@ The GUI follows Linear's look exactly. Settings is aimed at technical users. Mos
 
 ### Steering on Hermes
 
-Hermes steering is off: `features.hermes.steering` is `false` in `config/contracts/runtimes.json`. A message sent during a Hermes task only queues, and its Queued mark says that Hermes can't be corrected mid-task. EVY steers Pi through the bridge's `_session/steering` method, and Hermes has no such method over ACP. [The upstream note](upstream/hermes-structured-steering.md) has the details.
+Hermes steering is off: `features.hermes.steering` is `false` in `config/contracts/runtimes.json`. A message sent during a Hermes task only queues, and the first one waiting in the chat of that task says that Hermes can't be corrected mid-task. The app derives that from the flag, so it goes once the flag is `true`. EVY steers Pi through the bridge's `_session/steering` method, and Hermes has no such method over ACP. [The upstream note](upstream/hermes-structured-steering.md) has the details.
 
-Every runtime states every feature in `features`, and EVY checks that at each start; a later feature is added as a `Feature` with a value for each runtime and the way an agent advertises it ([what a runtime can do](architecture.html#features)).
+Every runtime states every feature in `features`, and `session_load` must be `true`. At each start EVY checks that the agent has those features and speaks its ACP protocol version. A runtime that does not is reinstalled once, and then fails without another reinstall until it has run. A later feature is added as a `Feature` with a value for each runtime and the way an agent advertises it ([what a runtime can do](architecture.html#features)).
 
 Hermes does have structured steering elsewhere: `if_busy: steer` on `POST /v1/runs` and the gateway's `session.steer`. Neither is reachable over ACP.
 
