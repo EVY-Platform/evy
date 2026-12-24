@@ -862,28 +862,27 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
 }
 
 /// First start on a computer without Ollama: the status line names the install step.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "has the signature every scene function shares"
+)]
 fn scene_installing_ollama(scene: &mut Scene) -> Result<()> {
-    show_model_state(
-        scene,
-        ModelState::Installing {
+    scene.set_snapshot(|s| {
+        s.model.state = ModelState::Installing {
             step: FX.install.step.clone(),
-        },
-    )
+        };
+    });
+    Ok(())
 }
 
 /// The install failed: the status line says why and when EVY tries again.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "has the signature every scene function shares"
+)]
 fn scene_ollama_install_failed(scene: &mut Scene) -> Result<()> {
-    show_model_state(scene, ModelState::Failed(FX.install.failed.clone()))
-}
-
-/// Publishes the snapshot with the model in `state`. With no app watching it, the scene fails.
-fn show_model_state(scene: &Scene, state: ModelState) -> Result<()> {
-    let mut snapshot = scene.snapshot.borrow().clone();
-    snapshot.model.state = state;
-    scene
-        .snapshot
-        .send(snapshot)
-        .map_err(|e| anyhow!("no app is watching the snapshot: {e}"))
+    scene.set_snapshot(|s| s.model.state = ModelState::Failed(FX.install.failed.clone()));
+    Ok(())
 }
 
 /// The debug panel from its top, where the Tools section lists each purpose and its tool.
