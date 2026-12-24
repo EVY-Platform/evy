@@ -6,17 +6,15 @@ EVY is an open-source personal assistant designed to work on your phone and comp
 
 The desktop app lets you chat with a local model, switch between Pi and Hermes mid-conversation, schedule prompts and sync chats between hosts.
 
-### Prerequisites
+### Prerequisites to build from source
 
 On macOS:
 
 - A Mac with Apple silicon.
 - Rust via `rustup`. The repository pins the toolchain.
-- Ollama (`brew install ollama`).
 
 On Linux:
 
-- Ollama.
 - Rust via `rustup`. The repository pins the toolchain.
 - The system libraries GPUI needs, and a Vulkan driver. Mesa is fine.
 
@@ -34,7 +32,16 @@ sudo pacman -S cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon
 
 Both systems need an internet connection the first time EVY starts each runtime. EVY needs no Docker.
 
-EVY starts Ollama, downloads the model for this computer and installs Pi and Hermes as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+EVY installs and starts Ollama, downloads the model for this computer and installs Pi and Hermes as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+
+### How EVY installs Ollama
+
+EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program at `EVY_OLLAMA`, on your `PATH` and in the usual places, starts the first one it finds and never updates it. Only when there is none does EVY install it, the way Ollama's makers do:
+
+- **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
+- **Linux:** EVY runs [one script](config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
+
+EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY asks again only the next time it starts. The Tools section of the debug panel says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
 
 ### How EVY runs Pi and Hermes
 
@@ -60,7 +67,7 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 ### On Linux
 
-- An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
+- The Ollama EVY installs runs as the system service `ollama`, with the context length in `/etc/systemd/system/ollama.service.d/evy.conf`. A service that was there before keeps its own: set `OLLAMA_CONTEXT_LENGTH=65536` for it, or stop it and let EVY start Ollama.
 - If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
 
 ### Permissions
