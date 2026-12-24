@@ -43,7 +43,7 @@ pub enum Row {
     Notice { text: SharedString, error: bool },
 }
 
-/// The reply to the turn that started last, until its saved copy is read or the next turn starts.
+/// The reply in progress. Once it ended, its saved copy is still to be read.
 #[derive(Debug)]
 pub(super) struct ActiveReply {
     pub(super) conversation_id: String,
@@ -57,18 +57,21 @@ pub(super) struct ActiveReply {
     pub(super) runtime: RuntimeKind,
     pub(super) text: String,
     pub(super) thinking: bool,
-    /// Set by `TurnFailed`: why the reply ended without being stored.
-    pub(super) failure: Option<(String, bool)>,
     pub(super) scheduled: bool,
     pub(super) tools: Vec<ToolView>,
     /// The messages of mine the turn took, in order.
     pub(super) steering: Vec<SteeringMessage>,
+    /// I took back its message, which the agent had by then: EVY stops it, not me.
+    pub(super) withdrawn: bool,
 }
 
-/// A reply that failed or was stopped, and that another turn followed.
+/// A reply that failed or was stopped, so it is not stored.
 #[derive(Debug)]
 pub(super) struct EndedReply {
     pub(super) reply: ActiveReply,
+    pub(super) error: String,
+    /// It was stopped: `error` is not shown.
+    pub(super) cancelled: bool,
     /// The turn that followed it in its chat, once there is one.
     pub(super) before: Option<String>,
 }

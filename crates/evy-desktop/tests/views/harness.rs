@@ -27,6 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::fixture::{ap, me, peer};
 use crate::history_support::FakeHistory;
+pub(crate) use crate::prompts::waiting;
 
 pub(crate) struct Harness {
     pub commands: mpsc::UnboundedReceiver<Command>,
@@ -105,15 +106,15 @@ impl Harness {
         cx.simulate_keystrokes("enter");
         let mut sent = self.sent();
         assert_eq!(sent.len(), 1, "{sent:?}");
-        let (chat, sent_text) = sent.remove(0);
-        assert_eq!(sent_text, text);
-        chat
+        let prompt = sent.remove(0);
+        assert_eq!(prompt.text, text);
+        prompt.conversation_id
     }
 
-    /// The conversation and text of each prompt sent. Fails on any other command.
-    fn sent(&mut self) -> Vec<(String, String)> {
+    /// The prompts sent. Fails on any other command.
+    pub(crate) fn sent(&mut self) -> Vec<WaitingPrompt> {
         let sent = self.commands().into_iter().map(|command| match command {
-            Command::SendPrompt(prompt) => (prompt.conversation_id, prompt.text),
+            Command::SendPrompt(prompt) => prompt,
             other => panic!("not a prompt: {other:?}"),
         });
         sent.collect()
@@ -121,9 +122,9 @@ impl Harness {
 
     /// The prompts sent, all in the chat `conversation_id`.
     pub(crate) fn sent_in(&mut self, conversation_id: &str) -> Vec<String> {
-        let sent = self.sent().into_iter().map(|(chat, text)| {
-            assert_eq!(chat, conversation_id);
-            text
+        let sent = self.sent().into_iter().map(|prompt| {
+            assert_eq!(prompt.conversation_id, conversation_id);
+            prompt.text
         });
         sent.collect()
     }
@@ -131,11 +132,11 @@ impl Harness {
     /// The prompts sent, each in a chat that is not saved.
     pub(crate) fn sent_in_new_chat(&mut self) -> Vec<String> {
         let sent = self.sent();
-        for (chat, _) in &sent {
+        for chat in sent.iter().map(|prompt| &prompt.conversation_id) {
             assert!(!chat.is_empty());
             assert!(self.store.conversation(chat).unwrap().is_none(), "{chat}");
         }
-        sent.into_iter().map(|(_, text)| text).collect()
+        sent.into_iter().map(|prompt| prompt.text).collect()
     }
 
     pub(crate) fn set_snapshot(&self, f: impl FnOnce(&mut HostSnapshot)) {
@@ -316,7 +317,20 @@ pub(crate) fn add_turn(
     runtime: RuntimeKind,
     at: i64,
 ) {
-    let body = RecordBody::Turn(TurnBody {
+    let body = turn_body(conversation, id, user, reply, runtime, at);
+    save_turn(store, origin, body);
+}
+
+/// A turn as it is saved, without tool calls or steering messages.
+pub(crate) fn turn_body(
+    conversation: &str,
+    id: &str,
+    user: &str,
+    reply: &str,
+    runtime: RuntimeKind,
+    at: i64,
+) -> TurnBody {
+    TurnBody {
         id: id.into(),
         conversation_id: conversation.into(),
         parent_turn_id: None,
@@ -329,9 +343,14 @@ pub(crate) fn add_turn(
         scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,
-    });
+    }
+}
+
+pub(crate) fn save_turn(store: &Store, origin: &str, body: TurnBody) {
+    let id = body.id.clone();
+    let body = RecordBody::Turn(body);
     store
-        .append_local(origin, RecordKind::Turn, id, body.to_value())
+        .append_local(origin, RecordKind::Turn, &id, body.to_value())
         .unwrap();
 }
 
@@ -414,14 +433,6 @@ pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
             Row::Notice { text, .. } => format!("notice: {text}"),
         })
         .collect()
-}
-
-pub(crate) fn waiting(message_id: &str, conversation_id: &str, text: &str) -> WaitingPrompt {
-    WaitingPrompt {
-        message_id: message_id.into(),
-        conversation_id: conversation_id.into(),
-        text: text.into(),
-    }
 }
 
 pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {

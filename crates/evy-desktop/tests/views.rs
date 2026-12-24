@@ -10,6 +10,8 @@
 
 #[path = "support/history.rs"]
 mod history_support;
+#[path = "support/prompts.rs"]
+mod prompts;
 
 #[path = "views/approval_prompt.rs"]
 mod approval_prompt;

@@ -4,8 +4,10 @@
 //! Events and snapshots reach the view apart, so a message can leave that list before the event that
 //! says what became of it, or stay in it after. The view keeps the ids those events told of.
 
-use evy_host::api::{Command, Commands, PromptRefusal, WaitingPrompt};
-use gpui::{Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div};
+use evy_host::api::{Command, HostSnapshot, PromptRefusal, WaitingPrompt};
+use gpui::{
+    Context, IntoElement, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
+};
 use gpui_kit::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -33,16 +35,36 @@ impl ChatView {
             .filter(|turn| !turn.cancelling)
             .filter(|turn| self.open.as_deref() == Some(turn.conversation_id.as_str()))?;
         let message_id = (turn.message_id.as_ref()).filter(|id| !self.told.contains(*id))?;
-        Some(my_row(message_id, &turn.user_text, false))
+        Some(my_row(message_id, &turn.user_text, false, None))
     }
 
     pub(super) fn waiting_rows(&self) -> impl Iterator<Item = Row> {
-        self.visible_waiting().map(|prompt| Row::Mine {
-            key: format!("mine-{}", prompt.message_id).into(),
-            text: prompt.text.clone().into(),
-            scheduled: false,
-            waiting: Some(prompt.message_id.clone().into()),
+        self.visible_waiting().map(|prompt| {
+            let id = prompt.message_id.as_str();
+            my_row(id, &prompt.text, false, Some(id))
         })
+    }
+
+    /// Takes the next snapshot. An id in `told` is done with once a snapshot is without its message
+    /// and the reply in progress is not to it: a message never comes back, and a snapshot that comes
+    /// after an event is at most as old as the one before that event.
+    pub(super) fn follow_line(&mut self, snapshot: HostSnapshot) {
+        self.snapshot = snapshot;
+        let running = (self.snapshot.active_turn.as_ref()).and_then(|t| t.message_id.as_ref());
+        let replying = (self.active.as_ref()).and_then(|reply| reply.message_id.as_ref());
+        let waiting = &self.snapshot.waiting;
+        self.told.retain(|id| {
+            [running, replying].contains(&Some(id))
+                || waiting.iter().any(|prompt| prompt.message_id == *id)
+        });
+    }
+
+    /// I take a waiting message back. The agent may have it already, and then it can still start.
+    fn withdraw(&mut self, message_id: &str) {
+        self.withdrawn.insert(message_id.to_owned());
+        self.commands.tell(Command::WithdrawWaiting {
+            message_id: message_id.to_owned(),
+        });
     }
 
     /// EVY refused a message: `text` goes back in the box, before anything I typed since.
@@ -71,7 +93,7 @@ impl ChatView {
 pub(super) fn waiting_mark(
     t: &ThemeSettings,
     message_id: &SharedString,
-    commands: Commands,
+    view: WeakEntity<ChatView>,
 ) -> impl IntoElement + use<> {
     let id = message_id.to_string();
     h_flex()
@@ -85,10 +107,10 @@ pub(super) fn waiting_mark(
                 .text()
                 .xsmall()
                 .label("Withdraw")
-                .on_click(move |_, _, _| {
-                    commands.tell(Command::WithdrawWaiting {
-                        message_id: id.clone(),
-                    });
+                .on_click(move |_, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |view, _| view.withdraw(&id));
+                    }
                 }),
         )
 }

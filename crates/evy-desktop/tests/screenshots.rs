@@ -20,7 +20,6 @@ use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
     PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
-    WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -42,6 +41,9 @@ mod history_support;
 use history_support::FakeHistory;
 #[path = "support/png.rs"]
 mod png;
+#[path = "support/prompts.rs"]
+mod prompts;
+use prompts::waiting;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -696,11 +698,6 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
 /// Two messages wait under the reply in progress, and one in a new chat that only the sidebar lists.
 fn scene_queued(scene: &mut Scene) -> Result<()> {
     scene_streaming(scene)?;
-    let waiting = |message: &str, conversation: &str, text: &str| WaitingPrompt {
-        message_id: message.into(),
-        conversation_id: conversation.into(),
-        text: text.into(),
-    };
     scene.set_snapshot(|s| {
         s.waiting = vec![
             waiting("m1", ferry(), "Then remind me an hour before boarding"),

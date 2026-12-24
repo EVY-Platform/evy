@@ -4,7 +4,6 @@
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{
     Command, Event, HostSnapshot, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
-    WaitingPrompt,
 };
 use gpui::{TestAppContext, VisualTestContext};
 
@@ -100,16 +99,9 @@ fn i_can_send_while_evy_is_replying(cx: &mut TestAppContext) {
         cx.simulate_input(text);
         cx.simulate_keystrokes("enter");
     }
-    let ids: Vec<String> = fx
-        .commands()
-        .into_iter()
-        .map(|command| match command {
-            Command::SendPrompt(prompt) => prompt.message_id,
-            other => panic!("not a prompt: {other:?}"),
-        })
-        .collect();
-    assert_eq!(ids.len(), 2);
-    assert_ne!(ids[0], ids[1]);
+    let sent = fx.sent();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0].message_id, sent[1].message_id);
 
     reply_in_c1(&fx, cx);
     let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
@@ -283,20 +275,13 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
     replying_in_ferry_plans(&fx, cx);
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");
-    let [
-        Command::SendPrompt(WaitingPrompt {
-            message_id,
-            conversation_id,
-            text,
-        }),
-    ] = &fx.commands()[..]
-    else {
+    let [prompt] = &fx.sent()[..] else {
         panic!("one prompt");
     };
     let refused = |reason| Event::PromptRefused {
-        message_id: message_id.clone(),
-        conversation_id: conversation_id.clone(),
-        text: text.clone(),
+        message_id: prompt.message_id.clone(),
+        conversation_id: prompt.conversation_id.clone(),
+        text: prompt.text.clone(),
         reason,
     };
     let to = RuntimeKind::Hermes;
@@ -495,4 +480,51 @@ fn a_message_that_is_about_to_run_stays_in_the_chat(cx: &mut TestAppContext) {
     fx.start_turn_of(&second, "t3", RuntimeKind::Pi);
     cx.run_until_parked();
     assert_eq!(last(cx), ["me: second", "streaming: "]);
+}
+
+/// An event can be ahead of the snapshots by a whole turn.
+#[gpui::test]
+fn a_message_shows_once_while_the_snapshots_are_behind(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    let last = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
+    let second = waiting("m1", "c1", "second");
+    fx.send(finished("c1", "t2"));
+    fx.start_turn_of(&second, "t3", RuntimeKind::Pi);
+    cx.run_until_parked();
+    // A snapshot from before the message, then the one of its turn.
+    fx.set_snapshot(idle);
+    cx.run_until_parked();
+    fx.set_snapshot(busy_in("c1"));
+    fx.set_snapshot(|s| {
+        let turn = s.active_turn.as_mut().unwrap();
+        (turn.message_id, turn.user_text) = (Some("m1".into()), "second".into());
+    });
+    cx.run_until_parked();
+    assert_eq!(last(cx), ["me: second", "streaming: "]);
+
+    let reply = "Two";
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t3",
+        "second",
+        reply,
+        RuntimeKind::Pi,
+        3_000,
+    );
+    fx.send(finished("c1", "t3"));
+    cx.run_until_parked();
+    fx.set_snapshot(|s| s.waiting = vec![waiting("m2", "c1", "third")]);
+    cx.run_until_parked();
+    let saved = ["me: second", "evy[Pi]: Two", "queued: third"];
+    assert_eq!(last(cx), saved);
+
+    // Once a snapshot is without it, its id is forgotten.
+    fx.set_snapshot(idle);
+    cx.run_until_parked();
+    fx.set_snapshot(|s| s.waiting.push(second));
+    cx.run_until_parked();
+    assert_eq!(last(cx), [&saved[..], &["queued: second"]].concat());
 }

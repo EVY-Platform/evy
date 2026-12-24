@@ -1,5 +1,7 @@
 //! The transcript: the rows of the open chat, how they are rebuilt, and how each is drawn.
 
+use std::ops::Range;
+
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{ToolStatus, ToolView};
@@ -11,6 +13,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
+use super::reply::unsaved_rows;
 use super::state::Row;
 use super::waiting::waiting_mark;
 use super::{ChatView, content_max_width};
@@ -36,7 +39,7 @@ impl ChatView {
     fn tail_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(active) = self.visible_active() {
-            rows.extend(self.unsaved_rows(active));
+            rows.extend(unsaved_rows(active, true));
         }
         rows.extend(self.starting_row());
         rows.extend(self.waiting_rows());
@@ -58,36 +61,31 @@ impl ChatView {
     /// Replace the rows from `start` on with `tail` and splice only what changed into the
     /// scroller, so streaming text remeasures one row and the list keeps following the tail.
     fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
-        let common = start
-            + self.rows[start..]
-                .iter()
-                .zip(&tail)
-                .take_while(|(a, b)| a == b)
-                .count();
         let old_len = self.rows.len();
+        let (changed, count) = changed_rows(&self.rows[start..], &tail);
         self.rows.truncate(start);
         self.rows.extend(tail);
-        let new_len = self.rows.len();
-        if common == old_len && common == new_len {
+        if changed.is_empty() && count == 0 {
             return;
         }
+        let changed = start + changed.start..start + changed.end;
         self.scroller.update(cx, |s, cx| {
             assert_eq!(
                 s.item_count(),
                 old_len,
                 "the scroller holds one item for each row"
             );
-            let spliced = s.splice(common..old_len, new_len - common, cx);
+            let spliced = s.splice(changed, count, cx);
             assert!(spliced, "the scroller took the changed rows");
         });
         cx.notify();
     }
 
     pub(super) fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
-        let Some((row, last, commands)) = view.upgrade().and_then(|v| {
+        let Some((row, last)) = view.upgrade().and_then(|v| {
             let view = v.read(cx);
             let row = view.rows.get(ix)?.clone();
-            Some((row, ix + 1 == view.rows.len(), view.commands.clone()))
+            Some((row, ix + 1 == view.rows.len()))
         }) else {
             return div().into_any_element();
         };
@@ -128,7 +126,7 @@ impl ChatView {
                         })
                         .child(SelectableText::new(key, text)),
                 )
-                .children(waiting.map(|id| waiting_mark(t, &id, commands)))
+                .children(waiting.map(|id| waiting_mark(t, &id, view.clone())))
                 .into_any_element(),
             Row::Reply {
                 key,
@@ -193,6 +191,19 @@ impl ChatView {
             )
             .into_any_element()
     }
+}
+
+/// The rows of `old` that are not in `new`, and how many of `new` take their place: what is left
+/// between the rows both start with and those both end with.
+fn changed_rows(old: &[Row], new: &[Row]) -> (Range<usize>, usize) {
+    let same = |(a, b): &(&Row, &Row)| a == b;
+    let above = old.iter().zip(new).take_while(same).count();
+    let (old_rest, new_rest) = (&old[above..], &new[above..]);
+    let below = (old_rest.iter().rev())
+        .zip(new_rest.iter().rev())
+        .take_while(same)
+        .count();
+    (above..old.len() - below, new_rest.len() - below)
 }
 
 fn reply_text(t: &ThemeSettings, key: SharedString, text: SharedString) -> impl IntoElement {
@@ -264,4 +275,46 @@ fn tool_status(t: &ThemeSettings, activity: &ToolView) -> impl IntoElement {
         .text_size(t.text.small)
         .text_color(t.palette.muted_foreground)
         .child(format!("{name} · {status}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_view::reply::my_row;
+
+    fn rows(texts: &[&str]) -> Vec<Row> {
+        (texts.iter())
+            .map(|text| my_row(text, text, false, None))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_rows_that_differ_are_replaced() {
+        for (old, new, changed) in [
+            // A chunk of the reply above two waiting messages.
+            (
+                &["me", "One", "m1", "m2"][..],
+                &["me", "One two", "m1", "m2"][..],
+                (1..2, 1),
+            ),
+            // The first of them moves into the reply.
+            (
+                &["me", "One", "m1"],
+                &["me", "One", "m1", "", "m2"],
+                (3..3, 2),
+            ),
+            (&["me", "m1", "m2"], &["me", "m2"], (1..2, 0)),
+            // Rows that repeat are not counted from both ends.
+            (&["a", "a"], &["a", "a", "a"], (2..2, 1)),
+            (&["a", "a", "a"], &["a"], (1..3, 0)),
+            (&["a"], &["a"], (1..1, 0)),
+            (&[], &["a"], (0..0, 1)),
+        ] {
+            assert_eq!(
+                changed_rows(&rows(old), &rows(new)),
+                changed,
+                "{old:?} {new:?}"
+            );
+        }
+    }
 }

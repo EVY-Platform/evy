@@ -94,11 +94,14 @@ pub struct ChatView {
     /// Replies of the open chat that finished before a read showed their saved copy.
     pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
-    /// Failed and stopped replies of any chat that another turn followed, oldest first.
+    /// Failed and stopped replies of any chat, oldest first.
     ended: Vec<EndedReply>,
     /// The ids of the messages of mine that an event told the fate of: started, taken by a running
-    /// turn or refused. A snapshot that still has one waiting is behind.
+    /// turn or refused. A snapshot that still has one waiting is behind. [`Self::follow_line`] drops
+    /// them.
     told: HashSet<String>,
+    /// The ids of the messages I took back since a turn last started.
+    withdrawn: HashSet<String>,
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
@@ -163,6 +166,7 @@ impl ChatView {
             active: None,
             ended: Vec::new(),
             told: HashSet::new(),
+            withdrawn: HashSet::new(),
             requests: Requests::new(false),
             loading: None,
             scroll_on_load: false,
@@ -197,7 +201,11 @@ impl ChatView {
         let title = self.open.as_ref().and_then(|_| {
             self.saved_title
                 .clone()
-                .or_else(|| self.visible_active().map(|a| a.title.clone()))
+                .or_else(|| {
+                    let ended = || self.visible_ended().next_back().map(|ended| &ended.reply);
+                    let reply = self.visible_active().or_else(ended)?;
+                    Some(reply.title.clone())
+                })
                 .or_else(|| {
                     self.visible_waiting()
                         .next()
@@ -217,7 +225,7 @@ impl ChatView {
     }
 
     pub fn is_replying(&self) -> bool {
-        self.visible_active().is_some_and(|a| a.failure.is_none())
+        self.visible_active().is_some()
     }
 
     pub fn disabled_reason(&self) -> Option<SharedString> {
@@ -248,7 +256,7 @@ impl ChatView {
     pub fn hidden_reply(&self) -> Option<&str> {
         self.active
             .as_ref()
-            .filter(|a| a.failure.is_none() && self.open.as_deref() != Some(&a.conversation_id))
+            .filter(|a| self.open.as_deref() != Some(&a.conversation_id))
             .map(|a| a.conversation_id.as_str())
     }
 
@@ -283,7 +291,7 @@ impl ChatView {
             .map(peer_name));
         let line_changed = snapshot.waiting != self.snapshot.waiting
             || snapshot.active_turn != self.snapshot.active_turn;
-        self.snapshot = snapshot;
+        self.follow_line(snapshot);
         if host_changed || names_changed {
             self.rebuild_rows(cx);
         } else if line_changed {
@@ -369,10 +377,10 @@ impl ChatView {
                     runtime: *runtime,
                     text: String::new(),
                     thinking: false,
-                    failure: None,
                     scheduled: *scheduled,
                     tools: Vec::new(),
                     steering: Vec::new(),
+                    withdrawn: false,
                 };
                 self.start_reply(reply, cx);
             }
@@ -410,7 +418,6 @@ impl ChatView {
             } => {
                 if let Some(active) = self.active.as_mut()
                     && active.conversation_id == *conversation_id
-                    && active.failure.is_none()
                 {
                     match kind {
                         ChunkKind::Message => active.text.push_str(text),
@@ -454,18 +461,12 @@ impl ChatView {
                 error,
                 cancelled,
             } => {
-                match self.active.as_mut() {
-                    // A reply fails once.
-                    Some(active)
-                        if active.conversation_id == *conversation_id
-                            && active.failure.is_none() =>
-                    {
-                        active.failure = Some((error.clone(), *cancelled));
-                    }
-                    _ => {
-                        // Refused before it started.
-                        self.notice = Some(not_sent(error));
-                    }
+                let active = self.active.as_ref();
+                if active.is_some_and(|a| a.conversation_id == *conversation_id) {
+                    self.end_reply(error.clone(), *cancelled);
+                } else {
+                    // Refused before it started.
+                    self.notice = Some(not_sent(error));
                 }
                 self.rebuild_rows(cx);
             }
@@ -520,10 +521,8 @@ impl ChatView {
             self.engine = EngineLink::Gone;
         }
         self.sync_approvals(cx);
-        if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
-            active.failure = Some((history::engine_gone(), false));
-            self.rebuild_rows(cx);
-        }
+        self.end_reply(history::engine_gone(), false);
+        self.rebuild_rows(cx);
         cx.notify();
     }
 
@@ -535,6 +534,9 @@ impl ChatView {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.commands.tell(Command::CancelTurn);
+        if let Some(active) = &mut self.active {
+            active.withdrawn = false;
+        }
         cx.notify();
     }
 
@@ -606,13 +608,7 @@ impl ChatView {
         drop(self.pending.drain(..read.pending_count));
         self.pending.retain(|p| !saved.contains(p.id.as_str()));
         // Only its own saved id ends the stream (`StoreChanged` may come before `TurnFinished`).
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.failure.is_none() && saved.contains(a.turn_id.as_str()))
-        {
-            self.active = None;
-        }
+        self.active.take_if(|a| saved.contains(a.turn_id.as_str()));
         self.saved_title = history.title;
         self.turns = history.turns;
         self.load_error = None;
