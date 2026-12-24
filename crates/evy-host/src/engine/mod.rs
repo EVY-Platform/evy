@@ -357,7 +357,6 @@ fn start_inner<T>(
         runtime: Runtime::Stopped,
         turn: None,
         waiting,
-        held: None,
         steer_reader: parts.steer,
         switch: None,
         restart_failures: 0,
@@ -532,8 +531,6 @@ pub(crate) struct Core {
     runtime: Runtime,
     turn: Option<Turn>,
     waiting: WaitingLine,
-    /// The waiting message the agent runs by itself once the active turn ends.
-    held: Option<turn_state::HeldPrompt>,
     steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
@@ -933,7 +930,7 @@ impl Core {
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.features = self.kind.features();
         self.snap.runtime.state = self.runtime_state();
-        self.snap.active_turn = self.turn.as_ref().and_then(Turn::shown);
+        self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
         if let Some(line) = self.waiting.changed() {

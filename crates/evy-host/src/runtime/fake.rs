@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::fill;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -39,7 +39,6 @@ pub struct FakeResource {
     /// First word of a prompt that selects a scripted behaviour.
     pub keywords: FakeKeywords,
     pub replies: FakeReplies,
-    pub steering: FakeSteeringTexts,
     pub unknown: FakeUnknown,
     pub permission: FakePermission,
     pub hook: FakeHook,
@@ -128,9 +127,6 @@ pub struct FakeSessionFiles {
     pub prompted_file: String,
     /// Each message a running turn took to steer it, one JSON string per line.
     pub steered_file: String,
-    /// Each message the agent kept to run once the running turn ends, one JSON string per line.
-    pub kept_file: String,
-    pub kept_hold_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -181,37 +177,19 @@ pub struct FakeExitCodes {
     pub crash: i32,
 }
 
-/// What the agent alone answers to a steering command. Everything else is Hermes' own words
-/// (`steer` in `config/contracts/hermes-session.json`).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FakeSteeringTexts {
-    /// The answer of [`FakeSteering::Unrecognised`].
-    pub unrecognised: String,
-    /// The error of [`FakeSteering::Refuses`].
-    pub refused: String,
-}
-
-/// What the agent does with a message that steers it, by the `_session/steering` method (as Pi's
-/// bridge has it) and by a second prompt with a command (as Hermes has it).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What the agent answers a `_session/steering` request while a turn runs. With none running it
+/// answers `promptRequired`. An agent started without one of these does not have the method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FakeSteering {
-    /// The running turn takes it. With none running, the method answers `promptRequired` and the
-    /// command's text runs as a prompt.
-    #[default]
+    /// `injected`: the running turn takes the message.
     Takes,
-    /// The method answers `failed`, and the command an error.
+    /// `failed`.
     Refuses,
-    /// The method answers `promptRequired`. The command's text runs as a prompt of its own once the
-    /// running turn ended.
-    Queues,
-    /// As `Takes`, but the command is answered only once the running turn ended.
-    TakesLate,
-    /// Both answer something the client does not know.
+    /// `promptRequired`, as if the turn had just ended.
+    Declines,
+    /// Something the client does not know.
     Unrecognised,
-    /// The method is not advertised and does not exist.
-    Unadvertised,
 }
 
 /// Synthetic token accounting: `len / chars_per_token + per_message` per message.
@@ -457,14 +435,6 @@ pub fn steered_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.steered_file)
 }
 
-pub fn kept_path(state_dir: &std::path::Path) -> PathBuf {
-    state_dir.join(&FAKE.session_files.kept_file)
-}
-
-pub fn kept_hold_path(state_dir: &std::path::Path) -> PathBuf {
-    state_dir.join(&FAKE.session_files.kept_hold_file)
-}
-
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
@@ -512,7 +482,8 @@ struct Knobs {
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
     skip_attach: bool,
-    steering: FakeSteering,
+    /// `None`: as the contract says of the runtime it stands in for.
+    steering: Option<FakeSteering>,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -628,7 +599,7 @@ impl FakeAdapter {
 
     /// What agents started from now on do with a steering message.
     pub fn set_steering(&self, steering: FakeSteering) {
-        self.knobs().steering = steering;
+        self.knobs().steering = Some(steering);
     }
 
     /// The next session opens end as `opens` says, one each, in a running agent too. Opens
@@ -684,23 +655,6 @@ impl FakeAdapter {
     /// The messages running turns took to steer them, in order.
     pub fn steered(&self) -> Result<Vec<String>> {
         recorded(&steered_path(&self.state_dir))
-    }
-
-    /// Keep the agent silent about the messages it kept, also once the running turn ended, until
-    /// [`Self::release_kept`].
-    pub fn hold_kept(&self) -> Result<()> {
-        std::fs::create_dir_all(&self.state_dir)?;
-        std::fs::write(kept_hold_path(&self.state_dir), [])?;
-        Ok(())
-    }
-
-    pub fn release_kept(&self) -> Result<()> {
-        remove_if_present(&kept_hold_path(&self.state_dir))
-    }
-
-    /// The messages the agent kept to run once the running turn ends, in order.
-    pub fn kept(&self) -> Result<Vec<String>> {
-        recorded(&kept_path(&self.state_dir))
     }
 
     /// The next `stop` says it left the processes `pids` running.
@@ -837,8 +791,16 @@ impl RuntimeAdapter for FakeAdapter {
         cmd.envs(hook.env());
         {
             let knobs = self.knobs();
-            cmd.arg("--steering")
-                .arg(evy_contracts::wire_name(&knobs.steering));
+            let steering = knobs
+                .steering
+                .or_else(|| (self.kind.supports(Feature::Steering)).then_some(FakeSteering::Takes));
+            if let Some(steering) = steering {
+                cmd.arg("--steering")
+                    .arg(evy_contracts::wire_name(&steering));
+            }
+            if !self.kind.supports(Feature::SessionClose) {
+                cmd.arg("--no-close");
+            }
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");
             }
@@ -902,14 +864,6 @@ impl RuntimeAdapter for FakeAdapter {
         )]
         let _ = conn.close_session(session_id).await;
         remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
-    }
-
-    /// As the runtime it stands in for.
-    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
-        match self.kind {
-            RuntimeKind::Pi => conn.steer_by_method(session_id, text),
-            RuntimeKind::Hermes => super::hermes::steer(conn, session_id, text),
-        }
     }
 
     async fn stop(&self) -> Result<crate::runtime::process::LeftRunning> {

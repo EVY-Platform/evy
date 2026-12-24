@@ -14,9 +14,5 @@
     "operation": "import",
     "expected_revision": 0,
     "imported_ids": "imported_ids"
-  },
-  "steer": {
-    "command": "/steer {text}",
-    "taken": "⏩ Steer queued for the active turn: "
   }
 }

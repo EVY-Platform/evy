@@ -1,11 +1,6 @@
-//! Steering the real Pi and Hermes through their adapters, in the middle of a reply the scripted
-//! model holds and with no turn running.
+//! Steering the real Pi, in the middle of a reply the scripted model holds and with no turn running.
 
-use evy_contracts::HERMES_SESSION;
 use evy_host::acp::{PromptStream, Steered, TurnEvent, TurnOutcome};
-use evy_host::config::HostConfig;
-use evy_host::runtime::RuntimeAdapter;
-use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
 use evy_test_support::timing::TIMING;
 
@@ -36,8 +31,10 @@ async fn next(stream: &mut PromptStream) -> Option<Next> {
 
 /// The turn takes the message and goes on: what the model said stays, the model gets the
 /// correction in the same turn, and no text of the agent's bridge appears.
-async fn a_reply_is_steered<A: RuntimeAdapter>(adapter: fn(&HostConfig) -> A) {
-    let h = Harness::new(adapter).await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+async fn pi_a_reply_is_steered() {
+    let h = Harness::new(PiAdapter::new).await;
     let conn = h.start().await;
     let session = h.route.open(&conn, &h.cwd()).await;
 
@@ -49,7 +46,7 @@ async fn a_reply_is_steered<A: RuntimeAdapter>(adapter: fn(&HostConfig) -> A) {
         };
         reply += &text;
     }
-    let steers = || (h.adapter).steer(&conn, &session, &LIVE.correction);
+    let steers = || conn.steer(&session, &LIVE.correction);
     assert!(steers(), "no turn runs");
     let steered = loop {
         match next(&mut stream).await.expect("ended before its answer") {
@@ -67,20 +64,7 @@ async fn a_reply_is_steered<A: RuntimeAdapter>(adapter: fn(&HostConfig) -> A) {
         reply += &text;
     }
     assert_steered(&reply);
-    assert!(!reply.contains(HERMES_SESSION.steer.taken.trim()));
     assert!(!steers(), "a turn runs");
     assert_eq!(h.model.messages_for(&LIVE.correction).len(), 1);
     h.stop(conn).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
-async fn pi_a_reply_is_steered() {
-    a_reply_is_steered(PiAdapter::new).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
-async fn hermes_a_reply_is_steered() {
-    a_reply_is_steered(HermesAdapter::new).await;
 }

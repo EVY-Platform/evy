@@ -1,7 +1,6 @@
 //! Messages sent while a turn runs: they wait in line and run in order, one at a time.
 
 use evy_host::api::{PromptRefusal, WaitingPrompt};
-use evy_host::runtime::fake::FakeSteering;
 
 use super::steer::reader;
 use super::*;
@@ -457,7 +456,6 @@ async fn a_restored_message_is_never_steered() {
     drop(host);
 
     let pi = &fixture.fakes.pi;
-    pi.set_steering(FakeSteering::Takes);
     let (steer, asked) = reader("now");
     let opts = Opts {
         steer,

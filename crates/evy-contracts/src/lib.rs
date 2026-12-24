@@ -690,17 +690,6 @@ pub struct HermesSessionContract {
     /// Python's argument for a script read from stdin.
     pub stdin_script: String,
     pub import: HermesImport,
-    pub steer: HermesSteer,
-}
-
-/// Steering over Hermes' ACP: a prompt with this command, sent while a turn runs.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesSteer {
-    /// `{text}` is the owner's message.
-    pub command: String,
-    /// How the message starts that Hermes answers once the running turn has the text.
-    pub taken: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -736,14 +725,6 @@ impl HermesSessionContract {
         ensure!(
             self.acp_command.iter().any(|a| a.contains("{profile}")),
             "acp_command must name the {{profile}}"
-        );
-        ensure!(
-            self.steer.command.contains("{text}"),
-            "steer.command must hold the {{text}}"
-        );
-        ensure!(
-            !self.steer.taken.trim().is_empty(),
-            "steer.taken would match any message"
         );
         Ok(())
     }

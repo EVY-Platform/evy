@@ -88,7 +88,8 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
-    /// What to do with a message that steers a running turn. Without it, steering is unadvertised.
+    /// What to answer a message that steers a running turn. Without it, steering is not advertised
+    /// and `_session/steering` is answered with "method not found".
     #[arg(long, value_parser = steering::parse)]
     steering: Option<FakeSteering>,
     #[command(flatten)]
@@ -238,11 +239,6 @@ impl Agent {
                 }
             }
             (Some(method), None) => eprintln!("evy-fake-agent: ignoring notification {method}"),
-            (Some(method), Some(id))
-                if method == ACP.methods.session_prompt && steering::is_command(&message) =>
-            {
-                self.steer_by_command(id, message);
-            }
             (Some(method), Some(id)) if method == ACP.methods.session_prompt => {
                 self.start_prompt(&id, &message);
             }
@@ -303,8 +299,10 @@ impl Agent {
             }
         } else if method == m.session_list {
             self.list_sessions(message)
-        } else if method == m.session_steering {
-            self.steer_by_method(message)
+        } else if method == m.session_steering
+            && let Some(steering) = self.args.steering
+        {
+            self.steer(steering, message)
         } else if method == m.session_close && !self.args.no_close {
             self.close_session(message)
         } else {
@@ -381,7 +379,7 @@ impl Agent {
                 env!("CARGO_PKG_VERSION"),
             ));
         let mut answer = to_value(&response);
-        if self.steering() != FakeSteering::Unadvertised {
+        if self.args.steering.is_some() {
             answer["_meta"] = json!({"steering": {"supported": true}});
         }
         Ok(answer)

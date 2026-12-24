@@ -64,7 +64,7 @@ impl ChatView {
         });
     }
 
-    /// The turn `turn_id` took a message of mine.
+    /// The running turn `turn_id` took a message of mine.
     pub(super) fn steered(
         &mut self,
         message_id: &str,
@@ -73,29 +73,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.told.insert(message_id.to_owned());
-        let reply = (self.active.iter_mut())
-            .chain(self.ended.iter_mut().map(|ended| &mut ended.reply))
-            .find(|reply| reply.turn_id == turn_id);
-        match reply {
-            Some(reply) => reply.steering.push(message.clone()),
-            None => self.steered_saved(turn_id, message, cx),
+        if let Some(reply) = (self.active.as_mut()).filter(|reply| reply.turn_id == turn_id) {
+            reply.steering.push(message.clone());
         }
         self.rebuild_rows(cx);
-    }
-
-    /// The saved turn `turn_id` had taken `message` as it ended. Its record says so, but the copy
-    /// here or a read in flight can be older: show the message now, and take the next read only.
-    fn steered_saved(&mut self, turn_id: &str, message: &SteeringMessage, cx: &mut Context<Self>) {
-        let turn = (self.pending.iter_mut())
-            .chain(&mut self.turns)
-            .find(|turn| turn.id == turn_id);
-        if let Some(turn) = turn
-            && !turn.steering.contains(message)
-        {
-            turn.steering.push(message.clone());
-        }
-        let generation = self.requests.retarget(self.open.is_some());
-        self.dispatch(generation, cx);
     }
 
     /// The open chat's replies that ended without being saved, oldest first.

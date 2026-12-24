@@ -1,21 +1,14 @@
-//! Steering the turn in hand, in the two forms agents have. ACP v1 has none of its own.
-//!
-//! One is the extension method `_session/steering`, which answers what became of the message. The
-//! other is a second `session/prompt` in the session of the one in flight, whose answer is only a
-//! line of text. Either way the stream of the steered prompt says what became of the message
-//! ([`TurnEvent::Steered`]), before its `Done`.
+//! Steering the turn in hand by the extension method `_session/steering`, which answers what became
+//! of the message. ACP v1 has no steering of its own. The stream of the steered prompt says that
+//! answer ([`TurnEvent::Steered`]), before its `Done`.
 
-use anyhow::Result;
 use evy_contracts::ACP;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::error::RpcError;
-use super::{
-    AcpConnection, Call, Dispatcher, Form, Operation, Pending, Prompt, PromptStream, SentPrompt,
-    State, Steer, Steered, TurnEvent, TurnOutcome, permission, prompt_params,
-};
+use super::{AcpConnection, Dispatcher, Pending, Steer, Steered, TurnEvent, TurnOutcome};
 use crate::channel;
 use crate::config::Component;
 use crate::log::LogSink;
@@ -44,7 +37,7 @@ enum Outcome {
 impl Steer {
     fn settle(self, became: Steered) {
         channel::tell(&self.steered, TurnEvent::Steered(became));
-        if let Form::Method { ended: Some(end) } = self.form {
+        if let Some(end) = self.ended {
             channel::tell(&self.steered, TurnEvent::Done(end));
         }
     }
@@ -63,102 +56,44 @@ fn log_refusal(log: &LogSink, session_id: &str, reason: &str) {
 }
 
 impl AcpConnection {
-    /// Steers the prompt in flight in `session_id` with the `_session/steering` extension method,
-    /// if the agent advertised it. As [`Self::steer_by_command`] otherwise, but never
-    /// [`Steered::Held`]: the agent is asked to keep nothing when no turn runs.
-    pub fn steer_by_method(&self, session_id: &str, text: &str) -> bool {
-        let params = (self.steering)
-            .then(|| request(session_id, text))
-            .ok_or("not_advertised");
-        let form = Form::Method { ended: None };
-        self.steer(session_id, ACP.methods.session_steering, params, form)
-    }
-
-    /// Steers the prompt in flight in `session_id` with a second `session/prompt` holding
-    /// `command`, for an agent that answers it with a message starting with `notice` once the turn
-    /// has it. The notice never reaches a stream.
+    /// Hands `text`, the owner's message, to the prompt in flight in `session_id`, for an agent
+    /// with [`Feature::Steering`](evy_contracts::runtime_names::Feature::Steering). Nothing is
+    /// stopped or started for it.
     ///
-    /// The stream of the steered prompt then has one [`TurnEvent::Steered`]. One message at a time:
-    /// another meanwhile is [`Steered::Refused`]. `false`, sending nothing, when no prompt runs
-    /// there or it is being cancelled: the agent would run the message as a prompt of its own.
-    pub fn steer_by_command(&self, session_id: &str, command: &str, notice: &str) -> bool {
-        let params = prompt_params(session_id, command).map_err(|_invalid| "not_encoded");
-        let notice = notice.to_owned();
-        let form = Form::Command { notice };
-        self.steer(session_id, ACP.methods.session_prompt, params, form)
-    }
-
-    fn steer(
-        &self,
-        session_id: &str,
-        method: &str,
-        params: Result<Value, &'static str>,
-        form: Form,
-    ) -> bool {
+    /// The stream of that prompt then has one [`TurnEvent::Steered`]. One message at a time: another
+    /// meanwhile is [`Steered::Refused`]. `false`, sending nothing, when no prompt runs there or it
+    /// is being cancelled.
+    pub fn steer(&self, session_id: &str, text: &str) -> bool {
         // Checked and sent under one lock, so the prompt cannot end in between.
         let mut state = self.shared.lock();
         let live = (state.live_prompt()).filter(|prompt| prompt.session_id == session_id);
         let Some(steered) = live.map(|prompt| prompt.tx.clone()) else {
             return false;
         };
-        let steer = Steer {
+        let steer = Pending::Steer(Steer {
             session_id: session_id.to_owned(),
             steered: steered.clone(),
-            form,
-        };
-        let sent = params.and_then(|params| {
-            (self.send_locked(&mut state, method, params, Pending::Steer(steer)))
-                .map_err(|_busy| "steer_in_flight")
+            ended: None,
         });
-        if let Err(reason) = sent {
-            log_refusal(&self.log, session_id, reason);
+        let (method, params) = (ACP.methods.session_steering, request(session_id, text));
+        if (self.send_locked(&mut state, method, params, steer)).is_err() {
+            log_refusal(&self.log, session_id, "steer_in_flight");
             channel::tell(&steered, TurnEvent::Steered(Steered::Refused));
         }
         true
     }
 }
 
-impl State {
-    /// Whether `text`, a message chunk in `session_id`, is the notice that a steering message was
-    /// taken, by the prompt in flight or by the one before it. The stream concerned is told, and
-    /// the request of the message then only waits for its empty response.
-    pub(super) fn takes_notice(&mut self, session_id: &str, text: &str) -> bool {
-        let steer = (self.steer).take_if(|(_, steer)| {
-            steer.session_id == session_id
-                && matches!(&steer.form, Form::Command { notice } if text.starts_with(notice))
-        });
-        let held = |(_, operation): &mut (u64, Operation)| {
-            matches!(operation, Operation::Prompt(Prompt { session_id: own, notice: Some(notice), .. })
-                if own == session_id && text.starts_with(notice.as_str()))
-        };
-        let id = if let Some((id, steer)) = steer {
-            steer.settle(Steered::Taken);
-            id
-        } else if let Some((id, Operation::Prompt(prompt))) = self.operation.take_if(held) {
-            let end = TurnEvent::Done(TurnOutcome::TakenBefore);
-            channel::tell(&prompt.tx, end);
-            id
-        } else {
-            return false;
-        };
-        self.calls
-            .insert(id, Call::unread(ACP.methods.session_prompt));
-        true
-    }
-}
-
 impl Dispatcher {
-    /// The agent answered the request of `steer` itself.
+    /// The agent answered the request of `steer`.
     pub(super) fn steer_answered(&self, steer: Steer, answer: Result<Value, RpcError>) {
-        let refusal = match (&steer.form, answer) {
-            // Its notice did not come, nor did the steered prompt end: some other answer.
-            (Form::Command { .. }, _) => Some("not_confirmed"),
-            (Form::Method { .. }, Err(e)) => {
+        let refusal = match answer {
+            Err(e) => {
                 let line = format!("{} failed: {e}", ACP.methods.session_steering);
                 self.log.warn(Component::Acp, line);
                 Some("request_failed")
             }
-            (Form::Method { .. }, Ok(result)) => match Outcome::deserialize(&result["outcome"]) {
+            Ok(result) => match Outcome::deserialize(&result["outcome"]) {
                 Ok(Outcome::Injected) => None,
                 Ok(Outcome::PromptRequired) => Some("prompt_required"),
                 Ok(Outcome::Failed) => Some("failed"),
@@ -171,46 +106,12 @@ impl Dispatcher {
         steer.settle(refusal.map_or(Steered::Taken, |_| Steered::Refused));
     }
 
-    /// The agent ended the prompt of the stream `tx`. If a steering message still waits for its
-    /// notice, the agent runs it next: its request becomes the prompt in flight.
+    /// The agent ended the prompt of the stream `tx`, which is told once the agent has answered for
+    /// the message on its way to that prompt, if there is one.
     pub(super) fn prompt_ended(&self, tx: &mpsc::UnboundedSender<TurnEvent>, end: TurnOutcome) {
-        let held = {
-            let mut state = self.shared.lock();
-            match state.steer.take() {
-                None => None,
-                Some((id, steer)) => match steer.form {
-                    Form::Method { .. } => {
-                        let form = Form::Method { ended: Some(end) };
-                        state.steer = Some((id, Steer { form, ..steer }));
-                        return;
-                    }
-                    Form::Command { notice } => {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        let prompt = Prompt {
-                            session_id: steer.session_id,
-                            tx,
-                            cancelled: false,
-                            cards: permission::Cards::default(),
-                            notice: Some(notice),
-                        };
-                        state.operation = Some((id, Operation::Prompt(prompt)));
-                        let sent = SentPrompt {
-                            id,
-                            shared: self.shared.clone(),
-                            out: self.out.clone(),
-                            log: self.log.clone(),
-                        };
-                        Some(PromptStream {
-                            rx,
-                            sent: Some(sent),
-                        })
-                    }
-                },
-            }
-        };
-        // Without the lock: a stream nobody takes is dropped here, and that locks it.
-        if let Some(stream) = held {
-            channel::tell(tx, TurnEvent::Steered(Steered::Held(stream)));
+        if let Some((_, steer)) = &mut self.shared.lock().steer {
+            steer.ended = Some(end);
+            return;
         }
         channel::tell(tx, TurnEvent::Done(end));
     }

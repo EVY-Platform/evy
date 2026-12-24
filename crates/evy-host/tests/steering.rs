@@ -1,5 +1,4 @@
-//! `RuntimeAdapter::steer` in both forms, against `evy-fake-agent` standing in for Pi (the
-//! `_session/steering` method) and for Hermes (a second prompt, answered with a line of text).
+//! `AcpConnection::steer` against `evy-fake-agent` standing in for Pi.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -29,10 +28,10 @@ struct Rig {
 }
 
 impl Rig {
-    async fn start(kind: RuntimeKind, steering: FakeSteering) -> Rig {
+    async fn start(steering: FakeSteering) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let agent = env!("CARGO_BIN_EXE_evy-fake-agent");
-        let adapter = FakeAdapter::new(kind, dir.path(), agent);
+        let adapter = FakeAdapter::new(RuntimeKind::Pi, dir.path(), agent);
         adapter.skip_attach();
         adapter.set_steering(steering);
         let (log, logs) = LogSink::channel();
@@ -62,7 +61,7 @@ impl Rig {
 
     /// Whether the agent was given `text` for the running task.
     fn send(&self, text: &str) -> bool {
-        self.adapter.steer(&self.conn, &self.session, text)
+        self.conn.steer(&self.session, text)
     }
 
     async fn steer(&self, task: &mut Task, text: &str) -> Steered {
@@ -112,56 +111,45 @@ impl Task {
     }
 
     async fn reply(self) -> String {
-        message_text(&self.events) + &reply(self.stream).await
+        let (rest, outcome) = collect(self.stream).await;
+        assert_eq!(outcome, TurnOutcome::EndTurn);
+        message_text(&self.events) + &message_text(&rest)
     }
-}
-
-async fn reply(stream: PromptStream) -> String {
-    let (events, outcome) = collect(stream).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    message_text(&events)
 }
 
 #[tokio::test]
 async fn a_running_turn_takes_each_message_in_order() {
-    for kind in RuntimeKind::ALL {
-        let rig = Rig::start(kind, FakeSteering::Takes).await;
-        let mut task = rig.running().await;
-        for text in [CORRECTION, "two coats\nand {text}"] {
-            let steered = rig.steer(&mut task, text).await;
-            assert_eq!(steered, Steered::Taken, "{kind}");
-        }
-        let taken = [CORRECTION, "two coats\nand {text}"];
-        assert_eq!(rig.adapter.steered().unwrap(), taken, "{kind}");
-        rig.finishes_undisturbed(task).await;
-        assert_eq!(rig.adapter.prompted().len(), 1, "{kind}: still one prompt");
+    let rig = Rig::start(FakeSteering::Takes).await;
+    let mut task = rig.running().await;
+    let messages = [CORRECTION, "two coats\nand {text}"];
+    for text in messages {
+        assert_eq!(rig.steer(&mut task, text).await, Steered::Taken);
     }
+    assert_eq!(rig.adapter.steered().unwrap(), messages);
+    rig.finishes_undisturbed(task).await;
+    assert_eq!(rig.adapter.prompted().len(), 1, "still one prompt");
 }
 
 #[tokio::test]
 async fn an_idle_session_is_not_steered_and_starts_nothing() {
-    for kind in RuntimeKind::ALL {
-        let rig = Rig::start(kind, FakeSteering::Takes).await;
-        let task = rig.running().await;
-        rig.finishes_undisturbed(task).await;
-        assert!(!rig.send(CORRECTION), "{kind}");
-        // Answered after anything the steer could have started.
-        rig.conn.list_sessions().await.unwrap();
-        assert_eq!(rig.adapter.prompted().len(), 1, "{kind}");
-        assert_eq!(rig.adapter.steered().unwrap(), [""; 0], "{kind}");
-    }
+    let rig = Rig::start(FakeSteering::Takes).await;
+    let task = rig.running().await;
+    rig.finishes_undisturbed(task).await;
+    assert!(!rig.send(CORRECTION));
+    // Answered after anything the steer could have started.
+    rig.conn.list_sessions().await.unwrap();
+    assert_eq!(rig.adapter.prompted().len(), 1);
+    assert_eq!(rig.adapter.steered().unwrap(), [""; 0]);
 }
 
 #[tokio::test]
 async fn a_message_the_agent_does_not_take_is_refused_and_the_turn_goes_on() {
-    let (pi, hermes) = (RuntimeKind::Pi, RuntimeKind::Hermes);
-    for (kind, steering, reason) in [
-        (pi, FakeSteering::Refuses, "failed"),
-        (pi, FakeSteering::Unrecognised, "unknown_outcome"),
-        (pi, FakeSteering::Unadvertised, "not_advertised"),
-        (hermes, FakeSteering::Refuses, "not_confirmed"),
+    for (steering, reason) in [
+        (FakeSteering::Refuses, "failed"),
+        (FakeSteering::Declines, "prompt_required"),
+        (FakeSteering::Unrecognised, "unknown_outcome"),
     ] {
-        let mut rig = Rig::start(kind, steering).await;
+        let mut rig = Rig::start(steering).await;
         let mut task = rig.running().await;
         let steered = rig.steer(&mut task, CORRECTION).await;
         assert_eq!(steered, Steered::Refused, "{steering:?}");
@@ -169,35 +157,4 @@ async fn a_message_the_agent_does_not_take_is_refused_and_the_turn_goes_on() {
         rig.finishes_undisturbed(task).await;
         assert_eq!(rig.adapter.prompted().len(), 1, "{steering:?}");
     }
-}
-
-/// ACP does not say which request a message answers, so a line the client does not know stays in
-/// the reply.
-#[tokio::test]
-async fn an_unknown_answer_to_the_command_is_no_confirmation() {
-    let mut rig = Rig::start(RuntimeKind::Hermes, FakeSteering::Unrecognised).await;
-    let mut task = rig.running().await;
-    let steered = rig.steer(&mut task, CORRECTION).await;
-    assert_eq!(steered, Steered::Refused);
-    rig.assert_logged("not_confirmed");
-    rig.adapter.release_turns().unwrap();
-    assert!(task.reply().await.contains(&FAKE.steering.unrecognised));
-}
-
-/// Hermes kept the message: its reply comes on a stream of its own, and it runs once.
-#[tokio::test]
-async fn a_message_the_agent_queued_runs_once_on_its_own_stream() {
-    let rig = Rig::start(RuntimeKind::Hermes, FakeSteering::Queues).await;
-    let mut task = rig.running().await;
-    assert!(rig.send(CORRECTION));
-    rig.adapter.release_turns().unwrap();
-    let steered = task.steered().await;
-    assert_eq!(task.reply().await, FAKE.replies.echo(TASK));
-    let Steered::Held(held) = steered else {
-        panic!("not held: {steered:?}");
-    };
-    assert_eq!(reply(held).await, FAKE.replies.echo(CORRECTION));
-    assert_eq!(rig.adapter.prompted().len(), 2);
-    let next = rig.conn.prompt(&rig.session, TASK);
-    assert_eq!(reply(next).await, FAKE.replies.echo(TASK));
 }

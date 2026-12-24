@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use data_encoding::HEXLOWER;
-use evy_contracts::record::{ConversationBody, Record, RecordKind, SteeringMessage, TurnBody};
+use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::RunState;
 use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
@@ -39,9 +39,7 @@ pub(crate) mod projection;
 mod schedules;
 mod waiting;
 
-use log::{
-    add_steering_in, append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in,
-};
+use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
@@ -330,17 +328,6 @@ impl Store {
             Ok(((), records))
         })?;
         Ok(records)
-    }
-
-    /// Adds `message` to the turn `turn_id`, which is known to have taken it only now. Nothing
-    /// changes when that turn is not saved. The turn keeps its `seq`, so a peer that holds it
-    /// already does not get the message.
-    pub fn add_steering(&self, turn_id: &str, message: &SteeringMessage) -> Result<()> {
-        self.write(|tx| {
-            let record = add_steering_in(tx, turn_id, message)?;
-            Ok(((), record.into_iter().collect()))
-        })?;
-        Ok(())
     }
 
     /// Insert a record received from a peer. Accepted only when `seq == cursor(origin) + 1`; a

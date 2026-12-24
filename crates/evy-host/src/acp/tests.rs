@@ -236,7 +236,6 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             kill: CancellationToken::new(),
             pid: None,
             capabilities: Value::Null,
-            steering: true,
             log: log.clone(),
         },
         dispatcher: Dispatcher {

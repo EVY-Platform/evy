@@ -86,9 +86,6 @@ pub enum TurnOutcome {
     /// `stopReason: "end_turn"`. Only these turns become records.
     EndTurn,
     Cancelled,
-    /// For a message the agent held ([`Steered::Held`]): the prompt before had it after all, so
-    /// this one never ran.
-    TakenBefore,
     /// JSON-RPC error, or unknown/other stop reason.
     Failed(String),
     /// The connection closed first, for the reason [`AcpConnection::closed`] gives.
@@ -96,14 +93,10 @@ pub enum TurnOutcome {
 }
 
 /// What became of a message sent to steer the prompt in flight.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Steered {
     /// The running turn has the message; its reply goes on in that turn's stream.
     Taken,
-    /// The agent kept the message and runs it by itself as its next prompt, so it must not be sent
-    /// again. This is that prompt's stream, the same as [`AcpConnection::prompt`] gives. It ends
-    /// with [`TurnOutcome::TakenBefore`] if the steered prompt had the message after all.
-    Held(PromptStream),
     /// The agent did not confirm that it took the message. The log has the reason.
     Refused,
 }
@@ -121,8 +114,6 @@ pub struct AcpConnection {
     kill: CancellationToken,
     pid: Option<u32>,
     capabilities: Value,
-    /// The agent takes `_session/steering`.
-    steering: bool,
     log: LogSink,
 }
 
@@ -141,15 +132,9 @@ struct Steer {
     session_id: String,
     /// The stream of the prompt it steers.
     steered: mpsc::UnboundedSender<TurnEvent>,
-    form: Form,
-}
-
-enum Form {
-    /// `ended`: the steered prompt ended before the agent answered for the message. Its `Done`
-    /// waits for that answer, since the turn may have the message.
-    Method { ended: Option<TurnOutcome> },
-    /// `notice`: how the agent's text starts that says the running turn has the message.
-    Command { notice: String },
+    /// The steered prompt ended before the agent answered for the message. Its `Done` waits for
+    /// that answer, since the turn may have the message.
+    ended: Option<TurnOutcome>,
 }
 
 /// What the client and the agent wait for. The order of outgoing lines changes under the same lock:
@@ -193,14 +178,6 @@ struct Call {
     tx: oneshot::Sender<std::result::Result<Value, RpcError>>,
 }
 
-impl Call {
-    /// A request whose answer nobody waits for.
-    fn unread(method: &'static str) -> Call {
-        let (tx, _) = oneshot::channel();
-        Call { method, tx }
-    }
-}
-
 /// A request that decides where a `session/update` goes, so only one is in flight at a time.
 enum Operation {
     /// `session/load`: every `session/update` until its answer is replay.
@@ -224,17 +201,16 @@ impl Operation {
 
 /// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
 ///
-/// Every event but the last ([`Dispatcher::prompt_ended`]) is pushed with the state lock held. The prompt's permission requests are
-/// retired and its registration removed in one critical section, and `Done` is sent after it, so
-/// `Done` follows every update that preceded the response on the wire, and nothing follows `Done`.
+/// Every event but the last ([`Dispatcher::prompt_ended`]) is pushed with the state lock held. The
+/// prompt's permission requests are retired and its registration removed in one critical section,
+/// and `Done` is sent after it, so `Done` follows every update that preceded the response on the
+/// wire, and nothing follows `Done`.
 struct Prompt {
     session_id: String,
     tx: mpsc::UnboundedSender<TurnEvent>,
     /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
     cancelled: bool,
     cards: permission::Cards,
-    /// For a held steering message without a reply yet: the notice that it was taken after all.
-    notice: Option<String>,
 }
 
 impl State {
@@ -327,14 +303,6 @@ impl fmt::Debug for PromptStream {
     }
 }
 
-/// Equal when they are the streams of one prompt.
-impl PartialEq for PromptStream {
-    fn eq(&self, other: &PromptStream) -> bool {
-        (self.sent.as_ref().zip(other.sent.as_ref()))
-            .is_some_and(|(a, b)| a.id == b.id && Arc::ptr_eq(&a.shared, &b.shared))
-    }
-}
-
 impl Drop for PromptStream {
     fn drop(&mut self) {
         let Some(sent) = &self.sent else {
@@ -407,7 +375,6 @@ impl LaunchedAgent {
             );
         }
         conn.capabilities = info.capabilities.clone();
-        conn.steering = result["_meta"]["steering"]["supported"] == true;
         conn.log.info(
             Component::Acp,
             format!(
@@ -484,7 +451,6 @@ impl AcpConnection {
             kill,
             pid,
             capabilities: Value::Null,
-            steering: false,
             log,
         };
         Ok(LaunchedAgent { conn, program })
@@ -589,9 +555,10 @@ impl AcpConnection {
             tx: tx.clone(),
             cancelled: false,
             cards: permission::Cards::default(),
-            notice: None,
         };
-        let sent = prompt_params(session_id, text).and_then(|params| {
+        let block = ContentBlock::Text(TextContent::new(text));
+        let request = PromptRequest::new(session_id.to_owned(), vec![block]);
+        let sent = to_params(&request).and_then(|params| {
             let pending = Pending::Operation(Operation::Prompt(prompt));
             self.send_request(ACP.methods.session_prompt, params, pending)
         });
@@ -840,12 +807,6 @@ fn finish_call<T>(
 
 fn to_params<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).context("failed to encode ACP request")
-}
-
-/// `session/prompt` with one text block.
-fn prompt_params(session_id: &str, text: &str) -> Result<Value> {
-    let block = ContentBlock::Text(TextContent::new(text));
-    to_params(&PromptRequest::new(session_id.to_owned(), vec![block]))
 }
 
 /// The one task that handles the agent's messages, in wire order, and makes every state transition
@@ -1201,12 +1162,6 @@ impl Dispatcher {
         // Decide where it goes while holding the lock, so the decision and the push happen in
         // wire order relative to responses (which also go through this task).
         let mut state = self.shared.lock();
-        let text = params["update"]["content"]["text"].as_str();
-        if kind == "agent_message_chunk"
-            && text.is_some_and(|text| state.takes_notice(session_id, text))
-        {
-            return;
-        }
         let mut prompt = match &mut state.operation {
             Some((_, Operation::Load { dropped, .. })) => {
                 *dropped += 1;
@@ -1232,9 +1187,6 @@ impl Dispatcher {
         let event = self.classify(kind, &params);
         match (prompt, event) {
             (Some(prompt), Some(event)) => {
-                if !matches!(event, TurnEvent::Usage { .. }) {
-                    prompt.notice = None;
-                }
                 channel::tell(&prompt.tx, event);
             }
             (None, Some(_)) => self.log.debug(

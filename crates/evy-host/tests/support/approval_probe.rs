@@ -199,10 +199,6 @@ impl RuntimeAdapter for Hooked {
         self.inner.discard_session(conn, session_id).await;
     }
 
-    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
-        self.inner.steer(conn, session_id, text)
-    }
-
     fn file_home(&self) -> Option<PathBuf> {
         self.inner.file_home()
     }

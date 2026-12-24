@@ -1,11 +1,9 @@
 //! The record log inside a transaction: every append and insert, each with its projections.
 
 use anyhow::{Context, Result, bail};
-use evy_contracts::record::{
-    ConversationBody, Record, RecordBody, RecordKind, SteeringMessage, TurnBody, max_body_bytes,
-};
+use evy_contracts::record::{ConversationBody, Record, RecordBody, RecordKind, max_body_bytes};
 use evy_contracts::schedule::{Occurrence, Run, RunEvent, RunState};
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use super::projection::{SCHEDULE_QUERIES, STARTED, project_run, project_schedule};
 use crate::fresh::new_id;
@@ -60,8 +58,7 @@ pub(super) fn append_in(
     Ok(record)
 }
 
-/// The body of `record` as it is stored.
-fn body_text(record: &Record) -> Result<String> {
+pub(super) fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
     let body_text = serde_json::to_string(&record.body)?;
     if body_text.len() > max_body_bytes() {
         bail!(
@@ -71,44 +68,6 @@ fn body_text(record: &Record) -> Result<String> {
             max_body_bytes()
         );
     }
-    Ok(body_text)
-}
-
-/// Adds `message` to the turn `turn_id`. Returns its record, if that turn is saved.
-pub(super) fn add_steering_in(
-    tx: &Transaction<'_>,
-    turn_id: &str,
-    message: &SteeringMessage,
-) -> Result<Option<Record>> {
-    let saved = tx
-        .query_row(
-            "SELECT origin, seq, body FROM records WHERE id = ?1",
-            [turn_id],
-            |r| Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
-        )
-        .optional()?;
-    let Some((origin, seq, body)) = saved else {
-        return Ok(None);
-    };
-    let mut turn: TurnBody = serde_json::from_str(&body)?;
-    turn.steering.push(message.clone());
-    let record = Record {
-        id: turn_id.to_owned(),
-        origin,
-        seq: seq as u64,
-        kind: RecordKind::Turn,
-        body: serde_json::to_value(turn)?,
-    };
-    tx.execute(
-        "UPDATE records SET body = ?2 WHERE id = ?1",
-        params![turn_id, body_text(&record)?],
-    )
-    .context("adding a message to a saved turn")?;
-    Ok(Some(record))
-}
-
-pub(super) fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
-    let body_text = body_text(record)?;
     let body = record.decode()?;
     tx.execute(
         "INSERT INTO records(id, origin, seq, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)",

@@ -11,7 +11,6 @@ use crate::harness::{
     Harness, add_conversation, click, finished, has, message, open_app, ready_snapshot, rows,
     save_turn, summary, turn_body, waiting,
 };
-use crate::history_support::Asked;
 use crate::waiting::replying_in_ferry_plans;
 
 /// A message taken after `reply_bytes` of the reply and `tool_calls` tool calls.
@@ -161,80 +160,4 @@ fn a_saved_steered_turn_shows_its_steering_messages(cx: &mut TestAppContext) {
             "me: at last",
         ]
     );
-}
-
-/// The agent told of it only after the turn: the message waited in line until then.
-#[gpui::test]
-fn a_message_taken_as_the_turn_ended_stays_under_its_reply(cx: &mut TestAppContext) {
-    for stopped in [false, true] {
-        let (app, cx, fx) = open_app(cx, ready_snapshot());
-        replying_in_ferry_plans(&fx, cx);
-        fx.set_snapshot(|s| s.waiting = vec![waiting("m1", "c1", "the blue one")]);
-        cx.run_until_parked();
-        let shown = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
-        let taken = at(3, 0, "the blue one");
-        let ended: &[&str] = if stopped {
-            fx.send(Event::TurnFailed {
-                conversation_id: "c1".into(),
-                error: "Stopped.".into(),
-                cancelled: true,
-            });
-            &[
-                "me: first",
-                "streaming: One",
-                "notice: I stopped this reply.",
-            ]
-        } else {
-            save_steered_turn(&fx, "One", &[]);
-            fx.send(finished("c1", "t2"));
-            &["me: first", "evy[Pi]: One"]
-        };
-        fx.set_snapshot(|s| s.active_turn = None);
-        cx.run_until_parked();
-        assert_eq!(shown(cx), [ended, &["queued: the blue one"]].concat());
-
-        if !stopped {
-            fx.store.add_steering("t2", &taken).unwrap();
-        }
-        fx.send(steered("m1", taken));
-        fx.set_snapshot(|s| s.waiting.clear());
-        cx.run_until_parked();
-        let mut expected = ended.to_vec();
-        expected.insert(2, "me: the blue one");
-        assert_eq!(shown(cx), expected);
-    }
-}
-
-/// The message is under the reply at once, whatever the read of the saved turn has shown so far.
-#[gpui::test]
-fn a_message_taken_as_the_turn_ended_never_leaves_the_chat(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
-    replying_in_ferry_plans(&fx, cx);
-    let shown = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
-    let taken = at(3, 0, "the blue one");
-    let expected = ["me: first", "evy[Pi]: One", "me: the blue one"];
-    fx.set_snapshot(|s| s.waiting = vec![waiting("m1", "c1", "the blue one")]);
-    cx.run_until_parked();
-
-    // No read has shown the saved turn, and the one in flight is older than the message.
-    fx.history.hold();
-    save_steered_turn(&fx, "One", &[]);
-    fx.send(finished("c1", "t2"));
-    cx.run_until_parked();
-    fx.send(steered("m1", taken.clone()));
-    cx.run_until_parked();
-    assert_eq!(shown(cx), expected);
-    fx.history.release_first(&Asked::Open("c1".into()));
-    cx.run_until_parked();
-    assert_eq!(shown(cx), expected);
-
-    // The next read has the message, and the event that tells of it comes last.
-    fx.store.add_steering("t2", &taken).unwrap();
-    fx.history.resume();
-    cx.run_until_parked();
-    assert_eq!(shown(cx), expected);
-    fx.history.hold();
-    fx.send(steered("m1", taken));
-    cx.run_until_parked();
-    assert_eq!(shown(cx), expected);
 }

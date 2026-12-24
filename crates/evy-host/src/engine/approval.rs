@@ -395,8 +395,6 @@ impl Core {
             };
             return deny(reply, reason);
         }
-        // A step can overtake the first event of its turn.
-        self.tell_held();
         // Each call id is checked once in a turn, whatever was answered, and not again in its
         // session while an allowed call under it waits for its report.
         let (Some(turn), Some(launched)) = (self.turn.as_mut(), self.launched.as_ref()) else {

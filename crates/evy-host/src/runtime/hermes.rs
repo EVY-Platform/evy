@@ -103,7 +103,7 @@ struct Gateway {
     group: u32,
 }
 
-/// ACP capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
+/// What EVY uses of Hermes over ACP is its `features` in `config/contracts/runtimes.json`.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -510,17 +510,6 @@ where
     }
 }
 
-/// Hermes gives the message to the model after the next tool result, or, when the turn calls no more
-/// tools, as a follow-up inside the same turn.
-///
-/// WORKAROUND(docs/upstream/hermes-structured-steering.md): only the text of Hermes' answer says
-/// that the running turn has the message.
-pub(super) fn steer(conn: &AcpConnection, session_id: &str, text: &str) -> bool {
-    let steer = &HERMES_SESSION.steer;
-    let command = fill(&steer.command, &[("text", text)]);
-    conn.steer_by_command(session_id, &command, &steer.taken)
-}
-
 #[async_trait]
 impl RuntimeAdapter for HermesAdapter {
     fn kind(&self) -> RuntimeKind {
@@ -619,10 +608,6 @@ impl RuntimeAdapter for HermesAdapter {
 
     async fn discard_session(&self, _conn: &AcpConnection, _session_id: &str) {
         // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
-    }
-
-    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
-        steer(conn, session_id, text)
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {

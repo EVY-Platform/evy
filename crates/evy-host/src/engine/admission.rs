@@ -41,8 +41,7 @@ impl Core {
         }
     }
 
-    /// EVY does not take the prompt. A message of mine goes back to the app whole, unless I took it
-    /// back myself.
+    /// EVY does not take the prompt. A message of mine goes back to the app whole.
     pub(super) fn refuse_prompt(
         &self,
         conversation_id: String,
@@ -52,9 +51,6 @@ impl Core {
     ) {
         self.log
             .info(Component::Engine, format!("prompt refused: {why}"));
-        if matches!(origin, Origin::Held(held) if held.untold.withdrawn) {
-            return;
-        }
         self.emit(match origin.message_id() {
             Some(message_id) => Event::PromptRefused {
                 message_id: message_id.to_owned(),

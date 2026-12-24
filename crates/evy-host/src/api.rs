@@ -93,9 +93,7 @@ pub enum ChunkKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
-    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime. For a
-    /// message the agent had kept: the agent showed that it runs it. Until then the message is in
-    /// [`HostSnapshot::waiting`], and one I take back by then never has a turn here.
+    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
     TurnStarted {
         conversation_id: String,
         /// The id this turn is saved under if it commits; `TurnFinished` carries the same id.
@@ -108,8 +106,7 @@ pub enum Event {
         /// The title a new chat gets from this prompt.
         title: String,
     },
-    /// The turn took this waiting message, which stands in its reply where `message` says. That
-    /// turn runs, or it has just ended.
+    /// The running turn took this waiting message, which stands in its reply where `message` says.
     PromptSteered {
         message_id: String,
         turn_id: String,

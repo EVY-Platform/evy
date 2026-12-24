@@ -25,7 +25,7 @@ use super::approval::Approvals;
 use super::launched::{Launched, ToolCalls};
 use super::steer_state::Steering;
 use super::texts::TEXT;
-use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase, Untold};
+use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, PromptRefusal, ToolView};
@@ -63,11 +63,6 @@ pub(super) struct Turn {
     pub calls: ToolCalls,
     /// The messages I sent about this task while it runs.
     pub steering: Steering,
-    /// Set in the turn of a message the agent had held, while I was not told of that turn.
-    pub untold: Option<Untold>,
-    /// A turn the native session holds after `base` that was never saved, so the session stays
-    /// dirty.
-    pub unsaved: Option<String>,
 }
 
 impl Turn {
@@ -79,7 +74,7 @@ impl Turn {
         }
     }
 
-    pub(super) fn started_event(&self) -> Event {
+    fn started_event(&self) -> Event {
         Event::TurnStarted {
             conversation_id: self.conversation_id.clone(),
             turn_id: self.turn_id.clone(),
@@ -318,9 +313,6 @@ impl Core {
                     Component::Engine,
                     format!("reading {conversation_id}: {e:#}"),
                 );
-                if let (Origin::Held(held), Some(conn)) = (&origin, self.conn()) {
-                    conn.cancel(&held.session_id);
-                }
                 let why = format!("EVY couldn't read this chat: {e:#}");
                 let refusal = (PromptRefusal::ChatUnreadable, why);
                 return self.refuse_prompt(conversation_id, text, &origin, refusal);
@@ -328,36 +320,20 @@ impl Core {
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
         let base_hash = Store::history_hash(&base);
-        let whole = row.as_ref().is_some_and(|row| row.holds(&base_hash));
-        let op = if matches!(origin, Origin::Held(_)) {
-            self.next_op()
-        } else {
-            let job = self.session_job(&conversation_id, history, row.as_ref(), base_hash);
-            self.open_session(job)
-        };
+        let job = self.session_job(&conversation_id, history, row.as_ref(), base_hash);
+        let op = self.open_session(job);
         let mut turn = self.new_turn(conversation_id, text.clone(), base, op);
         turn.message_id = origin.message_id().map(str::to_owned);
-        let held = match origin {
-            // Scheduled turns carry no owner instruction, so nothing is extracted for them.
-            Origin::Schedule(run) => {
-                turn.scheduled = Some(run);
-                self.turn = Some(turn);
-                return;
-            }
-            Origin::Held(held) => {
-                turn.unsaved = (!whole).then(|| held.untold.sent_to.turn_id.clone());
-                turn.untold = Some(held.untold);
-                Some((held.session_id, held.stream))
-            }
-            Origin::Owner { .. } => None,
-        };
+        // Scheduled turns carry no owner instruction, so nothing is extracted for them.
+        if let Origin::Schedule(run) = origin {
+            turn.scheduled = Some(run);
+            self.turn = Some(turn);
+            return;
+        }
         let started = turn.started_event();
         self.turn = Some(turn);
         self.defer_intent(text);
-        match held {
-            Some((session_id, stream)) => self.stream_prompt(session_id, Some(stream)),
-            None => self.emit(started),
-        }
+        self.emit(started);
     }
 
     /// Opens the session of a prompt in the chat `conversation_id`, whose turns are `history`.
@@ -431,8 +407,6 @@ impl Core {
             approvals: Approvals::default(),
             calls: ToolCalls::default(),
             steering: Steering::default(),
-            untold: None,
-            unsaved: None,
         }
     }
 
@@ -504,7 +478,7 @@ impl Core {
             launched.forget_session(old);
         }
         if (self.launched.as_mut()).is_some_and(|launched| launched.admit(&ready.session_id)) {
-            self.stream_prompt(ready.session_id, None);
+            self.stream_prompt(ready.session_id);
         } else {
             let deadline = self.clock.now() + self.config.settings.engine().approvals.attach_wait;
             self.snap.runtime.session_id = Some(ready.session_id.clone());
@@ -533,7 +507,7 @@ impl Core {
             return self.expire_attach();
         }
         if (self.launched.as_mut()).is_some_and(|launched| launched.admit(session_id)) {
-            self.stream_prompt(session_id.to_owned(), None);
+            self.stream_prompt(session_id.to_owned());
         }
     }
 
@@ -562,9 +536,8 @@ impl Core {
         self.stop_runtime_itself(what, &TEXT.own_stops.not_attached);
     }
 
-    /// Marks the session dirty, then sends the prompt, unless the agent runs it already and `held` is
-    /// its stream. If that write fails the prompt is not sent.
-    fn stream_prompt(&mut self, session_id: String, held: Option<PromptStream>) {
+    /// Marks the session dirty, then sends the prompt. If that write fails the prompt is not sent.
+    fn stream_prompt(&mut self, session_id: String) {
         let Some(conn) = self.conn().cloned() else {
             self.fail_turn("EVY stopped before answering.".to_owned());
             return;
@@ -605,7 +578,7 @@ impl Core {
         self.snap.runtime.session_id = Some(session_id.clone());
         self.tool_server
             .publish(|stamp| stamp.turn = Some(generation));
-        let stream = held.unwrap_or_else(|| conn.prompt(&session_id, &prompt));
+        let stream = conn.prompt(&session_id, &prompt);
         let turn = self
             .turn
             .as_mut()
@@ -618,25 +591,18 @@ impl Core {
     }
 
     pub(super) fn on_turn_event(&mut self, event: Option<TurnEvent>) -> Option<Exit> {
-        // Every other event shows that the agent runs the turn's own message.
-        if !matches!(
-            event,
-            Some(TurnEvent::Usage { .. } | TurnEvent::Done(TurnOutcome::TakenBefore))
-        ) {
-            self.tell_held();
-        }
         let turn = self.turn.as_mut()?;
         let conversation_id = turn.conversation_id.clone();
         match event {
             Some(TurnEvent::MessageChunk(text)) => {
                 turn.reply.push_str(&text);
-                self.emit_reply(Event::Chunk {
+                self.emit(Event::Chunk {
                     conversation_id,
                     kind: ChunkKind::Message,
                     text,
                 });
             }
-            Some(TurnEvent::ThoughtChunk(text)) => self.emit_reply(Event::Chunk {
+            Some(TurnEvent::ThoughtChunk(text)) => self.emit(Event::Chunk {
                 conversation_id,
                 kind: ChunkKind::Thought,
                 text,
@@ -651,7 +617,6 @@ impl Core {
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
             Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(&key),
             Some(TurnEvent::Steered(steered)) => self.on_steered(steered),
-            Some(TurnEvent::Done(TurnOutcome::TakenBefore)) => self.on_taken_before(),
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
@@ -710,7 +675,7 @@ impl Core {
         } else {
             return;
         };
-        self.emit_reply(Event::ToolActivity {
+        self.emit(Event::ToolActivity {
             conversation_id,
             activity,
         });
@@ -743,13 +708,12 @@ impl Core {
             steering: turn.steering.taken.clone(),
             scheduled: (turn.scheduled.as_ref()).map(|run| run.occurrence.clone()),
         };
-        let in_session: Vec<String> = turn.base.iter().chain(&turn.unsaved).cloned().collect();
         // The store writes the conversation only if nothing has saved it yet.
         let result = self.store.commit_turn(
             &self.host_id,
             Some(&turn.conversation_body()),
             &body,
-            &in_session,
+            &turn.base,
             session_id,
             turn.scheduled.as_ref().map(|run| run.version.as_str()),
         );
@@ -822,9 +786,8 @@ impl Core {
 
     /// Takes the turn out of the engine with everything that acts for it: its checks, the open
     /// in flight, its stamp on the tool routes, what its calls kept and its messages' place in the
-    /// saved line. Reports nothing: [`Self::finish_turn`] does that, except for a turn nobody saw
-    /// (a scheduled one withdrawn before its claim, or one whose message the turn before had
-    /// taken), and at shutdown, which sends its own event.
+    /// saved line. Reports nothing: [`Self::finish_turn`] does that, except for a scheduled turn
+    /// withdrawn before its claim, which nobody saw, and at shutdown, which sends its own event.
     pub(super) fn retire_turn(&mut self) -> Option<Turn> {
         self.cancel_approvals();
         if let Some(launched) = self.launched.as_mut() {
@@ -838,10 +801,8 @@ impl Core {
         Some(turn)
     }
 
-    /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner,
-    /// unless they are never told of that turn.
+    /// Ends the active turn as `end`: retires it, closes its scheduled run and tells the owner.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
-        let told = self.tell_held();
         let Some(turn) = self.retire_turn() else {
             return;
         };
@@ -866,9 +827,6 @@ impl Core {
                         if cancelled { "cancelled" } else { "failed" }
                     ),
                 );
-                if !told {
-                    return;
-                }
                 if let Some(run) = turn.scheduled {
                     if !run.claimed && !cancelled && self.defer_scheduled_setup(&run) {
                         return;

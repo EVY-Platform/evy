@@ -679,13 +679,7 @@ pub(crate) fn imported_session_id() -> String {
 pub(crate) fn assert_steered(reply: &str) {
     let after = (reply.strip_prefix(&LIVE.held.whole()))
         .unwrap_or_else(|| panic!("the reply under way was changed: {reply:?}"));
-    // Hermes sends the reply to a correction twice when the turn calls no more tools
-    // (docs/upstream/hermes-structured-steering.md).
-    let mut answers = after.split("\n\n").map(str::trim);
-    assert!(
-        answers.all(|answer| answer == LIVE.other_answer),
-        "{reply:?}"
-    );
+    assert_eq!(after.trim(), LIVE.other_answer, "{reply:?}");
 }
 
 #[derive(Debug)]

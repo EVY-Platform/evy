@@ -5,7 +5,7 @@
 //!
 //! | The message | Its row |
 //! | --- | --- |
-//! | joins the line, or is kept by the agent for later | there, without a turn |
+//! | joins the line | there, without a turn |
 //! | starts a turn, or is taken by the running one | has that turn's id |
 //! | is withdrawn or refused, or its turn ends in any way | removed |
 //!

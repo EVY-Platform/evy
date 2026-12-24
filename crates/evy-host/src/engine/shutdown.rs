@@ -10,9 +10,7 @@ impl Core {
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
     /// release the lock. Ollama keeps running.
     pub(super) async fn shutdown(&mut self) {
-        if let Some(turn) = self.retire_turn()
-            && turn.untold.is_none()
-        {
+        if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),

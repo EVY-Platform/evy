@@ -467,8 +467,10 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
 
 /// The correction reaches the task in the middle of its reply: what the model said stays, the
 /// reply follows the correction in the same turn, and no text of the agent's bridge appears.
-async fn a_task_is_steered_mid_reply(kind: RuntimeKind) {
-    let mut rig = Rig::start(kind).await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+async fn a_pi_task_is_steered_mid_reply() {
+    let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
     let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
 
@@ -501,14 +503,33 @@ async fn a_task_is_steered_mid_reply(kind: RuntimeKind) {
     rig.guard.assert_none_left().await;
 }
 
+/// EVY does not steer Hermes: the message waits for the task to end, then runs as its own turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
-async fn a_pi_task_is_steered_mid_reply() {
-    a_task_is_steered_mid_reply(RuntimeKind::Pi).await;
-}
+async fn a_message_sent_during_a_hermes_task_only_queues() {
+    let mut rig = Rig::start(RuntimeKind::Hermes).await;
+    let host = &mut rig.host;
+    let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
-async fn a_hermes_task_is_steered_mid_reply() {
-    a_task_is_steered_mid_reply(RuntimeKind::Hermes).await;
+    host.send_prompt(Some(&conv), &LIVE.correction);
+    host.wait_snap("the message is in line", TIMING.timeout(), |s| {
+        s.waiting.iter().any(|m| m.text == LIVE.correction)
+    })
+    .await;
+    rig.hold.release();
+    let task = host.finish(&conv, start, began).await;
+    assert_eq!(task.ok(), LIVE.held.whole());
+    let (_, _, start) = host.wait_started().await;
+    let next = host.finish(&conv, start, Instant::now()).await;
+    assert_eq!(next.ok(), LIVE.other_answer);
+
+    let steered = |e: &Event| matches!(e, Event::PromptSteered { .. });
+    assert!(!host.seen.iter().any(steered));
+    let turns = host.store.turns(&conv).unwrap();
+    let texts: Vec<&str> = turns.iter().map(|turn| turn.user_text.as_str()).collect();
+    assert_eq!(texts, [&LIVE.held.prompt, &LIVE.correction]);
+    assert!(turns.iter().all(|turn| turn.steering.is_empty()));
+
+    host.shutdown().await;
+    rig.guard.assert_none_left().await;
 }

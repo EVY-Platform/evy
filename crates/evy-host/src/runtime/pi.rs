@@ -66,8 +66,8 @@ static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
         .expect("packaged Pi launch section is valid")
 });
 
-/// ACP capabilities: `loadSession`, `sessionCapabilities: {list, close, delete}`, no
-/// `session/resume`. `session/load` finds any `*.jsonl` under `agent/sessions/` by the id in its
+/// What EVY uses of Pi over ACP is its `features` in `config/contracts/runtimes.json`. `session/load`
+/// finds any `*.jsonl` under `agent/sessions/` by the id in its
 /// header and replays history as message chunks.
 #[expect(
     missing_debug_implementations,
@@ -530,11 +530,6 @@ impl RuntimeAdapter for PiAdapter {
                 format!("discarding {session_id}: {e}"),
             ),
         }
-    }
-
-    /// Pi delivers the message once the tool calls under way finish, before its next model call.
-    fn steer(&self, conn: &AcpConnection, session_id: &str, text: &str) -> bool {
-        conn.steer_by_method(session_id, text)
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {

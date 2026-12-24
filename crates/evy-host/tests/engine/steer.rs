@@ -1,8 +1,7 @@
-//! Messages about the task in hand: they join the running turn, by both forms of steering (Pi's
-//! method and Hermes' command), and everything else waits.
+//! Messages about the task in hand: they join the running turn of a runtime that can be steered,
+//! and everything else waits.
 
-use evy_contracts::HERMES_SESSION;
-use evy_contracts::record::{SteeringMessage, said};
+use evy_contracts::record::said;
 use evy_host::api::{ChunkKind, WaitingPrompt};
 use evy_host::runtime::fake::FakeSteering;
 
@@ -53,7 +52,7 @@ fn answer(question: Question, about: &str) {
     question.1.send(about.to_owned()).unwrap();
 }
 
-/// A host whose `kind` steers as `steering` says and is held at the end of its reply to [`TASK`].
+/// A host whose `kind` is held at the end of its reply to [`TASK`].
 struct Working {
     fixture: HostFixture,
     host: Host,
@@ -62,14 +61,16 @@ struct Working {
 }
 
 impl Working {
-    async fn start(kind: RuntimeKind, steering: FakeSteering, opts: Opts) -> Working {
-        let fixture = HostFixture::new();
+    async fn start(kind: RuntimeKind, opts: Opts) -> Working {
+        Working::start_on(HostFixture::new(), kind, opts).await
+    }
+
+    async fn start_on(fixture: HostFixture, kind: RuntimeKind, opts: Opts) -> Working {
         let opts = Opts {
             runtime: Some(kind),
             ..opts
         };
         let fake = fake(&fixture, kind);
-        fake.set_steering(steering);
         fake.hold_turns().unwrap();
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
         let chat = host.begin(None, TASK).await;
@@ -86,7 +87,7 @@ impl Working {
     async fn steered(opts: Opts) -> Working {
         let steer = reader("now").0;
         let opts = Opts { steer, ..opts };
-        Box::pin(Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts)).await
+        Box::pin(Working::start(RuntimeKind::Pi, opts)).await
     }
 
     fn fake(&self) -> &FakeAdapter {
@@ -136,32 +137,22 @@ impl Working {
     }
 
     fn starts_seen(&self) -> usize {
-        self.started().len()
+        let started = |e: &&Event| matches!(e, Event::TurnStarted { .. });
+        self.host.seen.iter().filter(started).count()
     }
 
-    /// The text of each turn the app was told of.
-    fn started(&self) -> Vec<&str> {
-        let events = self.host.seen.iter();
-        events
-            .filter_map(|e| match e {
-                Event::TurnStarted { user_text, .. } => Some(user_text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Ends the task while Hermes says nothing yet about the message it kept: EVY works, and the
-    /// app has only the line.
-    async fn finish_before_kept(&mut self, line: &[&WaitingPrompt]) {
-        self.fake().hold_kept().unwrap();
+    /// `sent` waits while the task goes on, then runs once as a turn of its own.
+    async fn only_queues(mut self, sent: &WaitingPrompt) {
+        self.host.wait_line(&[sent]).await;
+        assert_eq!(self.fake().prompted().len(), 1, "sent during the task");
         self.finish().await;
-        self.host
-            .wait_snap("the kept message has its turn", |s| {
-                s.runtime.state == RuntimeState::Busy && s.active_turn.is_none()
-            })
-            .await;
-        self.host.wait_line(line).await;
-        assert_eq!(self.started(), [TASK]);
+        self.host.echoes_next(sent).await;
+        assert_eq!(self.fake().steered().unwrap(), [""; 0]);
+        assert_eq!(self.fake().prompted().len(), 2);
+        assert_eq!(self.saved_texts(), [TASK, &sent.text]);
+        let saved = self.host.saved_turns(&self.chat);
+        assert!(saved.iter().all(|turn| turn.steering.is_empty()));
+        self.end().await;
     }
 
     /// Every message is done with by now, so none runs again at the next start.
@@ -181,57 +172,53 @@ fn fake(fixture: &HostFixture, kind: RuntimeKind) -> &FakeAdapter {
 
 #[tokio::test]
 async fn a_message_about_the_task_in_hand_steers_it() {
-    for kind in RuntimeKind::ALL {
-        let (steer, asked) = reader("now");
-        let opts = Opts {
-            steer,
-            ..Opts::default()
-        };
-        let mut w = Working::start(kind, FakeSteering::Takes, opts).await;
-        let sent = w.send(CORRECTION);
-        let (message_id, turn_id) = w.wait_steered().await;
-        assert_eq!(message_id, sent.message_id);
-        w.host.wait_line(&[]).await;
-        assert_eq!(w.fake().steered().unwrap(), [CORRECTION], "{kind}");
-        // Only my own words are read.
-        let question = (TASK.to_owned(), CORRECTION.to_owned());
-        assert_eq!(*asked.lock().unwrap(), [question]);
+    let (steer, asked) = reader("now");
+    let opts = Opts {
+        steer,
+        ..Opts::default()
+    };
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
+    let sent = w.send(CORRECTION);
+    let (message_id, turn_id) = w.wait_steered().await;
+    assert_eq!(message_id, sent.message_id);
+    w.host.wait_line(&[]).await;
+    assert_eq!(w.fake().steered().unwrap(), [CORRECTION]);
+    // Only my own words are read.
+    let question = (TASK.to_owned(), CORRECTION.to_owned());
+    assert_eq!(*asked.lock().unwrap(), [question]);
 
-        assert_eq!(w.finish().await.turn_id, Some(turn_id));
-        w.end().await;
-    }
+    assert_eq!(w.finish().await.turn_id, Some(turn_id));
+    w.end().await;
 }
 
 /// The second message is read first, and still does not overtake the one before it.
 #[tokio::test]
 async fn a_steered_task_keeps_running_as_one_turn() {
-    for kind in RuntimeKind::ALL {
-        let (steer, mut questions) = held_reader();
-        let opts = Opts {
-            steer,
-            ..Opts::default()
-        };
-        let mut w = Working::start(kind, FakeSteering::Takes, opts).await;
-        let sent = [w.send(CORRECTION), w.send(DETAIL)];
-        let first = next_question(&mut questions).await;
-        let second = next_question(&mut questions).await;
-        let (first, second) = if first.0 == CORRECTION {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        answer(second, "now");
-        answer(first, "now");
-        for message in &sent {
-            assert_eq!(w.wait_steered().await.0, message.message_id, "{kind}");
-        }
-        assert_eq!(w.fake().steered().unwrap(), [CORRECTION, DETAIL]);
-        w.finish().await;
-        assert_eq!(w.fake().prompted().len(), 1, "{kind}: one prompt");
-        assert_eq!(w.starts_seen(), 1, "{kind}: one turn");
-        assert_eq!(w.saved_texts(), [TASK]);
-        w.end().await;
+    let (steer, mut questions) = held_reader();
+    let opts = Opts {
+        steer,
+        ..Opts::default()
+    };
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
+    let sent = [w.send(CORRECTION), w.send(DETAIL)];
+    let first = next_question(&mut questions).await;
+    let second = next_question(&mut questions).await;
+    let (first, second) = if first.0 == CORRECTION {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    answer(second, "now");
+    answer(first, "now");
+    for message in &sent {
+        assert_eq!(w.wait_steered().await.0, message.message_id);
     }
+    assert_eq!(w.fake().steered().unwrap(), [CORRECTION, DETAIL]);
+    w.finish().await;
+    assert_eq!(w.fake().prompted().len(), 1, "one prompt");
+    assert_eq!(w.starts_seen(), 1, "one turn");
+    assert_eq!(w.saved_texts(), [TASK]);
+    w.end().await;
 }
 
 /// Whatever is not a clear "now" waits: the message after it steers, which shows that the first
@@ -244,7 +231,7 @@ async fn an_unsure_message_stays_queued() {
             steer,
             ..Opts::default()
         };
-        let mut w = Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts).await;
+        let mut w = Working::start(RuntimeKind::Pi, opts).await;
         let unsure = w.send(DETAIL);
         answer(next_question(&mut questions).await, about);
         let clear = w.send(CORRECTION);
@@ -266,7 +253,7 @@ async fn a_slow_reader_leaves_the_message_queued() {
         steer: Some(steer),
         ..Opts::tuned(|o| o.timing.steer.timeout = TIMING.poll())
     };
-    let mut w = Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts).await;
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
     let sent = w.send(CORRECTION);
     w.host.wait_logged("is about (timeout)").await;
     w.host.wait_line(&[&sent]).await;
@@ -285,7 +272,7 @@ async fn a_reader_answer_for_a_finished_task_runs_the_message_next() {
         steer,
         ..Opts::default()
     };
-    let mut w = Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts).await;
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
     let sent = w.send(CORRECTION);
     let (_, mut reply) = next_question(&mut questions).await;
     w.finish().await;
@@ -305,7 +292,7 @@ async fn a_withdrawn_message_cannot_steer() {
         steer,
         ..Opts::default()
     };
-    let mut w = Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts).await;
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
     let withdrawn = w.send(CORRECTION);
     let (_, mut reply) = next_question(&mut questions).await;
     w.host.send(Command::WithdrawWaiting {
@@ -330,7 +317,7 @@ async fn a_message_in_another_chat_never_steers() {
         steer,
         ..Opts::default()
     };
-    let mut w = Working::start(RuntimeKind::Pi, FakeSteering::Takes, opts).await;
+    let mut w = Working::start(RuntimeKind::Pi, opts).await;
     let other = message(&new_id(), CORRECTION);
     w.host.send_message(&other);
     w.steer(DETAIL).await;
@@ -367,216 +354,32 @@ async fn a_scheduled_task_is_never_steered() {
     fixture.assert_intact();
 }
 
-/// `steering` does not take the message: it waits, and the task goes on.
-async fn stays_queued(kind: RuntimeKind, steering: FakeSteering, reason: &str) {
-    let opts = Opts {
-        steer: reader("now").0,
-        ..Opts::default()
-    };
-    let mut w = Working::start(kind, steering, opts).await;
-    let sent = w.send(CORRECTION);
-    w.host.wait_logged(&format!("refused: {reason}")).await;
-    w.host.wait_line(&[&sent]).await;
-    assert_eq!(w.fake().prompted().len(), 1, "{steering:?}: sent again");
-    w.finish().await;
-    w.host.echoes_next(&sent).await;
-    assert_eq!(w.fake().steered().unwrap(), [""; 0]);
-    assert_eq!(w.fake().prompted().len(), 2, "{steering:?}");
-    assert_eq!(w.saved_texts(), [TASK, CORRECTION]);
-    w.end().await;
-}
-
 #[tokio::test]
 async fn a_refused_steer_leaves_the_message_queued() {
-    stays_queued(RuntimeKind::Pi, FakeSteering::Refuses, "failed").await;
-    stays_queued(RuntimeKind::Hermes, FakeSteering::Refuses, "not_confirmed").await;
-}
-
-#[tokio::test]
-async fn an_agent_without_steering_only_queues() {
-    let without = FakeSteering::Unadvertised;
-    stays_queued(RuntimeKind::Pi, without, "not_advertised").await;
-}
-
-/// A working Hermes that keeps a message about the task, sent after one for later: both messages.
-async fn kept_by_hermes(steering: FakeSteering) -> (Working, WaitingPrompt, WaitingPrompt) {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.set_steering(FakeSteering::Refuses);
     let opts = Opts {
         steer: reader("now").0,
         ..Opts::default()
     };
-    let w = Working::start(RuntimeKind::Hermes, steering, opts).await;
-    let (later, kept) = (w.send(OTHER), w.send(CORRECTION));
-    let hermes = w.fixture.fakes.hermes.clone();
-    wait_until("Hermes keeps the message", || {
-        hermes.kept().unwrap() == [CORRECTION]
-    })
-    .await;
-    (w, later, kept)
+    let mut w = Working::start_on(fixture, RuntimeKind::Pi, opts).await;
+    let sent = w.send(CORRECTION);
+    w.host.wait_logged("refused: failed").await;
+    w.only_queues(&sent).await;
 }
 
-/// Hermes starts it by itself, before what was sent earlier, and EVY never sends it.
+/// The reader would take the message for one about the task, and is not asked.
 #[tokio::test]
-async fn a_message_hermes_queued_runs_once() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-    w.host.wait_line(&[&later, &kept]).await;
-    w.finish().await;
-    w.host.echoes_next(&kept).await;
-    w.host.echoes_next(&later).await;
-    assert_eq!(w.saved_texts(), [TASK, CORRECTION, OTHER]);
-    // One prompt each, all in one session that never had to be imported again.
-    let sessions = w.fake().prompted();
-    assert_eq!(sessions.len(), 3);
-    assert!(sessions.iter().all(|session| *session == sessions[0]));
-    assert!(w.fake().imports().is_empty());
-    w.end().await;
-}
-
-/// The app has the message in line until Hermes shows that it runs it, by an event or by a step
-/// that overtakes the first one.
-#[tokio::test]
-async fn a_message_hermes_queued_waits_until_hermes_runs_it() {
-    for by_a_step in [false, true] {
-        let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-        w.finish_before_kept(&[&later, &kept]).await;
-        let line = [OTHER, CORRECTION].map(|text| (text.to_owned(), false));
-        assert_eq!(saved_line(&w.fixture.dir), line);
-        if by_a_step {
-            let session = w.host.snap().runtime.session_id.unwrap();
-            let step = w.host.hook(session).ask("page", call("mail_page"));
-            let question = w.host.questions(1).await;
-            let snap = w.host.wait_line(&[&later]).await;
-            assert_eq!(snap.active_turn.unwrap().user_text, CORRECTION);
-            w.host.answer(&question, OwnerDecision::Decline);
-            assert!(denied(&step.await.unwrap().unwrap(), reason("declined")));
-        }
-        w.fake().release_kept().unwrap();
-        w.host.echoes_next(&kept).await;
-        w.host.echoes_next(&later).await;
-        assert_eq!(w.started(), [TASK, CORRECTION, OTHER]);
-        w.end().await;
-    }
-}
-
-/// As any message in line: Hermes had not shown that it ran it.
-#[tokio::test]
-async fn a_message_hermes_queued_waits_again_after_quitting() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-    w.finish_before_kept(&[&later, &kept]).await;
-    w.host.send(Command::Shutdown);
-    w.host.wait_logged("shutdown requested").await;
-    w.fake().release_kept().unwrap();
-    w.host.wait_done().await;
-    assert_eq!(w.started(), [TASK]);
-    let failed = |e: &Event| matches!(e, Event::TurnFailed { .. });
-    assert!(!w.host.seen.iter().any(failed));
-    let Working { fixture, host, .. } = w;
-    drop(host);
-
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    assert_eq!(host.snap().waiting, [later.clone(), kept.clone()]);
-    host.echoes_next(&later).await;
-    host.echoes_next(&kept).await;
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-/// The Hermes that kept it is gone, so EVY sends it again, in the order I sent it.
-#[tokio::test]
-async fn a_message_hermes_queued_waits_again_after_a_crash() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-    w.host.kill().await;
-    let Working { fixture, host, .. } = w;
-    drop(host);
-    fixture.fakes.hermes.release_turns().unwrap();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    assert_eq!(host.snap().waiting, [later.clone(), kept.clone()]);
-    host.echoes_next(&later).await;
-    host.echoes_next(&kept).await;
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-/// The session Hermes ran it in also holds the stopped task, which the chat does not.
-#[tokio::test]
-async fn a_message_kept_by_a_stopped_task_leaves_its_session_dirty() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-    let chat = w.chat.clone();
-    assert!(w.host.stop(&chat).await.cancelled);
-    w.host.wait_started().await;
-    w.fake().release_turns().unwrap();
-    let ran = w.host.finish(&chat).await;
-    assert_eq!(ran.ok(), FAKE.replies.echo(&kept.text));
-    w.host.echoes_next(&later).await;
-    assert_eq!(w.saved_texts(), [CORRECTION, OTHER]);
-    let imported = w.fake().imports();
-    assert_eq!(imported.len(), 1);
-    assert_eq!(imported[0].turns.len(), 1, "only what the chat has");
-    w.end().await;
-}
-
-/// The answer that says so comes only after the task ended.
-#[tokio::test]
-async fn a_message_the_ended_task_had_taken_is_not_run_again() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::TakesLate).await;
-    let ended = w.finish().await.turn_id.unwrap();
-    assert_eq!(w.wait_steered().await, (kept.message_id, ended));
-    w.host.echoes_next(&later).await;
-    assert_eq!(w.saved_texts(), [TASK, OTHER]);
-    let saved = w.host.saved_turns(&w.chat);
-    let steering = SteeringMessage {
-        text: CORRECTION.to_owned(),
-        reply_bytes: saved[0].assistant_text.len(),
-        tool_calls: 0,
+async fn a_message_on_a_runtime_without_steering_only_queues() {
+    let (steer, asked) = reader("now");
+    let opts = Opts {
+        steer,
+        ..Opts::default()
     };
-    assert_eq!(saved[0].steering, [steering]);
-    assert_eq!(w.started(), [TASK, OTHER], "no turn of its own");
-    w.end().await;
-}
-
-/// It goes with the task I stopped, which is not saved.
-#[tokio::test]
-async fn a_message_the_stopped_task_had_taken_is_not_run_again() {
-    let (mut w, later, kept) = kept_by_hermes(FakeSteering::TakesLate).await;
-    let chat = w.chat.clone();
-    assert!(w.host.stop(&chat).await.cancelled);
-    w.fake().release_turns().unwrap();
-    assert_eq!(w.wait_steered().await.0, kept.message_id);
-    w.host.echoes_next(&later).await;
-    assert_eq!(w.saved_texts(), [OTHER]);
-    assert_eq!(w.started(), [TASK, OTHER], "no turn of its own");
-    w.end().await;
-}
-
-/// Hermes has the message when I take it back, before or after the task ended. Its turn is stopped,
-/// and the app is told nothing of it.
-#[tokio::test]
-async fn a_withdrawn_message_hermes_queued_is_stopped_unseen() {
-    for task_ended in [false, true] {
-        let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
-        if task_ended {
-            w.finish_before_kept(&[&later, &kept]).await;
-        }
-        w.host.send(Command::WithdrawWaiting {
-            message_id: kept.message_id,
-        });
-        w.host.wait_line(&[&later]).await;
-        if task_ended {
-            w.fake().release_kept().unwrap();
-        } else {
-            w.finish().await;
-        }
-        let after_task = w.host.pos;
-        w.host.echoes_next(&later).await;
-        let shown = |e: &&Event| !matches!(e, Event::Log(_) | Event::StoreChanged);
-        let next = w.host.seen[after_task..].iter().find(shown);
-        assert!(
-            matches!(next, Some(Event::TurnStarted { user_text, .. }) if user_text == OTHER),
-            "{next:?}"
-        );
-        assert_eq!(w.started(), [TASK, OTHER]);
-        assert_eq!(w.saved_texts(), [TASK, OTHER]);
-        w.end().await;
-    }
+    let w = Working::start(RuntimeKind::Hermes, opts).await;
+    let sent = w.send(CORRECTION);
+    w.only_queues(&sent).await;
+    assert_eq!(*asked.lock().unwrap(), []);
 }
 
 #[tokio::test]
@@ -685,24 +488,6 @@ async fn a_spent_permission_stays_spent_after_a_steer() {
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_notice_line_is_never_shown() {
-    let opts = Opts {
-        steer: reader("now").0,
-        ..Opts::default()
-    };
-    let mut w = Working::start(RuntimeKind::Hermes, FakeSteering::Takes, opts).await;
-    w.steer(CORRECTION).await;
-    // `finish` compares the whole reply as it was streamed.
-    w.finish().await;
-    let saved = w.host.saved_turns(&w.chat);
-    assert_eq!(saved[0].assistant_text, FAKE.replies.echo(TASK));
-    let notice = &HERMES_SESSION.steer.taken;
-    let shown = |e: &Event| format!("{e:?}").contains(notice.trim());
-    assert!(!w.host.seen.iter().any(shown));
-    w.end().await;
 }
 
 #[tokio::test]
