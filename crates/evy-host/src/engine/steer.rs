@@ -16,7 +16,7 @@ use super::steer_state::{HeldPrompt, Unannounced};
 use super::turn_state::{AbortOnDrop, Origin, TurnPhase};
 use super::{Core, Exit, TaskMsg};
 use crate::acp::{Steered, TurnEvent, TurnOutcome};
-use crate::api::{Event, WaitingPrompt};
+use crate::api::{Event, PromptRefusal, WaitingPrompt};
 use crate::config::Component;
 use crate::store::Store;
 
@@ -32,8 +32,8 @@ impl Core {
             let origin = Origin::Owner {
                 message_id: prompt.message_id,
             };
-            let why = "the line is full".to_owned();
-            return self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, why);
+            let refusal = (PromptRefusal::LineFull, "the line is full".to_owned());
+            return self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, refusal);
         }
         if let Some(question) = question {
             self.read_steer(message_id, question);
@@ -273,7 +273,8 @@ impl Core {
                     message_id: held.message_id,
                 };
                 let why = format!("EVY couldn't read this chat: {e:#}");
-                return self.refuse_prompt(chat, prompt.text, &origin, why);
+                let refusal = (PromptRefusal::ChatUnreadable, why);
+                return self.refuse_prompt(chat, prompt.text, &origin, refusal);
             }
         };
         let (base, clean) = base;

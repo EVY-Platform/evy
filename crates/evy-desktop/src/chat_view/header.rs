@@ -10,7 +10,8 @@ use gpui::{
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 
-use super::{ChatView, EngineLink, debug_hint};
+use super::notices::debug_hint;
+use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
 use crate::settings::ThemeSettings;

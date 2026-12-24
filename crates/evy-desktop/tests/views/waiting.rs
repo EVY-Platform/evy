@@ -1,21 +1,24 @@
-//! Messages sent while EVY is working: where they show, how one is taken back, and what a full line
-//! does with one.
+//! Messages sent while EVY is working: where they show, how one is taken back, and what becomes of one
+//! that is refused or runs next. `steering` has the ones a running turn takes.
 
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, SwitchStatus, SwitchStep};
+use evy_host::api::{
+    Command, Event, HostSnapshot, PromptRefusal, RuntimeState, SwitchStatus, SwitchStep,
+};
 use gpui::{TestAppContext, VisualTestContext};
 
 use crate::fixture::me;
 use crate::harness::{
-    Harness, add_conversation, busy_in, click, composer_text, disabled, has, label, message,
-    open_app, open_conversation, open_ferry_plans, ready_snapshot, rows, summary, waiting,
+    Harness, add_conversation, add_turn, busy_in, click, composer_text, disabled, finished, has,
+    label, message, open_app, open_conversation, open_ferry_plans, ready_snapshot, rows, summary,
+    waiting,
 };
 
 const LINE_FULL: &str =
     "EVY is holding as many messages as it can. Send this one when a reply has finished.";
 
 /// Opens the saved chat `c1`, where EVY is part way through a reply.
-fn replying_in_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
+pub(crate) fn replying_in_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
     open_ferry_plans(fx, cx);
     reply_in_c1(fx, cx);
 }
@@ -75,6 +78,9 @@ fn a_queued_message_shows_under_the_reply_in_progress(cx: &mut TestAppContext) {
         [
             "me: hi",
             "evy[Pi]: hello",
+            "me: first",
+            "streaming: One and two",
+            "notice: I stopped this reply.",
             "me: second",
             "streaming: ",
             "queued: third",
@@ -183,6 +189,7 @@ fn a_refused_message_returns_to_the_box(cx: &mut TestAppContext) {
         message_id: "m1".into(),
         conversation_id: chat.clone(),
         text: "one too many".into(),
+        reason: PromptRefusal::LineFull,
     };
     fx.send(refused.clone());
     cx.run_until_parked();
@@ -263,4 +270,218 @@ fn a_chat_with_only_waiting_messages_is_listed(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(!has(cx, &row), "nothing of that chat is left");
+}
+
+/// While EVY drains before a switch, a message I sent just before comes back.
+#[gpui::test]
+fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("enter");
+    let [
+        Command::SendPrompt {
+            message_id,
+            conversation_id,
+            text,
+        },
+    ] = &fx.commands()[..]
+    else {
+        panic!("one prompt");
+    };
+    let refused = |reason| Event::PromptRefused {
+        message_id: message_id.clone(),
+        conversation_id: conversation_id.clone(),
+        text: text.clone(),
+        reason,
+    };
+    let to = RuntimeKind::Hermes;
+    fx.send(refused(PromptRefusal::Switching { to }));
+    fx.send(message("c1", " and two"));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&app, cx), "second");
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: first",
+            "streaming: One and two",
+        ]
+    );
+    assert!(app.read_with(cx, |a, cx| a.chat().read(cx).is_replying()));
+
+    for (reason, notice) in [
+        (
+            PromptRefusal::Switching { to },
+            "EVY is switching to Hermes. You can send once it's done.",
+        ),
+        (PromptRefusal::Closing, "EVY is closing."),
+        (
+            PromptRefusal::NotReady,
+            "EVY is getting Pi ready. You can send once it's done.",
+        ),
+        (
+            PromptRefusal::ChatUnreadable,
+            "EVY couldn't send that: it couldn't read this chat.",
+        ),
+    ] {
+        fx.send(refused(reason));
+        cx.run_until_parked();
+        assert_eq!(label(cx, "composer-hint").as_deref(), Some(notice));
+    }
+    fx.send(refused(PromptRefusal::RuntimeFailed));
+    cx.run_until_parked();
+    let notice = label(cx, "composer-hint").unwrap();
+    assert!(notice.starts_with("Pi stopped working."), "{notice}");
+}
+
+#[gpui::test]
+fn a_reply_that_ends_early_stays_above_the_next_one(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, me(), "c2", "Groceries", 500);
+    replying_in_ferry_plans(&fx, cx);
+    let fail = |fx: &Harness| {
+        fx.send(Event::TurnFailed {
+            conversation_id: "c1".into(),
+            error: "the model stopped.".into(),
+            cancelled: false,
+        });
+    };
+    fail(&fx);
+    fx.start_user_turn("c1", "t3", "second", RuntimeKind::Pi);
+    fx.send(message("c1", "Two"));
+    fail(&fx);
+    fx.start_user_turn("c1", "t4", "third", RuntimeKind::Pi);
+    fx.send(message("c1", "Three"));
+    cx.run_until_parked();
+    let failed = "notice: EVY couldn't finish this reply: the model stopped.";
+    let ended = [
+        "me: hi",
+        "evy[Pi]: hello",
+        "me: first",
+        "streaming: One",
+        failed,
+        "me: second",
+        "streaming: Two",
+        failed,
+    ];
+    let with = |last: [&'static str; 2]| [&ended[..], &last[..]].concat();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        with(["me: third", "streaming: Three"])
+    );
+
+    // They keep their place once the next reply is saved, and when I write again.
+    let reply = "Three.";
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t4",
+        "third",
+        reply,
+        RuntimeKind::Pi,
+        3_000,
+    );
+    fx.send(finished("c1", "t4"));
+    fx.set_snapshot(idle);
+    cx.run_until_parked();
+    let saved = with(["me: third", "evy[Pi]: Three."]);
+    assert_eq!(summary(&rows(&app, cx)), saved);
+    cx.simulate_input("fourth");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.sent_in("c1"), ["fourth"]);
+    assert_eq!(summary(&rows(&app, cx)), saved);
+
+    // They are not saved: they go once I look elsewhere.
+    click(cx, "conversation-c2");
+    click(cx, "conversation-c1");
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        ["me: hi", "evy[Pi]: hello", "me: third", "evy[Pi]: Three."]
+    );
+}
+
+#[gpui::test]
+fn a_reply_that_failed_out_of_sight_is_there_when_i_look(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, me(), "c2", "Groceries", 500);
+    replying_in_ferry_plans(&fx, cx);
+    click(cx, "conversation-c2");
+    fx.send(Event::TurnFailed {
+        conversation_id: "c1".into(),
+        error: "the model stopped.".into(),
+        cancelled: false,
+    });
+    fx.start_user_turn("c2", "t3", "milk", RuntimeKind::Pi);
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), ["me: milk", "streaming: "]);
+
+    click(cx, "conversation-c1");
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: first",
+            "streaming: One",
+            "notice: EVY couldn't finish this reply: the model stopped.",
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_new_chat_stays_listed_until_it_is_saved(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    click(cx, "new-chat");
+    let chat = fx.send_in_new_chat(cx, "plan my week");
+    let row = format!("conversation-{chat}");
+    fx.set_snapshot(|s| s.waiting = vec![waiting("m1", &chat, "plan my week")]);
+    cx.run_until_parked();
+    assert!(has(cx, &row));
+
+    fx.set_snapshot(busy_in(&chat));
+    fx.set_snapshot(|s| s.waiting.clear());
+    cx.run_until_parked();
+    assert!(has(cx, &row), "its first turn runs");
+
+    // The turn is saved, and the list that has it is still being read.
+    fx.history.hold();
+    add_conversation(&fx.store, me(), &chat, "Plan my week", 3_000);
+    fx.set_snapshot(idle);
+    cx.run_until_parked();
+    assert!(has(cx, &row), "its turn ended");
+    fx.history.resume();
+    cx.run_until_parked();
+    assert!(has(cx, &row), "it is saved");
+
+    // A chat whose only turn failed is not saved.
+    fx.set_snapshot(busy_in("other"));
+    cx.run_until_parked();
+    assert!(has(cx, "conversation-other"));
+    fx.set_snapshot(idle);
+    cx.run_until_parked();
+    assert!(!has(cx, "conversation-other"));
+}
+
+/// The agent held the message: it left the line, and no event says yet that its turn started.
+#[gpui::test]
+fn a_message_that_is_about_to_run_stays_in_the_chat(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    replying_in_ferry_plans(&fx, cx);
+    fx.set_snapshot(|s| s.waiting = vec![waiting("m1", "c1", "second")]);
+    cx.run_until_parked();
+    fx.send(finished("c1", "t2"));
+    fx.set_snapshot(|s| {
+        s.waiting.clear();
+        s.active_turn.as_mut().unwrap().user_text = "second".into();
+    });
+    cx.run_until_parked();
+    let last = |cx: &mut VisualTestContext| summary(&rows(&app, cx)).split_off(2);
+    assert_eq!(last(cx), ["me: second"]);
+    fx.start_user_turn("c1", "t3", "second", RuntimeKind::Pi);
+    cx.run_until_parked();
+    assert_eq!(last(cx), ["me: second", "streaming: "]);
 }

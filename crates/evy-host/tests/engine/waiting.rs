@@ -1,6 +1,6 @@
 //! Messages sent while a turn runs: they wait in line and run in order, one at a time.
 
-use evy_host::api::WaitingPrompt;
+use evy_host::api::{PromptRefusal, WaitingPrompt};
 
 use super::*;
 
@@ -144,6 +144,7 @@ async fn a_message_over_the_limit_is_refused_with_its_text() {
             message_id: refused.message_id.clone(),
             conversation_id: refused.conversation_id.clone(),
             text: refused.text.clone(),
+            reason: PromptRefusal::LineFull,
         }
     );
     host.wait_line(&[&waiting]).await;

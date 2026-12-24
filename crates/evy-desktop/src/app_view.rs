@@ -83,7 +83,7 @@ impl AppView {
                 initial.name.clone(),
                 cx,
             );
-            sidebar.set_waiting(&initial.waiting, cx);
+            sidebar.set_unsaved(&initial, cx);
             sidebar
         });
         let chat =
@@ -251,7 +251,7 @@ impl AppView {
     pub fn apply_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| {
             s.set_host(&snapshot.host_id, &snapshot.name, cx);
-            s.set_waiting(&snapshot.waiting, cx);
+            s.set_unsaved(&snapshot, cx);
         });
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));

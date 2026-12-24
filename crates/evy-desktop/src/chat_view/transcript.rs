@@ -2,7 +2,7 @@
 
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{ConversationTurn, ToolStatus, ToolView};
+use evy_host::api::{ToolStatus, ToolView};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString,
     Styled as _, WeakEntity, div, prelude::FluentBuilder as _, relative,
@@ -17,7 +17,7 @@ use super::{ChatView, content_max_width};
 use crate::settings::{ThemeSettings, current};
 
 impl ChatView {
-    fn host_label(&self, origin: &str) -> Option<SharedString> {
+    pub(super) fn host_label(&self, origin: &str) -> Option<SharedString> {
         if origin == self.snapshot.host_id {
             return None;
         }
@@ -31,62 +31,22 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// Every row, and how many of them show saved and pending turns.
-    fn compute_rows(&self) -> (Vec<Row>, usize) {
-        let mut rows = Vec::new();
-        for t in &self.turns {
-            rows.extend(turn_rows(t, self.host_label(&t.origin)));
-        }
-        for p in &self.pending {
-            rows.extend(turn_rows(p, None));
-        }
-        let saved = rows.len();
-        rows.extend(self.tail_rows());
-        (rows, saved)
-    }
-
-    /// The rows after the saved and pending turns: the active reply's, then the waiting messages.
+    /// The rows after the saved and pending turns: the active reply's, then those of the messages
+    /// I sent since.
     fn tail_rows(&self) -> Vec<Row> {
-        let mut rows = self.active_rows();
+        let mut rows = Vec::new();
+        if let Some(active) = self.visible_active() {
+            rows.extend(self.unsaved_rows(active));
+        }
+        rows.extend(self.starting_row());
         rows.extend(self.waiting_rows());
         rows
     }
 
-    fn active_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if let Some(active) = self.visible_active() {
-            rows.push(Row::Mine {
-                key: "mine-active".into(),
-                text: active.user_text.clone().into(),
-                scheduled: active.scheduled,
-                waiting: None,
-            });
-            if !active.text.is_empty() || !active.tools.is_empty() || active.failure.is_none() {
-                rows.push(Row::Streaming {
-                    text: active.text.clone().into(),
-                    runtime: active.runtime,
-                    thinking: active.thinking,
-                    replying: active.failure.is_none(),
-                    tools: active.tools.clone(),
-                });
-            }
-            if let Some((error, cancelled)) = &active.failure {
-                rows.push(Row::Notice {
-                    text: if *cancelled {
-                        "I stopped this reply.".into()
-                    } else {
-                        format!("EVY couldn't finish this reply: {error}").into()
-                    },
-                    error: !cancelled,
-                });
-            }
-        }
-        rows
-    }
-
     pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let (rows, saved) = self.compute_rows();
-        self.saved_rows = saved;
+        let mut rows = self.turns_rows();
+        self.saved_rows = rows.len();
+        rows.extend(self.tail_rows());
         self.replace_rows_from(0, rows, cx);
     }
 
@@ -176,18 +136,23 @@ impl ChatView {
                 runtime,
                 from,
                 tools,
+                carries_on,
             } => reply_column(t, ix, &tools)
                 .child(reply_text(t, key, text))
-                .child(reply_tag(t, runtime, from, false))
+                .when(!carries_on, |el| {
+                    el.child(reply_tag(t, runtime, from, false))
+                })
                 .into_any_element(),
             Row::Streaming {
+                key,
                 text,
                 runtime,
                 thinking,
                 replying,
                 tools,
+                carries_on,
             } => reply_column(t, ix, &tools)
-                .when(text.is_empty(), |el| {
+                .when(text.is_empty() && !carries_on, |el| {
                     el.child(
                         div()
                             .text_size(t.text.message)
@@ -195,10 +160,10 @@ impl ChatView {
                             .child(if thinking { "Thinking…" } else { "…" }),
                     )
                 })
-                .when(!text.is_empty(), |el| {
-                    el.child(reply_text(t, "reply-streaming".into(), text))
+                .when(!text.is_empty(), |el| el.child(reply_text(t, key, text)))
+                .when(!carries_on, |el| {
+                    el.child(reply_tag(t, runtime, None, replying))
                 })
-                .child(reply_tag(t, runtime, None, replying))
                 .into_any_element(),
             Row::Notice { text, error } => div()
                 .id(SharedString::from(format!("transcript-{ix}")))
@@ -228,25 +193,6 @@ impl ChatView {
             )
             .into_any_element()
     }
-}
-
-/// A saved (or pending) turn's two rows: my message and the reply, `from` another host if set.
-fn turn_rows(t: &ConversationTurn, from: Option<SharedString>) -> [Row; 2] {
-    [
-        Row::Mine {
-            key: format!("mine-{}", t.id).into(),
-            text: t.user_text.clone().into(),
-            scheduled: t.scheduled,
-            waiting: None,
-        },
-        Row::Reply {
-            key: format!("reply-{}", t.id).into(),
-            text: t.assistant_text.clone().into(),
-            runtime: t.runtime,
-            from,
-            tools: t.tool_activity.clone(),
-        },
-    ]
 }
 
 fn reply_text(t: &ThemeSettings, key: SharedString, text: SharedString) -> impl IntoElement {

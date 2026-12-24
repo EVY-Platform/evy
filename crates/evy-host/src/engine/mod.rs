@@ -9,6 +9,7 @@
 //! switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
 //! `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
+mod admission;
 mod approval;
 pub(crate) mod audit;
 mod classifier;
@@ -828,35 +829,6 @@ impl Core {
                 left,
                 cleanup,
             } => self.on_stopped(op, stopped, &left, cleanup),
-        }
-    }
-
-    /// Why EVY takes no message now, in words for the owner. A running turn is no reason: a
-    /// message sent meanwhile waits for it.
-    fn admission_error(&self) -> Option<String> {
-        if self.closing.is_some() {
-            return Some("EVY is closing.".to_owned());
-        }
-        if let Some(s) = &self.switch
-            && s.admission_closed()
-        {
-            return Some(format!(
-                "EVY is switching to {}. Try again in a moment.",
-                s.to
-            ));
-        }
-        match &self.runtime {
-            // An exited agent ends its prompt before the loop hears that it exited.
-            Runtime::Running(conn) if !conn.is_closed() => None,
-            Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
-            Runtime::Stopping {
-                then: AfterStop::Fail { why },
-                ..
-            } => Some(format!(
-                "EVY can't answer right now: {}",
-                self.stopped_text(why, &TEXT.runtime_stops.stopping)
-            )),
-            _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
         }
     }
 

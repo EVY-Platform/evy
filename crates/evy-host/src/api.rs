@@ -126,12 +126,12 @@ pub enum Event {
         message_id: String,
         turn_id: String,
     },
-    /// EVY did not take this message: the line is full (`engine.max_waiting`), or EVY is closing,
-    /// switching, not ready or could not read the chat. The log says which.
+    /// EVY did not take this message. The turn that runs, if any, is not affected.
     PromptRefused {
         message_id: String,
         conversation_id: String,
         text: String,
+        reason: PromptRefusal,
     },
     ScheduledRunFailed {
         conversation_id: String,
@@ -169,6 +169,24 @@ pub enum Event {
         outcome: RevokeOutcome,
     },
     Log(LogLine),
+}
+
+/// Why EVY did not take a message. The log has the details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptRefusal {
+    /// As many messages wait as the line holds (`engine.max_waiting`).
+    LineFull,
+    Closing,
+    Switching {
+        to: RuntimeKind,
+    },
+    /// The runtime is starting, or starting again.
+    NotReady,
+    /// The runtime stopped working, and stays so until I restart it.
+    RuntimeFailed,
+    /// The saved chat could not be read.
+    ChatUnreadable,
 }
 
 /// A tool call as the chat shows it.

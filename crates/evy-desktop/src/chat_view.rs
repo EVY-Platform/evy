@@ -1,7 +1,7 @@
 //! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
 //! messages and the composer, and the header opens the permissions panel. This module holds the
-//! chat's state and the composer; `header`, `transcript`, `waiting`, `approval` and `permissions` draw
-//! the rest.
+//! chat's state and the composer; `header`, `transcript`, `reply`, `waiting`, `approval` and
+//! `permissions` draw the rest.
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
@@ -11,10 +11,9 @@
 
 use std::collections::HashSet;
 
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, PeerStatus, RuntimeState, SwitchStep, ToolView,
+    HostSnapshot, PeerStatus, RuntimeState, SwitchStep, WaitingPrompt,
 };
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -34,8 +33,10 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
 mod header;
+mod notices;
 mod permissions;
 mod question;
+mod reply;
 mod state;
 mod transcript;
 mod waiting;
@@ -43,44 +44,22 @@ mod waiting;
 pub use question::{ApprovalPrompt, ApprovalQuestion, choice_id};
 pub use state::Row;
 
+use notices::{CLOSING, getting_ready, not_sent, stopped_working, switching};
 use question::Approvals;
-use state::Permissions;
+use state::{ActiveReply, EndedReply, Permissions, Steered};
 
 use crate::chrome::WindowChrome as _;
-use crate::format::waiting_title;
+use crate::format::first_message_title;
 use crate::history::{self, Requests};
-use crate::settings::{AppAction, DesktopSettings, current};
+use crate::settings::{DesktopSettings, current};
 
 fn content_max_width(settings: &DesktopSettings) -> Pixels {
     px(settings.layout.content_max_width)
 }
 
-fn debug_hint(settings: &DesktopSettings) -> String {
-    settings
-        .shortcut_hint(AppAction::ToggleDebugPanel)
-        .unwrap_or_default()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatEvent {
     OpenChanged(Option<String>),
-}
-
-#[derive(Debug)]
-struct ActiveReply {
-    conversation_id: String,
-    /// The id the engine saves this turn under; its stored copy replaces the stream.
-    turn_id: String,
-    user_text: String,
-    /// The title the engine derived for a new chat from this prompt.
-    title: String,
-    runtime: RuntimeKind,
-    text: String,
-    thinking: bool,
-    /// Set by `TurnFailed`: why the reply ended without being stored.
-    failure: Option<(String, bool)>,
-    scheduled: bool,
-    tools: Vec<ToolView>,
 }
 
 /// Whether anything still answers this view.
@@ -115,6 +94,12 @@ pub struct ChatView {
     /// Replies of the open chat that finished before a read showed their saved copy.
     pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
+    /// Failed and stopped replies of any chat that another turn followed, oldest first.
+    ended: Vec<EndedReply>,
+    /// The messages running turns took, in that order.
+    steered: Vec<Steered>,
+    /// The messages of mine that no event told the end of, in the order I sent them.
+    sent: Vec<WaitingPrompt>,
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
@@ -128,8 +113,8 @@ pub struct ChatView {
     engine: EngineLink,
     debug_open: bool,
     rows: Vec<Row>,
-    /// How many of `rows`, from the start, show saved and pending turns; the active reply's and the
-    /// waiting messages' follow.
+    /// How many of `rows`, from the start, show turns that ended; the active reply's and the waiting
+    /// messages' follow.
     saved_rows: usize,
     approvals: Approvals,
     permissions: Permissions,
@@ -167,6 +152,7 @@ impl ChatView {
             },
         )];
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let sent = snapshot.waiting.clone();
         ChatView {
             settings,
             commands,
@@ -177,6 +163,9 @@ impl ChatView {
             turns: Vec::new(),
             pending: Vec::new(),
             active: None,
+            ended: Vec::new(),
+            steered: Vec::new(),
+            sent,
             requests: Requests::new(false),
             loading: None,
             scroll_on_load: false,
@@ -212,7 +201,11 @@ impl ChatView {
             self.saved_title
                 .clone()
                 .or_else(|| self.visible_active().map(|a| a.title.clone()))
-                .or_else(|| self.visible_waiting().next().map(waiting_title))
+                .or_else(|| {
+                    self.visible_waiting()
+                        .next()
+                        .map(|prompt| first_message_title(&prompt.text))
+                })
         });
         title.unwrap_or_else(|| "New chat".into()).into()
     }
@@ -233,7 +226,7 @@ impl ChatView {
     pub fn disabled_reason(&self) -> Option<SharedString> {
         let s = &self.snapshot;
         if self.engine == EngineLink::Closing {
-            return Some("EVY is closing.".into());
+            return Some(CLOSING.into());
         }
         if self.engine == EngineLink::Gone {
             return Some("EVY closed. Open EVY again to send.".into());
@@ -248,23 +241,18 @@ impl ChatView {
                 SwitchStep::RollBack => ("going back to", switch.from),
                 _ => ("switching to", switch.to),
             };
-            return Some(format!("EVY is {verb} {who}. You can send once it's done.").into());
+            return Some(switching(verb, who).into());
         }
         let runtime = s.runtime.kind;
         let reason = match &s.runtime.state {
             RuntimeState::Ready | RuntimeState::Busy => None,
             RuntimeState::Stopped | RuntimeState::Starting | RuntimeState::Preparing { .. } => {
-                Some(format!(
-                    "EVY is getting {runtime} ready. You can send once it's done."
-                ))
+                Some(getting_ready(runtime))
             }
             RuntimeState::Draining => {
                 Some("EVY is finishing a reply before switching.".to_string())
             }
-            RuntimeState::Failed { .. } => Some(format!(
-                "{runtime} stopped working. Restart it from the debug panel ({}).",
-                debug_hint(self.settings)
-            )),
+            RuntimeState::Failed { .. } => Some(stopped_working(runtime, self.settings)),
         };
         reason.map(Into::into)
     }
@@ -279,8 +267,7 @@ impl ChatView {
             .filter(|a| self.open.as_deref() == Some(a.conversation_id.as_str()))
     }
 
-    /// The conversation EVY is replying in when that reply is not on screen (it may not be stored
-    /// yet, so the sidebar cannot open it).
+    /// The conversation EVY is replying in when that reply is not on screen.
     pub fn hidden_reply(&self) -> Option<&str> {
         self.active
             .as_ref()
@@ -317,11 +304,13 @@ impl ChatView {
             .peers
             .iter()
             .map(peer_name));
-        let waiting_changed = snapshot.waiting != self.snapshot.waiting;
+        let line_changed = snapshot.waiting != self.snapshot.waiting
+            || snapshot.active_turn != self.snapshot.active_turn;
         self.snapshot = snapshot;
+        self.keep_waiting();
         if host_changed || names_changed {
             self.rebuild_rows(cx);
-        } else if waiting_changed {
+        } else if line_changed {
             self.rebuild_tail_rows(cx);
         }
         if host_changed {
@@ -368,14 +357,10 @@ impl ChatView {
             self.sync_approvals(cx);
             return;
         }
-        self.open = id;
-        self.begun_here = false;
-        // A failed reply is not stored; it goes away once I look elsewhere.
-        if self.active.as_ref().is_some_and(|a| {
-            a.failure.is_some() && self.open.as_deref() != Some(&a.conversation_id)
-        }) {
-            self.active = None;
+        if let Some(left) = std::mem::replace(&mut self.open, id) {
+            self.drop_failed(&left);
         }
+        self.begun_here = false;
         self.turns.clear();
         self.pending.clear();
         self.saved_title = None;
@@ -398,7 +383,7 @@ impl ChatView {
                 scheduled,
                 title,
             } => {
-                self.active = Some(ActiveReply {
+                let reply = ActiveReply {
                     conversation_id: conversation_id.clone(),
                     turn_id: turn_id.clone(),
                     user_text: user_text.clone(),
@@ -409,11 +394,8 @@ impl ChatView {
                     failure: None,
                     scheduled: *scheduled,
                     tools: Vec::new(),
-                });
-                if self.open.as_deref() == Some(conversation_id.as_str()) {
-                    self.refresh(cx);
-                }
-                self.rebuild_rows(cx);
+                };
+                self.start_reply(reply, cx);
             }
             Event::ToolActivity {
                 conversation_id,
@@ -482,6 +464,7 @@ impl ChatView {
                         runtime: active.runtime,
                         scheduled: active.scheduled,
                         tool_activity: active.tools,
+                        // `steered` has them, with their places.
                         steering: Vec::new(),
                     });
                 }
@@ -494,7 +477,7 @@ impl ChatView {
                 cancelled,
             } => {
                 match self.active.as_mut() {
-                    // A reply fails once: a second failure is of a waiting message.
+                    // A reply fails once.
                     Some(active)
                         if active.conversation_id == *conversation_id
                             && active.failure.is_none() =>
@@ -502,16 +485,25 @@ impl ChatView {
                         active.failure = Some((error.clone(), *cancelled));
                     }
                     _ => {
-                        // Refused before it started (e.g. a switch is draining).
+                        // Refused before it started.
                         self.notice = Some(not_sent(error));
                     }
                 }
                 self.rebuild_rows(cx);
             }
-            Event::PromptRefused { text, .. } => self.take_back(text, window, cx),
+            Event::PromptRefused {
+                message_id,
+                text,
+                reason,
+                ..
+            } => self.take_back(message_id, text, *reason, window, cx),
+            Event::PromptSteered {
+                message_id,
+                turn_id,
+            } => self.steered(message_id, turn_id, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
-            Event::PromptSteered { .. } | Event::Log(_) => {}
+            Event::Log(_) => {}
         }
         cx.notify();
     }
@@ -525,17 +517,27 @@ impl ChatView {
             return;
         }
         let prompt = Command::prompt(self.open.clone(), text);
-        let new_chat = match &prompt {
+        let sent = match &prompt {
             Command::SendPrompt {
-                conversation_id, ..
-            } if self.open.is_none() => Some(conversation_id.clone()),
+                message_id,
+                conversation_id,
+                text,
+            } => Some(WaitingPrompt {
+                message_id: message_id.clone(),
+                conversation_id: conversation_id.clone(),
+                text: text.clone(),
+            }),
             _ => None,
         };
+        let new_chat = (sent.as_ref())
+            .filter(|_| self.open.is_none())
+            .map(|sent| sent.conversation_id.clone());
         if self.commands.send(prompt).is_err() {
             self.notice = Some(not_sent("EVY is not running."));
             cx.notify();
             return;
         }
+        self.sent.extend(sent);
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.notice = None;
@@ -543,10 +545,8 @@ impl ChatView {
             self.select(new_chat, cx);
             self.begun_here = true;
         }
-        if self.active.as_ref().is_some_and(|a| a.failure.is_some()) {
-            self.active = None;
-            self.rebuild_rows(cx);
-        }
+        self.drop_last_failed();
+        self.rebuild_rows(cx);
         cx.notify();
     }
 
@@ -860,10 +860,6 @@ impl ChatView {
                     .child("Replies come from a model running on this computer."),
             )
     }
-}
-
-fn not_sent(why: &str) -> String {
-    format!("EVY couldn't send that: {why}")
 }
 
 fn peer_name(p: &PeerStatus) -> (&str, Option<&str>) {

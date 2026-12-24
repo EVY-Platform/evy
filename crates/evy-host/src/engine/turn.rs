@@ -26,7 +26,7 @@ use super::texts::TEXT;
 use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, ToolView};
+use crate::api::{ChunkKind, Event, PromptRefusal, ToolView};
 use crate::config::Component;
 use crate::fresh::new_id;
 use crate::log::LogSink;
@@ -291,8 +291,8 @@ impl SessionJob {
 impl Core {
     /// Starts a turn, when EVY takes prompts. The caller checked that none runs.
     pub(super) fn admit_prompt(&mut self, conversation_id: String, text: String, origin: Origin) {
-        if let Some(error) = self.admission_error() {
-            return self.refuse_prompt(conversation_id, text, &origin, error);
+        if let Some(refusal) = self.admission_error() {
+            return self.refuse_prompt(conversation_id, text, &origin, refusal);
         }
         let kind = self.kind;
         let loaded = (
@@ -306,8 +306,9 @@ impl Core {
                     Component::Engine,
                     format!("reading {conversation_id}: {e:#}"),
                 );
-                let error = format!("EVY couldn't read this chat: {e:#}");
-                return self.refuse_prompt(conversation_id, text, &origin, error);
+                let why = format!("EVY couldn't read this chat: {e:#}");
+                let refusal = (PromptRefusal::ChatUnreadable, why);
+                return self.refuse_prompt(conversation_id, text, &origin, refusal);
             }
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
@@ -381,30 +382,6 @@ impl Core {
             unannounced: None,
             unsaved: None,
         }
-    }
-
-    /// EVY does not take the prompt. A message of mine goes back to the app whole.
-    pub(super) fn refuse_prompt(
-        &self,
-        conversation_id: String,
-        text: String,
-        origin: &Origin,
-        error: String,
-    ) {
-        self.log
-            .info(Component::Engine, format!("prompt refused: {error}"));
-        self.emit(match origin {
-            Origin::Owner { message_id } => Event::PromptRefused {
-                message_id: message_id.clone(),
-                conversation_id,
-                text,
-            },
-            Origin::Schedule(_) => Event::TurnFailed {
-                conversation_id,
-                error,
-                cancelled: false,
-            },
-        });
     }
 
     /// Runs `job` for the live turn, as an open of its own when it opens a session.

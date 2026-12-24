@@ -116,10 +116,11 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 12] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 13] = [
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
+        ("steered", scene_steered, default),
         ("reply-elsewhere", scene_reply_elsewhere, default),
         ("switching", scene_switching, default),
         (
@@ -709,8 +710,25 @@ fn scene_queued(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-/// The first reply of a new chat streams while I read another chat: that chat is not stored yet,
-/// so the composer offers "Show reply" (the way back to it and its Stop button).
+/// The reply in progress took one waiting message and carries on below it. The other still waits.
+fn scene_steered(scene: &mut Scene) -> Result<()> {
+    scene_queued(scene)?;
+    scene.cx.run_until_parked();
+    scene.send(Event::PromptSteered {
+        message_id: "m1".into(),
+        turn_id: format!("{}-streaming", ferry()),
+    });
+    scene.send(Event::Chunk {
+        conversation_id: ferry().into(),
+        kind: ChunkKind::Message,
+        text: " your ID. I'll remind you at **06:30**, an hour before".into(),
+    });
+    scene.set_snapshot(|s| s.waiting.retain(|prompt| prompt.message_id != "m1"));
+    Ok(())
+}
+
+/// The first reply of a new chat streams while I read another chat: the composer offers "Show reply"
+/// (the way back to it and its Stop button), and the sidebar lists that chat.
 fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
