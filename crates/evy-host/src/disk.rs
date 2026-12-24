@@ -1,19 +1,20 @@
-//! Changes to files and folders whose failure has one meaning for every caller: making a folder's
-//! names durable, and removing a file that may be gone.
+//! Changes to files and folders whose failure has one meaning for every caller: writing a file all
+//! or nothing, making a folder's names durable, and removing a file that may be gone.
 
 use std::fs::File;
-use std::io::{ErrorKind, Result};
-use std::path::Path;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, Result};
+use evy_contracts::FILES;
 
 /// Makes the names in `folder` durable: a file created in it or renamed into it is still there after
 /// a power loss. A file system that cannot sync a folder keeps its names its own way.
-pub(crate) fn sync_dir(folder: &Path) -> Result<()> {
+pub(crate) fn sync_dir(folder: &Path) -> std::io::Result<()> {
     unless_unsupported(File::open(folder)?.sync_all())
 }
 
-fn unless_unsupported(synced: Result<()>) -> Result<()> {
+fn unless_unsupported(synced: std::io::Result<()>) -> std::io::Result<()> {
     match synced {
         // ENOTSUP, or EINVAL as `fsync(2)` says it.
         Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
@@ -22,7 +23,7 @@ fn unless_unsupported(synced: Result<()>) -> Result<()> {
 }
 
 /// Removes the file `path`, unless there is no such file.
-pub(crate) fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             Err(e).with_context(|| format!("removing {}", path.display()))
@@ -31,8 +32,93 @@ pub(crate) fn remove_if_present(path: &Path) -> anyhow::Result<()> {
     }
 }
 
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))
+}
+
+/// Write `bytes` to `path` atomically: write `<path>.tmp` (for Pi not `*.jsonl`, so pi-acp never
+/// scans it), fsync, rename. Creates the parent directory. Used for the adapters' config and
+/// import files.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, bytes, |name| File::create(name))
+}
+
+/// Write a generated profile containing an ephemeral credential with owner-only permissions.
+#[cfg(unix)]
+pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, FILES.private_mode)
+}
+
+/// Write a generated program only the owner may read, change or run.
+#[cfg(unix)]
+pub(crate) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, FILES.private_executable_mode)
+}
+
+/// [`write_atomic`] with the file created under `mode`, so it is never readable by others.
+#[cfg(unix)]
+fn write_atomic_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    write_atomic_with(path, bytes, |name| {
+        match std::fs::remove_file(name) {
+            Ok(()) => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(name)
+    })
+}
+
+fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    open: impl FnOnce(&Path) -> std::io::Result<File>,
+) -> Result<()> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no parent directory", path.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let tmp = temporary(path);
+    let written = (|| -> std::io::Result<()> {
+        let mut f = open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write already failed, and that error is the one to report"
+        )]
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
+    sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))
+}
+
+/// Where [`write_atomic`] writes `path` first.
+fn temporary(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Makes every [`write_atomic`] of `path` fail, and nothing else: reading or removing it works.
+#[cfg(test)]
+pub(crate) fn block_atomic_write(path: &Path) {
+    std::fs::create_dir_all(temporary(path)).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -58,5 +144,20 @@ mod tests {
         }
         let full = unless_unsupported(Err(ErrorKind::StorageFull.into())).unwrap_err();
         assert_eq!(full.kind(), ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_synced_fails_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let mode =
+            |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+        // Files can be created in it, but it cannot be opened.
+        mode(0o300);
+        let written = write_atomic(&folder.join("file"), b"text");
+        mode(0o700);
+        let error = format!("{:#}", written.unwrap_err());
+        assert!(error.contains("syncing"), "{error}");
     }
 }

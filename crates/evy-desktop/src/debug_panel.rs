@@ -1,8 +1,9 @@
 //! The debug panel shows every `HostSnapshot` field, except that permissions appear as counts only:
 //! what a question would read or send and what a grant covers stay in the chat's trusted views.
+//! It also shows the tool of each purpose.
 //! Jargon is fine here.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::Feature;
@@ -285,13 +286,7 @@ impl DebugPanel {
                 rows.push(kv_mono(ui, "install", or_dash(&d.install)));
                 rows.push(kv_mono(ui, "command", or_dash(&d.command)));
                 rows.push(kv_mono(ui, "session cwd", or_dash(&d.session_cwd)));
-                let pinned = d
-                    .versions
-                    .iter()
-                    .map(|(k, v)| format!("{k} {v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                rows.push(kv(ui, "pinned", or_dash(&pinned)));
+                rows.push(kv(ui, "pinned", version_list(&d.versions)));
             }
             None => rows.push(kv(ui, "install", "—")),
         }
@@ -342,6 +337,26 @@ impl DebugPanel {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Each purpose with its tool and the versions EVY pins of it.
+    fn tools_section(&self) -> gpui::Div {
+        let ui = self.settings;
+        let rows = match self.snapshot.purposes() {
+            Ok(purposes) => (purposes.into_iter())
+                .map(|p| {
+                    let tool = format!("{} · pinned {}", p.tool, version_list(&p.pinned));
+                    kv(ui, p.purpose.replace('_', " "), tool)
+                })
+                .collect(),
+            Err(e) => vec![kv_colored(
+                ui,
+                "error",
+                format!("{e:#}"),
+                ui.theme.palette.red,
+            )],
+        };
+        section(ui, "Tools", rows)
     }
 
     fn model_section(&self) -> AnyElement {
@@ -712,6 +727,7 @@ impl Render for DebugPanel {
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
+                    .child(self.tools_section())
                     .child(self.store_section())
                     .child(self.permissions_section())
                     .child(self.switch_section(now))
@@ -731,6 +747,14 @@ fn or_dash(s: &str) -> String {
 fn feature_names(features: &[Feature]) -> String {
     let names: Vec<&str> = features.iter().map(|feature| feature.as_str()).collect();
     or_dash(&names.join(", "))
+}
+
+/// `pi 1.8.0, pi-acp 47dacdf9`.
+fn version_list(versions: &BTreeMap<String, String>) -> String {
+    let versions: Vec<String> = (versions.iter())
+        .map(|(part, version)| format!("{part} {version}"))
+        .collect();
+    or_dash(&versions.join(", "))
 }
 
 fn section_title(ui: &DesktopSettings, title: &'static str) -> impl IntoElement {

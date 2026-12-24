@@ -20,10 +20,10 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
+use crate::deps::progress::ProgressSink;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
-use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");

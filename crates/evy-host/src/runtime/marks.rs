@@ -16,10 +16,10 @@ use anyhow::Result;
 use rustix::process::{Signal, getuid, kill_process};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::disk::remove_if_present;
+use crate::disk::{path_text, remove_if_present, write_atomic};
 use crate::log::LogSink;
-use crate::runtime::files::{path_text, write_atomic};
-use crate::runtime::process::{LeftRunning, raw_pid};
+use crate::process_group::raw_pid;
+use crate::runtime::process::LeftRunning;
 
 /// Where a runtime's mark is. A command gets the first of its two signs from the runtime's launch
 /// environment, and on Pi the second from Pi's `shellCommandPrefix` setting (`runtime::commands`):

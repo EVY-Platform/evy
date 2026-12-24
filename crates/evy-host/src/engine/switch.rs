@@ -16,8 +16,8 @@ use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::api::SwitchStep;
 use crate::channel;
 use crate::config::Component;
+use crate::deps::progress::ProgressSink;
 use crate::runtime::StartedRuntime;
-use crate::runtime::install::progress::ProgressSink;
 use crate::store::settings_keys;
 
 impl Core {

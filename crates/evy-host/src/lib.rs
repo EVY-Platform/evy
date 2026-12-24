@@ -8,6 +8,7 @@ pub mod acp;
 pub mod api;
 mod channel;
 pub mod config;
+pub mod deps;
 mod digest;
 mod disk;
 pub mod engine;
@@ -15,6 +16,7 @@ pub mod fresh;
 pub mod host_rank;
 pub mod log;
 pub mod model;
+mod process_group;
 pub mod runtime;
 pub mod store;
 pub mod sync;
@@ -38,6 +40,7 @@ mod tests {
     fn packaged_resources_parse_and_validate() {
         LazyLock::force(&crate::store::projection::SCHEDULE_QUERIES);
         crate::engine::force_contracts();
+        crate::deps::registry().unwrap();
         LazyLock::force(&defaults::HOST);
         LazyLock::force(&defaults::MODEL);
         LazyLock::force(&defaults::ENV);

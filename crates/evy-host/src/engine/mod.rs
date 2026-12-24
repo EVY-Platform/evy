@@ -67,7 +67,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
-use evy_contracts::record::Record;
+use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
 use iroh::SecretKey;
@@ -79,17 +79,16 @@ use crate::acp::TurnEvent;
 use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
+use crate::deps::{self, recipe::HostEnvironment};
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
-use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
-use evy_contracts::record::short_id;
 
 /// The embedded resources of the engine's private modules, for the test that loads them all.
 #[cfg(test)]
@@ -256,6 +255,7 @@ fn start_inner<T>(
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
+    deps::registry()?;
     let layout = data_folder::create(&mut config)?;
     let lock = layout.lock()?;
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);

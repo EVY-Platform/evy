@@ -12,16 +12,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use evy_contracts::runtime_names::RuntimeKind;
-use rustix::io::Errno;
-use rustix::process::{
-    Pid as UnixPid, Signal, getpgid, kill_process_group, test_kill_process_group,
-};
+use rustix::process::{Signal, getpgid};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::disk::remove_if_present;
+use crate::disk::{path_text, remove_if_present, write_atomic};
 use crate::log::LogSink;
-use crate::runtime::files::{path_text, write_atomic};
+use crate::process_group::{group_alive, raw_pid, signal_group};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -58,23 +55,6 @@ impl LaunchSpec {
             .collect::<Vec<_>>()
             .join(" ")
     }
-}
-
-/// `pid` for a system call: `None` for 0, which would name the caller's own group, and for a
-/// number no process can have.
-pub(crate) fn raw_pid(pid: u32) -> Option<UnixPid> {
-    i32::try_from(pid).ok().and_then(UnixPid::from_raw)
-}
-
-/// Sends `signal` to process group `group`. False if no process of it is left.
-pub(crate) fn signal_group(group: u32, signal: Signal) -> bool {
-    raw_pid(group).is_some_and(|group| kill_process_group(group, signal).is_ok())
-}
-
-/// Whether process group `group` has a process left, even one EVY may not signal.
-pub(crate) fn group_alive(group: u32) -> bool {
-    raw_pid(group)
-        .is_some_and(|group| matches!(test_kill_process_group(group), Ok(()) | Err(Errno::PERM)))
 }
 
 /// Asks group `group` to stop (SIGTERM), waits up to `grace`, then kills what is left. True if

@@ -1,8 +1,4 @@
 {
-  "install": {
-    "name": "browser",
-    "label": "browser support"
-  },
   "placeholders": {
     "home": "home",
     "user_data_dir": "user_data_dir"

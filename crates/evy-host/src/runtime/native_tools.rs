@@ -20,8 +20,8 @@ use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::runtime::files::{write_atomic_executable, write_atomic_private};
-use crate::runtime::install::HostEnvironment;
+use crate::deps::recipe::HostEnvironment;
+use crate::disk::{write_atomic_executable, write_atomic_private};
 use crate::runtime::marks;
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");

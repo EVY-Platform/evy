@@ -1,0 +1,16 @@
+{
+  "purposes": {
+    "agent_runtime": { "options": ["pi", "hermes"] },
+    "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] }
+  },
+  "tools": {
+    "pi": { "label": "Pi", "provider": "recipe", "spec": "config/runtimes/pi/install.json" },
+    "hermes": { "label": "Hermes", "provider": "recipe", "spec": "config/runtimes/hermes/install.json" },
+    "chrome-devtools-mcp": {
+      "label": "browser support",
+      "folder": "browser",
+      "provider": "recipe",
+      "spec": "config/runtimes/browser/install.json"
+    }
+  }
+}

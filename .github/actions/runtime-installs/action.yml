@@ -116,7 +116,7 @@ runs:
         FILE: ${{ steps.name.outputs.file }}
       run: |
         marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-        browser=$(jq -er .install.name config/runtimes/browser.json)
+        browser=$(jq -er '.purposes.browser_tools.use as $tool | .tools[$tool].folder // $tool' config/dependencies.json)
         for kind in pi hermes "$browser"; do
           found=("$INSTALLS/$kind"-*/"$marker")
           if [ ! -f "${found[0]}" ]; then

@@ -20,6 +20,7 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::deps::{self, Purpose};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
@@ -537,6 +538,33 @@ impl HostSnapshot {
             classifier: ClassifierStatus::default(),
         }
     }
+
+    /// The tool that fills each purpose on this host. Mine to choose is the agent runtime, so its
+    /// tool is the selected one.
+    pub fn purposes(&self) -> anyhow::Result<Vec<PurposeView>> {
+        let registry = deps::registry()?;
+        (Purpose::ALL.into_iter())
+            .map(|purpose| {
+                let tool = (registry.chosen(purpose)).unwrap_or(self.selected_runtime.as_str());
+                Ok(PurposeView {
+                    purpose: purpose.as_str(),
+                    tool: registry.label(tool)?.to_owned(),
+                    pinned: registry.plan(tool)?.versions()?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// What EVY uses for one of its purposes (`config/dependencies.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PurposeView {
+    /// e.g. `browser_tools`.
+    pub purpose: &'static str,
+    /// e.g. `browser support`.
+    pub tool: String,
+    /// The versions EVY installs, which says nothing of whether they are installed yet.
+    pub pinned: BTreeMap<String, String>,
 }
 
 /// The current runtime (the selected one, or the switch target while a switch starts it).
@@ -795,6 +823,23 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         remote_origin: String,
+    }
+
+    #[test]
+    fn each_purpose_shows_its_tool_and_the_agent_runtime_the_selected_one() {
+        for selected in RuntimeKind::ALL {
+            let host = HostSnapshot::new("", "", "", selected);
+            let purposes = host.purposes().unwrap();
+            assert_eq!(
+                (purposes.iter().map(|view| view.purpose)).collect::<Vec<_>>(),
+                Purpose::ALL.map(Purpose::as_str)
+            );
+            for view in &purposes {
+                assert!(!view.pinned.is_empty(), "{view:?}");
+                let agent = view.purpose == Purpose::AgentRuntime.as_str();
+                assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
+            }
+        }
     }
 
     #[test]

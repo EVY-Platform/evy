@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use evy_contracts::load;
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{
@@ -22,19 +22,18 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::HostConfig;
-use crate::runtime::files::path_text;
-use crate::runtime::install::app::AppRecipe;
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
+use crate::deps::progress::ProgressSink;
+use crate::deps::recipe::app::AppRecipe;
+use crate::deps::recipe::{HostEnvironment, Installed, Installer, Plan, launch_section};
+use crate::deps::{self, Purpose, Registry};
+use crate::disk::path_text;
 use crate::runtime::native_tools;
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
-const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
-    install: InstallNames,
     placeholders: Placeholders,
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
@@ -60,14 +59,6 @@ struct AppInstall {
 struct Placeholders {
     home: String,
     user_data_dir: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallNames {
-    /// The install folder prefix.
-    name: String,
-    label: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,15 +139,9 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     )
 });
 
-static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
-    install::other_plan(&CATALOG.install.name, &CATALOG.install.label, INSTALL_JSON)
-        .map_err(|e| format!("{e:#}"))
-});
-
 impl Catalog {
     fn validate(&self) -> Result<()> {
-        let launch: InstallLaunch = install::launch_section(INSTALL_JSON)
-            .context("config/runtimes/browser/install.json")?;
+        let launch = install_launch()?;
         let placeholder = |name: &str| format!("{{{name}}}");
         for (browser, entry) in &self.browsers {
             ensure!(
@@ -252,7 +237,17 @@ impl Catalog {
 }
 
 fn servers_plan() -> Result<&'static Plan> {
-    PLAN.as_ref().map_err(|e| anyhow!("{e}"))
+    let registry = deps::registry()?;
+    registry.plan(server_tool(registry)?)
+}
+
+fn install_launch() -> Result<InstallLaunch> {
+    let registry = deps::registry()?;
+    launch_section(registry.spec(server_tool(registry)?)?)
+}
+
+fn server_tool(registry: &Registry) -> Result<&str> {
+    (registry.chosen(Purpose::BrowserTools)).context("no tool is chosen for the browser tools")
 }
 
 #[cfg(test)]
@@ -437,7 +432,7 @@ impl FirstStep {
 fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
-    let launch: InstallLaunch = install::launch_section(INSTALL_JSON)?;
+    let launch = install_launch()?;
     let own = launch
         .servers
         .get(&entry.server)
@@ -567,6 +562,8 @@ pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
+
     use super::*;
     use crate::config::Settings;
 
@@ -643,7 +640,7 @@ mod tests {
         let plan = servers_plan().unwrap();
         assert!(plan.versions().unwrap().len() >= CATALOG.servers.len());
         for runtime in RuntimeKind::ALL {
-            let pinned = install::packaged(runtime).unwrap();
+            let pinned = deps::registry().unwrap().plan(runtime.as_str()).unwrap();
             assert_ne!(plan.identity(), pinned.identity(), "{runtime}");
         }
     }
@@ -753,7 +750,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = servers_plan().unwrap();
         let installed = Installed::unchecked(plan, dir.path()).unwrap();
-        let launch: InstallLaunch = install::launch_section(INSTALL_JSON).unwrap();
+        let launch = install_launch().unwrap();
         let mut args = f.server.leading_args.clone();
         for case in &f.servers {
             args.truncate(f.server.leading_args.len());

@@ -1,5 +1,5 @@
 //! Pi adapter: `@earendil-works/pi-coding-agent` + `pi-acp`, installed in EVY's data folder (see
-//! [`install`]) and started as a child process, one per ACP connection.
+//! [`deps::recipe`]) and started as a child process, one per ACP connection.
 //!
 //! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
 //! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
@@ -22,13 +22,14 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
+use crate::deps;
+use crate::deps::progress::ProgressSink;
+use crate::deps::recipe::{HostEnvironment, Installed, Installer, Plan, launch_section};
+use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
-use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
@@ -62,9 +63,15 @@ struct Launch {
 }
 
 static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
-    install::launch_section(install::recipe(RuntimeKind::Pi))
+    deps::registry()
+        .and_then(|registry| registry.spec(RuntimeKind::Pi.as_str()))
+        .and_then(launch_section)
         .expect("packaged Pi launch section is valid")
 });
+
+fn plan() -> Result<&'static Plan> {
+    deps::registry()?.plan(RuntimeKind::Pi.as_str())
+}
 
 /// What EVY uses of Pi over ACP is its `features` in `config/contracts/runtimes.json`. `session/load`
 /// finds any `*.jsonl` under `agent/sessions/` by the id in its
@@ -90,10 +97,10 @@ pub struct PiAdapter {
 impl PiAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
-        Self::for_owner(config, install::HostEnvironment::from_process())
+        Self::for_owner(config, HostEnvironment::from_process())
     }
 
-    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
+    pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
         PiAdapter {
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
@@ -120,7 +127,7 @@ impl PiAdapter {
     }
 
     fn installed(&self) -> Result<Installed> {
-        self.installer.locate(install::packaged(RuntimeKind::Pi)?)
+        self.installer.locate(plan()?)
     }
 
     fn launch_from(
@@ -389,7 +396,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let plan = install::packaged(RuntimeKind::Pi).ok();
+        let plan = plan().ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
         // What the next start runs, from the install as it would be (nothing is checked or written).
         let command = plan
@@ -409,9 +416,7 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Pi install…");
-        self.installer
-            .ensure(install::packaged(RuntimeKind::Pi)?, progress)
-            .await?;
+        self.installer.ensure(plan()?, progress).await?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Pi settings…");
         self.write_config(&groups, None)?;
@@ -420,7 +425,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn condemn_install(&self) -> Result<()> {
-        let plan = install::packaged(RuntimeKind::Pi)?;
+        let plan = plan()?;
         self.installer.condemn(plan).await
     }
 

@@ -61,7 +61,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
 /// logs/hermes-gateway.log       output of the Hermes gateway
-/// runtimes/installs/<runtime>-<identity>/   a pinned runtime install (see `runtime::install`)
+/// runtimes/installs/<runtime>-<identity>/   a pinned runtime install (see `deps::recipe`)
 /// runtimes/pi/home/             pi-acp's HOME; Pi's settings and sessions are in agent/ below it
 /// runtimes/pi/workspace/        Pi's working folder and session cwd
 /// runtimes/pi/start-pi.sh       starts Pi for pi-acp with the owner's environment

@@ -1,8 +1,8 @@
-//! Native runtime installs: pinned downloads unpacked and built inside EVY's data folder.
+//! The `recipe` provider: pinned downloads unpacked and built inside EVY's data folder.
 //!
-//! Two resources say what to install: `config/runtimes/toolchain.json`, the shared tools and the
-//! environment a runtime child may inherit, and `config/runtimes/<kind>/install.json`, one
-//! runtime's `Recipe`. [`Installer::ensure`] installs and `Installer::locate` verifies before a
+//! Two resources say what to install: `config/runtimes/toolchain.json`, the shared archives and the
+//! environment a runtime child may inherit, and `config/runtimes/<name>/install.json`, one tool's
+//! `Recipe`. [`Installer::ensure`] installs and `Installer::locate` verifies before a
 //! launch.
 //!
 //! Commands run with an environment built from the toolchain's allow-list plus the recipe's own
@@ -19,7 +19,6 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use data_encoding::HEXLOWER;
 use evy_contracts::load;
 use evy_contracts::os::Os;
-use evy_contracts::runtime_names::RuntimeKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,52 +27,14 @@ use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
 mod checks;
-pub mod progress;
 
 use crate::config::{InstallSettings, Settings};
+use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
-use crate::runtime::files::{path_text, write_atomic};
-use progress::ProgressSink;
+use crate::disk::{path_text, write_atomic};
+use crate::process_group::signal_group;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
-const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
-const HERMES_RECIPE: &str = include_str!("../../../../config/runtimes/hermes/install.json");
-
-pub(crate) fn recipe(kind: RuntimeKind) -> &'static str {
-    match kind {
-        RuntimeKind::Pi => PI_RECIPE,
-        RuntimeKind::Hermes => HERMES_RECIPE,
-    }
-}
-
-static PACKAGED: LazyLock<BTreeMap<RuntimeKind, std::result::Result<Plan, String>>> =
-    LazyLock::new(|| {
-        RuntimeKind::ALL
-            .iter()
-            .map(|kind| {
-                let plan = platform().and_then(|platform| {
-                    Plan::new(
-                        kind.as_str(),
-                        kind.display_name(),
-                        recipe(*kind),
-                        &TOOLCHAIN,
-                        &platform,
-                    )
-                });
-                (*kind, plan.map_err(|e| format!("{e:#}")))
-            })
-            .collect()
-    });
-
-pub fn packaged(kind: RuntimeKind) -> Result<&'static Plan> {
-    PACKAGED[&kind].as_ref().map_err(|e| anyhow!("{e}"))
-}
-
-/// An install that belongs to no runtime (the browser tools'), for this machine. `name` is its
-/// folder prefix, `label` the name messages use.
-pub(crate) fn other_plan(name: &str, label: &str, recipe: &str) -> Result<Plan> {
-    Plan::new(name, label, recipe, &TOOLCHAIN, &platform()?)
-}
 
 /// The `launch` section of an install recipe (the same on every platform).
 pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
@@ -188,7 +149,7 @@ pub(crate) fn platform() -> Result<String> {
     ))
 }
 
-/// One runtime's `install.json`. Its strings name inputs and toolchain values as `{NAME}`.
+/// One tool's `install.json`. Its strings name inputs and toolchain values as `{NAME}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe {
@@ -324,9 +285,9 @@ struct Marker {
 
 #[derive(Debug)]
 pub struct Plan {
-    /// Folder prefix (`pi`, `hermes`).
+    /// Folder prefix (`pi`, `browser`).
     name: String,
-    /// Shown in messages (`Pi`, `Hermes`).
+    /// Shown in messages (`Pi`, `browser support`).
     label: String,
     /// SHA-256 over the recipe (without `launch` and `versions`), the archives it uses, every
     /// toolchain value and the platform. Its first characters name the install's folder.
@@ -341,7 +302,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn new(
+    /// `text` is the recipe, `name` and `label` as the fields say.
+    pub(super) fn new(
         name: &str,
         label: &str,
         text: &str,
@@ -1032,7 +994,7 @@ async fn command_output(
         output.with_context(|| format!("running {program}"))
     } else {
         if let Some(group) = group {
-            super::process::signal_group(group, rustix::process::Signal::KILL);
+            signal_group(group, rustix::process::Signal::KILL);
         }
         bail!("{} took longer than {timeout:?}", argv.join(" "))
     }

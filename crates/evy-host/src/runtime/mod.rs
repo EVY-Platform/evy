@@ -9,9 +9,7 @@ pub(crate) mod commands;
 pub mod endpoints;
 #[cfg(feature = "test-support")]
 pub mod fake;
-pub(crate) mod files;
 pub mod hermes;
-pub mod install;
 pub mod marks;
 pub mod native_tools;
 pub mod pi;
@@ -30,8 +28,8 @@ use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::deps::progress::ProgressSink;
 use crate::log::LogSink;
-use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
@@ -225,7 +223,10 @@ mod tests {
     });
 
     /// `template` with `{install}` filled in.
-    pub(crate) fn in_install(template: &str, installed: &install::Installed) -> PathBuf {
+    pub(crate) fn in_install(
+        template: &str,
+        installed: &crate::deps::recipe::Installed,
+    ) -> PathBuf {
         let dir = installed.dir().to_str().unwrap();
         PathBuf::from(fill(template, &[("install", dir)]))
     }
@@ -235,7 +236,7 @@ mod tests {
 
     impl Drop for KillsGroup {
         fn drop(&mut self) {
-            process::signal_group(self.0, rustix::process::Signal::KILL);
+            crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
         }
     }
 

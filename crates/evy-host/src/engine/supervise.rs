@@ -26,7 +26,7 @@ use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
-use crate::runtime::install::progress::ProgressSink;
+use crate::deps::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime};
 use crate::store::{Store, settings_keys};

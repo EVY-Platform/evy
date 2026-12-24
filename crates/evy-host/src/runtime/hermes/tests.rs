@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use super::import::{import_spec, imported, message_uid};
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
+use crate::disk::block_atomic_write;
+use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
-use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{KillsGroup, in_install, started};
 use evy_test_support::environment;
@@ -214,16 +215,14 @@ fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
     let installer = Installer::new(
         config.layout().installs_dir(),
         &config.settings,
-        install::HostEnvironment::from_vars(vars),
+        HostEnvironment::from_vars(vars),
     );
     HermesAdapter::new(&config).with_installer(installer)
 }
 
 fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Installed {
     use std::os::unix::fs::PermissionsExt as _;
-    let installed = a
-        .installer
-        .seed(install::packaged(RuntimeKind::Hermes).unwrap());
+    let installed = a.installer.seed(plan().unwrap());
     crate::runtime::browser::seed_server(&a.installer);
     let bin = installed.path(&LAUNCH.bin, &[]).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
@@ -710,7 +709,7 @@ async fn assert_nothing_left(a: &HermesAdapter, group: KillsGroup) {
     assert!(a.gateway.lock().await.is_none());
     assert!(!a.record_path().exists(), "the gateway's record is gone");
     assert!(
-        !process::group_alive(group.0),
+        !group_alive(group.0),
         "the gateway and what ran in its group are gone"
     );
 }
@@ -736,9 +735,9 @@ async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
     drop(crashed);
 
     let next = hosted(&root, crate::config::Settings::defaults());
-    assert!(process::group_alive(group));
+    assert!(group_alive(group));
     next.cleanup(LogSink::discard()).await.unwrap();
-    assert!(!process::group_alive(group), "the gateway was ended");
+    assert!(!group_alive(group), "the gateway was ended");
     assert!(!next.record_path().exists());
 }
 

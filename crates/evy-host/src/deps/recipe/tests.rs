@@ -11,12 +11,14 @@ use axum::http::StatusCode;
 use axum::routing::get;
 
 use evy_contracts::fill;
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 use super::checks::version_at_least;
 use super::*;
+use crate::deps;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,7 +377,7 @@ fn a_cleanup_command_is_waited_for_and_bounded() {
     run(&installer, &case.endless).unwrap_err();
     let group = evy_test_support::processes::read_pid_file(&pid);
     let ended = waits::reached_blocking(TIMING.timeout(), || {
-        !crate::runtime::process::group_alive(group)
+        !crate::process_group::group_alive(group)
     });
     assert!(ended, "it still runs");
 }
@@ -607,7 +609,7 @@ fn the_packaged_recipes_resolve_on_every_listed_platform() {
     ];
     let root = tempfile::tempdir().unwrap();
     for (kind, case) in cases {
-        let text = recipe(kind);
+        let text = deps::registry().unwrap().spec(kind.as_str()).unwrap();
         let mut identities = Vec::new();
         for platform in TOOLCHAIN.platforms.keys() {
             let plan = Plan::new(
@@ -650,7 +652,7 @@ fn every_packaged_step_has_a_short_name() {
         let plan = Plan::new(
             name,
             kind.display_name(),
-            recipe(kind),
+            deps::registry().unwrap().spec(name).unwrap(),
             &TOOLCHAIN,
             platform,
         );

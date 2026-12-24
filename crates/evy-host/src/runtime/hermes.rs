@@ -1,4 +1,4 @@
-//! Hermes adapter: Hermes installed in EVY's data folder (see [`install`]), a long-lived `hermes
+//! Hermes adapter: Hermes installed in EVY's data folder (see [`deps::recipe`]), a long-lived `hermes
 //! gateway run` child plus a disposable `hermes -p evy acp` process per ACP connection, all in one
 //! process group. Paths and versions come from `config/runtimes/hermes/install.json`, timings from
 //! `config/timing.json`.
@@ -31,12 +31,13 @@ use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
+use crate::deps;
+use crate::deps::progress::ProgressSink;
+use crate::deps::recipe::{HostEnvironment, Installed, Installer, Plan, launch_section};
+use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
-use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
@@ -79,9 +80,15 @@ struct HermesLaunch {
 }
 
 static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
-    install::launch_section(install::recipe(RuntimeKind::Hermes))
+    deps::registry()
+        .and_then(|registry| registry.spec(RuntimeKind::Hermes.as_str()))
+        .and_then(launch_section)
         .expect("packaged Hermes launch section is valid")
 });
+
+fn plan() -> Result<&'static Plan> {
+    deps::registry()?.plan(RuntimeKind::Hermes.as_str())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HermesLaunchSpecs {
@@ -125,10 +132,10 @@ pub struct HermesAdapter {
 impl HermesAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
-        Self::for_owner(config, install::HostEnvironment::from_process())
+        Self::for_owner(config, HostEnvironment::from_process())
     }
 
-    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
+    pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
         HermesAdapter {
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
@@ -156,8 +163,7 @@ impl HermesAdapter {
     }
 
     fn installed(&self) -> Result<Installed> {
-        self.installer
-            .locate(install::packaged(RuntimeKind::Hermes)?)
+        self.installer.locate(plan()?)
     }
 
     fn launch_from(
@@ -531,7 +537,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let plan = install::packaged(RuntimeKind::Hermes).ok();
+        let plan = plan().ok();
         let dir = plan.map(|plan| plan.dir(self.installer.installs()));
         // What the next start runs, from the install as it would be (nothing is checked or written).
         let command = plan
@@ -551,9 +557,7 @@ impl RuntimeAdapter for HermesAdapter {
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Hermes install…");
-        self.installer
-            .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
-            .await?;
+        self.installer.ensure(plan()?, progress).await?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
         self.write_files(&groups)?;
@@ -562,7 +566,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn condemn_install(&self) -> Result<()> {
-        let plan = install::packaged(RuntimeKind::Hermes)?;
+        let plan = plan()?;
         self.installer.condemn(plan).await
     }
 

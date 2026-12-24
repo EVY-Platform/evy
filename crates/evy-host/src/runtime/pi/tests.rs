@@ -7,8 +7,9 @@ use serde::Deserialize;
 
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
+use crate::disk::block_atomic_write;
+use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
-use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{in_install, started};
 use serde_json::json;
@@ -184,10 +185,10 @@ fn launching(root: &Path) -> (PiAdapter, Installed) {
     let installer = Installer::new(
         config.layout().installs_dir(),
         &config.settings,
-        install::HostEnvironment::from_vars(vars),
+        HostEnvironment::from_vars(vars),
     );
     let a = PiAdapter::new(&config).with_installer(installer);
-    let plan = install::packaged(RuntimeKind::Pi).unwrap();
+    let plan = plan().unwrap();
     let installed = Installed::unchecked(plan, &plan.dir(&config.layout().installs_dir())).unwrap();
     (a, installed)
 }
@@ -440,8 +441,7 @@ fn every_launch_passes_this_launchs_address_and_token() {
 async fn a_start_without_the_browser_server_runs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, _) = launching(tmp.path());
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
+    a.installer.seed(plan().unwrap());
     let error = a
         .start(LogSink::discard(), HookEndpoint::fixture())
         .await
@@ -463,8 +463,7 @@ fn place_executable(template: &str, text: &str, installed: &Installed) {
 /// `launching`, with the fixture's `fake_program` in place of Node.
 fn launching_fake(root: &Path) -> PiAdapter {
     let (a, installed) = launching(root);
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
+    a.installer.seed(plan().unwrap());
     crate::runtime::browser::seed_server(&a.installer);
     place_executable(&FX.launch.program, &FX.launch.fake_program, &installed);
     a
@@ -480,7 +479,7 @@ async fn a_pi_that_cannot_be_recorded_fails_the_start() {
     let (result, group, _) = started(&a).await;
     let error = format!("{:#}", result.expect_err("the start fails"));
     assert!(error.contains("recording pi-acp"), "{error}");
-    assert!(!process::group_alive(group.0));
+    assert!(!group_alive(group.0));
     assert!(a.group.lock().unwrap().is_none());
     assert!(!a.record_path().exists());
 }
@@ -496,7 +495,7 @@ async fn a_failed_handshake_leaves_nothing_running() {
     assert!(error.contains("starting Pi"), "{error}");
     let recorded = ProcessRecord::read(&a.workspace().join("recorded")).unwrap();
     assert_eq!(recorded.pid, group.0);
-    assert!(!process::group_alive(group.0));
+    assert!(!group_alive(group.0));
     assert!(a.group.lock().unwrap().is_none());
     assert!(!a.record_path().exists());
 }
@@ -506,8 +505,7 @@ async fn a_failed_handshake_leaves_nothing_running() {
 async fn a_bridge_without_steering_is_unfit_and_can_be_condemned() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, installed) = launching(tmp.path());
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
+    a.installer.seed(plan().unwrap());
     crate::runtime::browser::seed_server(&a.installer);
     place_executable(&FX.launch.program, &FX.launch.bare_program, &installed);
     a.installed().unwrap();
@@ -515,7 +513,7 @@ async fn a_bridge_without_steering_is_unfit_and_can_be_condemned() {
     let error = result.expect_err("the start fails");
     let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
     assert_eq!(unfit.why, Unfit::Lacks(Feature::Steering));
-    assert!(!process::group_alive(group.0));
+    assert!(!group_alive(group.0));
     a.installed().unwrap();
     a.condemn_install().await.unwrap();
     a.installed().unwrap_err();
@@ -642,7 +640,7 @@ fn the_launcher_starts_nothing_without_pis_folder_or_a_part_of_the_install() {
 fn an_owner_without_a_home_starts_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, installed) = launching(tmp.path());
-    let host = install::HostEnvironment::from_vars([("PATH".into(), "/usr/bin".into())]);
+    let host = HostEnvironment::from_vars([("PATH".into(), "/usr/bin".into())]);
     let config = config_in(tmp.path());
     let installer = Installer::new(config.layout().installs_dir(), &config.settings, host);
     let a = a.with_installer(installer);

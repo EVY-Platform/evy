@@ -18,10 +18,10 @@ use rustix::io::Errno;
 use serde::Deserialize;
 
 use super::{Installer, TOOLCHAIN, lock, remove_path};
+use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
-use crate::runtime::files::path_text;
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::process;
+use crate::disk::path_text;
+use crate::process_group::signal_group;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +136,7 @@ impl Machine for Installer {
         });
         let limit = self.settings.cleanup_timeout;
         let Ok(status) = end.recv_timeout(limit) else {
-            process::signal_group(group, rustix::process::Signal::KILL);
+            signal_group(group, rustix::process::Signal::KILL);
             bail!("{} took longer than {limit:?}", argv.join(" "));
         };
         let status = status.with_context(|| format!("running {program}"))?;

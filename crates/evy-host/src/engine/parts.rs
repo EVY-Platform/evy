@@ -14,13 +14,13 @@ use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
 use crate::config::HostConfig;
+use crate::deps::recipe::HostEnvironment;
 use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 #[cfg(feature = "test-support")]
 use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::hermes::HermesAdapter;
-use crate::runtime::install::HostEnvironment;
 use crate::runtime::pi::PiAdapter;
 #[cfg(feature = "test-support")]
 use crate::store::Store;

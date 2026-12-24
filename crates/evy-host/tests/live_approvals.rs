@@ -17,8 +17,8 @@
 use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
+use evy_host::deps;
 use evy_host::engine::PermissionRecords;
-use evy_host::runtime::install;
 use evy_host::runtime::native_tools;
 use evy_test_support::environment;
 use support::approval_probe::{Fault, PROBE};
@@ -834,7 +834,12 @@ fn the_read_then_edits_scenario_names_its_files_and_marker_apart() {
 #[test]
 fn probe_pins_match_the_install_recipes() {
     for kind in RuntimeKind::ALL {
-        let pinned = install::packaged(kind).unwrap().versions().unwrap();
+        let pinned = deps::registry()
+            .unwrap()
+            .plan(kind.as_str())
+            .unwrap()
+            .versions()
+            .unwrap();
         assert_eq!(FX.pins[kind.as_str()], pinned, "{kind}");
     }
 }
