@@ -11,7 +11,8 @@
 # default branch (diff-cover).
 #
 # Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
-# A missing tool or a failed download is an error: no check is skipped.
+# A missing tool, a failed download or git hooks that are not installed (`prek install`) are errors:
+# no check is skipped.
 
 # The check functions are passed to run() by name, which shellcheck cannot follow.
 # shellcheck disable=SC2329
@@ -51,6 +52,11 @@ passed() {
     [ "$(cat "$OUT/$1.status" 2>/dev/null)" = pass ]
 }
 
+rules() {
+    scripts/rules-test.sh
+    scripts/rules.sh --all
+}
+
 python_env() {
     [ -x "$VENV/bin/python" ] || uv venv --python "$PYTHON_VERSION" "$VENV"
     uv pip install --python "$VENV/bin/python" --require-hashes \
@@ -59,10 +65,6 @@ python_env() {
 
 screenshots() {
     cargo llvm-cov --no-report test --workspace --locked --test screenshots
-}
-
-docs() {
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 }
 
 # The tests run once, instrumented; the two later steps add to and read the same profiles.
@@ -83,9 +85,10 @@ diff_cover() {
     scripts/changed-lines.sh "$OUT/lcov.info" "$base"
 }
 
-# No Cargo build: every check at once.
+# No Cargo build: every check at once. `rules` checks every file, so prek leaves its hook out.
 group_quick() {
-    run prek prek run --all-files --show-diff-on-failure &
+    run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
+    run rules rules &
     run deny cargo deny --locked check &
     run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
@@ -102,7 +105,7 @@ group_build() {
     run doctests cargo test --workspace --locked --doc
     run shear cargo shear --locked
     run shipped scripts/shipped-check.sh
-    run docs docs
+    run docs cargo doc --workspace --no-deps --locked
 }
 
 # cargo-llvm-cov's target directory (target/llvm-cov-target), beside the group above.
@@ -122,11 +125,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-checks="prek deny audit-pins python-env python-tests pi-hook clippy doctests shear shipped docs tests screenshots coverage"
+# The name of every `run <name> <command>` line above, to report one that did not run.
+checks=$(sed -nE 's/^ +(.*then )?run ([a-z-]+) .*/\2/p' "$ROOT/scripts/check.sh")
 tools="cargo prek cargo-nextest cargo-llvm-cov cargo-shear cargo-deny uv jq npm"
-if [ "$changed" = 1 ]; then
-    checks="$checks diff-cover"
-fi
+if [ "$changed" = 0 ]; then checks=${checks/diff-cover/}; fi
 
 missing=""
 for tool in $tools; do
@@ -139,9 +141,10 @@ done
 
 cd "$ROOT"
 if [ "$changed" = 1 ]; then
-    base=$(git symbolic-ref --short refs/remotes/origin/HEAD) ||
-        fail "the remote's default branch is unknown; run: git remote set-head origin --auto"
+    base=$(scripts/lib/base-branch.sh)
 fi
+
+scripts/lib/git-hooks.sh
 
 scripts/fetch-classifier.sh
 

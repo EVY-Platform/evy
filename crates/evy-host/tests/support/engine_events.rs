@@ -5,7 +5,7 @@ use evy_host::api::{ChunkKind, Event};
 use evy_host::runtime_names::RuntimeKind;
 
 #[derive(Debug)]
-pub struct TurnReply {
+pub(crate) struct TurnReply {
     pub conversation_id: String,
     pub runtime: RuntimeKind,
     pub turn_id: Option<String>,
@@ -17,7 +17,7 @@ pub struct TurnReply {
 
 impl TurnReply {
     #[track_caller]
-    pub fn ok(&self) -> &str {
+    pub(crate) fn ok(&self) -> &str {
         assert!(self.turn_id.is_some(), "turn failed: {self:?}");
         &self.text
     }
@@ -26,7 +26,7 @@ impl TurnReply {
     /// `TurnFinished` or `TurnFailed`. Chunks of other conversations are ignored. A committed
     /// turn must finish under the id it started with.
     #[track_caller]
-    pub fn from_events(conversation_id: &str, events: &[Event]) -> TurnReply {
+    pub(crate) fn from_events(conversation_id: &str, events: &[Event]) -> TurnReply {
         let (runtime, started_id) = match events.first() {
             Some(Event::TurnStarted {
                 runtime, turn_id, ..
@@ -78,11 +78,11 @@ impl TurnReply {
 }
 
 /// What answers a `SendPrompt`: `TurnStarted`, or `TurnFailed` when the prompt is refused.
-pub fn is_admission(e: &Event) -> bool {
+pub(crate) fn is_admission(e: &Event) -> bool {
     matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. })
 }
 
-pub fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
+pub(crate) fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
     match e {
         Event::TurnFinished {
             conversation_id: c, ..
@@ -94,10 +94,10 @@ pub fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
     }
 }
 
-pub fn is_message_chunk(e: &Event, conversation_id: &str) -> bool {
+pub(crate) fn is_message_chunk(e: &Event, conversation_id: &str) -> bool {
     matches!(e, Event::Chunk { conversation_id: c, kind: ChunkKind::Message, .. } if c == conversation_id)
 }
 
-pub fn is_thought_chunk(e: &Event, conversation_id: &str) -> bool {
+pub(crate) fn is_thought_chunk(e: &Event, conversation_id: &str) -> bool {
     matches!(e, Event::Chunk { conversation_id: c, kind: ChunkKind::Thought, .. } if c == conversation_id)
 }

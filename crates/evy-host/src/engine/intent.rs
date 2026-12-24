@@ -189,6 +189,13 @@ impl PageNamer for Unavailable {
 /// recorded about a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        unreachable_pub,
+        reason = "the benchmark module exports it under test-support"
+    )
+)]
 pub enum Failure {
     /// The configured origin is not this machine's loopback over http: nothing was sent.
     NotLoopback,

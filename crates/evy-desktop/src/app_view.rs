@@ -26,6 +26,7 @@ use gpui_kit::component::input::Enter;
 use crate::actions::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::debug_panel::DebugPanel;
+use crate::gone;
 use crate::settings::{DesktopSettings, LayoutSettings, current, desktop};
 use crate::sidebar::{Sidebar, SidebarEvent};
 
@@ -54,6 +55,14 @@ pub struct AppView {
     focus_handle: FocusHandle,
     tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Waits for the engine to say that its shutdown finished. One that ended without saying so (it
+/// panicked) cannot be waited for either, but what it left is only cleaned up at the next start.
+async fn engine_stopped(done: oneshot::Receiver<()>) {
+    if done.await.is_err() {
+        eprintln!("evy: the engine ended before its shutdown finished");
+    }
 }
 
 impl AppView {
@@ -106,12 +115,12 @@ impl AppView {
             let mut stopping = None;
             if this.shutdown == ShutdownState::Running {
                 this.shutdown = ShutdownState::Closing;
-                let _ = this.commands.send(Command::Shutdown);
+                gone::command(&this.commands, Command::Shutdown);
                 stopping = this.done.take();
             }
             async move {
                 if let Some(done) = stopping {
-                    let _ = done.await;
+                    engine_stopped(done).await;
                 }
             }
         }));
@@ -170,7 +179,7 @@ impl AppView {
                 }
             }
             // The engine is gone: a prompt in flight will never be answered.
-            let _ = this.update(cx, |view, cx| {
+            gone::update(&this, cx, |view, cx| {
                 view.chat.update(cx, ChatView::engine_stopped);
             });
         })
@@ -251,7 +260,7 @@ impl AppView {
             return;
         }
         self.shutdown = ShutdownState::Closing;
-        let _ = self.commands.send(Command::Shutdown);
+        gone::command(&self.commands, Command::Shutdown);
         self.chat.update(cx, ChatView::set_closing);
         self.sidebar.update(cx, Sidebar::set_closing);
         let done = self.done.take();
@@ -260,11 +269,11 @@ impl AppView {
             if let Some(done) = done {
                 tokio::select! {
                     biased;
-                    _ = done => {}
+                    () = engine_stopped(done) => {}
                     () = cap => {}
                 }
             }
-            let _ = this.update(cx, |this, cx| {
+            gone::update(&this, cx, |this, cx| {
                 this.shutdown = ShutdownState::Finished;
                 cx.notify();
                 cx.quit();

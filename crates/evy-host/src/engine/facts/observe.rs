@@ -1,20 +1,12 @@
 //! What a file tool's call names on disk, read by the host off the engine loop.
 //!
 //! The runtime acts on the path the model wrote, so EVY accepts only the forms it is sure the
-//! runtime resolves as it does itself (`files.rules` in the tool facts). From Pi: a relative path
-//! (against the session's folder), an absolute one, `~` or `~/…` against Pi's own home, and a
-//! leading `@`. From Hermes: an absolute path; any other is refused with a reason that asks for
-//! one. Everything else is unresolved: file URLs, `~name`, `~//…`, surrounding whitespace, any
-//! path with a character the runtime rewrites, or that a Pi read of a missing file would respell.
-//! Links are resolved as the OS resolves them, before `..`. Pi removes `..` from the text first:
-//! a path where the two differ (`link/../file`) is refused.
+//! runtime resolves as it does itself (`files.rules` in the tool facts). Any other path is refused
+//! or establishes nothing.
 //!
-//! A change reads the target's existence and SHA-256, bounded; a target that is not a regular
-//! file, has more than one hard link, is too large or cannot be read is unresolved. A change
-//! inside EVY's data folder but not inside the runtime's own workspace is protected (a write
-//! into Pi's extensions folder runs as code in the next session). As the last step before an allow
-//! is sent, the model's path is resolved again and must find the same target ([`Look::finds`]).
-//! What changes after that is not caught: the runtime resolves the path itself when it acts.
+//! A call is looked at before it is decided and once more as the last step before its allow
+//! ([`Look::finds`]). What changes after that is not caught: the runtime resolves the path itself
+//! when it acts.
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -77,6 +69,8 @@ pub(crate) struct Target {
     pub version: Option<Version>,
     pub outside: bool,
     /// A change to EVY's own folder.
+    /// The runtime's own workspace is not part of it. A write into Pi's extensions folder, for one,
+    /// would run as code in the next session.
     pub protected: bool,
 }
 
@@ -163,7 +157,8 @@ impl Look {
         }
     }
 
-    /// Reads the file system: call it off the engine loop.
+    /// Whether the model's path, resolved again, still finds the same target. Reads the file
+    /// system: call it off the engine loop.
     pub(crate) fn finds(&self, target: &Target, paths: &PathContext) -> bool {
         matches!(self.observe(paths), Observation::File(found) if found == *target)
     }
@@ -201,7 +196,10 @@ fn unresolved(raw: &str) -> Observation {
     }
 }
 
-/// The absolute path a plain form names: `None` for any other form.
+/// The absolute path a plain form names: `None` for any other form. From Pi the plain forms are a
+/// relative path (against the session's folder), an absolute one, `~` or `~/…` against Pi's own
+/// home, and a leading `@`; from Hermes only an absolute path gets here. File URLs, `~name`,
+/// `~//…`, surrounding whitespace and a path with a character the runtime rewrites are not plain.
 fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     if raw.is_empty() || raw.trim() != raw || rewritten(paths.rules(), raw) {
         return None;
@@ -226,6 +224,9 @@ fn absolute(raw: &str, paths: &PathContext) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// `path` with each `..` removed from its text together with the name before it, as Pi does before
+/// it follows links: `None` without a `..`. The OS resolves links first, so where the two differ
+/// (`link/../file`) the path could mean another file.
 fn without_parents(path: &Path) -> Option<PathBuf> {
     if !(path.components()).any(|part| part == Component::ParentDir) {
         return None;
@@ -254,6 +255,7 @@ fn respelled(rules: &PathRules, text: &str) -> bool {
 }
 
 /// `None` when EVY cannot tell what the runtime would act on.
+/// A missing file whose read Pi would retry under another spelling is one such case.
 fn judge(path: &Path, found: &Path, change: bool, paths: &PathContext) -> Option<Target> {
     // A workspace root that leads elsewhere than where the launch pinned it resolves nothing.
     let workspace = &paths.workspace;
@@ -305,6 +307,9 @@ fn canonical(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// What a change finds at `path`: its digest, or that it is missing. `None`, which leaves the
+/// target unresolved, when it is not a regular file, has more than one hard link, is over
+/// `max_bytes` or cannot be read.
 fn version(path: &Path, max_bytes: u64) -> Option<Version> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,

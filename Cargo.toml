@@ -62,7 +62,11 @@ quote = "1"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
+# Every cargo command fails on a warning in these crates. Unlike RUSTFLAGS, this leaves the
+# dependencies' builds and the caches as they are.
+warnings = "deny"
 unsafe_code = "deny"
+unreachable_pub = "deny"
 unused_qualifications = "warn"
 trivial_casts = "warn"
 missing_debug_implementations = "warn"
@@ -86,6 +90,11 @@ cast_precision_loss = "allow"
 # Its hits are contract accessors, GPUI action handlers and harness helpers: as associated
 # functions their call sites read worse.
 unused_self = "allow"
+allow_attributes = "deny"
+ignore_without_reason = "deny"
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+unused_result_ok = "deny"
 unwrap_used = "warn"
 undocumented_unsafe_blocks = "warn"
 dbg_macro = "warn"

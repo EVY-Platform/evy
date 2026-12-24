@@ -10,16 +10,24 @@ use evy_host::contracts::{ACP, RPC};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub type RpcResult = Result<Value, (i64, String)>;
+pub(crate) type RpcResult = Result<Value, (i64, String)>;
 
-/// Writes one JSON-RPC message as a line (flushed, so it survives an immediate exit).
-pub fn send(message: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{message}");
-    let _ = out.flush();
+/// Writes one JSON-RPC message as a line.
+pub(crate) fn send(message: &Value) {
+    write_line(&message.to_string());
 }
 
-pub fn respond(id: &Value, result: RpcResult) {
+/// Writes `line` to the host, flushed, so it survives an immediate exit.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a host that closed the pipe reads nothing more; the agent runs on until its stdin ends"
+)]
+pub(crate) fn write_line(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+pub(crate) fn respond(id: &Value, result: RpcResult) {
     match result {
         Ok(result) => send(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})),
         Err((code, message)) => send(&json!({
@@ -28,19 +36,19 @@ pub fn respond(id: &Value, result: RpcResult) {
     }
 }
 
-pub fn notify_update(session_id: &str, update: SessionUpdate) {
+pub(crate) fn notify_update(session_id: &str, update: SessionUpdate) {
     let params = SessionNotification::new(session_id.to_owned(), update);
     send(
         &json!({"jsonrpc": RPC.jsonrpc, "method": ACP.methods.session_update, "params": to_value(&params)}),
     );
 }
 
-pub fn tool_started(session_id: &str, call: ToolCall) {
+pub(crate) fn tool_started(session_id: &str, call: ToolCall) {
     let call = call.status(ToolCallStatus::InProgress);
     notify_update(session_id, SessionUpdate::ToolCall(call));
 }
 
-pub fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
+pub(crate) fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
     notify_update(
         session_id,
         SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
@@ -50,10 +58,10 @@ pub fn tool_status(session_id: &str, id: &str, status: ToolCallStatus) {
     );
 }
 
-pub fn text_chunk(text: &str) -> ContentChunk {
+pub(crate) fn text_chunk(text: &str) -> ContentChunk {
     ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
 }
 
-pub fn to_value<T: Serialize>(value: &T) -> Value {
+pub(crate) fn to_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("schema types serialize")
 }

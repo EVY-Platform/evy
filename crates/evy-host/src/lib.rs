@@ -6,9 +6,11 @@
 
 pub mod acp;
 pub mod api;
+mod channel;
 pub mod config;
 pub mod contracts;
 mod digest;
+mod disk;
 pub mod engine;
 pub mod host_rank;
 pub mod log;

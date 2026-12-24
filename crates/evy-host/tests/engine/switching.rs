@@ -290,9 +290,10 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert!(refused.contains("can't answer"), "{refused}");
     assert!(refused.contains("scripted start failure"), "{refused}");
 
-    tokio::time::sleep(TIMING.settle()).await;
-    assert_eq!(fakes.pi.starts(), 2, "a failed rollback is not retried");
-    assert_eq!(fakes.hermes.starts(), 0);
+    waits::never("a failed rollback is retried", || {
+        (fakes.pi.starts(), fakes.hermes.starts()) != (2, 0)
+    })
+    .await;
     host.shutdown().await;
     fixture.assert_intact();
 }
@@ -417,13 +418,12 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
             .is_some_and(|w| w.step == SwitchStep::RollBack && w.error.is_none())
     })
     .await;
-    timeout(TIMING.short_timeout(), async {
-        while fakes.hermes.stops() == 0 {
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    })
-    .await
-    .expect("rollback did not reach Hermes stop");
+    waits::until(
+        "the rollback to stop Hermes",
+        TIMING.short_timeout(),
+        || fakes.hermes.stops() > 0,
+    )
+    .await;
     assert!(
         host.snap()
             .switch

@@ -1,26 +1,24 @@
-//! The text of Pi's `shellCommandPrefix` setting (`commands.pi_setting`), which Pi's bash tool
-//! puts before every command, joined by one newline. Pi itself already runs with the owner's `HOME`
-//! and this launch's mark (`runtimes/pi/start-pi.sh`), so the prefix does only what Pi's own
-//! environment cannot:
-//!
-//! - it unsets Pi's variables: Pi needs `PI_CODING_AGENT_DIR` and adds more for each command;
-//! - it sets the owner's `PATH` again, because Pi puts its own `agent/bin` in front of it;
-//! - it opens the mark file ([`super::marks`]), which finds the programs whose environment macOS
-//!   hides.
-//!
-//! Pi applies it after EVY's hook and the ACP event, so those only ever carry the model's own
-//! command.
-//!
-//! Every value is one shell word, and every step ends the command (status 126) when it fails,
-//! including when the mark file the descriptor holds does not hold this launch's value. Pi runs
-//! commands in bash (EVY never sets its `shellPath`), whose `${!PREFIX@}` lists the variables to
-//! unset by prefix. The catalog holds only plain variable names (`Catalog::validate`).
+//! The text of Pi's `shellCommandPrefix` setting (`commands.pi_setting`), which Pi's bash tool puts
+//! before every command, joined by one newline. Pi applies it after EVY's hook and the ACP event,
+//! so those only ever carry the model's own command.
 
 use super::marks::{CommandMark, shell_word};
 use super::native_tools;
 
 /// What goes before a command that runs with `owner_path` and `mark`, without the newline Pi puts
 /// after it.
+///
+/// Pi itself already runs with the owner's `HOME` and this launch's mark
+/// (`runtimes/pi/start-pi.sh`), so the prefix does only what Pi's own environment cannot:
+///
+/// - it unsets Pi's variables: Pi needs `PI_CODING_AGENT_DIR` and adds more for each command;
+/// - it sets the owner's `PATH` again, because Pi puts its own `agent/bin` in front of it;
+/// - it opens the mark file ([`super::marks`]), which finds the programs whose environment macOS
+///   hides.
+///
+/// Every value is one shell word, and every step ends the command (status 126) when it fails. Pi
+/// runs commands in bash (EVY never sets its `shellPath`), whose `${!PREFIX@}` lists the variables
+/// to unset by prefix. The catalog holds only plain variable names (`Catalog::validate`).
 pub(crate) fn prefix(owner_path: &str, mark: &CommandMark) -> String {
     let rules = native_tools::commands();
     let mut lines: Vec<String> = (rules.pi_prefixes.iter())

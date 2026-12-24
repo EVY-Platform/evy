@@ -510,7 +510,7 @@ async fn the_engine_sees_a_hook_that_hangs_up_while_the_owner_decides() {
     };
     assert!(!reply.is_closed());
     call.abort();
-    let _ = call.await;
+    assert!(call.await.unwrap_err().is_cancelled());
     tokio::time::timeout(Settings::defaults().tools().tool_wait, reply.closed())
         .await
         .unwrap();

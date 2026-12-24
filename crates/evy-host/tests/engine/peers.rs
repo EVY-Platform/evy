@@ -34,10 +34,11 @@ async fn peers_are_saved_and_applied_live() {
     let peer3 = key_id(&tmp.path().join(p3));
     host.send(Command::AddPeer(peer3.clone()));
     host.wait_logged("peer not added: saving the peer").await;
-    tokio::time::sleep(TIMING.settle()).await;
-    let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
-    assert_eq!(ids.len(), 2, "{ids:?}");
-    assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
+    waits::never("a change that was not saved shows", || {
+        let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
+        ids.len() != 2 || !ids.contains(&peer1) || ids.contains(&peer3)
+    })
+    .await;
     drop(fault);
 
     host.send(Command::RemovePeer(peer1.clone()));

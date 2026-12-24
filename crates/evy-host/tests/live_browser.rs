@@ -383,13 +383,13 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
+#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; CI job: EVY Live (scripted model)"]
 async fn pi_browser_steps_follow_page_subjects() {
     browser_steps_follow_page_subjects(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
+#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; CI job: EVY Live (scripted model)"]
 async fn hermes_browser_steps_follow_page_subjects() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes).await;
 }

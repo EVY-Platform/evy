@@ -248,7 +248,7 @@ impl ClassifierSettings {
         data_dir.join(&self.library)
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.library.as_os_str().is_empty() {
             bail!("the classifier library path must not be empty");
         }

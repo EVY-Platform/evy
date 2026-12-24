@@ -22,9 +22,9 @@ mod ms {
 
     use serde::Serializer;
 
-    pub use super::millis as deserialize;
+    pub(super) use super::millis as deserialize;
 
-    pub fn serialize<S: Serializer>(value: &Duration, s: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(value: &Duration, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_u64(u64::try_from(value.as_millis()).unwrap_or(u64::MAX))
     }
 }

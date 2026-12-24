@@ -176,7 +176,7 @@ impl ChatView {
         let history = self.history.clone();
         self.permissions.history_read = Some(cx.spawn(async move |this, cx| {
             let reply = crate::history::permissions(&history).await;
-            let _ = this.update(cx, |this, cx| {
+            crate::gone::update(&this, cx, |this, cx| {
                 this.apply_permission_history(generation, reply, cx);
             });
         }));

@@ -9,11 +9,11 @@ use evy_host::runtime_names::RuntimeKind;
 use serde_json::{Value, json};
 
 use crate::wire::{notify_update, text_chunk, tool_started, tool_status};
-use crate::{Agent, Turn};
+use crate::{Agent, Turn, pause};
 
 /// The runtime the agent stands in for, and where its hook reaches EVY.
 #[derive(Debug, clap::Args)]
-pub struct Hook {
+pub(crate) struct Hook {
     /// The runtime whose hook the agent stands in for. The agent then attaches every session it
     /// creates or loads before answering, as the runtimes' hooks do.
     #[arg(long)]
@@ -60,7 +60,7 @@ impl Hook {
         let _ = self.post(report, reported).await;
     }
 
-    pub async fn attach(&self, session_id: &str) {
+    pub(crate) async fn attach(&self, session_id: &str) {
         let [attach, ..] = PREFLIGHT.verbs();
         self.post(attach, json!({"session_id": session_id})).await;
     }
@@ -69,7 +69,7 @@ impl Hook {
 /// The prompt keywords that use the hook.
 impl Agent {
     /// Checks the runtime's call; an allowed one starts, completes and is reported.
-    pub async fn checked_call(&self, turn: &Turn) -> String {
+    pub(crate) async fn checked_call(&self, turn: &Turn) -> String {
         let (hook, session_id) = (&self.args.hook, turn.session_id.as_str());
         let call = &FAKE.hook.calls[&hook.runtime.expect("checked-call needs --runtime")];
         let answer = hook.check(session_id, &call.tool_call_id, call).await;
@@ -88,7 +88,7 @@ impl Agent {
 
     /// Checks the runtime's command; once allowed, asks a question as Hermes does for a command
     /// it finds dangerous, showing `permission.command` instead, then reports the call.
-    pub async fn checked_question_other(&self, turn: &Turn) -> String {
+    pub(crate) async fn checked_question_other(&self, turn: &Turn) -> String {
         let (hook, session_id) = (&self.args.hook, turn.session_id.as_str());
         let runtime = (hook.runtime).expect("checked-question-other needs --runtime");
         let call = &FAKE.hook.commands[&runtime];
@@ -107,7 +107,7 @@ impl Agent {
 
     /// Runs the hook steps the prompt names (`hook.steps`) for the runtime's call of `hook.calls`.
     /// Returns the answers to the questions it asked, in order.
-    pub async fn hook_steps(&self, turn: &Turn) -> Vec<String> {
+    pub(crate) async fn hook_steps(&self, turn: &Turn) -> Vec<String> {
         let (hook, session_id) = (&self.args.hook, turn.session_id.as_str());
         let steps = &FAKE.hook.steps;
         let runtime = hook.runtime.expect("hook-steps needs --runtime");
@@ -177,7 +177,7 @@ impl Agent {
                     SessionUpdate::AgentThoughtChunk(text_chunk(&FAKE.replies.thought)),
                 );
                 while !turn.cancelled() {
-                    tokio::time::sleep(self.delay()).await;
+                    pause(self.delay()).await;
                 }
             } else {
                 panic!("unknown hook step {word}");
@@ -188,7 +188,7 @@ impl Agent {
 
     /// A tool call no check allowed: it completes (`open: false`), or starts with an empty id
     /// and never ends (`open: true`).
-    pub fn unchecked_call(session_id: &str, open: bool) {
+    pub(crate) fn unchecked_call(session_id: &str, open: bool) {
         let unchecked = &FAKE.hook.unchecked;
         let id = if open {
             ""

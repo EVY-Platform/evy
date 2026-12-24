@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags};
 
-pub fn assert_intact(db: &Path) {
+pub(crate) fn assert_intact(db: &Path) {
     let flags = OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_CREATE);
     let conn = Connection::open_with_flags(db, flags)
         .unwrap_or_else(|e| panic!("cannot open {}: {e}", db.display()));

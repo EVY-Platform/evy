@@ -1,19 +1,13 @@
 //! The permission question of the chat.
 //!
-//! **The question.** The chat shows the oldest unanswered question above the composer when its chat
-//! is open; the composer's background-chat link opens it otherwise. Every string from the engine is
-//! shown through [`escape_controls`]. The buttons sit below the question's scrolling text, so a long
+//! The chat shows the oldest unanswered question above the composer when its chat is open; the
+//! composer's background-chat link opens it otherwise. Every string from the engine is shown
+//! through [`escape_controls`]. The buttons sit below the question's scrolling text, so a long
 //! preview cannot push them out of reach.
 //!
-//! **Answering.** Each button is bound to the request key it was drawn for, and answers only
-//! while that key is still the question on screen. A question that just appeared ignores clicks
-//! for the arm delay, and its buttons are new elements (their ids carry the key), so neither a
-//! click aimed at the question it replaced nor a keyboard focus left on that question's button
-//! can answer it. After I answer, that question's buttons stay disabled until a snapshot no
-//! longer lists its key: a repeat click sends nothing. If the command channel is closed, the
-//! question says my answer did not reach EVY and offers no retry. Enter in the composer never
-//! answers. Stop stays in the composer. Withdrawal and timeout (the key leaves the snapshot),
-//! the engine stopping and the window closing all clear the question.
+//! Only a question's own buttons answer it: Enter in the composer never does, and Stop stays in the
+//! composer. Withdrawal and timeout (the key leaves the snapshot), the engine stopping and the
+//! window closing all clear the question.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -41,6 +35,8 @@ use super::{ChatView, EngineLink, content_max_width};
 use crate::format::{countdown, escape_controls};
 use crate::settings::{DesktopSettings, ThemeSettings};
 
+/// What I answered. `delivered` is false when the command channel was closed: the question then
+/// says my answer did not reach EVY and offers no retry.
 #[derive(Debug)]
 struct Answer {
     decision: OwnerDecision,
@@ -53,6 +49,8 @@ pub(super) struct Approvals {
     answers: HashMap<ApprovalKey, Answer>,
     details_open: HashSet<ApprovalKey>,
     shown: Option<ApprovalKey>,
+    /// A question that just appeared ignores clicks for the arm delay, so a click aimed at the
+    /// question it replaced cannot answer it.
     armed: bool,
     arm: Option<Task<()>>,
     /// The question's scrolling text, from the top for each new question.
@@ -157,6 +155,8 @@ fn decision_id(decision: OwnerDecision) -> &'static str {
     }
 }
 
+/// A button's element id. It carries the request key, so a new question gets new elements and a
+/// keyboard focus left on the last question's button cannot answer it.
 pub fn choice_id(request: &ApprovalKey, decision: OwnerDecision) -> String {
     format!("approval-{}-{}", decision_id(decision), request.0)
 }
@@ -243,7 +243,7 @@ impl ChatView {
             self.approvals.arm = shown.map(|key| {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |this, cx| {
+                    crate::gone::update(&this, cx, |this, cx| {
                         if this.approvals.shown.as_ref() == Some(&key) {
                             this.approvals.armed = true;
                             cx.notify();
@@ -269,6 +269,8 @@ impl ChatView {
         self.approvals.asked = self.shown_question().map(prepare).map(Rc::new);
     }
 
+    /// Sends my answer once, and only while `request`, the key the button was drawn for, is still
+    /// the question on screen.
     fn answer(&mut self, request: &ApprovalKey, decision: OwnerDecision, cx: &mut Context<Self>) {
         let Some(view) = self.shown_question() else {
             return;

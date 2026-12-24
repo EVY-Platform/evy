@@ -38,11 +38,11 @@ use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, Started
 use evy_host::runtime_names::RuntimeKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Probe {
+pub(crate) struct Probe {
     pub host_name: String,
     /// Where a [`RouteProxy`] listens.
     proxy: SocketAddr,
@@ -61,7 +61,7 @@ struct Allow {
     result: u64,
 }
 
-pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
+pub(crate) static PROBE: LazyLock<Probe> = LazyLock::new(|| {
     let fixture: Value = super::live::fixture(
         "live_approvals.json",
         include_str!("../../../../config/fixtures/host/live_approvals.json"),
@@ -72,7 +72,7 @@ pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
 
 /// What [`Hooked`] changes about every launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
+pub(crate) enum Fault {
     /// The hook asks the engine through a [`RouteProxy`], kept in the wrapper's slot.
     Proxied,
     /// The hook is given a token the engine never issued, so its attach is refused.
@@ -88,10 +88,10 @@ pub enum Fault {
 }
 
 /// The proxy of the launch that runs now, when the fault is [`Fault::Proxied`].
-pub type ProxySlot = Arc<Mutex<Option<Arc<RouteProxy>>>>;
+pub(crate) type ProxySlot = Arc<Mutex<Option<Arc<RouteProxy>>>>;
 
 /// A production adapter with [`Fault`] applied to each launch.
-pub struct Hooked {
+pub(crate) struct Hooked {
     inner: Arc<dyn RuntimeAdapter>,
     fault: Fault,
     /// Where the Pi launch writes its hook.
@@ -104,7 +104,7 @@ impl Hooked {
     /// running launch's proxy is in.
     ///
     /// [`Engine::start_observed_wrapped`]: evy_host::engine::Engine::start_observed_wrapped
-    pub fn wrap(
+    pub(crate) fn wrap(
         fault: Fault,
         config: &HostConfig,
     ) -> (
@@ -220,16 +220,17 @@ struct ProxyState {
 }
 
 /// A pass-through to the engine's permission route on its own port, with the launch's token.
-pub struct RouteProxy {
+pub(crate) struct RouteProxy {
     /// What the hook is given in place of the engine's route.
     pub endpoint: HookEndpoint,
     state: Arc<ProxyState>,
-    stop: Mutex<Option<oneshot::Sender<()>>>,
+    /// Dropping it takes the proxy down.
+    stop: Mutex<Option<DropGuard>>,
     down: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl RouteProxy {
-    pub async fn start(target: &HookEndpoint) -> Arc<RouteProxy> {
+    pub(crate) async fn start(target: &HookEndpoint) -> Arc<RouteProxy> {
         let listener = tokio::net::TcpListener::bind(PROBE.proxy).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(ProxyState {
@@ -240,38 +241,36 @@ impl RouteProxy {
         let router = Router::new()
             .route(&PREFLIGHT.route, post(pass))
             .with_state(state.clone());
-        let (stop, stopped) = oneshot::channel::<()>();
+        let stop = CancellationToken::new();
+        let stopped = stop.clone().cancelled_owned();
         let (went_down, down) = std::sync::mpsc::channel();
         tokio::spawn(async move {
             axum::serve(listener, router)
-                .with_graceful_shutdown(async {
-                    let _ = stopped.await;
-                })
+                .with_graceful_shutdown(stopped)
                 .await
                 .unwrap();
+            #[expect(clippy::let_underscore_must_use, reason = "only cut waits for it")]
             let _ = went_down.send(());
         });
         Arc::new(RouteProxy {
             endpoint: HookEndpoint::new(permission_url(addr).to_string(), target.token()),
             state,
-            stop: Mutex::new(Some(stop)),
+            stop: Mutex::new(Some(stop.drop_guard())),
             down: Mutex::new(down),
         })
     }
 
     /// From now on every check is allowed here, and the engine never sees it.
-    pub fn answer_checks(&self) {
+    pub(crate) fn answer_checks(&self) {
         self.state.answer_checks.store(true, Ordering::SeqCst);
     }
 
     /// Stops listening and closes every connection, and returns once the route is unreachable.
     /// It blocks, so a scripted model can cut the route between two steps of one turn.
-    pub fn cut(&self) {
-        if let Some(stop) = self.stop.lock().unwrap().take() {
-            let _ = stop.send(());
-        }
+    pub(crate) fn cut(&self) {
+        drop(self.stop.lock().unwrap().take());
         let down = self.down.lock().unwrap();
-        let _ = tokio::task::block_in_place(|| down.recv());
+        tokio::task::block_in_place(|| down.recv()).expect("the proxy says when it is down");
     }
 }
 

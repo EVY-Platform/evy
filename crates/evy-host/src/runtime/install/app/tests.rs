@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use evy_test_support::timing::TIMING;
+use evy_test_support::waits;
 
 use super::*;
 use crate::runtime::browser::macos_app;
@@ -207,7 +208,7 @@ impl Machine for Fake {
         let step = self.step(argv).to_owned();
         self.bench.asked.lock().unwrap().push(step.clone());
         if let Some(held) = self.bench.detaching.lock().unwrap().take() {
-            let _ = held.recv();
+            held.recv().expect_err("its sender is only ever dropped");
         }
         if self.bench.trouble.lock().unwrap().as_ref() == Some(&(step, Trouble::Fails)) {
             // An attached image keeps its folder from being removed.
@@ -281,11 +282,10 @@ async fn a_dropped_install_keeps_the_lock_while_it_clears() {
     }
     assert!(!fake.lock_is_free());
     drop(held);
-    let deadline = std::time::Instant::now() + TIMING.timeout();
-    while !fake.lock_is_free() {
-        assert!(std::time::Instant::now() < deadline, "the lock is held");
-        tokio::time::sleep(TIMING.poll()).await;
-    }
+    waits::until("the lock to be free", TIMING.timeout(), || {
+        fake.lock_is_free()
+    })
+    .await;
     fake.assert_nothing_left();
 }
 

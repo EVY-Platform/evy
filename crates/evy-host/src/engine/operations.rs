@@ -1,24 +1,12 @@
 //! Operation records: check once, dispatch once, and never guess afterwards.
 //!
-//! 1. **Identify.** The host gives an intended effect one id before asking anything. Identical
-//!    content is never taken to be the same effect; a deliberate second send has its own id.
-//! 2. **Check and record.** Immediately before acting, the trusted executor calls
-//!    [`PermissionStore::dispatch`]. One immediate transaction verifies that the id is new and
-//!    that every saved grant the operation relies on still covers it, records the operation as
-//!    dispatching with the authority for each kind of check (the owner's current request, an
-//!    answered question or a saved grant) and appends the decision and dispatch events. Exactly
-//!    one caller wins; the [`DispatchPermit`] exists only after that commit.
-//! 3. **Observe.** The executor reports what it saw with [`PermissionStore::record_outcome`]. A
-//!    timeout alone is [`Outcome::Unknown`], never a failure.
-//! 4. **Recover without guessing.** [`PermissionStore::recover`] runs at start-up: every dispatch
-//!    without an outcome becomes unknown. Nothing becomes executable again: an id with a record
-//!    is never dispatched a second time, whatever its outcome.
+//! The host gives an intended effect one id before asking anything. Identical content is never
+//! taken to be the same effect; a deliberate second send has its own id. Immediately before acting,
+//! the trusted executor calls [`PermissionStore::dispatch`], and it reports what it saw with
+//! [`PermissionStore::record_outcome`]. An id with a record is never dispatched a second time,
+//! whatever its outcome.
 //!
-//! The audit history records each decision, automatic or the owner's, and each observed
-//! outcome by class only: when, which operation and turn (opaque ids), which kind and category,
-//! where the decision came from, a reason code and the outcome. Never a prompt, address,
-//! recipient, amount, body or secret. Pruning it never touches the operation records
-//! that prevent a second dispatch.
+//! The audit history records each decision and observed outcome by class only ([`Row`]).
 
 use std::collections::BTreeMap;
 
@@ -191,7 +179,7 @@ pub(crate) enum Outcome {
     },
     /// It failed, and may still have had an effect.
     Failed,
-    /// It may or may not have happened, including a timeout.
+    /// It may or may not have happened. A timeout alone is this, never a failure.
     Unknown,
 }
 
@@ -226,6 +214,9 @@ pub(crate) struct Event {
     pub check: Option<CheckSource>,
 }
 
+/// One decision, automatic or the owner's, or one observed outcome: when, which operation and turn
+/// (opaque ids), which kind and category, where the decision came from, a reason code and the
+/// outcome. Never a prompt, address, recipient, amount, body or secret.
 pub(super) struct Row<'a> {
     pub ts_ms: i64,
     pub operation: Option<&'a str>,
@@ -483,6 +474,9 @@ impl PermissionStore {
     ///
     /// An id already recorded, or a grant that does not cover `op` now, is refused. A refusal or
     /// a database error records nothing.
+    ///
+    /// The transaction is immediate, so exactly one caller wins, and the permit exists only after
+    /// its commit.
     pub(crate) fn dispatch(
         &self,
         op: &Operation,

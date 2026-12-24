@@ -1,2 +1,14 @@
 allow-unwrap-in-tests = true
 too-many-lines-threshold = 150
+
+[[disallowed-methods]]
+path = "std::thread::sleep"
+reason = "wait on the event (a channel, a process exit, a readiness probe); in tests use evy_test_support::waits"
+
+[[disallowed-methods]]
+path = "tokio::time::sleep"
+reason = "wait on the event (a channel, a Notify, a process exit, a readiness probe), with tokio::time::timeout around that wait; in tests use evy_test_support::waits or tokio's paused time"
+
+[[disallowed-methods]]
+path = "tokio::time::sleep_until"
+reason = "wait on the event (a channel, a Notify, a process exit, a readiness probe), with tokio::time::timeout_at around that wait; in tests use evy_test_support::waits or tokio's paused time"

@@ -180,7 +180,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
             let tokens = attr.meta.to_token_stream_string();
             if tokens.contains("default_value") {
                 let mut defaulted = false;
-                let _ = attr.parse_nested_meta(|meta| {
+                attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("default_value") || meta.path.is_ident("default_value_t")
                     {
                         let value: syn::Expr = meta.value()?.parse()?;
@@ -189,7 +189,8 @@ impl<'ast> Visit<'ast> for Checker<'_> {
                         let _: syn::Expr = meta.value()?.parse()?;
                     }
                     Ok(())
-                });
+                })
+                .unwrap();
                 if defaulted {
                     self.push(attr.span(), "clap-default", tokens);
                 }

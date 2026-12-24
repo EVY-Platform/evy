@@ -1,25 +1,12 @@
 //! Host-to-host sync over Iroh.
 //!
-//! - ALPN `contracts::SYNC.alpn`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
-//!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
-//!   Never await `endpoint.online()` (it never returns with relays disabled).
-//! - The allowlist starts empty and is changed only by [`SyncService::add_peer`] /
-//!   [`SyncService::remove_peer`] (the engine's peer book calls them). For each allowlisted peer the
-//!   host with the **lower ID dials**; the higher ID only accepts. Reconnect delays grow from the
-//!   minimum backoff to the maximum, and start again once a session was established.
-//! - Session (same code both sides): subscribe to `Store::subscribe()` first → exchange
-//!   `Hello { host, name, cursors }` → then a **reader and a writer run concurrently** (two futures
-//!   polled by the session task, so neither side ever waits for the other to stop writing).
-//!   - The writer pages the backlog from the store (records above what the peer holds, per origin,
-//!     a configured page at a time) and then forwards live commits from the feed. The store is the source of
-//!     truth; the feed only says "something new".
-//!   - Both share the session's view of what the peer holds (`PeerCursors`), so a record that came
-//!     from the peer is never sent back to it.
-//! - Frames are `u32` big-endian length + JSON, at most `contracts::SYNC.max_frame_bytes`.
-//! - The reader calls `Store::insert_remote`. `Inserted` needs nothing more (the commit feed tells
-//!   the engine and the other sessions). On `Gap` the session ends; the dialer reconnects and both
-//!   sides restart from their durable cursors.
-//! - Records from any origin are forwarded (more than two hosts would converge).
+//! The allowlist starts empty and is changed only by [`SyncService::add_peer`] /
+//! [`SyncService::remove_peer`] (the engine's peer book calls them). For each allowlisted peer the
+//! host with the **lower ID dials**; the higher ID only accepts. Both sides then run the same
+//! session. Records from any origin are forwarded, so more than two hosts converge.
+//!
+//! The store is the source of truth: a session that fails ends, and both sides restart from their
+//! durable cursors.
 //!
 //! The type is `SyncService`, not `Sync`, so it never shadows the `Sync` marker trait.
 
@@ -294,6 +281,7 @@ struct Net {
     memory: MemoryLookup,
 }
 
+/// Never await `endpoint.online()`: it never returns with relays disabled.
 async fn bind(secret_key: SecretKey, config: &SyncConfig) -> Result<Net> {
     let memory = MemoryLookup::new();
     let mut builder = if config.relay {
@@ -469,6 +457,8 @@ impl Shared {
     }
 
     /// Runs only on the host with the lower ID.
+    /// Reconnect delays grow from the minimum backoff to the maximum, and start again once a
+    /// session was established.
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
         let Some(net) = &self.net else { return };
         let settings = &self.settings;
@@ -516,9 +506,9 @@ impl Shared {
                         .debug(Component::Sync, format!("{}: {error}", peer.fmt_short()));
                 }
             }
-            tokio::select! {
-                () = cancel.cancelled() => return,
-                () = tokio::time::sleep(backoff.next()) => {}
+            let cancelled = tokio::time::timeout(backoff.next(), cancel.cancelled());
+            if cancelled.await.is_ok() {
+                return;
             }
         }
     }
@@ -596,6 +586,10 @@ impl Shared {
         established
     }
 
+    /// One session, the same code on both sides: subscribe to the store, exchange `Hello`s with the
+    /// cursors, then run a reader and a writer concurrently, so neither side ever waits for the
+    /// other to stop writing. Both share what the peer is known to hold ([`PeerCursors`]), so a
+    /// record that came from the peer is never sent back to it.
     async fn session(
         self: &Arc<Self>,
         conn: &Connection,
@@ -789,6 +783,8 @@ impl Shared {
         Ok(())
     }
 
+    /// Stores what the peer sends. An inserted record needs nothing more: the commit feed tells the
+    /// engine and the other sessions. A gap ends the session, and the dialer reconnects.
     async fn reader(
         &self,
         recv: &mut RecvStream,
@@ -898,6 +894,7 @@ pub struct SchedulerOffer {
     pub seen: BTreeMap<String, String>,
 }
 
+/// On the wire: a `u32` big-endian length and JSON, at most `contracts::SYNC.max_frame_bytes`.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Frame {

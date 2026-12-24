@@ -1,7 +1,7 @@
 {
   "shell": "/bin/sh",
   "stops_on_term": "trap 'exit 1' TERM; while :; do sleep 0.05; done",
-  "ignores_term": "trap '' TERM; while :; do sleep 0.05; done",
+  "ignores_term": "trap '' TERM; : > '{ready}'; while :; do sleep 0.05; done",
   "unrelated": "while :; do sleep 0.05; done",
   "short_grace_ms": 300,
   "settle_ms": 500,

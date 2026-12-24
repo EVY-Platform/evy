@@ -18,6 +18,7 @@ use super::switch::Switch;
 use super::{Core, TaskMsg, hooks, turn};
 use crate::acp::AcpConnection;
 use crate::api::RuntimeState;
+use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::runtime::StartedRuntime;
 use crate::runtime::install::ProgressSink;
@@ -224,13 +225,13 @@ impl Core {
             if prepare {
                 let progress_tx = tx.clone();
                 let progress = ProgressSink::new(move |step| {
-                    let _ = progress_tx.send(TaskMsg::Progress { op, step });
+                    channel::tell(&progress_tx, TaskMsg::Progress { op, step });
                 });
                 if let Err(e) = target.prepare(&progress).await {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
-                let _ = tx.send(TaskMsg::Prepared { op });
+                channel::tell(&tx, TaskMsg::Prepared { op });
             }
             let result = target
                 .start(log, hook)

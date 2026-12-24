@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 
 use crate::contracts::FILES;
+use crate::disk::sync_dir;
 
 pub(crate) fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
@@ -67,14 +68,14 @@ fn write_atomic_with(
         std::fs::rename(&tmp, path)
     })();
     if let Err(e) = written {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write already failed, and that error is the one to report"
+        )]
         let _ = std::fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("writing {}", path.display()));
     }
-    // Make the rename durable too (best effort).
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))
 }
 
 /// Where [`write_atomic`] writes `path` first.
@@ -88,4 +89,26 @@ fn temporary(path: &Path) -> PathBuf {
 #[cfg(test)]
 pub(crate) fn block_atomic_write(path: &Path) {
     std::fs::create_dir_all(temporary(path)).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_synced_fails_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let mode =
+            |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+        // Files can be created in it, but it cannot be opened.
+        mode(0o300);
+        let written = write_atomic(&folder.join("file"), b"text");
+        mode(0o700);
+        let error = format!("{:#}", written.unwrap_err());
+        assert!(error.contains("syncing"), "{error}");
+    }
 }

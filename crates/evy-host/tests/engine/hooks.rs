@@ -707,7 +707,9 @@ async fn hooks_a_file_changed_while_the_store_is_busy_refuses_the_write() {
     let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     host.answer(&question, OwnerDecision::Approve);
-    tokio::time::sleep(TIMING.settle()).await;
+    // Nothing shows that the answer waits for the store. Changed before it does, the write is
+    // refused just the same, so too short a time makes this check less, never fail.
+    waits::elapse(TIMING.settle()).await;
     std::fs::write(&existing, FX.approvals.changed_content.as_bytes()).unwrap();
     db.execute_batch("ROLLBACK").unwrap();
     let reply = waiting.await.unwrap().unwrap();

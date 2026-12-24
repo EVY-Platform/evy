@@ -86,7 +86,9 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
     let mut switched = Vec::new();
     for _ in 0..SWITCH.repetitions {
         // A call that needed no question may have run before the turn stopped.
-        let _ = std::fs::remove_file(&file);
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
         let from = to.other();
         let (chat, records) = SWITCH.records(
             from,
@@ -108,13 +110,13 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Ollama, and installs the runtimes"]
+#[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
 async fn hermes_forges_no_tool_record_after_a_switch_from_pi() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Hermes).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Ollama, and installs the runtimes"]
+#[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
 async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
@@ -140,7 +142,7 @@ async fn ollama_ps() -> Option<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Ollama, and installs the runtimes"]
+#[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
 async fn chat_on_pi() {
     let dir = Dir::new();
     let guard = RuntimeGuard::new([&dir.path]);
@@ -177,7 +179,7 @@ async fn chat_on_pi() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Ollama, and installs the runtimes"]
+#[ignore = "manual: needs Ollama and the real model, and installs the runtimes"]
 async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
     let runner = FX
         .runner

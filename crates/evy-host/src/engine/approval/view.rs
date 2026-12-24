@@ -127,7 +127,7 @@ pub(super) fn check_view(
     let text = &*TEXT;
     let (template, values, effect) = wording(op, shown, check);
     let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let arguments = serde_json::to_string_pretty(op.parameters()).unwrap_or_default();
+    let arguments = format!("{:#}", op.parameters());
     let header = fill(
         &text.details,
         &[("runtime", op.runtime().display_name()), ("tool", tool)],

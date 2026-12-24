@@ -3,3 +3,4 @@
 pub mod faults;
 pub mod processes;
 pub mod timing;
+pub mod waits;

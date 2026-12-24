@@ -1,26 +1,12 @@
 //! Native runtime installs: pinned downloads unpacked and built inside EVY's data folder.
 //!
-//! Two resources say what to install. `config/runtimes/toolchain.json` pins the shared tools
-//! (Node and uv archives for each OS and architecture, the Python version and the SQLite minimum)
-//! and the environment a runtime child may inherit. `config/runtimes/<kind>/install.json` is one
-//! runtime's recipe: its `inputs` (pins and paths; a string may name another input, a toolchain
-//! value or `{root}` as `{NAME}`), its own `archives`, the environment of its install `steps`,
-//! the `checks` made before every activation, the `install_checks`, which run what was installed
-//! after building it and each time a runtime prepares, the `versions` the debug panel shows
-//! (`{NAME|short}` keeps the first `short_chars` characters) and a `launch` section the adapter
-//! reads.
-//!
-//! | step | what happens |
-//! | --- | --- |
-//! | identity | SHA-256 over the recipe (without `launch` and `versions`), the archives it uses, every toolchain value and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
-//! | lock | `<installs>/install.lock` is held for the whole check-and-build, so two host processes never build or remove the same install at once |
-//! | reuse | a folder whose marker names this identity and folder, and whose checks and install checks pass, is used as is |
-//! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
-//! | verify | the install checks, then the checks |
-//! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
+//! Two resources say what to install: `config/runtimes/toolchain.json`, the shared tools and the
+//! environment a runtime child may inherit, and `config/runtimes/<kind>/install.json`, one
+//! runtime's `Recipe`. [`Installer::ensure`] installs and `Installer::locate` verifies before a
+//! launch.
 //!
 //! Commands run with an environment built from the toolchain's allow-list plus the recipe's own
-//! variables, never the host process's whole environment.
+//! variables, never the host process's whole environment ([`HostEnvironment::child`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -99,6 +85,7 @@ pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
     )
 });
 
+/// `config/runtimes/toolchain.json`: the tools the runtimes share and what a child may inherit.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Toolchain {
@@ -198,16 +185,20 @@ pub(crate) fn platform() -> Result<String> {
     ))
 }
 
+/// One runtime's `install.json`. Its strings name inputs and toolchain values as `{NAME}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe {
+    /// Pins and paths; one may name another.
     inputs: BTreeMap<String, String>,
     #[serde(default)]
     archives: BTreeMap<String, Archive>,
     environment: StepEnvironment,
     steps: Vec<Step>,
+    /// Run what was installed, after building it and each time a runtime prepares.
     install_checks: Vec<MinimumCheck>,
     checks: Vec<Check>,
+    /// What the debug panel shows; `{NAME|short}` keeps the first `short_chars` characters.
     versions: BTreeMap<String, String>,
     /// Read by the adapter ([`launch_section`]).
     #[serde(rename = "launch")]
@@ -334,6 +325,8 @@ pub struct Plan {
     name: String,
     /// Shown in messages (`Pi`, `Hermes`).
     label: String,
+    /// SHA-256 over the recipe (without `launch` and `versions`), the archives it uses, every
+    /// toolchain value and the platform. Its first characters name the install's folder.
     identity: String,
     recipe: Recipe,
     /// Every archive a step may unpack, URL and hash resolved for this platform (URLs may still
@@ -766,6 +759,9 @@ impl Installer {
         })
     }
 
+    /// The install of `plan`, built unless the one in its folder is whole and passes every check.
+    /// The installs lock is held throughout, so two host processes never build or remove the same
+    /// install at once.
     pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
         let this = self.absolute()?;
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
@@ -781,12 +777,19 @@ impl Installer {
         remove_path(&dir)?;
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         if let Err(error) = this.build(plan, &dir, progress).await {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the build error is the one to report, and the next install removes the folder first"
+            )]
             let _ = remove_path(&dir);
             return Err(error.context(format!("installing {}", plan.label)));
         }
         this.locate(plan)
     }
 
+    /// Runs the steps in place: Hermes' virtualenv records absolute paths, so nothing is built
+    /// elsewhere and moved. The marker is written last, after every check: a folder without it is
+    /// an interrupted install and is rebuilt.
     async fn build(&self, plan: &Plan, dir: &Path, progress: &ProgressSink) -> Result<()> {
         let values = plan.values(dir)?;
         let env = self.step_environment(plan, &values)?;
@@ -884,9 +887,14 @@ impl Installer {
         self.host.child(&[], &path, &set)
     }
 
+    /// Checked against the pinned SHA-256 before `tar` unpacks it; a mismatch stops the install.
     async fn download(&self, name: &str, url: &str, sha256: &str, file: &Path) -> Result<()> {
         let actual = self.fetch(name, url, file, None).await?;
         if !actual.eq_ignore_ascii_case(sha256) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the mismatch is the error to report, and the failed install removes its folder"
+            )]
             let _ = std::fs::remove_file(file);
             bail!(
                 "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
@@ -1164,6 +1172,10 @@ fn make_writable(dir: &Path) {
         && meta.is_dir()
     {
         let mode = meta.permissions().mode() | crate::contracts::FILES.private_dir_mode;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the removal that follows reports a folder that stayed read-only"
+        )]
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
@@ -1213,7 +1225,7 @@ impl ProgressSink {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (
             ProgressSink::new(move |s| {
-                let _ = tx.send(s);
+                crate::channel::tell(&tx, s);
             }),
             rx,
         )

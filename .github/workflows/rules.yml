@@ -1,0 +1,46 @@
+name: Rules
+
+# The rules of docs/rules.md that need no build. This is its own workflow because it runs again
+# whenever a label changes: ci.yml would repeat every build. The `rules-change` label, which only the
+# owner applies, lets a needed increase of W3 or S2 through; every other rule still fails.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rules:
+    name: EVY Rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Full history: some rules compare with the merge base.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Test the rules # check: rules
+        run: scripts/rules-test.sh
+
+      # Runs even when the self-test fails, so both results show. The summary shows the violations,
+      # and the increases the label allowed.
+      - name: Rules # check: rules
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          BASE: origin/${{ github.base_ref || github.ref_name }}
+          ALLOW_INCREASE: ${{ contains(github.event.pull_request.labels.*.name, 'rules-change') }}
+        run: |
+          options=()
+          if [ "$ALLOW_INCREASE" = true ]; then options=(--allow-increase); fi
+          scripts/rules.sh --all --base "$BASE" "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

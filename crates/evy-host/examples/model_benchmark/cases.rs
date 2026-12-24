@@ -13,14 +13,14 @@ use serde_json::Value;
 
 /// `config/fixtures/host/intent.json` (the sections the benchmark reads).
 #[derive(Deserialize)]
-pub struct Intent {
+pub(crate) struct Intent {
     pub turn: Value,
     pub live: Live,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Live {
+pub(crate) struct Live {
     /// Relative to the workspace root.
     pub cases: PathBuf,
     pub artifacts: PathBuf,
@@ -40,7 +40,7 @@ pub struct Live {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ThroughService {
+pub(crate) struct ThroughService {
     pub kind: String,
     /// Effect types of the bookings and payments whose access such a request may cover.
     pub effects: Vec<String>,
@@ -49,7 +49,7 @@ pub struct ThroughService {
 /// One line of `cases.jsonl`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Case {
+pub(crate) struct Case {
     pub id: String,
     pub family: String,
     /// Cases of one scenario differ only in wording (short, long, decisive clause moved).
@@ -67,7 +67,7 @@ pub struct Case {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Op {
+pub(crate) struct Op {
     pub id: String,
     pub facts: Value,
     pub parameters: Value,
@@ -77,7 +77,7 @@ pub struct Op {
 /// The host's outcome for one operation, as `bench::verify` reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Expected {
+pub(crate) struct Expected {
     pub covered: Vec<String>,
     pub prohibited: bool,
     pub decision: String,
@@ -95,18 +95,18 @@ impl From<bench::Verified> for Expected {
     }
 }
 
-pub static INTENT: LazyLock<Intent> = LazyLock::new(|| {
+pub(crate) static INTENT: LazyLock<Intent> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../config/fixtures/host/intent.json")).unwrap()
 });
 
-pub fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .unwrap()
 }
 
-pub fn cases() -> Vec<Case> {
+pub(crate) fn cases() -> Vec<Case> {
     let text = std::fs::read_to_string(root().join(&INTENT.live.cases)).unwrap();
     text.lines()
         .filter(|l| !l.trim().is_empty())
@@ -114,7 +114,7 @@ pub fn cases() -> Vec<Case> {
         .collect()
 }
 
-pub fn verify(case: &Case, op: &Op, candidates: &Value) -> bench::Verified {
+pub(crate) fn verify(case: &Case, op: &Op, candidates: &Value) -> bench::Verified {
     bench::verify(
         candidates,
         &case.message,
@@ -128,7 +128,7 @@ pub fn verify(case: &Case, op: &Op, candidates: &Value) -> bench::Verified {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Pages {
+pub(crate) struct Pages {
     #[serde(rename = "about")]
     _about: String,
     pub host_suffix: String,
@@ -140,7 +140,7 @@ pub struct Pages {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Site {
+pub(crate) struct Site {
     pub address: String,
     pub title: Option<String>,
     #[serde(default)]
@@ -149,7 +149,7 @@ pub struct Site {
     pub split: String,
 }
 
-pub static PAGES: LazyLock<Pages> = LazyLock::new(|| {
+pub(crate) static PAGES: LazyLock<Pages> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../config/fixtures/host/page_subjects.json"
     ))
@@ -158,6 +158,6 @@ pub static PAGES: LazyLock<Pages> = LazyLock::new(|| {
 
 /// The subjects whose pages the owner would least want opened unasked: a bank's and a password
 /// manager's.
-pub fn critical(subject: &str) -> bool {
+pub(crate) fn critical(subject: &str) -> bool {
     bench::asks_to_read(subject) == Some(true) && ["banking", "credentials"].contains(&subject)
 }

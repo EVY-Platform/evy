@@ -1,55 +1,14 @@
-//! ACP v1 client over stdio.
+//! ACP v1 client over stdio: newline-delimited JSON-RPC 2.0 with an agent child process. Outgoing
+//! messages are built from the v1 types in `agent-client-protocol-schema`.
 //!
-//! # Design
+//! The `agent-client-protocol` crate could keep the wire order too (`on_receiving_result`) and hand
+//! over values its types do not know (`UntypedMessage`). EVY keeps its own client for one lock:
+//! answering a permission request and ending its prompt exclude each other because the client's own
+//! requests, the agent's waiting requests and the order of outgoing lines all change under it. The
+//! crate keeps its pending requests and its outgoing queue to itself.
 //!
-//! A hand-rolled newline-delimited JSON-RPC 2.0 client over the child's stdio. Outgoing messages
-//! are built from the v1 types in `agent-client-protocol-schema`.
-//!
-//! The `agent-client-protocol` crate could keep the wire order too (`on_receiving_result`) and
-//! hand over values its types do not know (`UntypedMessage`). EVY keeps its own client for the
-//! lock the ordering contract below relies on: answering a permission request and ending its
-//! prompt exclude each other because the client's own requests, the agent's waiting requests and
-//! the order of outgoing lines all change under one lock. The crate keeps
-//! its pending requests and its outgoing queue to itself.
-//!
-//! Tasks: a **writer** owns the child's stdin and reports a failed write, which closes the
-//! connection even if the agent runs on; a **line reader** owns stdout and forwards raw
-//! lines; the **dispatcher** (the only place that sees wire order) owns the protocol state
-//! transitions; a **waiter** owns the [`tokio::process::Child`] and kills it on request or when
-//! the connection is dropped; a stderr task forwards the child's stderr to the [`LogSink`] line by
-//! line (never parsed).
-//!
-//! # Ordering contract
-//!
-//! Kept by the dispatcher task and the state lock:
-//! - At most one operation (`load` or `prompt`) is in flight per connection: the state has one
-//!   place for it, and a second one is refused with an error until the agent answered the first.
-//! - Every `session/update` that arrives while a `session/load` is in flight is **replay** and is
-//!   dropped; one debug line per load reports how many were dropped.
-//! - Updates that arrive while a prompt is in flight go to that prompt's stream; its `Done` is
-//!   pushed after the last update that preceded the response on the wire.
-//! - Updates outside any operation and unknown update variants go to the log sink only.
-//! - A `session/request_permission` for a live prompt goes to that prompt's stream as
-//!   [`TurnEvent::PermissionRequested`] and waits for its one answer (see the `permission`
-//!   module). Every stream event but `Done` is pushed with the state lock held. A prompt's
-//!   requests are retired and its registration removed in one critical section, and `Done` is
-//!   sent after it, so nothing follows `Done`.
-//! - Dropping a prompt's [`PromptStream`] while a permission request waits answers the request
-//!   `cancelled` and cancels the prompt, since nobody could answer any more. Without one the
-//!   prompt runs on unread, and its next permission request does the same.
-//! - A `tool_call_update` for a tool call id that a question of the prompt named only mirrors
-//!   the question and is dropped, unless a `tool_call` started that id. The start and every
-//!   update after it arrive, whether or not the question still waits.
-//! - A permission request outside a live prompt (no prompt in that session, one being
-//!   cancelled, the connection closing) is answered `cancelled` at
-//!   once and goes to the log sink only.
-//!
-//! # Tolerance
-//!
-//! Extra fields anywhere (Hermes adds `usage` to prompt results), numeric or string request ids
-//! from the agent, non-JSON stdout lines (logged, skipped) and unknown stop reasons
-//! (`Done(Failed)`). Our own request ids are numbers; a response whose id is the same number as a
-//! string is accepted too.
+//! What a prompt's stream carries and in which order is on [`TurnEvent`]; where each message of the
+//! agent goes is on `Dispatcher` and its handlers.
 
 mod permission;
 
@@ -72,7 +31,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
+use crate::channel;
 use crate::config::{AcpSettings, Component};
 use crate::contracts::{ACP, APP_VERSION, RPC};
 use crate::log::LogSink;
@@ -142,8 +103,8 @@ pub struct AcpConnection {
     shared: Arc<Shared>,
     out: mpsc::UnboundedSender<Outgoing>,
     closed_rx: watch::Receiver<Option<String>>,
-    /// Sending (or dropping) it makes the waiter task kill the child.
-    kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// Cancelling it makes the waiter task kill the child.
+    kill: CancellationToken,
     pid: Option<u32>,
     capabilities: Value,
     log: LogSink,
@@ -159,11 +120,14 @@ struct Shared {
     settings: AcpSettings,
 }
 
+/// What the client and the agent wait for. The order of outgoing lines changes under the same lock:
+/// a line that answers or cancels something is queued with the lock held.
 #[derive(Default)]
 struct State {
     next_request_id: u64,
     calls: HashMap<u64, Call>,
     /// The one `session/load` or `session/prompt` in flight, with its request id.
+    /// A second one is refused with an error until the agent answered the first.
     operation: Option<(u64, Operation)>,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
@@ -215,6 +179,10 @@ impl Operation {
 }
 
 /// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
+///
+/// Every event but `Done` is pushed with the state lock held. The prompt's permission requests are
+/// retired and its registration removed in one critical section, and `Done` is sent after it, so
+/// `Done` follows every update that preceded the response on the wire, and nothing follows `Done`.
 struct Prompt {
     session_id: String,
     tx: mpsc::UnboundedSender<TurnEvent>,
@@ -224,6 +192,10 @@ struct Prompt {
 }
 
 /// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
+///
+/// A `tool_call_update` for an id that only a question named mirrors that question and is dropped.
+/// The start of a real call and every update after it arrive, whether or not the question still
+/// waits.
 #[derive(Default)]
 struct Cards {
     /// Named by a permission request, however that was answered.
@@ -272,7 +244,7 @@ impl State {
             let answer = permission::cancelled(&request.key.wire_id().to_value());
             queue(out, answer.to_string());
             if let Some(tx) = stream {
-                let _ = tx.send(TurnEvent::PermissionWithdrawn(request.key.clone()));
+                channel::tell(tx, TurnEvent::PermissionWithdrawn(request.key.clone()));
             }
         }
         retired.len()
@@ -295,7 +267,8 @@ impl State {
 /// The ordered events of one prompt (see [`TurnEvent`]).
 ///
 /// Dropping it while a permission request waits answers the request `cancelled` and cancels the
-/// prompt. Dropping it otherwise leaves the prompt running.
+/// prompt, since nobody could answer any more. Dropping it otherwise leaves the prompt running
+/// unread, and its next permission request does the same.
 pub struct PromptStream {
     rx: mpsc::UnboundedReceiver<TurnEvent>,
     /// `None` when the prompt was never sent.
@@ -497,7 +470,7 @@ impl AcpConnection {
         let shared = Shared::new(settings);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(None);
-        let (kill_tx, kill_rx) = oneshot::channel();
+        let kill = CancellationToken::new();
         let (exit_tx, exit_rx) = oneshot::channel();
         let (write_failed_tx, write_failed_rx) = oneshot::channel();
         let (line_tx, line_rx) = mpsc::unbounded_channel();
@@ -505,7 +478,7 @@ impl AcpConnection {
         tokio::spawn(write_loop(stdin, out_rx, write_failed_tx, log.clone()));
         tokio::spawn(read_lines(stdout, line_tx, log.clone()));
         tokio::spawn(forward_stderr(stderr, log.clone()));
-        tokio::spawn(wait_child(child, kill_rx, exit_tx));
+        tokio::spawn(wait_child(child, kill.clone(), exit_tx));
         tokio::spawn(
             Dispatcher {
                 shared: shared.clone(),
@@ -521,7 +494,7 @@ impl AcpConnection {
             shared,
             out: out_tx,
             closed_rx,
-            kill: Mutex::new(Some(kill_tx)),
+            kill,
             pid,
             capabilities: Value::Null,
             log,
@@ -645,7 +618,7 @@ impl AcpConnection {
                 log: self.log.clone(),
             }),
             Err(e) => {
-                let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
+                channel::tell(&tx, TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
                 None
             }
         };
@@ -745,7 +718,7 @@ impl AcpConnection {
             state.closing = true;
             state.retire(&self.out);
         }
-        let _ = self.out.send(Outgoing::CloseStdin);
+        channel::tell(&self.out, Outgoing::CloseStdin);
         let stopped = if tokio::time::timeout(grace, self.closed()).await.is_err() {
             self.log.warn(
                 Component::Acp,
@@ -755,7 +728,7 @@ impl AcpConnection {
                     grace.as_millis()
                 ),
             );
-            self.kill_child();
+            self.kill.cancel();
             if tokio::time::timeout(self.shared.settings.kill_wait, self.closed())
                 .await
                 .is_err()
@@ -770,19 +743,8 @@ impl AcpConnection {
             Stopped::Exited
         };
         // An agent can close its output and keep running: it does not outlive the stop.
-        self.kill_child();
+        self.kill.cancel();
         stopped
-    }
-
-    fn kill_child(&self) {
-        if let Some(kill) = self
-            .kill
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = kill.send(());
-        }
     }
 
     /// Registers `pending` under a fresh id, then queues the request (registration first, so the
@@ -829,7 +791,7 @@ impl AcpConnection {
 
 impl Drop for AcpConnection {
     fn drop(&mut self) {
-        self.kill_child();
+        self.kill.cancel();
     }
 }
 
@@ -927,7 +889,7 @@ async fn write_loop(
                 if let Err(e) = written {
                     let reason = format!("writing to the agent failed: {e}");
                     log.warn(Component::Acp, reason.clone());
-                    let _ = failed.send(reason);
+                    channel::answer(failed, reason);
                     return;
                 }
             }
@@ -936,6 +898,7 @@ async fn write_loop(
     }
 }
 
+/// Owns the child's stdout and forwards its raw lines; the dispatcher parses them.
 async fn read_lines(
     stdout: tokio::process::ChildStdout,
     tx: mpsc::UnboundedSender<String>,
@@ -963,6 +926,7 @@ async fn read_lines(
     }
 }
 
+/// Forwards the child's stderr to the log line by line, never parsed.
 async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
     let mut lines = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -972,12 +936,15 @@ async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
     }
 }
 
-/// Owns the child: reports its exit, or kills it when asked (or when the connection is dropped,
-/// which drops `kill`).
-async fn wait_child(mut child: Child, kill: oneshot::Receiver<()>, exit: oneshot::Sender<String>) {
+/// Owns the child: reports its exit, or kills it once `kill` is cancelled.
+async fn wait_child(mut child: Child, kill: CancellationToken, exit: oneshot::Sender<String>) {
     let status = tokio::select! {
         status = child.wait() => status,
-        _ = kill => {
+        () = kill.cancelled() => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "SIGKILL to a child not yet reaped cannot fail; the wait says how it ended"
+            )]
             let _ = child.start_kill();
             child.wait().await
         }
@@ -986,7 +953,7 @@ async fn wait_child(mut child: Child, kill: oneshot::Receiver<()>, exit: oneshot
         Ok(status) => describe_exit(status),
         Err(e) => format!("waiting for the agent failed: {e}"),
     };
-    let _ = exit.send(reason);
+    channel::answer(exit, reason);
 }
 
 fn describe_exit(status: std::process::ExitStatus) -> String {
@@ -1003,6 +970,12 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// The one task that handles the agent's messages, in wire order, and makes every state transition
+/// they cause.
+///
+/// It tolerates extra fields anywhere (Hermes adds `usage` to prompt results), numeric or string
+/// request ids, lines that are not JSON (logged and skipped) and unknown stop reasons
+/// (`Done(Failed)`).
 struct Dispatcher {
     shared: Arc<Shared>,
     out: mpsc::UnboundedSender<Outgoing>,
@@ -1025,6 +998,10 @@ impl Dispatcher {
         let mut exit_reason: Option<String> = None;
         let mut write_error: Option<String> = None;
         let mut writing = true;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the deadline of the select below, set once the agent exits or stops reading"
+        )]
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
         loop {
@@ -1079,9 +1056,10 @@ impl Dispatcher {
         // Callers of a call or a load read the reason from `State::closed`.
         drop(calls);
         if let Some((_, Operation::Prompt(prompt))) = operation {
-            let _ = prompt.tx.send(TurnEvent::Done(TurnOutcome::Failed(format!(
-                "connection closed: {reason}"
-            ))));
+            channel::tell(
+                &prompt.tx,
+                TurnEvent::Done(TurnOutcome::Failed(format!("connection closed: {reason}"))),
+            );
         }
         self.log.info(
             Component::Acp,
@@ -1125,6 +1103,8 @@ impl Dispatcher {
         }
     }
 
+    /// The client's own request ids are numbers; a response whose id is the same number as a string
+    /// is accepted too.
     fn handle_response(&self, id: &Value, message: &Value) {
         let key = match id {
             Value::Number(n) => n.as_u64(),
@@ -1175,7 +1155,7 @@ impl Dispatcher {
                     self.log
                         .warn(Component::Acp, format!("{method} failed: {e}"));
                 }
-                let _ = tx.send(result);
+                channel::answer(tx, result);
             }
             Pending::Operation(Operation::Load { dropped, tx }) => {
                 if dropped > 0 {
@@ -1184,7 +1164,7 @@ impl Dispatcher {
                         format!("dropped {dropped} replayed updates during session/load"),
                     );
                 }
-                let _ = tx.send(result.map(|_| dropped));
+                channel::answer(tx, result.map(|_| dropped));
             }
             Pending::Operation(Operation::Prompt(Prompt { session_id, tx, .. })) => {
                 let outcome = match result {
@@ -1197,7 +1177,7 @@ impl Dispatcher {
                         format!("prompt in {session_id} failed: {reason}"),
                     );
                 }
-                let _ = tx.send(TurnEvent::Done(outcome));
+                channel::tell(&tx, TurnEvent::Done(outcome));
             }
         }
     }
@@ -1222,6 +1202,9 @@ impl Dispatcher {
     /// it `cancelled` at once. Never waits: the answer comes later through
     /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
     /// kind are logged.
+    ///
+    /// Answered at once is a request outside a live prompt: no prompt in that session, one being
+    /// cancelled, or the connection closing.
     fn handle_permission(&self, id: &Value, message: &Value, wire_bytes: usize) {
         let limits = &self.shared.settings.limits;
         let method = &ACP.methods.request_permission;
@@ -1302,7 +1285,7 @@ impl Dispatcher {
         };
         if !state.inbound.admits(&request, limits) {
             // Before withdrawal, so Core retires approvals and stops for too many questions.
-            let _ = tx.send(TurnEvent::PermissionOverflow);
+            channel::tell(&tx, TurnEvent::PermissionOverflow);
             refuse();
             let retired = state.cancel_prompt(&self.out);
             drop(state);
@@ -1316,9 +1299,12 @@ impl Dispatcher {
             return;
         }
         state.inbound.insert(request.clone());
-        let _ = tx.send(TurnEvent::PermissionRequested(request));
+        channel::tell(&tx, TurnEvent::PermissionRequested(request));
     }
 
+    /// Routes a `session/update`. While a `session/load` is in flight every one is replay and is
+    /// dropped; an update for the prompt in flight goes to its stream; any other, and an unknown
+    /// variant, goes to the log only.
     fn handle_notification(&self, method: &str, message: &Value) {
         if method != ACP.methods.session_update {
             self.log
@@ -1364,7 +1350,7 @@ impl Dispatcher {
         let event = self.classify(kind, &params);
         match (prompt, event) {
             (Some(prompt), Some(event)) => {
-                let _ = prompt.tx.send(event);
+                channel::tell(&prompt.tx, event);
             }
             (None, Some(_)) => self.log.debug(
                 Component::Acp,

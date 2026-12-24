@@ -528,7 +528,7 @@ fn percentile(sorted: &[Duration], p: usize) -> Duration {
 /// printed, as one interruption by the system decides it. Run alone, in its own process, so the
 /// memory is this test's, and in a release build, which the budgets are for.
 #[tokio::test]
-#[ignore = "measures time and memory: run alone"]
+#[ignore = "manual: measures time and memory, alone and in a release build"]
 async fn classifier_cost() {
     #[derive(Deserialize)]
     struct Experiment {

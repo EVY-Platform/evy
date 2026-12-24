@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::fixture::{ap, me, peer};
 use crate::history_support::FakeHistory;
 
-pub struct Harness {
+pub(crate) struct Harness {
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub events: mpsc::UnboundedSender<Event>,
     pub snapshot: watch::Sender<HostSnapshot>,
@@ -38,11 +38,11 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub fn send(&self, event: Event) {
+    pub(crate) fn send(&self, event: Event) {
         self.events.send(event).unwrap();
     }
 
-    pub fn start_user_turn(
+    pub(crate) fn start_user_turn(
         &self,
         conversation_id: &str,
         turn_id: &str,
@@ -65,7 +65,7 @@ impl Harness {
         });
     }
 
-    pub fn scheduled_start(&self, conversation_id: &str, turn_id: &str, text: &str) {
+    pub(crate) fn scheduled_start(&self, conversation_id: &str, turn_id: &str, text: &str) {
         self.send(Event::TurnStarted {
             conversation_id: conversation_id.into(),
             turn_id: turn_id.into(),
@@ -76,7 +76,7 @@ impl Harness {
         });
     }
 
-    pub fn commands(&mut self) -> Vec<Command> {
+    pub(crate) fn commands(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
         while let Ok(c) = self.commands.try_recv() {
             out.push(c);
@@ -84,12 +84,12 @@ impl Harness {
         out
     }
 
-    pub fn set_snapshot(&self, f: impl FnOnce(&mut HostSnapshot)) {
+    pub(crate) fn set_snapshot(&self, f: impl FnOnce(&mut HostSnapshot)) {
         self.snapshot.send_modify(f);
     }
 }
 
-pub fn ready_snapshot() -> HostSnapshot {
+pub(crate) fn ready_snapshot() -> HostSnapshot {
     let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
     s.model.state = ModelState::Ready;
@@ -100,14 +100,14 @@ pub fn ready_snapshot() -> HostSnapshot {
     s
 }
 
-pub fn open_app(
+pub(crate) fn open_app(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
 ) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
-pub fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static str {
+pub(crate) fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static str {
     settings
         .keybindings
         .iter()
@@ -119,7 +119,7 @@ pub fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'stati
 
 /// The packaged settings for `os` with `adjust` applied, validated and kept for the test's
 /// lifetime. `adjust` sees the file, including the per-OS dictionaries, before they resolve.
-pub fn settings_with(
+pub(crate) fn settings_with(
     os: Os,
     adjust: impl FnOnce(&mut serde_json::Value),
 ) -> &'static DesktopSettings {
@@ -131,7 +131,7 @@ pub fn settings_with(
     Box::leak(Box::new(settings))
 }
 
-pub fn open_app_with<'a>(
+pub(crate) fn open_app_with<'a>(
     cx: &'a mut TestAppContext,
     snapshot: HostSnapshot,
     settings: &'static DesktopSettings,
@@ -158,7 +158,7 @@ impl Render for FitProbe {
     }
 }
 
-pub fn open_app_with_fit_probe(
+pub(crate) fn open_app_with_fit_probe(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
     fit_requests: Option<Rc<Cell<usize>>>,
@@ -175,7 +175,7 @@ fn open_app_with_settings<'a>(
     open_app_inner(cx, snapshot, fit_requests, settings, false)
 }
 
-pub fn open_app_holding_history(
+pub(crate) fn open_app_holding_history(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
 ) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
@@ -236,7 +236,7 @@ fn open_app_inner<'a>(
     (app.unwrap(), vcx, fixture)
 }
 
-pub fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: i64) {
+pub(crate) fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: i64) {
     let body = RecordBody::Conversation(ConversationBody {
         id: id.into(),
         title: title.into(),
@@ -251,7 +251,7 @@ pub fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: 
     clippy::too_many_arguments,
     reason = "a test helper that spells out every column of a turn"
 )]
-pub fn add_turn(
+pub(crate) fn add_turn(
     store: &Store,
     origin: &str,
     conversation: &str,
@@ -279,23 +279,26 @@ pub fn add_turn(
         .unwrap();
 }
 
-pub fn rows(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Vec<Row> {
+pub(crate) fn rows(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Vec<Row> {
     app.read_with(cx, |app, cx| app.chat().read(cx).rows().to_vec())
 }
 
-pub fn composer_text(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
+pub(crate) fn composer_text(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
     app.read_with(cx, |app, cx| {
         app.chat().read(cx).composer().read(cx).value().to_string()
     })
 }
 
-pub fn open_conversation(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Option<String> {
+pub(crate) fn open_conversation(
+    app: &Entity<AppView>,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
     app.read_with(cx, |app, cx| {
         app.chat().read(cx).open_conversation().map(str::to_string)
     })
 }
 
-pub fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
+pub(crate) fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
     add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
@@ -312,7 +315,7 @@ pub fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
     click(cx, "conversation-c1");
 }
 
-pub fn message(conversation_id: &str, text: &str) -> Event {
+pub(crate) fn message(conversation_id: &str, text: &str) -> Event {
     Event::Chunk {
         conversation_id: conversation_id.into(),
         kind: ChunkKind::Message,
@@ -320,20 +323,20 @@ pub fn message(conversation_id: &str, text: &str) -> Event {
     }
 }
 
-pub fn finished(conversation_id: &str, turn_id: &str) -> Event {
+pub(crate) fn finished(conversation_id: &str, turn_id: &str) -> Event {
     Event::TurnFinished {
         conversation_id: conversation_id.into(),
         turn_id: turn_id.into(),
     }
 }
 
-pub fn click(cx: &mut VisualTestContext, id: &str) {
+pub(crate) fn click(cx: &mut VisualTestContext, id: &str) {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| window.click(id, cx));
     cx.run_until_parked();
 }
 
-pub fn summary(rows: &[Row]) -> Vec<String> {
+pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
             Row::Mine { text, .. } => format!("me: {text}"),
@@ -352,7 +355,7 @@ pub fn summary(rows: &[Row]) -> Vec<String> {
         .collect()
 }
 
-pub fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
+pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
     let conversation = conversation.to_string();
     move |s| {
         s.runtime.state = RuntimeState::Busy;
@@ -367,12 +370,12 @@ pub fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
     }
 }
 
-pub fn has(cx: &mut VisualTestContext, id: &str) -> bool {
+pub(crate) fn has(cx: &mut VisualTestContext, id: &str) -> bool {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
-pub fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
+pub(crate) fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -380,7 +383,7 @@ pub fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui
     })
 }
 
-pub fn disabled(cx: &mut VisualTestContext, id: &str) -> bool {
+pub(crate) fn disabled(cx: &mut VisualTestContext, id: &str) -> bool {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -388,7 +391,7 @@ pub fn disabled(cx: &mut VisualTestContext, id: &str) -> bool {
     })
 }
 
-pub fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+pub(crate) fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -396,7 +399,11 @@ pub fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     })
 }
 
-pub fn replying_in_trip(app: &Entity<AppView>, cx: &mut VisualTestContext, fx: &mut Harness) {
+pub(crate) fn replying_in_trip(
+    app: &Entity<AppView>,
+    cx: &mut VisualTestContext,
+    fx: &mut Harness,
+) {
     let a = ap();
     add_conversation(&fx.store, me(), &a.conversation, "Trip", 1_000);
     add_conversation(&fx.store, me(), &a.other_conversation, "Groceries", 500);

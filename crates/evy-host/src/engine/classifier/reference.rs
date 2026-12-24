@@ -130,6 +130,7 @@ fn decide(
 mod tests {
     use super::*;
     use crate::engine::classifier::tests::FX;
+    use crate::engine::classifier::{Abstention, is_close};
     use crate::engine::policy::tests::FX as POLICY;
 
     fn ask(request: &Value) -> Value {
@@ -155,10 +156,7 @@ mod tests {
         let mut request = access_request();
         let reply = ask(&request);
         assert_eq!(reply["top"], "ordinary");
-        assert!(super::super::is_close(
-            reply["margin"].as_f64().unwrap(),
-            0.45
-        ));
+        assert!(is_close(reply["margin"].as_f64().unwrap(), 0.45));
         assert_eq!(reply["label"], "sensitive");
         assert_eq!(reply["abstained"], false);
         assert_eq!(reply.get("reason"), Some(&Value::Null));
@@ -176,10 +174,7 @@ mod tests {
         let mut request = access_request();
         request["probabilities"] = json!([null, 0.5, 0.5]);
         let reply = ask(&request);
-        assert_eq!(
-            reply["reason"],
-            json!(super::super::Abstention::InvalidScores)
-        );
+        assert_eq!(reply["reason"], json!(Abstention::InvalidScores));
         assert_eq!(reply["label"], Value::Null);
     }
 

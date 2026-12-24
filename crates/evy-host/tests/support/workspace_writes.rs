@@ -386,19 +386,19 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn pi_to_hermes_switch_completes_a_workspace_write() {
     switch_and_write(RuntimeKind::Pi, RuntimeKind::Hermes, Destination::Expected).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_to_pi_switch_completes_a_workspace_write() {
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::Expected).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn hermes_to_pi_switch_commits_a_reply_that_wrote_nothing_or_another_file() {
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::TextOnly).await;
     switch_and_write(RuntimeKind::Hermes, RuntimeKind::Pi, Destination::WrongFile).await;
@@ -448,7 +448,7 @@ enum PathOutcome {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes"]
+#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
 async fn hermes_fresh_workspace_write_paths_and_handler_error() {
     let kind = RuntimeKind::Hermes;
     let fx = &FX.workspace_writes;
