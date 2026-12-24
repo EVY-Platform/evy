@@ -3,6 +3,7 @@
 use std::fmt;
 
 use evy_contracts::RPC;
+use evy_contracts::runtime_names::Feature;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -59,3 +60,24 @@ impl fmt::Display for AgentError {
 }
 
 impl std::error::Error for AgentError {}
+
+/// The agent did not advertise a feature EVY needs of its runtime.
+#[derive(Clone, Debug)]
+pub struct MissingFeature {
+    pub feature: Feature,
+    /// The agent, as it names itself.
+    pub agent: String,
+}
+
+impl fmt::Display for MissingFeature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} did not advertise {}, which EVY requires",
+            self.agent,
+            self.feature.as_str()
+        )
+    }
+}
+
+impl std::error::Error for MissingFeature {}

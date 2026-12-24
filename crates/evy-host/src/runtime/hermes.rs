@@ -300,7 +300,8 @@ impl HermesAdapter {
     ) -> Result<(AcpConnection, AgentInfo)> {
         let mut command = spec.command();
         command.process_group(i32::try_from(group).context("a process group out of range")?);
-        let (conn, info) = AcpConnection::spawn(command, log.clone(), &self.acp).await?;
+        let (conn, info) =
+            AcpConnection::spawn(command, log.clone(), &self.acp, &self.kind().features()).await?;
         match conn.list_sessions().await {
             Ok(_) => Ok((conn, info)),
             Err(e) => {
@@ -586,12 +587,16 @@ impl RuntimeAdapter for HermesAdapter {
             record: &self.record_path(),
             log: &log,
         };
-        let (conn, info) = gateway
+        let ready = gateway
             .finish(
                 self.bring_up(&launch.specs, group, started, &log),
                 self.stop_gateway(),
             )
-            .await?;
+            .await;
+        let (conn, info) = match ready {
+            Ok(ready) => ready,
+            Err(e) => return Err(self.installer.after_failed_start(self.kind(), e).await),
+        };
         Ok(StartedRuntime {
             conn,
             info,

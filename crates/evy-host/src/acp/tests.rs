@@ -151,10 +151,12 @@ fn initialize_parsing_is_lenient() {
     assert_eq!(info.name, cases.name);
     assert_eq!(info.version, cases.version);
     assert_eq!(info.capabilities["loadSession"], true);
+    assert_eq!(info.advertised, [Feature::SessionLoad]);
 
     let bare = parse_initialize(&cases.bare).unwrap();
     assert_eq!(bare.name, "");
     assert_eq!(bare.capabilities, json!({}));
+    assert_eq!(bare.advertised, []);
     assert!(parse_initialize(&cases.invalid).is_err());
 }
 
@@ -235,7 +237,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             closed_rx,
             kill: CancellationToken::new(),
             pid: None,
-            capabilities: Value::Null,
+            features: Vec::new(),
             log: log.clone(),
         },
         dispatcher: Dispatcher {

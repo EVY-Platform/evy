@@ -7,6 +7,8 @@
 //!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. `RestartRuntime` resets the counter.
+//! - **Repair:** an agent that lacks a feature the contract gives its runtime is reinstalled once,
+//!   then the runtime fails ([`Core::repair`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +22,7 @@ use super::switch_state::Switch;
 use super::texts::TEXT;
 use super::turn_state::TurnEnd;
 use super::{Core, TaskMsg};
-use crate::acp::{AcpConnection, Stopped};
+use crate::acp::{AcpConnection, MissingFeature, Stopped};
 use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
@@ -292,6 +294,26 @@ impl Core {
         if result.is_err() {
             self.forget_hook();
         }
+        let missing = (result.as_ref().err())
+            .and_then(|e| e.downcast_ref::<MissingFeature>())
+            .cloned();
+        let result = match missing {
+            Some(missing) if self.reinstalled != Some(self.kind) => {
+                self.repair(&missing, why);
+                return;
+            }
+            Some(missing) => {
+                let kind = self.kind;
+                let e =
+                    anyhow!("{missing} of {kind}. EVY reinstalled {kind} and it still does not.");
+                if why == StartReason::Supervised {
+                    self.fail_start(&e);
+                    return;
+                }
+                Err(e)
+            }
+            None => result,
+        };
         match why {
             StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
                 Ok(started) => {
@@ -303,19 +325,33 @@ impl Core {
                     self.log.warn(Component::Engine, format!("{e:#}"));
                     self.schedule_restart(&format!("{e:#}"));
                 }
-                Err(e) => {
-                    self.log.error(Component::Engine, format!("{e:#}"));
-                    self.runtime = Runtime::Failed {
-                        error: format!("{e:#}"),
-                    };
-                }
+                Err(e) => self.fail_start(&e),
             },
             StartReason::Switch => self.on_switch_started(result),
             StartReason::RollBack => self.on_rollback_started(result),
         }
     }
 
+    /// Prepares and starts the runtime again, for `why`. Its adapter marked the install for a
+    /// rebuild before it reported `missing`, so preparing reinstalls it.
+    fn repair(&mut self, missing: &MissingFeature, why: StartReason) {
+        let kind = self.kind;
+        self.log.warn(
+            Component::Engine,
+            format!("{missing} of {kind}; reinstalling {kind}"),
+        );
+        self.reinstalled = Some(kind);
+        self.launch(kind, why, true);
+    }
+
+    fn fail_start(&mut self, error: &anyhow::Error) {
+        let error = format!("{error:#}");
+        self.log.error(Component::Engine, error.clone());
+        self.runtime = Runtime::Failed { error };
+    }
+
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
+        self.reinstalled = None;
         let StartedRuntime {
             conn,
             info,
@@ -412,7 +448,9 @@ impl Core {
                 Component::Engine,
                 format!("restarting {} after it stopped", self.kind),
             );
-            self.launch(self.kind, StartReason::Supervised, false);
+            // An install marked for a rebuild that did not end yet is only built by preparing.
+            let prepare = self.reinstalled == Some(self.kind);
+            self.launch(self.kind, StartReason::Supervised, prepare);
         }
     }
 
@@ -441,6 +479,7 @@ impl Core {
             prepare: true,
         };
         self.restart_failures = 0;
+        self.reinstalled = None;
         self.snap.runtime.restart_count = 0;
         if let Runtime::Stopping { then, .. } = &mut self.runtime {
             *then = restart;

@@ -376,6 +376,7 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
             r#"{"loadSession":true,"sessionCapabilities":{"close":{},"delete":{},"list":{}}}"#
                 .parse()
                 .expect("valid JSON"),
+        advertised: RuntimeKind::Pi.features(),
     });
     s.runtime.session_id = Some("evy-0193b6f1-02aa-7c3d-8e4f-a1b2c3d4e5f6".into());
     s.runtime.context_used = Some(3_412);

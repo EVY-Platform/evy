@@ -78,6 +78,101 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     fixture.assert_intact();
 }
 
+/// An agent that lacks what the contract says of its runtime is reinstalled once, at every kind of
+/// start. Starting the same build again would not help, so a second miss fails at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_missing_a_declared_feature_is_reinstalled_once_then_fails() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let runs = || (pi.prepares(), pi.starts());
+    let says = format!(
+        "{} did not advertise steering, which EVY requires of Pi. EVY reinstalled Pi and it \
+         still does not.",
+        pi.agent_name()
+    );
+    let failed = |s: &HostSnapshot| matches!(&s.runtime.state, RuntimeState::Failed { error } if *error == says);
+
+    pi.omit_steering_on_next_starts(1);
+    let backoff = &FX.restart_backoff;
+    let opts = Opts {
+        hooks: backoff.hooks(backoff.delay),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    assert_eq!(runs(), (2, 2));
+
+    // After a crash: one supervised restart, one reinstall, no further attempt.
+    pi.omit_steering_on_next_starts(2);
+    host.prompt(None, &FAKE.keywords.crash).await;
+    let snap = host.wait_snap("failed after a crash", failed).await;
+    assert_eq!(snap.runtime.restart_count, 1);
+    assert_eq!(runs(), (3, 4));
+
+    // The owner's restart may reinstall again.
+    pi.omit_steering_on_next_starts(2);
+    host.send(Command::RestartRuntime);
+    wait_until("the reinstall", || runs() == (5, 6)).await;
+    host.wait_snap("failed after a restart", failed).await;
+    pi.omit_steering_on_next_starts(1);
+    host.send(Command::RestartRuntime);
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(runs(), (7, 8));
+    host.prompt(None, &FX.prompts.greeting).await.ok();
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// A reinstall that failed is tried again by the next supervised restart, which prepares.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reinstall_that_failed_is_tried_again() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let backoff = &FX.restart_backoff;
+    let opts = Opts {
+        hooks: backoff.hooks(backoff.delay),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+
+    pi.omit_steering_on_next_starts(1);
+    pi.fail_next_prepare();
+    host.prompt(None, &FAKE.keywords.crash).await;
+    host.wait_snap("restarted twice", |s| {
+        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 2
+    })
+    .await;
+    assert_eq!((pi.prepares(), pi.starts()), (3, 3));
+    host.shutdown().await;
+}
+
+/// The target of a switch is reinstalled once too; then the switch goes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_to_a_runtime_missing_a_feature_reinstalls_it_once_then_goes_back() {
+    let fixture = HostFixture::new();
+    let (pi, hermes) = (&fixture.fakes.pi, &fixture.fakes.hermes);
+    let mut host = fixture.ready_on(RuntimeKind::Hermes).await;
+
+    pi.omit_steering_on_next_starts(2);
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    let snap = host
+        .wait_snap("back on Hermes", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Hermes
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let error = snap.switch.unwrap().error.unwrap();
+    assert!(error.ends_with("it still does not."), "{error}");
+    assert_eq!((pi.prepares(), pi.starts()), (2, 2));
+    assert_eq!((hermes.prepares(), hermes.starts()), (1, 2));
+
+    pi.omit_steering_on_next_starts(1);
+    host.switch(RuntimeKind::Pi).await;
+    assert_eq!((pi.prepares(), pi.starts()), (4, 4));
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_runtime_replaces_the_connection() {
     let fixture = HostFixture::new();

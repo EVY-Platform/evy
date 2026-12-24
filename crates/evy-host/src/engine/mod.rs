@@ -360,6 +360,7 @@ fn start_inner<T>(
         steer_reader: parts.steer,
         switch: None,
         restart_failures: 0,
+        reinstalled: None,
         closing: None,
         stop: None,
         commands_closed: false,
@@ -534,6 +535,8 @@ pub(crate) struct Core {
     steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
+    /// The runtime EVY is reinstalling because its agent lacked a feature, until it runs.
+    reinstalled: Option<RuntimeKind>,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
     /// A required part failed while an input was handled: the loop ends with this.

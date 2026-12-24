@@ -474,6 +474,7 @@ struct Knobs {
     refuse_settings: bool,
     fail_prepare: usize,
     fail_start: usize,
+    omit_steering: usize,
     fail_import: usize,
     fail_stop: usize,
     corrupt_import: usize,
@@ -563,6 +564,11 @@ impl FakeAdapter {
 
     pub fn fail_next_starts(&self, n: usize) {
         self.knobs().fail_start += n;
+    }
+
+    /// The next `n` agents do not advertise steering, whatever the contract says.
+    pub fn omit_steering_on_next_starts(&self, n: usize) {
+        self.knobs().omit_steering += n;
     }
 
     pub fn fail_next_import(&self) {
@@ -790,11 +796,12 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.kind.as_str());
         cmd.envs(hook.env());
         {
-            let knobs = self.knobs();
+            let mut knobs = self.knobs();
+            let omitted = take(&mut knobs.omit_steering);
             let steering = knobs
                 .steering
                 .or_else(|| (self.kind.supports(Feature::Steering)).then_some(FakeSteering::Takes));
-            if let Some(steering) = steering {
+            if let Some(steering) = steering.filter(|_| !omitted) {
                 cmd.arg("--steering")
                     .arg(evy_contracts::wire_name(&steering));
             }
@@ -811,7 +818,7 @@ impl RuntimeAdapter for FakeAdapter {
                 cmd.arg("--held-reply").arg(reply);
             }
         }
-        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp, &self.kind.features()).await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -858,11 +865,13 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.knobs().discarded.push(session_id.to_owned());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the agent may have exited; the session file below is what must go"
-        )]
-        let _ = conn.close_session(session_id).await;
+        if self.kind.supports(Feature::SessionClose) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the agent may have exited; the session file below is what must go"
+            )]
+            let _ = conn.close_session(session_id).await;
+        }
         remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
     }
 

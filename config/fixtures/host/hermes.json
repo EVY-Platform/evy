@@ -134,7 +134,7 @@
     "attach": "if [ \"$4\" = attach ]; then echo '{ticket}'; {ready} && exit 0; exit 5; fi\n",
     "acp_started": "[ -s acps ]",
     "never": "false",
-    "acp": "echo started >> acps\nwhile IFS= read -r line; do\n  id=${line#*\\\"id\\\":}; id=${id%%[,\\}]*}\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"sessions\":[]}}\\n' \"$id\"\ndone\n",
+    "acp": "echo started >> acps\nwhile IFS= read -r line; do\n  id=${line#*\\\"id\\\":}; id=${id%%[,\\}]*}\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"sessions\":[]}}\\n' \"$id\"\ndone\n",
     "ticket": "single-use-ticket",
     "mode": "755"
   },

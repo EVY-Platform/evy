@@ -450,12 +450,17 @@ impl RuntimeAdapter for PiAdapter {
             record: &self.record_path(),
             log: &log,
         };
-        let (conn, info) = started
+        let needs = self.kind().features();
+        let ready = started
             .finish(
-                async { agent.initialize().await.context("starting Pi") },
+                async { (agent.initialize(&needs).await).context("starting Pi") },
                 self.stop(),
             )
-            .await?;
+            .await;
+        let (conn, info) = match ready {
+            Ok(ready) => ready,
+            Err(e) => return Err(self.installer.after_failed_start(self.kind(), e).await),
+        };
         Ok(StartedRuntime {
             conn,
             info,

@@ -3,6 +3,7 @@
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
 use anyhow::{Result, anyhow};
+use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, APP_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +17,9 @@ pub struct AgentInfo {
     pub protocol_version: u32,
     /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
     pub capabilities: Value,
+    /// The features the agent says it has. EVY uses those the contract gives its runtime
+    /// (`RuntimeKind::features`).
+    pub advertised: Vec<Feature>,
 }
 
 pub(super) fn initialize_request() -> InitializeRequest {
@@ -45,5 +49,18 @@ pub(super) fn parse_initialize(result: &Value) -> Result<AgentInfo> {
             .get("agentCapabilities")
             .cloned()
             .unwrap_or_else(|| json!({})),
+        advertised: (Feature::ALL.into_iter())
+            .filter(|feature| advertises(result, *feature))
+            .collect(),
     })
+}
+
+/// Whether the `initialize` result says the agent has `feature`.
+fn advertises(result: &Value, feature: Feature) -> bool {
+    let capabilities = &result["agentCapabilities"];
+    match feature {
+        Feature::Steering => result["_meta"]["steering"]["supported"] == true,
+        Feature::SessionClose => !capabilities["sessionCapabilities"]["close"].is_null(),
+        Feature::SessionLoad => capabilities["loadSession"] == true,
+    }
 }

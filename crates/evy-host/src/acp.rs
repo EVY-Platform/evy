@@ -27,8 +27,9 @@ use agent_client_protocol_schema::v1::{
     CancelNotification, CloseSessionRequest, ContentBlock, ListSessionsRequest, LoadSessionRequest,
     NewSessionRequest, PromptRequest, SessionNotification, TextContent,
 };
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use evy_contracts::record::ToolActivity;
+use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, RPC};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -43,7 +44,7 @@ use child::{Outgoing, forward_stderr, queue, read_lines, wait_child, write_loop}
 use error::RpcError;
 use handshake::{initialize_request, parse_initialize};
 
-pub use error::AgentError;
+pub use error::{AgentError, MissingFeature};
 pub use handshake::AgentInfo;
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
@@ -113,7 +114,8 @@ pub struct AcpConnection {
     /// Cancelling it makes the waiter task kill the child.
     kill: CancellationToken,
     pid: Option<u32>,
-    capabilities: Value,
+    /// What EVY needed of the agent, which it advertised.
+    features: Vec<Feature>,
     log: LogSink,
 }
 
@@ -352,8 +354,9 @@ impl LaunchedAgent {
         self.conn.pid()
     }
 
-    /// Runs `initialize` and checks the protocol version.
-    pub(crate) async fn initialize(self) -> Result<(AcpConnection, AgentInfo)> {
+    /// Runs `initialize` and checks the protocol version and that the agent advertises each of
+    /// `needs` ([`MissingFeature`]).
+    pub(crate) async fn initialize(self, needs: &[Feature]) -> Result<(AcpConnection, AgentInfo)> {
         let LaunchedAgent { mut conn, program } = self;
         let timeout = conn.shared.settings.initialize_timeout;
         let request = initialize_request();
@@ -374,7 +377,6 @@ impl LaunchedAgent {
                 ACP.protocol_version
             );
         }
-        conn.capabilities = info.capabilities.clone();
         conn.log.info(
             Component::Acp,
             format!(
@@ -382,6 +384,32 @@ impl LaunchedAgent {
                 conn.id, info.name, info.version, info.protocol_version
             ),
         );
+        if let Some(missing) = needs.iter().find(|f| !info.advertised.contains(f)) {
+            let agent = if info.name.is_empty() {
+                program
+            } else {
+                info.name
+            };
+            return Err(anyhow!(MissingFeature {
+                feature: *missing,
+                agent,
+            }));
+        }
+        let unused: Vec<&str> = (info.advertised.iter())
+            .filter(|feature| !needs.contains(feature))
+            .map(|feature| feature.as_str())
+            .collect();
+        if !unused.is_empty() {
+            conn.log.info(
+                Component::Acp,
+                format!(
+                    "connection {}: advertised but not used by EVY: {}",
+                    conn.id,
+                    unused.join(", ")
+                ),
+            );
+        }
+        conn.features = needs.to_vec();
         Ok((conn, info))
     }
 }
@@ -390,14 +418,16 @@ impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
     /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
     /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
-    /// fails or times out.
+    /// fails or times out, and with [`MissingFeature`] if the agent does not advertise one of
+    /// `needs`. The connection uses no other feature.
     pub async fn spawn(
         cmd: tokio::process::Command,
         log: LogSink,
         settings: &AcpSettings,
+        needs: &[Feature],
     ) -> Result<(AcpConnection, AgentInfo)> {
         AcpConnection::launch(cmd, log, settings)?
-            .initialize()
+            .initialize(needs)
             .await
     }
 
@@ -450,7 +480,7 @@ impl AcpConnection {
             closed_rx,
             kill,
             pid,
-            capabilities: Value::Null,
+            features: Vec::new(),
             log,
         };
         Ok(LaunchedAgent { conn, program })
@@ -524,20 +554,13 @@ impl AcpConnection {
         bail!("session/list kept returning more pages")
     }
 
-    /// `session/close`. A no-op (`Ok`) if the agent lacks the capability.
+    /// `session/close`. Fails, sending nothing, on a connection that did not need
+    /// [`Feature::SessionClose`].
     pub async fn close_session(&self, session_id: &str) -> Result<()> {
-        let supported = self
-            .capabilities
-            .get("sessionCapabilities")
-            .and_then(|c| c.get("close"))
-            .is_some_and(|c| !c.is_null());
-        if !supported {
-            self.log.debug(
-                Component::Acp,
-                format!("session/close skipped for {session_id}: agent lacks the capability"),
-            );
-            return Ok(());
-        }
+        ensure!(
+            self.features.contains(&Feature::SessionClose),
+            "EVY does not close sessions of this runtime"
+        );
         self.call(
             ACP.methods.session_close,
             to_params(&CloseSessionRequest::new(session_id.to_owned()))?,

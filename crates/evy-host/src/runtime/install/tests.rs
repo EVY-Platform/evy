@@ -15,6 +15,7 @@ use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
+use super::checks::version_at_least;
 use super::*;
 
 #[derive(Deserialize)]
@@ -437,6 +438,21 @@ async fn an_interrupted_or_failed_install_is_rebuilt() {
         .unwrap();
     assert!(!dir.join(&F.stray).exists());
     installer.locate(&plan).unwrap();
+}
+
+#[tokio::test]
+async fn a_condemned_install_is_rebuilt_by_the_next_ensure() {
+    let server = server().await;
+    let installs = tempfile::tempdir().unwrap();
+    let installer = installer(installs.path());
+    let plan = server.plan(|_| {});
+    let progress = ProgressSink::discard();
+    installer.ensure(&plan, &progress).await.unwrap();
+
+    installer.condemn(&plan).await.unwrap();
+    installer.locate(&plan).unwrap_err();
+    installer.ensure(&plan, &progress).await.unwrap();
+    assert_eq!(server.served(), 2 * F.expected.downloads);
 }
 
 #[tokio::test]
