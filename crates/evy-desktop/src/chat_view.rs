@@ -12,8 +12,8 @@ use std::collections::HashSet;
 
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{
-    ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
-    PeerStatus, RuntimeState, SwitchStep, ToolView,
+    ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
+    HostSnapshot, PeerStatus, RuntimeState, SwitchStep, ToolView,
 };
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -45,7 +45,6 @@ use question::Approvals;
 use state::Permissions;
 
 use crate::chrome::WindowChrome as _;
-use crate::gone;
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, DesktopSettings, current};
 
@@ -107,7 +106,7 @@ struct OpenRead {
 #[derive(Debug)]
 pub struct ChatView {
     settings: &'static DesktopSettings,
-    commands: UnboundedSender<Command>,
+    commands: Commands,
     history: UnboundedSender<HistoryRequest>,
     snapshot: HostSnapshot,
     open: Option<String>,
@@ -145,7 +144,7 @@ impl EventEmitter<ChatEvent> for ChatView {}
 
 impl ChatView {
     pub fn new(
-        commands: UnboundedSender<Command>,
+        commands: Commands,
         history: UnboundedSender<HistoryRequest>,
         snapshot: HostSnapshot,
         window: &mut Window,
@@ -585,7 +584,7 @@ impl ChatView {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        gone::command(&self.commands, Command::CancelTurn);
+        self.commands.tell(Command::CancelTurn);
         cx.notify();
     }
 
@@ -699,13 +698,10 @@ impl ChatView {
                 .small()
                 .label(label)
                 .on_click(move |_, _, _| {
-                    gone::command(
-                        &commands,
-                        Command::ResolveMissed {
-                            version: version.clone(),
-                            run,
-                        },
-                    );
+                    commands.tell(Command::ResolveMissed {
+                        version: version.clone(),
+                        run,
+                    });
                 })
         };
         Some(

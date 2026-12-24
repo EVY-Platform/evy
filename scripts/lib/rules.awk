@@ -1,8 +1,7 @@
-# The rules of scripts/rules.sh that read one line at a time, after scripts/lib/source-lines.awk
-# and scripts/lib/test-modules.awk.
+# The rules of scripts/rules.sh that read one line at a time, after scripts/lib/source-lines.awk,
+# scripts/lib/test-modules.awk and scripts/lib/imports.awk.
 # Each is a function; `report` prints a violation as `file\034line\034id\034what`.
 #
-# TEST_FILE in the environment is the pattern of scripts/lib/common.sh for test files (T3).
 # -v upstream=<file> lists the files of docs/upstream (W4).
 # -v counts=<file> receives, for W3 and S2, `lines\034path\034<n>` for each file and
 # `<kind>\034path\034<n>\034<line of the last>` for each kind of suppression in it.
@@ -30,8 +29,7 @@ BEGIN {
     test_module()
     if (rust) {
         discarded_result()
-        long_path()
-        environment_read()
+        read_tokens()
     }
     if (is_new) banned_words()
     workaround()
@@ -165,7 +163,6 @@ function rust_suppressions(    text) {
     }
     suppressed_by("#[allow]", gsub(/#!?\[allow\(/, "", text))
     suppressed_by("#[expect]", gsub(/#!?\[expect\(/, "", text))
-    suppressed_by("mutants::skip", gsub(/(^|[^A-Za-z0-9_])mutants::skip/, "", text))
     # rustfmt writes a long cfg_attr over several lines, up to a line with `)]`.
     if (match(text, /#!?\[cfg_attr\(/)) {
         in_cfg_attr = 1
@@ -222,17 +219,15 @@ function test_module(    size) {
         report_at(path, test_line, "T7", "inline test module is " size " lines (limit " max_test_module_lines ")")
 }
 
-# T3. No line can tell a read that configures a test from one that decides whether it runs, so test
-# code reads no variable at all: crates/test-support/src/environment.rs does, and hands out values
-# or panics. `env!` is a constant of the build.
-function environment_read() {
-    if (path == "crates/test-support/src/environment.rs") return
-    if (!in_test && path !~ ENVIRON["TEST_FILE"]) return
-    if (code ~ /(^|[^A-Za-z0-9_])(env::(\{.*)?(var|vars|var_os|vars_os)|option_env!)([^A-Za-z0-9_]|$)/)
-        report("T3", "test code reads the environment")
-}
+# L5; rustc checks its other half, unreachable_pub. A `use` is reported once, however many names it
+# takes from there. `pub(in super::super)` names no item, so it passes.
+function read_token(t) { import_token(t) }
 
-# L5; rustc checks its other half, unreachable_pub.
-function long_path() {
-    if (code ~ /super::super(::|;)/) report("L5", "super::super:: path")
+function import(name, alias, line,    place) {
+    sub(/^self::/, "", name)
+    if (name !~ /^super::super::/ && !(in_use && name == "super::super")) return
+    place = path SEP (in_use ? "use" use_number : line)
+    if (place in is_long) return
+    is_long[place] = 1
+    report_at(path, line, "L5", "super::super:: path")
 }

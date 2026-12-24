@@ -3,14 +3,15 @@
 #
 #   scripts/rules.sh --files <paths...>    these files only (an agent's edit hook)
 #   scripts/rules.sh --staged              what is staged in git (the pre-commit hook)
-#   scripts/rules.sh --all [--base <ref>] [--allow-increase]
+#   scripts/rules.sh --all [--allow-increase]
 #                                          every tracked file (check.sh and CI)
 #
 # Prints one line per violation and exits with 1 when there is any:
 #   file:line  <id>: <what is wrong>. Fix: <the right fix>. Not: <the tempting wrong fix>. See ...
+# The two fixes are those of the rule in docs/rules.md.
 #
 # C2 and F2 read changed lines only: those that differ from the last commit (--files), the staged
-# ones (--staged), or those added since the merge base with <ref> (--all). By default <ref> is what
+# ones (--staged), or those added since the merge base with the base branch (--all), which
 # scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's
 # default branch.
 #
@@ -20,59 +21,36 @@
 # was the check. --allow-increase reports the increases of W3 and S2 and lets them pass. Only CI
 # gives it, on a pull request with the owner's `rules-change` label.
 #
-# B2, "check.sh and CI run the same checks", compares scripts/check.sh with .github/workflows.
-# Each workflow step with a `run:` ends its `- name:` line with one of these markers:
-#   # check: <name>[, <name>]   it is the CI side of these `run <name> ...` lines of check.sh
-#   # CI only: <why>            it is a check that check.sh does not run
-#   # not a check               it is setup or reporting
-# A step without a marker, a marker check.sh does not know, and a check without a step all fail.
-# So does a check when none of its steps shares a telling word with its command in check.sh (a
-# script's path, a cargo subcommand, a flag), so a marker cannot stay behind when a command moves.
+# B2, "check.sh and CI run the same checks", compares the names `scripts/check.sh --list` prints, one
+# a line, with those the workflows run as `scripts/check.sh --only <name>`. scripts/lib/ci-checks.awk
+# says how it reads a workflow, and ONE_SIDED below names the exceptions.
 #
 # To add a rule: a rule about single lines is a function in scripts/lib/rules.awk; any other is a
-# function here, in CHECKS, that prints `file\034line\034id\034what`. Give it its `advice`, and add a
-# failing and a passing example to scripts/rules-test.sh.
+# function here that prints `file\034line\034id\034what`, called at the end. Give its entry in
+# docs/rules.md a **Fix:** and a **Not:**, and add a failing and a passing example to
+# scripts/rules-test.sh.
 
-# The awk programs' `$1` is awk's own, and CHECKS names the functions to call.
-# shellcheck disable=SC2016,SC2329
+# The awk programs' `$1` is awk's own.
+# shellcheck disable=SC2016
 set -euo pipefail
 export LC_ALL=C
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=scripts/lib/common.sh
 . "$ROOT/scripts/lib/common.sh"
-SEP=$'\034'
-CHECKS="check_lines check_fixtures check_same_checks"
-BASE_CHECKS="check_growth"
 # S2. docs/rules.md states it too; scripts/rules-test.sh compares them.
 MAX_FILE_LINES=1000
+# B2. The checks only one side runs, one a line: `<name>|check.sh|<why CI does not>`, or
+# `<name>|CI|<why check.sh --list leaves it out>`. An entry that is not true fails.
+ONE_SIDED="live-scripted|CI|it installs the real Pi and Hermes, and takes 9 to 19 minutes
+live-stress|CI|it needs the runtimes live-scripted installed
+classifier-cost|CI|it measures time, which the checks beside it in check.sh would disturb"
 
 # Generated data and lock files.
 SKIP='^(Cargo\.lock|config/classifier/bundle/.*|training/permissions/split_manifest\.json|.*\.(lock|jsonl|csv|cbm|sha256))$'
 
 usage() {
-    fail "usage: $0 --files <paths...> | --staged | --all [--base <ref>] [--allow-increase]"
-}
-
-# <id>, the right fix, the wrong fix.
-advice() {
-    cat <<'END'
-C1|do it now, or put the link of its issue on the same line|rewording the marker so the check misses it
-C2|say what the code does today, and leave its history to the commit message|a synonym that still tells the history
-C3|say what the module owns, and move each detail to the item it describes|the overflow in a // block, or lines joined to fit
-C4|delete it, git keeps it|#[cfg(any())], if false, or an unused function that holds it
-W2|fix the finding, or write the reason after the directive or on the comment line above it|a filler reason such as "needed"
-W3|write code the lint accepts, or offset the increase; one that is needed takes the owner's `rules-change` label|one existing suppression widened to cover more code
-W4|write WORKAROUND(docs/upstream/<file>) with the file that describes the limitation|rewording the comment, or an empty file
-F1|handle or propagate the error; where discarding it is right, use `let _ =` under #[expect(clippy::let_underscore_must_use, reason = "...")], or a helper such as channel::tell|another pattern Clippy does not see
-F2|repair the missing part or stop with an error, and in prose name what really happens|a synonym for the same behaviour
-T3|let the test fail when its part is missing: ask crates/test-support/src/environment.rs for it, and use #[ignore] with a CI job if not every machine has it|an early return, or the same read behind a helper elsewhere
-T4|name the fixture's path in the test that reads it, or delete the file; read the original of a copy|a mention in a comment, or a changed byte in a copy
-T7|move the module to a sibling tests.rs|a split into two inline modules
-S2|move out a part that has its own name, with its tests, to offset the increase; one that is needed takes the owner's `rules-change` label|a helpers.rs, or lines joined to fit
-L5|write the path from crate::|a re-export that hides the distance
-B2|run the check in both places and mark its CI step, as the header of scripts/rules.sh says|marking a check "not a check"
-END
+    fail "usage: $0 --files <paths...> | --staged | --all [--allow-increase]"
 }
 
 # scan <folder> <list of files> <counts file> [<awk options>]: runs rules.awk over the files.
@@ -85,7 +63,7 @@ scan() {
     [ -s "$list.scan" ] || return 0
     (cd "$dir" && xargs -0 awk -v changed="$TMP/changed" -v upstream="$TMP/upstream" -v counts="$counts" \
         "$@" -f "$ROOT/scripts/lib/source-lines.awk" -f "$ROOT/scripts/lib/test-modules.awk" \
-        -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
+        -f "$ROOT/scripts/lib/imports.awk" -f "$ROOT/scripts/lib/rules.awk" <"$list.scan")
 }
 
 check_lines() {
@@ -94,8 +72,6 @@ check_lines() {
 
 # W3 and S2. A file that did not change counts the same on both sides, so only the others are read.
 check_growth() {
-    # A base without this script had no such rules, so its numbers are not a limit.
-    git cat-file -e "$base:scripts/rules.sh" 2>/dev/null || return 0
     git -c core.quotePath=false diff --name-status --find-renames --no-ext-diff "$base" >"$TMP/names"
     awk -F '\t' '$1 != "A" { print $2 }' "$TMP/names" | matching grep -vE "$SKIP" >"$TMP/base-files"
     mkdir "$TMP/base"
@@ -137,16 +113,14 @@ check_growth() {
         }' "$TMP/names" "$TMP/base-counts" "$TMP/counts"
 }
 
-# T4. A reader names the fixture's path in a line of code. Copies are found by git's hashes: the
-# index has them, and the fixtures of the working tree are hashed here.
+# T4. Copies are found by git's hashes: the index has them, and the fixtures of the working tree are
+# hashed here.
 check_fixtures() {
-    local where=--cached
-    if [ "$mode" = files ]; then where=--untracked; fi
-    if [ "$mode" = all ]; then where=--no-color; fi
+    local where=""
+    case "$mode" in files) where=--untracked ;; staged) where=--cached ;; esac
     matching grep '^config/fixtures/' "$TMP/$([ "$mode" = files ] && echo files || echo tracked)" >"$TMP/fixtures"
     [ -s "$TMP/fixtures" ] || return 0
-    matching git grep -h "$where" -E 'fixtures/' -- '*.rs' '*.py' '*.sh' '*.ts' '*.mjs' '*.js' \
-        ':!scripts/rules-test.sh' >"$TMP/readers"
+    scripts/lib/fixture-readers.sh ${where:+"$where"} >"$TMP/readers"
     git -c core.quotePath=false ls-files -s | awk '{ hash = $2; sub(/^[^\t]*\t/, ""); print hash " " $0 }' >"$TMP/hashes"
     if [ "$mode" != staged ]; then
         git hash-object --no-filters --stdin-paths <"$TMP/fixtures" >"$TMP/fixture-hashes"
@@ -154,13 +128,7 @@ check_fixtures() {
     fi
     awk -v SEP="$SEP" -v readers="$TMP/readers" -v hashes="$TMP/hashes" '
         BEGIN {
-            while ((getline text < readers) > 0) {
-                if (text ~ /^[ \t]*(\/\/|#[^[!]|\*|\/\*)/) continue
-                while (match(text, /fixtures\/[A-Za-z0-9_.\/-]+/)) {
-                    is_read["config/" substr(text, RSTART, RLENGTH)] = 1
-                    text = substr(text, RSTART + RLENGTH)
-                }
-            }
+            while ((getline text < readers) > 0) is_read[substr(text, 1, index(text, SEP) - 1)] = 1
             while ((getline text < hashes) > 0) {
                 file = substr(text, index(text, " ") + 1)
                 hash[file] = substr(text, 1, index(text, " ") - 1)
@@ -170,7 +138,7 @@ check_fixtures() {
                 copy[hash[file], n] = file
             }
         }
-        !($0 in is_read) { print $0 SEP 1 SEP "T4" SEP "no test reads this fixture" }
+        !($0 in is_read) { print $0 SEP 1 SEP "T4" SEP "no code loads this fixture" }
         {
             other = ""
             for (i = 1; i <= copies[hash[$0]]; i++) {
@@ -183,76 +151,50 @@ check_fixtures() {
 
 # B2; the header says how.
 check_same_checks() {
-    grep -qE '^(scripts/check\.sh|\.github/workflows/)' "$TMP/files" || return 0
-    (cd "$SRC" && tr '\n' '\0' <"$TMP/workflows" | xargs -0 awk -v SEP="$SEP" '
+    if [ "$mode" != all ] && ! grep -qE '^(scripts/(check|rules)\.sh|scripts/lib/ci-checks\.awk|\.github/workflows/)' "$TMP/files"; then
+        return 0
+    fi
+    # check.sh may source any script, and B2 compares these files whichever of them is staged.
+    if [ "$mode" = staged ]; then
+        known scripts .github/workflows | git checkout-index --force --prefix="$SRC/" --stdin
+    fi
+    if ! bash "$SRC/scripts/check.sh" --list </dev/null >"$TMP/listed" 2>"$TMP/list-error"; then
+        echo "scripts/check.sh${SEP}1${SEP}B2${SEP}--list does not print the checks ($(sed -n 1p "$TMP/list-error"))"
+        return 0
+    fi
+    known '.github/workflows/*.yml' '.github/workflows/*.yaml' >"$TMP/workflows"
+    : >"$TMP/in-ci"
+    if [ -s "$TMP/workflows" ]; then
+        (cd "$SRC" && existing <"$TMP/workflows" | tr '\n' '\0' | xargs -0 awk -f "$ROOT/scripts/lib/ci-checks.awk") >"$TMP/in-ci"
+    fi
+    echo "$ONE_SIDED" >"$TMP/one-sided"
+    awk -F "$SEP" -v SEP="$SEP" '
         function report(file, line, what) { print file SEP line SEP "B2" SEP what }
-        # The words that tell a command: not the ones most checks share.
-        function words(text, into,    n, i, list) {
-            n = split(text, list, /[^A-Za-z0-9_.\/-]+/)
-            for (i = 1; i <= n; i++)
-                if (length(list[i]) > 3 && list[i] !~ /^(cargo|test|check|install|then|else|--workspace|--locked)$/) into[list[i]] = 1
-        }
-        function end_step(    n, i, list, name) {
-            if (!has_run) { step = 0; return }
-            if (marker == "") report(file, step, "step has no marker saying which check it is")
-            else if (marker ~ /^check: /) {
-                n = split(substr(marker, 8), list, /, */)
-                for (i = 1; i <= n; i++) {
-                    name = list[i]
-                    if (!(name in command)) { report(file, step, "check.sh runs no check called \"" name "\""); continue }
-                    has_step[name] = 1
-                    split("", mine); split("", theirs)
-                    words(command[name] " " body[command_name[name]], mine)
-                    words(step_text, theirs)
-                    for (word in mine) if (word in theirs) shares[name] = 1
-                }
-            }
-            step = 0; has_run = 0
-        }
-        FILENAME ~ /scripts\/check\.sh$/ {
-            if ($0 ~ /^[a-z_]+\(\) \{/) { name = $1; sub(/\(\)/, "", name); next }
-            if ($0 ~ /^}/) { name = ""; next }
-            if (name != "" && $0 !~ /^ *#/) body[name] = body[name] " " $0
-            if (match($0, /(^|then) *run [a-z]/)) {
-                text = substr($0, RSTART + RLENGTH - 1)
-                sub(/ *(&|; fi)$/, "", text)
-                split(text, part, " ")
-                command[part[1]] = substr(text, length(part[1]) + 2)
-                command_name[part[1]] = part[2]
-                at[part[1]] = FNR
-            }
+        FILENAME == ARGV[1] && /^[a-z][a-z0-9-]*$/ { is_listed[$0] = 1; next }
+        FILENAME == ARGV[1] { report("scripts/check.sh", 1, "--list prints \"" $0 "\", which is not a name"); next }
+        FILENAME == ARGV[2] {
+            if ($0 == "") next
+            n = split($0, part, "|")
+            if (n < 3 || part[2] !~ /^(CI|check\.sh)$/ || length(part[3]) < 10) report("scripts/rules.sh", 1, "\"" $0 "\" in ONE_SIDED has no side or no reason")
+            only[part[1]] = part[2]
             next
         }
-        FNR == 1 { if (step) end_step(); steps = 0; file = FILENAME; sub(/^\.\//, "", file) }
-        /^ *(#.*)?$/ { next }
-        { match($0, /^ */); indent = RLENGTH }
-        /^ *steps:/ { if (step) end_step(); steps = 1; item = -1; next }
-        !steps { next }
-        item < 0 { item = indent }
-        indent < item { if (step) end_step(); steps = 0; next }
-        indent == item && /^ *- / {
-            if (step) end_step()
-            step = FNR; marker = ""; step_text = ""
-            if (match($0, / # (check: .*|CI only: .+|not a check)$/)) marker = substr($0, RSTART + 3)
+        $3 == "" { report($1, $2, "this command runs scripts/check.sh in a way B2 does not read"); next }
+        {
+            in_ci[$3] = 1
+            if (!($3 in is_listed) && !(($3 in only) && only[$3] == "CI")) report($1, $2, "check.sh --list has no check called \"" $3 "\"")
         }
-        /^ *(- )?run:/ && (indent == item || indent == item + 2) { has_run = 1 }
-        { step_text = step_text " " $0 }
         END {
-            if (step) end_step()
-            for (name in command) {
-                if (!has_step[name]) report("scripts/check.sh", at[name], "check \"" name "\" has no CI step")
-                else if (!shares[name]) report("scripts/check.sh", at[name], "no CI step marked \"" name "\" runs its command")
+            for (name in is_listed) {
+                any = 1
+                if (!(name in in_ci) && !((name in only) && only[name] == "check.sh")) report("scripts/check.sh", 1, "no CI step runs the check \"" name "\"")
             }
+            if (!any) report("scripts/check.sh", 1, "--list prints no check")
+            for (name in only)
+                if (only[name] == "CI" ? (name in is_listed) || !(name in in_ci) : !(name in is_listed) || (name in in_ci))
+                    report("scripts/rules.sh", 1, "\"" name "\" is in ONE_SIDED, but it is not only in " only[name])
         }
-    ' ./scripts/check.sh)
-}
-
-print_violations() {
-    local place line id what fix wrong
-    while IFS=$SEP read -r place line id what; do
-        IFS='|' read -r _ fix wrong < <(advice | grep "^$id|")
-        violation "$place:$line" "$id" "$what" "$fix" "$wrong"
-    done <"$1"
+    ' "$TMP/listed" "$TMP/one-sided" "$TMP/in-ci"
 }
 
 # The paths given to --files, relative to the root. Those outside it or ignored by git are not the
@@ -272,7 +214,6 @@ given_files() {
 
 [ $# -gt 0 ] || usage
 mode=""
-base=""
 allow_increase=0
 case "$1" in
     --files) mode=files ;;
@@ -287,11 +228,6 @@ case "$mode" in
     all)
         while [ $# -gt 0 ]; do
             case "$1" in
-                --base)
-                    [ $# -gt 1 ] || usage
-                    base=$2
-                    shift
-                    ;;
                 --allow-increase) allow_increase=1 ;;
                 *) usage ;;
             esac
@@ -300,9 +236,7 @@ case "$mode" in
         ;;
 esac
 
-for tool in git awk; do
-    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
-done
+require_tools git awk
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -310,20 +244,25 @@ if [ "$mode" = files ]; then given_files "$@" >"$TMP/files"; fi
 cd "$ROOT"
 if [ "$mode" = staged ] && git diff --cached --quiet; then exit 0; fi
 
-# tracked: every file; files: the ones to check; changed: the lines C2 and F2 read; SRC: the folder
-# to read them in, which for --staged is a copy of what is staged.
+# known <paths or patterns...>: the files of git's index that match; for --files, new ones too.
+known() {
+    local new=()
+    if [ "$mode" = files ]; then new=(--others --exclude-standard); fi
+    git -c core.quotePath=false ls-files --cached ${new[@]+"${new[@]}"} -- "$@" | sort -u
+}
+
+# files: the ones to check; tracked: every file, but for --files; changed: the lines C2 and F2 read;
+# SRC: the folder to read them in, which for --staged is a copy of what is staged.
 SRC=$ROOT
-git -c core.quotePath=false ls-files | matching grep -vE "$SKIP" | sort >"$TMP/tracked"
-matching grep -E '^\.github/workflows/.*\.ya?ml$' "$TMP/tracked" >"$TMP/workflows"
-matching grep '^docs/upstream/' "$TMP/tracked" >"$TMP/upstream"
+if [ "$mode" != files ]; then known . | matching grep -vE "$SKIP" >"$TMP/tracked"; fi
 case "$mode" in
     files)
         [ -s "$TMP/files" ] || exit 0
-        git ls-files --others --exclude-standard docs/upstream >>"$TMP/upstream"
-        comm -23 "$TMP/files" "$TMP/tracked" | sed "s/\$/$SEP*/" >"$TMP/changed"
         paths=()
         while IFS= read -r path; do paths+=("$path"); done <"$TMP/files"
-        scripts/lib/diff-lines.sh HEAD -- "${paths[@]}" >>"$TMP/changed"
+        git --literal-pathspecs -c core.quotePath=false ls-files -- "${paths[@]}" | sort |
+            comm -23 "$TMP/files" - | sed "s/\$/$SEP*/" >"$TMP/changed"
+        GIT_LITERAL_PATHSPECS=1 scripts/lib/diff-lines.sh HEAD -- "${paths[@]}" >>"$TMP/changed"
         ;;
     staged)
         scripts/lib/diff-lines.sh --cached >"$TMP/changed"
@@ -331,24 +270,24 @@ case "$mode" in
         comm -12 "$TMP/names" "$TMP/tracked" >"$TMP/files"
         SRC=$TMP/staged
         mkdir "$SRC"
-        # B2 compares these files whichever of them is staged.
-        { cat "$TMP/files" "$TMP/workflows" && echo scripts/check.sh; } | sort -u |
-            git checkout-index --prefix="$SRC/" --stdin
+        git checkout-index --prefix="$SRC/" --stdin <"$TMP/files"
         ;;
     all)
-        base=$(merge_base "$base")
+        base=$(merge_base)
         scripts/lib/diff-lines.sh "$base" >"$TMP/changed"
-        # A tracked file may be deleted and not staged yet.
-        while IFS= read -r path; do
-            if [ -f "$path" ]; then echo "$path"; fi
-        done <"$TMP/tracked" >"$TMP/files"
+        existing <"$TMP/tracked" >"$TMP/files"
         cp "$TMP/files" "$TMP/tracked"
         ;;
 esac
+known docs/upstream >"$TMP/upstream"
 
-: >"$TMP/found"
-if [ "$mode" = all ]; then CHECKS="$CHECKS $BASE_CHECKS"; fi
-for check in $CHECKS; do "$check" >>"$TMP/found"; done
+{
+    check_lines
+    check_fixtures
+    check_same_checks
+    # The counts of check_lines are one side of what it compares.
+    if [ "$mode" = all ]; then check_growth; fi
+} >"$TMP/found"
 if [ "$allow_increase" = 1 ]; then
     awk -F "$SEP" -v rest="$TMP/rest" '
         $3 == "W3" || $3 == "S2" { printf "%s:%s  %s: %s. Allowed by the `rules-change` label.\n", $1, $2, $3, $4; next }
@@ -357,6 +296,5 @@ if [ "$allow_increase" = 1 ]; then
     mv "$TMP/rest" "$TMP/found"
 fi
 [ -s "$TMP/found" ] || exit 0
-sort -t "$SEP" -k 1,1 -k 2,2n -k 3,3 "$TMP/found" >"$TMP/violations"
-print_violations "$TMP/violations"
+print_violations <"$TMP/found"
 exit 1

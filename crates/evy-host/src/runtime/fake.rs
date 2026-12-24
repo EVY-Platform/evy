@@ -581,10 +581,7 @@ impl FakeAdapter {
 
     /// Lets every held prompt end normally, and later prompts run to their end.
     pub fn release_turns(&self) -> Result<()> {
-        match std::fs::remove_file(turn_hold_path(&self.state_dir)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        remove_if_present(&turn_hold_path(&self.state_dir))
     }
 
     /// Keep every new session waiting for its id until [`FakeAdapter::release_sessions`].
@@ -595,10 +592,7 @@ impl FakeAdapter {
     }
 
     pub fn release_sessions(&self) -> Result<()> {
-        match std::fs::remove_file(session_hold_path(&self.state_dir)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        remove_if_present(&session_hold_path(&self.state_dir))
     }
 
     /// Script each prompt's reply and hold the normal end until the test releases it.

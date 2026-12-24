@@ -576,7 +576,7 @@ impl Default for Opts {
 }
 
 struct Host {
-    commands: Option<mpsc::UnboundedSender<Command>>,
+    commands: Option<evy_host::api::Commands>,
     events: mpsc::UnboundedReceiver<Event>,
     seen: Vec<Event>,
     /// Index of the next event `wait_event` looks at.
@@ -985,7 +985,7 @@ async fn answered<T>(
         .unwrap_or_else(|_| panic!("no answer for {what} within {:?}", TIMING.timeout()))
 }
 
-/// A gate that holds every read until the test releases it, one read per message.
+/// A gate that holds each arrival until the test releases it, one per message.
 struct Gate {
     release: std::sync::mpsc::Sender<()>,
     arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
@@ -1013,11 +1013,11 @@ impl Gate {
         }
     }
 
-    /// Waits until the next read is held at the gate.
+    /// Waits until the next arrival is held at the gate.
     async fn wait_held(&self) {
         timeout(TIMING.timeout(), self.arrived.lock().await.recv())
             .await
-            .expect("no history read reached the gate")
+            .expect("nothing reached the gate")
             .expect("the engine dropped the gate");
     }
 

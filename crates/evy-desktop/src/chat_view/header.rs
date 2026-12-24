@@ -131,7 +131,7 @@ impl ChatView {
         if self.switcher_locked() || self.snapshot.selected_runtime == kind {
             return;
         }
-        crate::gone::command(&self.commands, Command::SwitchRuntime(kind));
+        self.commands.tell(Command::SwitchRuntime(kind));
         cx.notify();
     }
 

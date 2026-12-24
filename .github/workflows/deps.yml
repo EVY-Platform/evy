@@ -33,13 +33,13 @@ jobs:
 
       # cargo-deny reads the crate graph through `cargo metadata`, which runs the toolchain
       # rust-toolchain.toml pins. Install it up front, minimal; nothing is built.
-      - name: Install Rust toolchain # not a check
+      - name: Install Rust toolchain
         run: |
           rustup --version
           rustup toolchain install --profile minimal --no-self-update
           rustup show active-toolchain
 
-      - name: Read the cargo-deny version # not a check
+      - name: Read the cargo-deny version
         id: tools
         run: |
           . scripts/versions.env
@@ -50,19 +50,19 @@ jobs:
         with:
           tool: ${{ steps.tools.outputs.deny }}
 
-      # --locked: fail rather than change Cargo.lock. cargo-deny still downloads the crate
-      # sources it reads licences from, and the advisories step the advisory database.
-      - name: Licences, bans and sources # check: deny
-        run: cargo deny --locked check licenses bans sources
+      # cargo-deny still downloads the crate sources it reads licences from, and the advisories step the
+      # advisory database.
+      - name: Licences, bans and sources
+        run: scripts/check.sh --only deny
 
       # Runs even when the step above fails, so both results show.
-      - name: Advisories # check: deny
+      - name: Advisories
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-        run: cargo deny --locked check advisories
+        run: scripts/check.sh --only advisories
 
       # The npm packages and Python locks cargo-deny does not see, pi-acp's and Hermes' (public
       # files on GitHub, downloaded without a token) included. Exceptions, with their reasons,
       # are in scripts/advisory-exceptions.json.
-      - name: npm and Python advisories # check: audit-pins
+      - name: npm and Python advisories
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-        run: scripts/audit-pins.sh "$RUNNER_TEMP/audit-pins"
+        run: scripts/check.sh --only audit-pins

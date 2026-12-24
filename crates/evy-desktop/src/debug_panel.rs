@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 
 use evy_contracts::record::short_id;
 use evy_host::api::{
-    Command, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState, ScheduleRank,
-    SwitchStep,
+    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
+    ScheduleRank, SwitchStep,
 };
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::{Connectivity, NetworkInterface};
@@ -26,7 +26,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     v_flex,
 };
-use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, thousands, timestamp};
@@ -36,7 +35,7 @@ use crate::settings::{AppAction, DesktopSettings, current};
 #[derive(Debug)]
 pub struct DebugPanel {
     settings: &'static DesktopSettings,
-    commands: UnboundedSender<Command>,
+    commands: Commands,
     snapshot: HostSnapshot,
     log: VecDeque<LogLine>,
     scroll: ScrollHandle,
@@ -51,7 +50,7 @@ pub struct DebugPanel {
 
 impl DebugPanel {
     pub fn new(
-        commands: UnboundedSender<Command>,
+        commands: Commands,
         snapshot: HostSnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,

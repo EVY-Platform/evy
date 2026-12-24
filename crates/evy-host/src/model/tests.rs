@@ -22,6 +22,8 @@ use crate::config::timing::millis;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
+mod shutdown;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -420,10 +422,13 @@ async fn pull(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -
     let interval = f
         .pull_line_interval
         .unwrap_or(FX.fake_ollama.pull_line_interval);
-    let stream = futures::stream::iter(lines).then(move |line| async move {
-        waits::elapse(interval).await;
-        Ok::<_, Infallible>(format!("{line}\n"))
-    });
+    let pace = tokio::time::interval_at(Instant::now() + interval, interval);
+    let stream =
+        futures::stream::unfold((pace, lines.into_iter()), |(mut pace, mut lines)| async {
+            let line = lines.next()?;
+            pace.tick().await;
+            Some((Ok::<_, Infallible>(format!("{line}\n")), (pace, lines)))
+        });
     let stream = match f.pull_stall_after {
         Some(n) => stream.take(n).chain(futures::stream::pending()).boxed(),
         None => stream.boxed(),
@@ -961,6 +966,18 @@ async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
     m.shutdown().await;
 }
 
+async fn serve_spawned(dir: &Path) {
+    let marker = dir.join(&FX.serve.spawned);
+    let limit = TIMING.short_timeout();
+    waits::until("a spawned serve", limit, || marker.exists()).await;
+}
+
+async fn stays_starting(m: &OllamaManager, window: Duration) {
+    let status = m.status();
+    let left = || status.borrow().state != ModelState::Starting;
+    waits::never_within("the start ends unanswered", window, left).await;
+}
+
 #[tokio::test]
 async fn losing_the_start_race_finds_the_winner() {
     let tmp = tempfile::tempdir().unwrap();
@@ -974,13 +991,8 @@ async fn losing_the_start_race_finds_the_winner() {
     m.start(LogSink::discard());
 
     wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
-    let marker = tmp.path().join(&FX.serve.spawned);
-    waits::until("a spawned serve", TIMING.short_timeout(), || {
-        marker.exists()
-    })
-    .await;
-    waits::elapse(FX.timing.winner_delay).await;
-    assert_eq!(m.status().borrow().state, ModelState::Starting);
+    serve_spawned(tmp.path()).await;
+    stays_starting(&m, FX.timing.winner_delay).await;
     fake.up.store(true, Ordering::SeqCst);
 
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
@@ -1007,12 +1019,8 @@ async fn a_serve_that_answers_late_is_found_by_polls_a_start_poll_apart() {
     let m = OllamaManager::new(config);
     m.start(LogSink::discard());
 
-    let marker = tmp.path().join(&FX.serve.spawned);
-    waits::until("a spawned serve", TIMING.short_timeout(), || {
-        marker.exists()
-    })
-    .await;
-    waits::elapse(slow.answer_after).await;
+    serve_spawned(tmp.path()).await;
+    stays_starting(&m, slow.answer_after).await;
     fake.up.store(true, Ordering::SeqCst);
 
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
@@ -1050,20 +1058,4 @@ async fn ollama_going_away_leaves_ready_and_recovers() {
     .await;
     assert_eq!(s.context_length, Some(context));
     m.shutdown().await;
-}
-
-#[tokio::test]
-async fn shutdown_stops_polling() {
-    let fake = Arc::new(fake_with_model());
-    let endpoint = serve(fake.clone()).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
-    m.start(LogSink::discard());
-    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-    let calls = || fake.ps_calls.load(Ordering::SeqCst);
-    waits::until("a poll", TIMING.timeout(), || calls() >= 1).await;
-    m.shutdown().await;
-    let made = calls();
-    waits::never("a poll after the stop", || calls() != made).await;
-    m.shutdown().await; // idempotent
 }

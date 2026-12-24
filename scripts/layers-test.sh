@@ -10,14 +10,13 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/lib/test-harness.sh"
 
 # A clean tree. The host has low < middle < high, and high is a cycle of two files that is listed.
-fresh() {
-    cd "$TMP"
-    rm -rf "$REPO"
-    mkdir -p "$REPO"/{scripts/lib,crates/evy-contracts,crates/evy-host/src/{high,api},crates/evy-desktop/src}
+template() {
+    mkdir -p "$REPO"/{docs,scripts/lib,crates/evy-contracts,crates/evy-host/src/{high,api},crates/evy-desktop/src}
     cd "$REPO"
     git init -q
     cp "$ROOT/scripts/layers.sh" scripts/
-    cp "$ROOT"/scripts/lib/{source-lines.awk,layers.awk,common.sh} scripts/lib/
+    cp "$ROOT"/scripts/lib/{source-lines.awk,imports.awk,layers.awk,common.sh} scripts/lib/
+    cp "$ROOT/docs/rules.md" docs/
     host lib.rs 'pub mod low; pub mod middle; pub mod high;'
     host low.rs 'pub struct Low;'
     host middle.rs 'use crate::low::Low;'
@@ -60,6 +59,7 @@ serde.workspace = true
 [dev-dependencies]
 helper.workspace = true
 evy-host = { workspace = true, features = ["test-support"] }'
+    save_template
 }
 
 # host <file> <text>, desktop <file> <text>, manifest <crate> <text>: writes a file of a crate.
@@ -74,16 +74,11 @@ layers() {
     cp "$TMP/layers.json" scripts/layers.json
 }
 
-# expect <what> <"file:line id" lines, or empty> [<text a message has>]
+# expect <what> <"file:line id" lines, or empty> [<text a message has>]: a file of a crate goes
+# without its crates/evy-.
 expect() {
-    local what=$1 want=$2 text=${3:-} got status=0
-    tests=$((tests + 1))
-    scripts/layers.sh >"$TMP/out" 2>"$TMP/err" || status=$?
-    got=$(sed -E 's/^crates\/evy-//; s/^([^ ]+)  ([A-Z][0-9]+): .*/\1 \2/' "$TMP/out")
-    diff <(echo "$want") <(echo "$got") >&2 ||
-        flunk "$what: expected the lines marked <, got the ones marked > $(cat "$TMP/err")"
-    [ "$status" = "$([ -z "$want" ] && echo 0 || echo 1)" ] || flunk "$what: exit status $status"
-    well_formed "$what" <"$TMP/out"
+    local what=$1 text=${3:-}
+    expect_violations "$what" "$(sed -E '/^scripts\//!s/^(.)/crates\/evy-\1/' <<<"$2")" scripts/layers.sh
     grep -qF -- "$text" "$TMP/out" || [ -z "$text" ] || flunk "$what: no message has [$text]: $(cat "$TMP/out")"
 }
 
@@ -94,7 +89,7 @@ refused() {
     if [ -s "$TMP/out" ] || ! grep -q '^layers: ' "$TMP/err"; then flunk "$1: $(cat "$TMP/out" "$TMP/err")"; fi
 }
 
-fresh
+template
 expect "a clean tree" ""
 
 # L1
@@ -122,29 +117,29 @@ expect "L1 every kind of dependency on the workspace" "$(printf 'contracts/Cargo
     "evy-contracts depends on evy-host, a crate of the workspace"
 
 # L2
-fresh
+fresh_repo
 host low.rs 'pub struct Low;
 use crate::middle::Middle;'
 expect "L2 an upward import" "host/src/low.rs:2 L2
 host/src/low.rs:2 L3" "low imports middle, and middle is above low"
-fresh
+fresh_repo
 host low.rs 'fn a() {
     crate::high::step::go();
 }'
 expect "L2 an upward path in code" "host/src/low.rs:2 L2
 host/src/low.rs:2 L3" "low imports high::step, and high is above low"
-fresh
+fresh_repo
 host middle.rs 'use crate::Root;'
 expect "L2 an import of the crate root" "host/src/middle.rs:1 L2" "middle imports lib"
-fresh
+fresh_repo
 host extra.rs ''
 expect "L2 a module without a place" "host/src/extra.rs:1 L2" "module extra has no place"
-fresh
+fresh_repo
 rm crates/evy-host/src/middle.rs
 host high/mod.rs 'mod step; fn run() { step::go() }'
 expect "L2 a place without a module" "scripts/layers.json:4 L2" "the order lists middle"
 
-fresh
+fresh_repo
 host middle.rs '#[path = "elsewhere.rs"]
 mod inner;'
 expect "L2 a module in another place" "host/src/middle.rs:2 L2" "#[path] puts"
@@ -164,7 +159,7 @@ expect "L2 the same in the tests" ""
 
 # How a path is written. Each of these is one import of high from middle, on the line given.
 upward() {
-    fresh
+    fresh_repo
     host high/mod.rs 'mod step; fn run() { step::go() }'
     host middle.rs "$2"
     expect "$1" "host/src/middle.rs:$3 L2"
@@ -207,7 +202,7 @@ use self::super::high::High;' 2
 
 # What is no import.
 ignored() {
-    fresh
+    fresh_repo
     host low.rs "$2"
     expect "$1" ""
 }
@@ -247,7 +242,7 @@ END
 )"
 ignored "names that only look alike" 'use other::high::High;
 fn a(high: High) { Low::high::<u8>(); self.high.go(); b.crate_high::<A>(); }'
-fresh
+fresh_repo
 host low.rs '#[cfg(test)]
 mod tests;'
 mkdir crates/evy-host/src/low
@@ -261,13 +256,13 @@ host/src/low/tests/more.rs:1 L2"
 host low/tests.rs '#![cfg(test)]
 use crate::high::High;'
 expect "a file that is only for the tests" ""
-fresh
+fresh_repo
 mkdir crates/evy-host/src/bin
 host bin/tool.rs 'use crate::high::High;'
 expect "a binary" ""
 
 # L3
-fresh
+fresh_repo
 mkdir crates/evy-host/src/low
 host low.rs 'mod a; mod b;'
 host low/a.rs '
@@ -276,12 +271,12 @@ host low/b.rs 'use crate::low::a::A;'
 expect "L3 a new cycle of two" "host/src/low/a.rs:2 L3" "2 modules import each other in a cycle scripts/layers.json does not list (low::a -> low::b -> low::a"
 host low/b.rs ''
 expect "L3 one way only" ""
-fresh
+fresh_repo
 desktop lib.rs 'mod view; use evy_host::api::Command; fn a() { view::draw() }'
 desktop view.rs 'use crate::App;'
 expect "L3 in another crate, with its root" "desktop/src/lib.rs:1 L3" "(lib -> view -> lib"
 # Each awk walks an array in an order of its own, so one crate could be right by chance.
-fresh
+fresh_repo
 want=""
 for n in 1 2 3 4 5 6 7 8; do
     mkdir -p "crates/evy-x$n/src"
@@ -290,17 +285,17 @@ for n in 1 2 3 4 5 6 7 8; do
     want+="${want:+$'\n'}x$n/src/lib.rs:1 L3"
 done
 expect "L3 in crates with a library and a binary" "$want" "(lib -> view -> lib"
-fresh
+fresh_repo
 mkdir -p crates/evy-tool/src
 echo 'mod view; fn main() { view::draw() }' >crates/evy-tool/src/main.rs
 echo 'use crate::App;' >crates/evy-tool/src/view.rs
 expect "L3 in a crate with a binary only" "tool/src/main.rs:1 L3" "(lib -> view -> lib"
-fresh
+fresh_repo
 desktop lib.rs 'mod app; use evy_host::api::Command; fn a() { app::draw() }'
 desktop app.rs 'use crate::App;'
 layers '.cycles += [{crate: "evy-desktop", hub: "lib", modules: ["lib", "app"], edges: [], why: "a"}]'
 expect "L3 a listed cycle with the root" ""
-fresh
+fresh_repo
 mkdir crates/evy-host/src/bin
 host bin/tool.rs '#[cfg(test)]
 mod middle;'
@@ -308,11 +303,11 @@ host bin/check.rs '#![cfg(test)]'
 host middle.rs 'use crate::high::High;'
 expect "a binary's test modules are not the library's" "host/src/middle.rs:1 L2
 host/src/middle.rs:1 L3"
-fresh
+fresh_repo
 host high/more.rs 'use super::High;'
 host high/mod.rs 'mod step; mod more; fn run() { step::go(); more::go() }'
 expect "L3 a listed cycle that grew" "host/src/high/more.rs:1 L3" "3 modules import each other in a cycle scripts/layers.json does not list (high::more -> high -> high::more"
-fresh
+fresh_repo
 host high/step.rs ''
 expect "L3 a listed cycle that is gone" "scripts/layers.json:9 L3" "the listed cycle of evy-host (high, high::step) is not there as listed"
 layers '.cycles = []'
@@ -320,7 +315,7 @@ expect "L3 no cycle, and none listed" ""
 
 # The edges inside a listed cycle. Its hub is high; step and more are two others.
 steps() {
-    fresh
+    fresh_repo
     host high/mod.rs 'mod step; mod more; fn run() { step::go(); more::go() }'
     host high/step.rs 'use super::High;'
     host high/more.rs 'use super::High;'
@@ -340,7 +335,7 @@ layers '.cycles[0].edges = [{from: "high::step", to: "high::more", why: "a"}]'
 expect "L3 a listed edge that is gone" "scripts/layers.json:6 L3" "the listed edge high::step to high::more is not there"
 
 # L4
-fresh
+fresh_repo
 desktop view.rs 'use evy_host::{
     api::{self, View},
     config::Settings,
@@ -350,11 +345,11 @@ expect "L4 paths that are not listed" "desktop/src/view.rs:3 L4
 desktop/src/view.rs:5 L4" "the desktop uses evy_host::config::Settings"
 for text in 'use evy_host::*;' 'use evy_host as host;' 'use evy_host::high::Higher;' 'use evy_host::high;' \
     'extern crate evy_host;' 'use ::evy_host::apis::A;'; do
-    fresh
+    fresh_repo
     desktop view.rs "$text"
     expect "L4 $text" "desktop/src/view.rs:1 L4"
 done
-fresh
+fresh_repo
 desktop view.rs '#[cfg(test)]
 mod tests { use evy_host::store::Store; }
 use evy_host::api::*;'
@@ -363,7 +358,7 @@ desktop main.rs 'use evy_host::api::Command; use evy_host::store::Store;'
 expect "L4 the binary, and a listed path nothing uses" "desktop/src/main.rs:1 L4
 scripts/layers.json:13 L4" "evy-desktop no longer uses evy_host::high::High"
 
-fresh
+fresh_repo
 manifest desktop '[dependencies]
 evy-host.workspace = true
 helper.workspace = true
@@ -377,7 +372,7 @@ evy-test-support.workspace = true'
 expect "L4 another crate of the workspace" "desktop/Cargo.toml:6 L4
 desktop/Cargo.toml:7 L4
 desktop/Cargo.toml:9 L4" "the desktop depends on helper"
-fresh
+fresh_repo
 host api.rs 'pub mod views;
 use crate::low::Low;
 pub(crate) use crate::low::Low as L;
@@ -401,25 +396,25 @@ host middle.rs 'pub use crate::low::Low;'
 expect "L4 the same in another module" ""
 
 # The layers file.
-fresh
+fresh_repo
 layers '.order[1].why = ""'
 refused "an entry without a reason"
-fresh
+fresh_repo
 layers 'del(.desktop[0].path)'
 refused "an entry without a name"
-fresh
+fresh_repo
 layers 'del(.cycles[0].hub)'
 refused "a cycle without a hub"
-fresh
+fresh_repo
 layers '.cycles[0].edges = [{from: "high", to: "high::step", why: ""}]'
 refused "an edge without a reason"
-fresh
+fresh_repo
 rm crates/evy-contracts/Cargo.toml
 refused "a tree without the contracts"
-fresh
+fresh_repo
 echo '{' >scripts/layers.json
 refused "a broken layers file"
-fresh
+fresh_repo
 rm -r crates
 refused "a tree without sources"
 

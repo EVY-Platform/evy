@@ -5,7 +5,6 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use evy_test_support::waits;
 use serde_json::{Value, json};
 
 use super::*;
@@ -59,7 +58,7 @@ struct FakeSettings {
     envelope: Value,
     #[serde(rename = "timeout_ms", deserialize_with = "millis")]
     timeout: Duration,
-    /// Longer than the timeout.
+    /// Longer than the timeout: a request that ends before it ended by the timeout.
     #[serde(rename = "delay_ms", deserialize_with = "millis")]
     delay: Duration,
     filler: String,
@@ -97,8 +96,8 @@ enum Reply {
     Content(String),
     Body(Value),
     Status(StatusCode),
-    /// `Content` after a delay.
-    Late(Duration, String),
+    /// No answer, ever.
+    Never,
 }
 
 struct Fake {
@@ -140,10 +139,7 @@ async fn chat(State(f): State<Arc<Fake>>, axum::Json(body): axum::Json<Value>) -
         Reply::Content(content) => axum::Json(envelope(&content)).into_response(),
         Reply::Body(body) => axum::Json(body).into_response(),
         Reply::Status(status) => status.into_response(),
-        Reply::Late(delay, content) => {
-            waits::elapse(delay).await;
-            axum::Json(envelope(&content)).into_response()
-        }
+        Reply::Never => std::future::pending().await,
     }
 }
 
@@ -287,8 +283,7 @@ async fn page_subject_is_bounded_in_size_and_time() {
     let (result, _) = name_with(Reply::Body(body), &page(), None).await;
     assert_eq!(result, Err(Failure::OversizedReply));
 
-    let late = Reply::Late(FX.fake.delay, FX.page.replies.valid.clone());
-    let (result, _) = name_with(late, &page(), Some(FX.fake.timeout)).await;
+    let (result, _) = name_with(Reply::Never, &page(), Some(FX.fake.timeout)).await;
     assert_eq!(result, Err(Failure::Timeout));
 }
 
@@ -393,8 +388,8 @@ async fn intent_oversized_reply_gives_nothing() {
 }
 
 #[tokio::test]
-async fn intent_late_reply_times_out() {
-    let fake = Fake::new(Reply::Late(FX.fake.delay, FX.replies.valid.to_string()));
+async fn intent_a_reply_that_never_comes_times_out() {
+    let fake = Fake::new(Reply::Never);
     let endpoint = serve(fake).await;
     let extractor = OllamaExtractor::new(&settings(&endpoint, Some(FX.fake.timeout)));
     let started = tokio::time::Instant::now();

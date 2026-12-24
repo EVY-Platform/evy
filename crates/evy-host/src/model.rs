@@ -142,11 +142,12 @@ impl ModelManager for OllamaManager {
             .take();
         if let Some(task) = task {
             task.abort();
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "it was just aborted, which is the error; a panic was reported when it happened"
-            )]
-            let _ = task.await;
+            // The abort is the expected error. A panic came before it, and is the caller's too.
+            if let Err(ended) = task.await
+                && let Ok(panic) = ended.try_into_panic()
+            {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }

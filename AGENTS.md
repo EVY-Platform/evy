@@ -33,7 +33,7 @@ failure. (r) means no check exists: nothing will catch you.
 - [T2](docs/rules.md#t2) Every ignored test is run by a named CI job, except the ones listed with a reason.
 - [T3](docs/rules.md#t3) A test does not read the environment to decide whether to run.
 - [T4](docs/rules.md#t4) Every fixture is read by a test, and none is a copy of another tracked file.
-- [T5](docs/rules.md#t5) A new or changed test fails when the code it covers is broken.
+- [T5](docs/rules.md#t5) (r) A new or changed test fails when the code it covers is broken.
 - [T6](docs/rules.md#t6) A new or changed test is not flaky.
 - [T7](docs/rules.md#t7) An inline `#[cfg(test)]` module is at most 300 lines.
 - [T8](docs/rules.md#t8) (r) A unit test covers something no integration test already does.

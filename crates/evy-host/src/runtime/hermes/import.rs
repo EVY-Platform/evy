@@ -1,7 +1,7 @@
 //! One history import: the chat written to a staging file, and Hermes' own Python run over it once.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -17,23 +17,28 @@ use crate::runtime::process::LaunchSpec;
 const IMPORT_SCRIPT: &str = include_str!("../../../../../runtimes/hermes/import_session.py");
 
 /// The staging file, a full copy of the chat. [`Staged::remove`] ends it; a drop, when the import
-/// is cancelled, removes it too.
-pub(super) struct Staged(PathBuf);
+/// is cancelled, removes it too. Empty once `remove` ran.
+pub(super) struct Staged(Option<PathBuf>);
 
 impl Staged {
     /// Removes the file. An error leaves the copy on disk, so the owner must hear of it.
-    pub(super) fn remove(self) -> Result<()> {
-        remove_if_present(&self.0).context("a copy of the chat is left on disk")
+    pub(super) fn remove(mut self) -> Result<()> {
+        self.0.take().map_or(Ok(()), |file| {
+            remove_if_present(&file).context("a copy of the chat is left on disk")
+        })
     }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
+        let Some(file) = self.0.take() else {
+            return;
+        };
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "a drop cannot report it: after `remove` the file is gone or the error is known, and a cancelled import has nobody to tell"
+            reason = "a cancelled import has nobody to tell"
         )]
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -47,7 +52,7 @@ pub(super) fn stage(
     let spec = import_spec(session_id, cwd, turns);
     let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
     write_atomic(file, &bytes)?;
-    Ok(Staged(file.to_path_buf()))
+    Ok(Staged(Some(file.to_path_buf())))
 }
 
 /// Runs `launch` with the import script on its stdin and waits for it, up to `timeout`.
@@ -65,27 +70,41 @@ pub(super) async fn run(launch: &LaunchSpec, session_id: &str, timeout: Duration
         .take()
         .context("the import's stdin is missing")?;
     let run = async {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a script that stops reading early still reports through its exit status"
-        )]
-        let _ = stdin.write_all(IMPORT_SCRIPT.as_bytes()).await;
+        let written = stdin.write_all(IMPORT_SCRIPT.as_bytes()).await;
         drop(stdin);
-        child.wait_with_output().await
+        let output = child.wait_with_output().await?;
+        std::io::Result::Ok((written, output))
     };
-    let output = tokio::time::timeout(timeout, run)
+    let (written, output) = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_elapsed| {
             anyhow!("the Hermes import of session {session_id} took longer than {timeout:?}")
         })?
         .with_context(|| format!("running the Hermes import of session {session_id}"))?;
+    imported(session_id, written, &output)
+}
+
+/// Whether the import ran. A failed exit is the error, with what the child said: it also explains
+/// a script that could not be `written`. A child that ended well without the whole script did not
+/// run it.
+pub(super) fn imported(
+    session_id: &str,
+    written: std::io::Result<()>,
+    output: &Output,
+) -> Result<()> {
+    let said = String::from_utf8_lossy(&output.stderr);
     ensure!(
         output.status.success(),
         "Hermes import of session {session_id} failed ({}): {}",
         output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
+        said.trim()
     );
-    Ok(())
+    written.with_context(|| {
+        format!(
+            "handing the import script of session {session_id} to Hermes' Python, which said: {}",
+            said.trim()
+        )
+    })
 }
 
 pub(super) fn file_name(session_id: &str) -> String {

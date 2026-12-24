@@ -24,10 +24,10 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use evy_contracts::os::{Os, PerOs};
 use evy_contracts::runtime_names::{Browser, BrowserChoice, BrowserTarget};
-use evy_test_support::processes::kill;
+use evy_test_support::processes::{kill, signal_group};
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -345,17 +345,10 @@ impl ThrowawayBrowser {
     fn end(&mut self) {
         if let Some(mut child) = self.child.take() {
             let group = Pid::from_child(&child);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a browser that already exited has no group left"
-            )]
-            let signal = |signal| {
-                let _ = kill_process_group(group, signal);
-            };
-            signal(Signal::TERM);
+            signal_group(group, Signal::TERM);
             // One that ignores SIGTERM is killed next.
             waits::reached_blocking(TIMING.timeout(), || child.try_wait().unwrap().is_some());
-            signal(Signal::KILL);
+            signal_group(group, Signal::KILL);
             child.wait().unwrap();
         }
     }

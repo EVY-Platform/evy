@@ -24,13 +24,13 @@ use crate::config::Component;
 use crate::log::LogSink;
 use crate::store::Store;
 
-/// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let
-/// through.
+/// Where [`super::EngineHooks`] holds a history read or a dispatch: each says it arrived, then
+/// waits to be let through.
 #[derive(Clone, Debug)]
 pub struct Gate {
-    /// Told once per read, when it reaches the gate.
+    /// Told once per arrival at the gate.
     pub arrived: mpsc::UnboundedSender<()>,
-    /// One message lets one read through; a dropped sender lets every read through.
+    /// One message lets one through; a dropped sender lets every one through.
     pub release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
@@ -40,7 +40,7 @@ impl Gate {
         channel::tell(&self.arrived, ());
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "a dropped sender lets the read through too, as `release` says"
+            reason = "a dropped sender lets it through too, as `release` says"
         )]
         let _ = (self.release.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)

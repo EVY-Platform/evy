@@ -86,7 +86,10 @@ struct Concurrent {
     per_host: usize,
     /// The i-th turn's assistant text is `base_body + i` long.
     base_body: usize,
+    /// After this many turns a writer waits for the other host to have them, so writes and
+    /// syncing interleave.
     pause_every: usize,
+    /// How often it looks meanwhile: the turns arrive before the shared poll looks again.
     #[serde(rename = "pause_ms", deserialize_with = "millis")]
     pause: Duration,
 }
@@ -589,18 +592,23 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
     start_pair(&mut a, &mut b).await;
     converge(&a, &b, 1, T.timeout()).await;
 
-    let writer = |store: Arc<Store>, origin: String, conv: String| {
-        tokio::task::spawn_blocking(move || {
+    let writer = |from: &Host, to: &Host| {
+        let (store, peer) = (from.store.clone(), to.store.clone());
+        let (origin, conv) = (from.id.clone(), c.id.clone());
+        tokio::spawn(async move {
+            let of_origin = |store: &Store| store.cursors().unwrap().get(&origin).copied();
             for i in 0..per_host {
                 append_turn(&store, &origin, &conv, scenario.base_body + i);
                 if i % scenario.pause_every == 0 {
-                    waits::elapse_blocking(scenario.pause);
+                    let arrived = || of_origin(&peer) == of_origin(&store);
+                    waits::until_every(scenario.pause, "the peer catches up", T.sync(), arrived)
+                        .await;
                 }
             }
         })
     };
-    let wa = writer(a.store.clone(), a.id.clone(), c.id.clone());
-    let wb = writer(b.store.clone(), b.id.clone(), c.id.clone());
+    let wa = writer(&a, &b);
+    let wb = writer(&b, &a);
     wa.await.unwrap();
     wb.await.unwrap();
 

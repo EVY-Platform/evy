@@ -294,7 +294,7 @@ async fn classifier_unavailable_leaves_the_table_in_charge() {
 #[tokio::test]
 async fn classifier_packaged_loads_and_scores_ordinary_work() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let library = fetched_library_dir(&root);
+    let library = fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir);
     let opts = Opts {
         packaged_classifier: Some(library.clone()),
         ..Opts::default()

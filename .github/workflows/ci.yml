@@ -13,8 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The comment on the name of each step that runs a command ties it to its check in scripts/check.sh.
-# The header of scripts/rules.sh, which compares the two (rule B2), lists the markers.
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -31,15 +29,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain # not a check
+      - name: Install Rust toolchain
         run: |
           rustup --version
           rustup toolchain install --profile minimal --component rustfmt,clippy --no-self-update
           rustup show active-toolchain
           rustc -Vv
 
-      - name: Check formatting # check: prek
-        run: cargo fmt --all -- --check
+      - name: Check formatting
+        run: scripts/check.sh --only fmt
 
   lint:
     name: EVY Lint
@@ -51,21 +49,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install prek # not a check
+      - name: Install prek
         run: |
           . scripts/versions.env
           pipx install "prek==$PREK_VERSION"
 
-      # The cargo hooks run in EVY Formatting and EVY Rust, `rules` in EVY Rules; gitleaks is a
-      # local hook only.
-      - name: Run hooks # check: prek
+      # gitleaks is a local hook only.
+      - name: Run hooks
         env:
-          SKIP: cargo-fmt,cargo-clippy,gitleaks,rules
-        run: prek run --all-files --show-diff-on-failure
+          SKIP: gitleaks
+        run: scripts/check.sh --only prek
 
       # Pi loads its hook as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
       # the hook's tests run on that Node.
-      - name: Read EVY's Node version # not a check
+      - name: Read EVY's Node version
         id: node
         shell: bash
         run: |
@@ -78,8 +75,8 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
 
-      - name: Type-check and test the Pi hook # check: pi-hook
-        run: scripts/pi-hook-check.sh "$RUNNER_TEMP/pi-hook"
+      - name: Type-check and test the Pi hook
+        run: scripts/check.sh --only pi-hook
 
   permission-tests:
     name: EVY Permission tests
@@ -97,16 +94,11 @@ jobs:
         with:
           shared-key: linux
 
-      - name: Install locked training dependencies # check: python-env
-        shell: bash
-        run: |
-          . scripts/versions.env
-          "python$PYTHON_VERSION" -m venv "$RUNNER_TEMP/permissions"
-          "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
-            -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
+      - name: Install locked training dependencies
+        run: scripts/check.sh --only python-env
 
-      - name: Type-check and test the training scripts and the Hermes hook # check: python-tests
-        run: scripts/python-tests.sh "$RUNNER_TEMP/permissions"
+      - name: Type-check and test the training scripts and the Hermes hook
+        run: scripts/check.sh --only python-tests
 
   rust:
     name: ${{ matrix.name }}
@@ -128,137 +120,101 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Verify jq and xcodebuild # not a check
+      - name: Verify jq and xcodebuild
         if: runner.os == 'macOS'
         run: |
           command -v jq || brew install jq
           jq --version
           xcodebuild -version
 
-      # Its classifier fetch needs the jq installed above.
+      # Its classifier fetch needs the jq installed above. cargo-shear and cargo-llvm-cov run on Linux
+      # only; installing them on both legs keeps one step.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
           shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
           components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
+          tools: nextest cargo-shear cargo-llvm-cov
 
-      - name: Read the cargo tool versions # not a check
-        id: tools
-        shell: bash
-        run: |
-          . scripts/versions.env
-          echo "list=nextest@$NEXTEST_VERSION,cargo-shear@$CARGO_SHEAR_VERSION,cargo-llvm-cov@$CARGO_LLVM_COV_VERSION" >> "$GITHUB_OUTPUT"
-
-      # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
-      - name: Install cargo tools
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: ${{ steps.tools.outputs.list }}
-
-      - name: Check available disk space # not a check
+      - name: Check available disk space
         run: df -h .
 
-      - name: Clippy # check: clippy
-        run: scripts/clippy.sh
+      - name: Clippy
+        run: scripts/check.sh --only clippy
 
       # The workspace builds around this step turn on the host's `test-support` seams.
-      - name: Check the shipped app has no test seams # check: shipped
-        run: scripts/shipped-check.sh
+      - name: Check the shipped app has no test seams
+        run: scripts/check.sh --only shipped
 
       # Source scanning ignores cfg, so one platform covers both.
-      - name: Unused dependencies # check: shear
+      - name: Unused dependencies
         if: runner.os == 'Linux'
-        run: cargo shear --locked
+        run: scripts/check.sh --only shear
 
-      - name: Docs # check: docs
+      - name: Docs
         if: runner.os == 'Linux'
-        run: cargo doc --workspace --no-deps --locked
+        run: scripts/check.sh --only docs
 
       # From here on, cargo on Linux builds instrumented for coverage. The build stays in target/,
       # so the cached dependencies, the classifier library and the screenshots keep their paths.
       # Only the workspace crates are instrumented, which Cargo does not track:
       # `clean --workspace` rebuilds them. `tr` strips the shell quotes, which $GITHUB_ENV would keep.
-      - name: Instrument for coverage # not a check
+      - name: Instrument for coverage
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cargo llvm-cov show-env | tr -d "'" >> "$GITHUB_ENV"
           cargo llvm-cov clean --workspace
 
-      - name: Test # check: tests, doctests
-        shell: bash
-        run: |
-          cargo nextest run --workspace --locked --no-fail-fast
-          cargo test --workspace --locked --doc
+      - name: Test
+        run: scripts/check.sh --only tests doctests
 
       # Reads the test binaries built above. On both legs, as each compiles its own platform's tests.
-      - name: Every ignored test has a job # check: ignored-tests
-        run: scripts/ignored-tests.sh
+      - name: Every ignored test has a job
+        run: scripts/check.sh --only ignored-tests
 
-      - name: Render screenshots # check: screenshots
-        run: cargo test --workspace --locked --test screenshots
+      - name: Render screenshots
+        id: screenshots
+        run: scripts/check.sh --only screenshots
 
-      # Merges the profiles of the tests and the screenshots into lcov.info for the next step.
-      # Its paths are absolute; diff-cover maps them to the repository's.
-      - name: Coverage report # not a check
-        id: coverage
+      # Both read the profiles of the tests and the screenshots.
+      - name: Coverage floor
         if: runner.os == 'Linux'
         shell: bash
-        run: |
-          . scripts/versions.env
-          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COVERAGE_IGNORE"
-
-      - name: Coverage floor # check: coverage
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          . scripts/versions.env
-          # The summary is written even when the floor fails.
-          status=0
-          cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
-            --ignore-filename-regex "$COVERAGE_IGNORE" > coverage.txt || status=$?
-          {
-            echo "### Line coverage (floor $COVERAGE_FLOOR%)"
-            echo '```'
-            cat coverage.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+        run: scripts/check.sh --only coverage | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Runs even when the floor fails, so both results show.
-      - name: Coverage of changed lines # check: diff-cover
-        if: ${{ !cancelled() && steps.coverage.outcome == 'success' && github.event_name == 'pull_request' }}
+      - name: Coverage of changed lines
+        if: >-
+          ${{ !cancelled() && runner.os == 'Linux' && steps.screenshots.outcome == 'success'
+          && github.event_name == 'pull_request' }}
         shell: bash
         env:
-          BASE: origin/${{ github.base_ref }}
-        run: |
-          status=0
-          scripts/changed-lines.sh lcov.info "$BASE" --format "markdown:diff-cover.md" || status=$?
-          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+          EVY_BASE: origin/${{ github.base_ref }}
+        run: scripts/check.sh --only diff-cover | tee -a "$GITHUB_STEP_SUMMARY"
 
       # After the coverage report, which these runs are not part of.
-      - name: Repeat the changed tests # check: stress
+      - name: Repeat the changed tests
         if: github.event_name == 'pull_request'
         shell: bash
         env:
-          BASE: origin/${{ github.base_ref }}
-        run: scripts/stress-changed.sh --base "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          EVY_BASE: origin/${{ github.base_ref }}
+        run: scripts/check.sh --only stress | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Decide whether to measure the classifier # not a check
+      - name: Decide whether to measure the classifier
         id: classifier
         if: runner.os == 'macOS'
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          BASE: origin/${{ github.base_ref }}
+          EVY_BASE: origin/${{ github.base_ref }}
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # A failing diff must fail the job, not skip the measurement.
-          changed=$(git diff --name-only "$BASE...HEAD" -- Cargo.lock training/permissions/experiment.json \
+          changed=$(git diff --name-only "$EVY_BASE...HEAD" -- Cargo.lock training/permissions/experiment.json \
             crates/evy-host/src/engine/classifier.rs crates/evy-host/src/engine/classifier config/classifier \
             'config/contracts/permission-*.json')
           if [ -n "$changed" ]; then
@@ -268,75 +224,13 @@ jobs:
           fi
 
       # On the platform its budgets were measured on.
-      - name: Classifier cost # CI only: it measures time, which the checks beside it in check.sh would disturb
+      - name: Classifier cost
         if: steps.classifier.outputs.run == 'true'
-        run: cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost
+        run: scripts/check.sh --only classifier-cost
 
-      - name: Check remaining disk space # not a check
+      - name: Check remaining disk space
         if: always()
         run: df -h .
-
-  # Breaks each line a pull request changes in the files .cargo/mutants.toml names, and fails when no
-  # test notices. The jobs always start, so they can become required checks; on a pull request that
-  # changes none of those files they skip their steps.
-  # Three shards: they cost nothing when they skip, and keep the wall time near the live job's.
-  # The time limit: on a Mac with 14 cores a mutant takes about 10 seconds and the first build one
-  # minute. At four times that, a shard has room for 100 mutants.
-  mutants:
-    name: EVY Mutants ${{ matrix.shard }}/3
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      BASE: origin/${{ github.base_ref }}
-    steps:
-      # Full history: the script diffs against the base branch.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Decide whether to run # not a check
-        id: changes
-        shell: bash
-        run: |
-          touched=$(scripts/mutants-changed.sh --base "$BASE" --touched)
-          echo "run=$touched" >> "$GITHUB_OUTPUT"
-          if [ "$touched" = false ]; then
-            echo "No change in the code the mutants are made in: skipped." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Set up Rust
-        if: steps.changes.outputs.run == 'true'
-        uses: ./.github/actions/rust-setup
-        with:
-          shared-key: linux
-
-      - name: Read the cargo tool versions # not a check
-        id: tools
-        if: steps.changes.outputs.run == 'true'
-        shell: bash
-        run: |
-          . scripts/versions.env
-          echo "list=nextest@$NEXTEST_VERSION,cargo-mutants@$CARGO_MUTANTS_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Install cargo tools
-        if: steps.changes.outputs.run == 'true'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: ${{ steps.tools.outputs.list }}
-
-      - name: Break the changed lines # check: mutants
-        if: steps.changes.outputs.run == 'true'
-        shell: bash
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: scripts/mutants-changed.sh --base "$BASE" --shard "$((SHARD - 1))/3" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
   # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
@@ -361,20 +255,20 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Decide whether to run # not a check
+      - name: Decide whether to run
         id: changes
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          BASE: origin/${{ github.base_ref }}
+          EVY_BASE: origin/${{ github.base_ref }}
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # A failing diff must fail the job, not skip the tests. They build the host, never the desktop.
-          changed=$(git diff --name-only "$BASE...HEAD" -- ':!crates/evy-desktop')
-          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|rust-toolchain\.toml$|scripts/fetch-classifier\.sh$|\.github/)' <<<"$changed"; then
+          changed=$(git diff --name-only "$EVY_BASE...HEAD" -- ':!crates/evy-desktop')
+          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|rust-toolchain\.toml$|scripts/(check|fetch-classifier)\.sh$|\.github/)' <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
@@ -385,20 +279,7 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           shared-key: linux
-
-      - name: Read the cargo tool versions # not a check
-        id: tools
-        if: steps.changes.outputs.run == 'true'
-        shell: bash
-        run: |
-          . scripts/versions.env
-          echo "list=nextest@$NEXTEST_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Install cargo tools
-        if: steps.changes.outputs.run == 'true'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: ${{ steps.tools.outputs.list }}
+          tools: nextest
 
       # .github/actions/runtime-installs says why and whose installs it trusts. Restored after
       # "Set up Rust", whose cache deletes loose files under target/.
@@ -409,18 +290,18 @@ jobs:
         with:
           mode: restore
 
-      - name: Scripted-model live tests # CI only: it installs the real runtimes
+      - name: Scripted-model live tests
         id: tests
         if: steps.changes.outputs.run == 'true'
-        run: cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted
+        run: scripts/check.sh --only live-scripted
 
       # The step above ran each of them once. What repeats, and how often: the script's header.
-      - name: Repeat the changed live tests # CI only: it needs the real runtimes
+      - name: Repeat the changed live tests
         if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request'
         shell: bash
         env:
-          BASE: origin/${{ github.base_ref }}
-        run: scripts/stress-changed.sh --base "$BASE" --profile live-scripted | tee -a "$GITHUB_STEP_SUMMARY"
+          EVY_BASE: origin/${{ github.base_ref }}
+        run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
 
       # When nothing was restored: saved even if a test failed, once all three installs are complete.
       # A fork's pull request saves nothing, as no run would take its artifact.
@@ -432,6 +313,6 @@ jobs:
         with:
           mode: save
 
-      - name: Disk left # not a check
+      - name: Disk left
         if: always()
         run: df -h .

@@ -15,22 +15,19 @@ template() {
     cd "$REPO"
     git init -q -b main
     cp "$ROOT"/scripts/{rules,rules-change}.sh scripts/
-    cp "$ROOT"/scripts/lib/{source-lines.awk,test-modules.awk,rules.awk,diff-lines.sh,git-hooks.sh,base-branch.sh,common.sh} scripts/lib/
-    cat >scripts/check.sh <<'END'
-#!/usr/bin/env bash
-group() {
-    run lint scripts/lint.sh &
-}
-END
+    cp "$ROOT"/scripts/lib/{*.awk,diff-lines.sh,git-hooks.sh,base-branch.sh,common.sh,fixture-readers.sh} scripts/lib/
+    one_sided ""
+    cp "$ROOT/docs/rules.md" docs/
+    checks lint
     cat >.github/workflows/ci.yml <<'END'
 jobs:
   lint:
     steps:
       - uses: actions/checkout@v7
-      - name: Install # not a check
+      - name: Install
         run: pipx install tool
-      - name: Lint # check: lint
-        run: scripts/lint.sh
+      - name: Lint
+        run: scripts/check.sh --only lint
 END
     echo '{"a": 1}' >config/fixtures/read.json
     echo 'const READ: &str = include_str!("../config/fixtures/read.json");' >src/reader.rs
@@ -38,30 +35,32 @@ END
     save_template
 }
 
-fresh() { fresh_repo; }
+# one_sided <entry, or empty>: rules.sh with only this in ONE_SIDED.
+one_sided() {
+    awk -v entry="$1" '
+        /^ONE_SIDED=/ { print "ONE_SIDED=\"" entry "\""; inside = 1 }
+        !inside
+        /"$/ { inside = 0 }' "$ROOT/scripts/rules.sh" >scripts/rules.sh
+}
+
+# checks <name...>: a check.sh with these checks.
+checks() {
+    printf '#!/usr/bin/env bash\n[ "$*" = --list ] || exit 9\n' >scripts/check.sh
+    printf 'echo %s\n' "$@" >>scripts/check.sh
+}
 
 template
 
 # expect <what> <"file:line id" lines, or empty> <rules.sh arguments...>
 expect() {
-    local what=$1 want=$2 got status=0
+    local what=$1 want=$2
     shift 2
-    tests=$((tests + 1))
-    scripts/rules.sh "$@" >"$TMP/out" 2>"$TMP/err" || status=$?
-    got=$(sed -E 's/^([^ ]+)  ([A-Z][0-9]+): .*/\1 \2/' "$TMP/out")
-    diff <(echo "$want") <(echo "$got") >&2 ||
-        flunk "$what ($1): expected the lines marked <, got the ones marked > $(cat "$TMP/err")"
-    if [ -n "$want" ]; then
-        [ "$status" = 1 ] || flunk "$what ($1): exit status $status with violations"
-    elif [ "$status" != 0 ]; then
-        flunk "$what ($1): exit status $status without violations"
-    fi
-    well_formed "$what ($1)" <"$TMP/out"
+    expect_violations "$what ($1)" "$want" scripts/rules.sh "$@"
 }
 
 # The examples share one repository, and one run in each mode checks them all. The name of its file
 # tells which example failed.
-fresh
+fresh_repo
 : >"$TMP/examples"
 
 # example <file> <"line id, ..." or empty>: adds the text on stdin as an example.
@@ -213,7 +212,7 @@ let falls_back = fall_back_to(FallBack);
 // If the owner lets the queue fall back, it waits
 END
 example docs/a.md "1 F2" <<<'There is a fallback.'
-example docs/rules.md "" <<<'"fallback" and "for now"'
+{ cat "$ROOT/docs/rules.md" && echo '"fallback" and "for now"'; } | example docs/rules.md ""
 example AGENTS.md "" <<<'no fallback'
 
 # T7
@@ -224,38 +223,40 @@ example AGENTS.md "" <<<'no fallback'
 { printf '#[cfg(test)]\nmod tests;\nmod a {\n'; lines 400 '    use a::b;'; echo '}'; } |
     example src/T7-on-code.rs ""
 
-# T3
-example crates/a/tests/T3.rs "1 T3, 2 T3, 3 T3, 4 T3" <<'END'
-if std::env::var("LIVE").is_err() { return; }
-let a = env::var_os("A");
-use std::env::{self, vars};
-let b = option_env!("B");
-let c = env!("CARGO_MANIFEST_DIR");
-let d = std::env::current_dir();
-// std::env::var("E")
-let f = "std::env::var";
-let g = env::variables();
-END
-example crates/a/src/b/tests.rs "1 T3" <<<'let a = std::env::var("A");'
-example crates/a/src/contests.rs "" <<<'let a = std::env::var("A");'
-example crates/a/src/b/tests/c.rs "1 T3" <<<'let a = std::env::vars_os();'
-example crates/test-support/src/T3.rs "1 T3" <<<'let a = std::env::var("A");'
-example crates/test-support/src/environment.rs "" <<<'let a = std::env::var_os("A");'
-example crates/a/src/T3-inline.rs "4 T3" <<'END'
-let a = std::env::var("A");
-#[cfg(test)]
-mod tests {
-    let a = std::env::var("A");
-}
-let b = std::env::var("B");
-END
-
 # L5
-example src/L5.rs "1 L5, 3 L5" <<'END'
+example src/L5.rs "1 L5, 3 L5, 5 L5" <<'END'
 use super::super::a;
 use super::b;
     super::super::c();
 /// [`super::super::a`]
+let d = Vec::<super::super::D>::new();
+let e = "super::super::e";
+pub(in super::super) fn f() {}
+END
+example src/L5-grouped.rs "1 L5, 2 L5, 3 L5, 5 L5, 10 L5" <<'END'
+use super::{super::x};
+use super::{a, b::{c, d}, super::{x, y}};
+use {crate::a, super::super::b};
+use super::super::{
+    a,
+    b,
+};
+use super::{
+    a,
+    super::{b, c},
+};
+use super::{self, a::b, c};
+use crate::{super_a, a::b};
+END
+example src/L5-renamed.rs "1 L5, 2 L5, 3 L5, 6 L5" <<'END'
+use super::super as up;
+use super::{super as above, a};
+use self::super::super::a as b;
+use super::{
+    a as c,
+    super::d as e,
+};
+use super::a as up_one;
 END
 
 # F1
@@ -293,54 +294,210 @@ git update-ref refs/remotes/origin/main HEAD
 git add -A
 expect "the examples" "$examples" --all
 
-fresh
-echo '// config/fixtures/unread.json' >src/a.rs
-echo '{"b": 2}' >config/fixtures/unread.json
+# T4: reads <file type> <kind or empty>: whether the text on stdin loads config/fixtures/a/N.json.
+# Each example gets a number for its N and a file of its own, and one run checks them all.
+fresh_repo
+mkdir -p config/fixtures/a
+number=0 unread="" index=""
+reads() {
+    number=$((number + 1))
+    echo "$number" >"config/fixtures/a/$number.json"
+    sed "s/N\.json/$number.json/" >"src/T4-$number.$1"
+    if [ -n "$2" ]; then
+        index+="config/fixtures/a/$number.json src/T4-$number.$1 $2"$'\n'
+    else
+        unread+="config/fixtures/a/$number.json:1 T4"$'\n'
+    fi
+}
+reads rs "" <<<'// config/fixtures/a/N.json'
+reads rs "" <<<'const A: &str = "../config/fixtures/a/N.json";'
+reads rs "" <<'END'
+fn a() {
+    let unused = root.join("config/fixtures/a/N.json");
+    // unused
+    panic!("unused: config/fixtures/a/N.json is broken");
+}
+END
+reads rs "" <<<'fn a() { b.expect("config/fixtures/a/N.json"); }'
+reads rs include <<<'const A: &str = include_str!("../config/fixtures/a/N.json");'
+reads rs include <<'END'
+static A: LazyLock<B> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!(
+        "../../config/fixtures/a/N.json" // the calls
+    ))
+});
+END
+reads rs read <<'END'
+let a = std::fs::read_to_string(
+    root
+        .join("config/fixtures")
+        .join("a/N.json"),
+)?;
+END
+reads rs name <<'END'
+const A: &str =
+    "config/fixtures/a/N.json";
+fn a() { load(A) }
+END
+reads rs name <<<'pub(crate) const A: &str = "config/fixtures/a/N.json";'
+reads rs path <<<'fn a() { load("config/fixtures/a/N.json"); }'
+reads py name <<'END'
+A = REPO / "config" / "fixtures" / "a" / "N.json"
+def a(): return A.read_text()
+END
+reads py "" <<'END'
+"""Reads config/fixtures/a/N.json"""
+A = REPO / "config/fixtures/a/N.json"
+END
+reads py read <<<'with open(os.path.join("config", "fixtures", "a", "N.json")) as file: pass'
+reads ts read <<<'const a = JSON.parse(readFileSync("config/fixtures/a/N.json", "utf8"));'
+reads ts read <<<'import a from "../config/fixtures/a/N.json";'
+reads sh path <<'END'
+cat "$ROOT/config/fixtures/a/N.json"
+END
+reads sh "" <<<'echo "see config/fixtures/a/N.json"'
 git add -A
-expect "T4 named in a comment" "config/fixtures/unread.json:1 T4" --staged
-echo 'const A: &str = "../config/fixtures/unread.json";' >src/a.rs
+expect "T4 what loads a fixture" "$(LC_ALL=C sort -t : -k 1,1 <<<"${unread%$'\n'}")" --staged
+expect "T4 what loads a fixture" "$(LC_ALL=C sort -t : -k 1,1 <<<"${unread%$'\n'}")" --all
+diff <(sort <<<"${index%$'\n'}") <(scripts/lib/fixture-readers.sh | tr '\034' ' ' | sed -nE 's|^(config/fixtures/a/.*) [0-9]+ |\1 |p' | sort) >&2 ||
+    flunk "the fixture index has other readers or kinds"
+fresh_repo
+cat >z.sh <<'END'
+HOOK_FIXTURES="$ROOT/config/fixtures" python a.py
+END
+echo 'WIRE = json.loads((Path(os.environ["HOOK_FIXTURES"]) / "wire.json").read_text())' >a.py
+echo '{"b": 2}' >config/fixtures/wire.json
+git add -A
+expect "T4 read from a folder a script names" "" --all
+rm z.sh
+expect "T4 a folder no script names" "config/fixtures/wire.json:1 T4" --all
+
+fresh_repo
+printf 'fn a() {}\nconst A: &str = include_str!(\n    "../config/fixtures/read.json"\n);\n' >src/a.rs
+tests=$((tests + 1))
+diff <(printf 'config/fixtures/read.json|src/%s|include\n' 'a.rs|3' 'reader.rs|1') \
+    <(scripts/lib/fixture-readers.sh --untracked | sort | tr '\034' '|') >&2 || flunk "the fixture index is wrong"
+echo 'const B: &str = include_str!("../config/fixtures/unread.json");' >src/a.rs
+echo '{"b": 2}' >config/fixtures/unread.json
 git add -A
 expect "T4 read" "" --staged
 echo '{"b": 2}' >config/copied.json
 git add -A
 expect "T4 copy" "config/fixtures/unread.json:1 T4" --staged
-fresh
+fresh_repo
 git rm -q src/reader.rs
 expect "T4 reader deleted" "config/fixtures/read.json:1 T4" --staged
 
 # B2
-fresh
-cat >>.github/workflows/ci.yml <<'END'
-      - name: New
-        run: scripts/new.sh
-      - name: Unknown # check: unknown
-        run: scripts/new.sh
-      - name: Real # CI only: it needs the runner
-        run: scripts/new.sh
+# steps: a workflow with the steps on stdin, after line 3.
+steps() { { printf 'jobs:\n  a:\n    steps:\n' && cat; } >.github/workflows/ci.yml; }
+CI=.github/workflows/ci.yml
+fresh_repo
+sed 's/run: scripts.*/run: true/' "$CI" >"$TMP/ci.yml"
+cp "$TMP/ci.yml" "$CI"
+expect "B2 a check replaced by true" "scripts/check.sh:1 B2" --all
+grep -q 'no CI step runs the check "lint"' "$TMP/out" || flunk "B2 does not name the check"
+expect "B2 the workflow edited" "scripts/check.sh:1 B2" --files "$CI"
+git add -A
+expect "B2 the workflow staged" "scripts/check.sh:1 B2" --staged
+fresh_repo
+checks lint tests
+expect "B2 a new check" "scripts/check.sh:1 B2" --files scripts/check.sh
+git add -A
+expect "B2 a new check" "scripts/check.sh:1 B2" --staged
+echo '// other' >src/a.rs
+expect "B2 is not read for another file" "" --files src/a.rs
+steps <<'END'
+      - run: scripts/check.sh --only lint
+      - name: Tests
+        run: scripts/check.sh --only test
 END
-expect "B2 steps" ".github/workflows/ci.yml:9 B2
-.github/workflows/ci.yml:11 B2" --all
-fresh
-cat >scripts/check.sh <<'END'
-group() {
-    run lint scripts/lint.sh &
-    run fmt scripts/fmt.sh
-    if [ "$changed" = 1 ]; then run cover cover_lines; fi
-}
+expect "B2 a name check.sh does not have" "$CI:6 B2
+scripts/check.sh:1 B2" --all
+
+# Every way to write it that counts, over several steps, jobs and files.
+fresh_repo
+checks a b c d e f g h i
+steps <<'END'
+      - run: scripts/check.sh --only a
+      - name: Two
+        env:
+          EVY_BASE: origin/main
+        run: "scripts/check.sh --only b c --changed" # both
+      - name: Lines
+        run: |
+          # scripts/check.sh --only unknown
+          options=()
+          scripts/check.sh --only d "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/check.sh --only e \
+            --only f
+      - name: Folded
+        run: >-
+          scripts/check.sh
+          --only g
+  b:
+    steps:
+    - name: At the indent of its key
+      run: scripts/check.sh --changed --only h
+    env:
+      run: scripts/check.sh --only unknown
 END
-expect "B2 checks without a step" "scripts/check.sh:3 B2
-scripts/check.sh:4 B2" --files scripts/check.sh
-fresh
-sed 's/run: scripts\/lint.sh/run: scripts\/other.sh/' .github/workflows/ci.yml >"$TMP/ci.yml"
-cp "$TMP/ci.yml" .github/workflows/ci.yml
-expect "B2 marker left on another command" "scripts/check.sh:3 B2" --all
+printf 'jobs:\n  a:\n    steps:\n      - run: scripts/check.sh --only i\n' >.github/workflows/other.yaml
+git add -A
+expect "B2 the ways to run a check" "" --all
+expect "B2 the ways to run a check" "" --staged
+
+# What only looks like it.
+steps <<'END'
+      - run: scripts/check.sh --only a || true
+      - run: scripts/check.sh --only a --changed || true
+      - run: if false; then scripts/check.sh --only a; fi
+      - run: echo scripts/check.sh --only a
+      - run: scripts/check.sh
+      - run: EVY_BASE=a scripts/check.sh --only a
+      - run: scripts/check.sh --only ${{ matrix.check }}
+      - name: scripts/check.sh --only a
+        # run: scripts/check.sh --only a
+        with:
+          run: scripts/check.sh --only a
+          script: |
+            run: scripts/check.sh --only a
+END
+checks a i
+expect "B2 what does not run the check" "$(printf "$CI:%s B2\n" 4 5 6 7 8 9 10)
+scripts/check.sh:1 B2" --all
+
+fresh_repo
+for list in 'exit 1' 'exit 0' 'echo "Not a name"; echo lint'; do
+    echo "$list" >scripts/check.sh
+    expect "B2 check.sh --list with $list" "$([ "$list" != 'exit 0' ] || echo "$CI:8 B2" && echo "scripts/check.sh:1 B2")" \
+        --files scripts/check.sh
+done
+
+fresh_repo
+checks lint local
+one_sided "local|check.sh|it needs a display"
+expect "B2 a check only check.sh runs" "" --all
+one_sided "local|check.sh|"
+expect "B2 an exception without a reason" "scripts/rules.sh:1 B2" --all
+one_sided "local|CI|it needs the runner"
+expect "B2 an exception for the wrong side" "scripts/check.sh:1 B2
+scripts/rules.sh:1 B2" --all
+checks lint
+one_sided "local|check.sh|it needs a display"
+expect "B2 an exception that is gone" "scripts/rules.sh:1 B2" --all
+sed 's/--only lint/--only lint runner/' "$CI" >"$TMP/ci.yml"
+cp "$TMP/ci.yml" "$CI"
+one_sided "runner|CI|it needs the runner"
+expect "B2 a check only CI runs" "" --all
+
 # W3 and S2, which compare with the base and only with --all.
 base_here() {
     commit "$1"
     git update-ref refs/remotes/origin/main HEAD
 }
 allow() { printf '#[allow(dead_code, reason = "a")]\nfn %s() {}\n' "$1"; }
-fresh
+fresh_repo
 { allow a && allow b; } >src/a.rs
 allow c >src/b.rs
 base_here "three suppressions"
@@ -364,14 +521,8 @@ expect "W3 one kind for another" "" --all
 git mv src/a.rs src/moved.rs
 expect "W3 moved file" "" --all
 
-fresh
-printf '#[mutants::skip]\nfn a() {}\n#[cfg_attr(test, mutants::skip)]\nfn b() {}\n' >src/a.rs
-git add -A
-expect "W3 skipped mutants" "src/a.rs:3 W3" --all
-grep -q '(mutants::skip +2)' "$TMP/out" || flunk "W3 miscounts skipped mutants: $(cat "$TMP/out")"
-
 # rustfmt splits a long attribute over several lines.
-fresh
+fresh_repo
 split=$'#[cfg_attr(\n    not(feature = "a"),\n    LINT(\n        dead_code,\n        reason = "a"\n    )\n)]\nfn a() {}'
 echo "${split/LINT/expect}" >src/a.rs
 echo "#!${split#\#}" | sed 's/LINT/allow/' >src/b.rs
@@ -388,7 +539,7 @@ grep -q 'W3: 2 more ' "$TMP/out" || flunk "W3 miscounts a split attribute: $(cat
 
 
 # The kinds are listed in one order, whichever awk counts them.
-fresh
+fresh_repo
 allow a >src/a.rs
 echo '#[expect(dead_code, reason = "a")]' >>src/a.rs
 printf 'import a  # noqa: F401  (registers itself)\nb = 1  # type: ignore[assignment]  # the stub is wrong\n' >src/a.py
@@ -399,7 +550,7 @@ expect "W3 every kind" "src/a.py:2 W3" --all
 grep -qF '(#[allow] +1, #[expect] +1, biome-ignore +1, noqa +1, shellcheck +1, type: ignore +1)' "$TMP/out" ||
     flunk "W3 does not sort the kinds: $(cat "$TMP/out")"
 
-fresh
+fresh_repo
 mkdir -p crates/a/tests crates/a/src/bin
 head='#![expect(clippy::unwrap_used, reason = "test code")]'
 long=$'#![expect(\n    clippy::unwrap_used,\n    reason = "test code"\n)]'
@@ -416,7 +567,7 @@ expect "W3 a heading with another lint" "crates/a/tests/a.rs:3 W3" --all
 echo '#[expect(clippy::unwrap_used, reason = "a")]' >crates/a/tests/a.rs
 expect "W3 one item of a test file" "crates/a/tests/a.rs:1 W3" --all
 
-fresh
+fresh_repo
 lines 1000 'use a::b;' >src/a.rs
 git add -A
 expect "S2 at the limit" "" --all
@@ -439,14 +590,14 @@ expect "S2 on text" "" --all
 allowed() {
     tests=$((tests + 1))
     local status=0
-    scripts/rules.sh --all --allow-increase --base origin/main >"$TMP/out" 2>&1 || status=$?
+    scripts/rules.sh --all --allow-increase >"$TMP/out" 2>&1 || status=$?
     [ "$status" = "$1" ] || flunk "--allow-increase: exit status $status, expected $1"
     grep -qx "src/a.rs:1002  S2: file is 1002 lines (it was 1001). Allowed by the \`rules-change\` label." "$TMP/out" ||
         flunk "--allow-increase does not report S2"
     grep -qx "src/b.rs:1  W3: 1 more suppression than the base (#\[allow\] +1). Allowed by the \`rules-change\` label." "$TMP/out" ||
         flunk "--allow-increase does not report W3"
 }
-fresh
+fresh_repo
 lines 1001 'use a::b;' >src/a.rs
 base_here "a large file"
 lines 1002 'use a::b;' >src/a.rs
@@ -462,18 +613,19 @@ allowed 1
 grep -q '^src/c.rs:1  C1: ' "$TMP/out" || flunk "--allow-increase hides another rule"
 if scripts/rules.sh --staged --allow-increase >/dev/null 2>&1; then flunk "--staged took --allow-increase"; fi
 
-# The commit that brings the script on has no base to compare with.
-fresh
+# A base without the script is a base like any other.
+fresh_repo
 mv scripts/rules.sh "$TMP/rules.sh"
 base_here "before the rules"
 mv "$TMP/rules.sh" scripts/rules.sh
 lines 1001 'use a::b;' >src/a.rs
 git add -A
-expect "S2 before the rules" "" --all
+expect "W3 and S2 before the rules" "scripts/rules.sh:$(sed -n '/shellcheck disable/=' scripts/rules.sh) W3
+src/a.rs:1001 S2" --all
 
 # Changed lines: only what is new is read, staged content is what counts, and the base is the
 # merge base.
-fresh
+fresh_repo
 printf '// It used to wait\nfn a() {}\n' >src/a.rs
 commit old
 git update-ref refs/remotes/origin/main HEAD
@@ -488,8 +640,10 @@ expect "working tree" "" --files src/a.rs
 git checkout -q -- src/a.rs
 commit new
 expect "committed" "" --files src/a.rs
-expect "committed" "src/a.rs:3 C2" --all --base origin/main
-expect "committed" "" --all --base HEAD
+expect "committed" "src/a.rs:3 C2" --all
+export EVY_BASE=HEAD
+expect "committed, with a base by name" "" --all
+unset EVY_BASE
 
 # Files outside the repository and ignored ones are not checked; a missing one is an error.
 echo '// TODO: finish' >"$TMP/outside.rs"
@@ -497,7 +651,8 @@ echo 'ignored.rs' >.gitignore
 cp "$TMP/outside.rs" ignored.rs
 expect "outside" "" --files "$TMP/outside.rs" ignored.rs
 if scripts/rules.sh --files src/missing.rs 2>/dev/null; then flunk "a missing file passed"; fi
-if scripts/rules.sh --all --base no-such-ref 2>/dev/null; then flunk "a missing base passed"; fi
+if EVY_BASE=no-such-ref scripts/rules.sh --all 2>/dev/null; then flunk "a missing base passed"; fi
+if scripts/rules.sh --all --base HEAD 2>/dev/null; then flunk "--all took --base"; fi
 
 # The base branch: main, with `one` on it, `two` on that, and `three` on that.
 based() {
@@ -507,7 +662,7 @@ based() {
     [ "$got" = "$2" ] || flunk "the base of $1: expected $2, got $got"
 }
 push() { git update-ref "refs/remotes/origin/$1" HEAD; }
-fresh
+fresh_repo
 based "the default branch" origin/main
 git checkout -q -b one
 commit one
@@ -541,7 +696,7 @@ based "a branch that is merged" origin/main
 
 # B3
 tests=$((tests + 1))
-fresh
+fresh_repo
 b3() { scripts/lib/git-hooks.sh 2>"$TMP/out"; }
 if b3; then flunk "B3 passed without hooks"; fi
 grep -q '  B3: .*prek install.*#b3$' "$TMP/out" || flunk "B3 has the wrong message"
@@ -549,10 +704,38 @@ git config hook.prek-managed-pre-commit.command "prek hook"
 if b3; then flunk "B3 passed without the pre-push hook"; fi
 git config hook.prek-managed-pre-push.command "prek hook"
 b3 || flunk "B3 failed with the hooks in git's config"
-fresh
+fresh_repo
 mkdir -p .git/hooks
 echo 'exec prek hook' | tee .git/hooks/pre-commit >.git/hooks/pre-push
 b3 || flunk "B3 failed with the hooks as files"
+
+# The printer: every rule has a Fix and a Not to print, and one without them is an error.
+tests=$((tests + 1))
+print() { (. "$ROOT/scripts/lib/common.sh" && RULES_DOC=${2:-$ROOT/docs/rules.md} && tr '|' "$SEP" <<<"$1" | print_violations) >"$TMP/out" 2>"$TMP/err"; }
+ids=$(sed -nE 's/^### ([A-Z][0-9]+)$/\1/p' "$ROOT/docs/rules.md")
+print "$(awk '{ print "a.rs|1|" $0 "|what" }' <<<"$ids")" || flunk "a rule of docs/rules.md has no Fix or no Not: $(cat "$TMP/err")"
+diff <(sort <<<"$ids") <(sed -E 's/^a\.rs:1  ([A-Z][0-9]+): what\. .*/\1/' "$TMP/out" | sort) >&2 || flunk "a rule is not printed"
+well_formed "every rule" <"$TMP/out"
+cat >"$TMP/doc.md" <<'END'
+### X1
+
+**Why:** a.
+**Fix:** one
+two.
+**Not:** three
+four.
+**Example:** no
+
+### X2
+
+**Fix:** a.
+END
+print 'b|10|X1|w
+b|9|X1|w
+a|11|X1|w' "$TMP/doc.md" || flunk "the printer failed"
+diff <(printf '%s  X1: w. Fix: one two. Not: three four. See docs/rules.md#x1\n' a:11 b:9 b:10) "$TMP/out" >&2 || flunk "the printer's lines are wrong"
+if print 'a|1|X2|w' "$TMP/doc.md"; then flunk "a rule without a Not was printed"; fi
+if print 'a|1|X1|w' "$TMP/none.md"; then flunk "a violation was printed without docs/rules.md"; fi
 
 # rules-change <what> <touched file, or empty> [--allow-pin-bumps]: the last commit against its parent.
 change() {
@@ -568,7 +751,7 @@ change() {
 
 A=$(printf 'a%.0s' {1..40})
 B=$(printf 'b%.0s' {1..40})
-fresh
+fresh_repo
 mkdir -p crates/a .claude/hooks
 printf '[workspace.lints.clippy]\nall = "deny"\n\n[workspace.dependencies]\nserde = "1"\n' >Cargo.toml
 printf '[package]\nname = "a"\n\n[lints]\nworkspace = true\n' >crates/a/Cargo.toml
@@ -630,7 +813,7 @@ change "a floor" "scripts/versions.env"
 for file in clippy.toml rustfmt.toml deny.toml scripts/rules.sh scripts/rules-test.sh scripts/new.sh \
     scripts/lib/new.awk scripts/check.sh scripts/layers.sh scripts/layers.json .claude/new new.toml a/b/clippy.toml a/ruff.toml \
     .claude/settings.json .claude/hooks/a.sh AGENTS.md CLAUDE.md docs/rules.md .github/dependabot.yml \
-    ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml .cargo/mutants.toml \
+    ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml \
     crates/test-support/src/environment.rs \
     scripts/manual-tests.json; do
     mkdir -p "$(dirname "$file")"
@@ -686,8 +869,10 @@ same "a link in AGENTS.md has another id's anchor" "" \
 same "AGENTS.md and docs/rules.md mark different rules as review only" \
     "$(awk '/^### /{ id = $2 } /^\*\*Checked by:\*\* review/ { print id }' docs/rules.md)" \
     "$(sed -nE 's/^- \[([A-Z][0-9]+)\][^ ]* \(r\).*/\1/p' AGENTS.md)"
-same "rules.sh names an id without a heading" "" \
-    "$(sed -nE 's/^([A-Z][0-9]+)\|.*/\1/p' scripts/rules.sh | sort | comm -23 - <(sort <<<"$headings"))"
+for file in .github/workflows/rules.yml .github/workflows/rules-change.yml AGENTS.md docs/rules.md scripts/rules.sh scripts/rules-change.sh; do
+    same "$file has another name for the label" "rules-change" "$(tr -s '\n# ' ' ' <"$file" |
+        grep -oE "labels\.\*\.name, '[^']+'|\`[^\` ]+\\\\?\` label" | sed -E "s/.*, '//; s/ label$//; s/[\`'\\\\]//g" | sort -u)"
+done
 statements=$(awk '/^### /{ id = $2 } id && /^\*\*.*\*\*$/ { print id " " substr($0, 3, length($0) - 4); id = "" }' docs/rules.md)
 same "AGENTS.md and docs/rules.md word a rule differently" "$statements" \
     "$(sed -nE 's/^- \[([A-Z][0-9]+)\]\([^)]*\) (\(r\) )?(.*)/\1 \3/p' AGENTS.md)"

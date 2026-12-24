@@ -14,14 +14,36 @@ use evy_contracts::record::ToolActivity;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
+use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
+
+/// Where the app sends its [`Command`]s. The engine runs while a clone is left.
+#[derive(Clone, Debug)]
+pub struct Commands(mpsc::UnboundedSender<Command>);
+
+impl Commands {
+    pub fn new(engine: mpsc::UnboundedSender<Command>) -> Commands {
+        Commands(engine)
+    }
+
+    /// Sends `command`, for a caller that shows when the engine did not take it.
+    pub fn send(&self, command: Command) -> Result<(), mpsc::error::SendError<Command>> {
+        self.0.send(command)
+    }
+
+    /// Sends `command`, unless the engine stopped: a stopped engine takes none, and the app learns
+    /// that it stopped when its events end.
+    pub fn tell(&self, command: Command) {
+        channel::tell(&self.0, command);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {

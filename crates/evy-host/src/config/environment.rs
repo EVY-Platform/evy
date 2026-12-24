@@ -10,6 +10,15 @@ use anyhow::{Result, bail};
 
 use super::defaults::{ENV, EnvTarget, EnvVariable};
 
+/// Every variable of this process: the host's one read of them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the product reads its environment here, for the settings and for its children"
+)]
+pub(crate) fn process_vars() -> impl Iterator<Item = (OsString, OsString)> {
+    std::env::vars_os()
+}
+
 /// A captured environment: allowlisted names only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
@@ -23,13 +32,9 @@ impl Environment {
 
     /// The allowlisted variables of this process. Live entry points only.
     pub fn from_process() -> Self {
-        Environment {
-            values: ENV
-                .variables
-                .iter()
-                .filter_map(|v| std::env::var_os(&v.name).map(|value| (v.name.clone(), value)))
-                .collect(),
-        }
+        Environment::from_pairs(
+            process_vars().filter_map(|(name, value)| Some((name.into_string().ok()?, value))),
+        )
     }
 
     /// An injected environment; names outside the allowlist are ignored, as in the process.

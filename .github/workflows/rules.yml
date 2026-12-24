@@ -29,31 +29,23 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Test the layers # check: layers
-        run: scripts/layers-test.sh
-
-      - name: Layers # check: layers
-        if: ${{ !cancelled() }}
+      # Each step runs even when one before it fails, so every result shows. The summary shows the
+      # violations, and the increases the label allowed. `shell: bash` makes a pipe fail with its check.
+      - name: Layers
         shell: bash
-        run: scripts/layers.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        run: scripts/check.sh --only layers | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Test the rules # check: rules
+      - name: Test the test gates
         if: ${{ !cancelled() }}
-        run: scripts/rules-test.sh
+        run: scripts/check.sh --only test-gates
 
-      - name: Test the test gates # check: test-gates
-        if: ${{ !cancelled() }}
-        run: scripts/test-gates-test.sh
-
-      # Each step runs even when one before it fails, so every result shows. The summary shows the violations,
-      # and the increases the label allowed.
-      - name: Rules # check: rules
+      - name: Rules
         if: ${{ !cancelled() }}
         shell: bash
         env:
-          BASE: origin/${{ github.base_ref || github.ref_name }}
+          EVY_BASE: origin/${{ github.base_ref || github.ref_name }}
           ALLOW_INCREASE: ${{ contains(github.event.pull_request.labels.*.name, 'rules-change') }}
         run: |
           options=()
           if [ "$ALLOW_INCREASE" = true ]; then options=(--allow-increase); fi
-          scripts/rules.sh --all --base "$BASE" "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/check.sh --only rules "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
