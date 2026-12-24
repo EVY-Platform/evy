@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use evy_contracts::Outcome::Completed;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{ApprovalKey, ApprovalView, Command, Event, OwnerDecision, RuntimeState};
+use evy_host::api::{
+    ApprovalKey, ApprovalView, Command, Event, OwnerDecision, RuntimeState, WaitingPrompt,
+};
 use evy_host::config::{HostConfig, Settings};
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
 use evy_host::engine::{Clock, ClockHand, Engine, EngineHandle, EngineParts, Observed};
@@ -180,10 +182,10 @@ impl Host {
             .await
             .expect("the runtime was not ready in time")
             .expect("engine gone");
-        self.send(Command::SendPrompt {
-            conversation_id: None,
-            text: case.owner.prompt.clone(),
-        });
+        self.send(Command::SendPrompt(WaitingPrompt::new(
+            None,
+            case.owner.prompt.clone(),
+        )));
         self.event("the turn streams", |e| matches!(e, Event::Chunk { .. }))
             .await;
         let session = self.handle.snapshot.borrow().runtime.session_id.clone();
