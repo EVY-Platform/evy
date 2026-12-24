@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use evy_contracts::fill;
 use serde_json::{Value, json};
 
 use std::collections::BTreeMap;
@@ -18,7 +19,6 @@ use super::*;
 use crate::config::Environment;
 use crate::config::endpoints::parse_ollama_origin;
 use crate::config::timing::millis;
-use crate::contracts::fill;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 

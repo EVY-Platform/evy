@@ -9,57 +9,16 @@
 //! has ended, rollback included, and stays there until the next switch starts.
 
 use anyhow::Result;
+use evy_contracts::runtime_names::RuntimeKind;
 
+use super::switch_state::Switch;
 use super::{AfterStop, Core, Runtime, StartReason, TaskMsg};
-use crate::api::{SwitchStatus, SwitchStep};
+use crate::api::SwitchStep;
 use crate::channel;
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
-use crate::runtime::install::ProgressSink;
-use crate::runtime_names::RuntimeKind;
+use crate::runtime::install::progress::ProgressSink;
 use crate::store::settings_keys;
-
-pub(super) struct Switch {
-    pub from: RuntimeKind,
-    pub to: RuntimeKind,
-    pub step: SwitchStep,
-    pub started_at_ms: i64,
-    pub prepare_op: u64,
-    /// Why the switch is rolling back; published by [`Switch::ended`].
-    pub error: Option<String>,
-}
-
-impl Switch {
-    /// While the switch runs: never an error, since the app reads an error as "the switch is
-    /// over" and unlocks the switcher.
-    pub(super) fn status(&self) -> SwitchStatus {
-        SwitchStatus {
-            from: self.from,
-            to: self.to,
-            step: self.step,
-            started_at_ms: self.started_at_ms,
-            error: None,
-        }
-    }
-
-    /// Once the switch has ended (failed, rollback done): with its error.
-    pub(super) fn ended(self) -> SwitchStatus {
-        let status = self.status();
-        SwitchStatus {
-            error: self.error,
-            ..status
-        }
-    }
-
-    /// Prompts are refused from Drain on.
-    pub(super) fn admission_closed(&self) -> bool {
-        self.step != SwitchStep::Prepare
-    }
-
-    pub(super) fn draining(&self) -> bool {
-        self.step == SwitchStep::Drain
-    }
-}
 
 impl Core {
     /// Prepare: checks the target's settings and prepares it in a task, while the current runtime

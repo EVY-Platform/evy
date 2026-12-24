@@ -19,7 +19,7 @@ from pathlib import Path
 WIRE = json.loads((Path(os.environ["EVY_HOOK_FIXTURES"]) / "wire.json").read_text())
 PLUGIN = Path(__file__).resolve().parent / "evy"
 KNOWN = {
-    "wire": {"about", "path", "environment", "token", "headers", "cases"},
+    "wire": {"about", "path", "environment", "token", "headers", "structured_content", "cases"},
     "case": {"name", "unset", "load", "steps"},
     "step": {"event", "request", "answer", "expect", "stderr"},
 }
@@ -209,7 +209,8 @@ def case_test(case):
     def test(self):
         self.assertLessEqual(set(case), KNOWN["case"])
         if case.get("load") == "fails":
-            with self.assertRaisesRegex(RuntimeError, "EVY_HOOK_URL and EVY_HOOK_TOKEN"):
+            names = WIRE["environment"]
+            with self.assertRaisesRegex(RuntimeError, f" {names['url']} and {names['token']}$"):
                 load(case.get("unset") or [])
             self.assertEqual(case["steps"], [])
             return

@@ -2,13 +2,16 @@
 # Run the code-quality checks CI runs, in parallel where they do not share a Cargo build, and
 # print one line per check: passed or failed, how many warnings, and where its log is.
 #
-#   scripts/check.sh [--changed]
+#   scripts/check.sh [--changed] [--base <ref>]
 #
 # Logs and results go to target/check under the repository root. The coverage report
 # is target/llvm-cov/html/index.html. The exit status is 1 when a check failed or did not run.
 #
-# --changed also checks the coverage of the lines this branch changes against the remote's
-# default branch (diff-cover).
+# --changed also checks the coverage of the lines this branch changes (diff-cover).
+#
+# That and the rules compare with <ref>, as CI does with the pull request's base. By default it is what
+# scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's
+# default branch.
 #
 # Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
 # A missing tool, a failed download or git hooks that are not installed (`prek install`) are errors:
@@ -54,7 +57,12 @@ passed() {
 
 rules() {
     scripts/rules-test.sh
-    scripts/rules.sh --all
+    scripts/rules.sh --all --base "$base"
+}
+
+layers() {
+    scripts/layers-test.sh
+    scripts/layers.sh
 }
 
 python_env() {
@@ -89,6 +97,7 @@ diff_cover() {
 group_quick() {
     run prek env SKIP=rules prek run --all-files --show-diff-on-failure &
     run rules rules &
+    run layers layers &
     run deny cargo deny --locked check &
     run audit-pins scripts/audit-pins.sh "$OUT/audit-pins" &
     run pi-hook scripts/pi-hook-check.sh "$OUT/pi-hook" &
@@ -120,7 +129,12 @@ changed=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --changed) changed=1 ;;
-        *) fail "usage: $0 [--changed]" ;;
+        --base)
+            [ $# -gt 1 ] || fail "usage: $0 [--changed] [--base <ref>]"
+            EVY_BASE=$2
+            shift
+            ;;
+        *) fail "usage: $0 [--changed] [--base <ref>]" ;;
     esac
     shift
 done
@@ -140,9 +154,7 @@ done
 . "$ROOT/scripts/versions.env"
 
 cd "$ROOT"
-if [ "$changed" = 1 ]; then
-    base=$(scripts/lib/base-branch.sh)
-fi
+base=$(EVY_BASE=${EVY_BASE:-} scripts/lib/base-branch.sh)
 
 scripts/lib/git-hooks.sh
 
@@ -150,7 +162,7 @@ scripts/fetch-classifier.sh
 
 mkdir -p "$OUT"
 rm -f "$OUT"/*.log "$OUT"/*.status
-echo "check: logs in $OUT"
+echo "check: comparing with $base, logs in $OUT"
 
 group_quick &
 group_build &

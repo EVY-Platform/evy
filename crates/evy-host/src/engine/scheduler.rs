@@ -3,35 +3,29 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use evy_contracts::record::ConversationBody;
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::{
+    Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
+};
+use evy_contracts::utc::format_utc_ms;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::switch_state::Switch;
+use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-
-use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState, ScheduleRank};
 use crate::channel;
 use crate::config::{Component, SchedulerSettings};
+use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
-use crate::record::{ConversationBody, new_id};
-use crate::runtime_names::RuntimeKind;
-use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
 use crate::store::Store;
 use crate::sync::{SchedulerOffer, SyncService};
 use crate::tools::{Change, Tool, ToolRequest};
-use crate::utc::format_utc_ms;
-
-pub(super) struct ScheduledTurn {
-    pub(super) occurrence: Occurrence,
-    pub(super) version: String,
-    /// Older due occurrences this run stands in for. They are skipped when it is claimed.
-    superseded: Vec<Occurrence>,
-    /// The dispatch is recorded and the prompt is going to the runtime.
-    pub(super) claimed: bool,
-}
 
 /// A scheduled turn for the engine to admit.
 pub(super) struct DueTurn {
@@ -146,10 +140,7 @@ impl Core {
                 .turn
                 .as_ref()
                 .is_none_or(|turn| turn.scheduled.as_ref().is_some_and(|run| !run.claimed))
-            && !self
-                .switch
-                .as_ref()
-                .is_some_and(super::switch::Switch::admission_closed)
+            && !self.switch.as_ref().is_some_and(Switch::admission_closed)
     }
 
     /// The local and remote hosts make the same choice from their current live offers. Wait for

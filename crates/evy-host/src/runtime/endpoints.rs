@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::contracts::{MCP, PREFLIGHT};
+use evy_contracts::{MCP, PREFLIGHT};
 
 /// A loopback address and the token it takes. `Debug` leaves the token out.
 #[derive(Clone, PartialEq, Eq)]

@@ -1,6 +1,7 @@
 use super::*;
-use crate::config::{Environment, Os, Settings};
-use crate::runtime_names::ToolGroup;
+use crate::config::{Environment, Settings};
+use evy_contracts::os::Os;
+use evy_contracts::runtime_names::ToolGroup;
 
 /// Overrides and what both profiles must then say.
 #[derive(serde::Deserialize)]

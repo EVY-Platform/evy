@@ -1,7 +1,8 @@
 //! The transcript: the rows of the open chat, how they are rebuilt, and how each is drawn.
 
+use evy_contracts::record::short_id;
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{ConversationTurn, ToolStatus, ToolView};
-use evy_host::runtime_names::RuntimeKind;
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString,
     Styled as _, WeakEntity, div, prelude::FluentBuilder as _, relative,
@@ -10,37 +11,9 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
+use super::state::Row;
 use super::{ChatView, content_max_width};
-use crate::format::short_id;
 use crate::settings::{ThemeSettings, current};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    Mine {
-        key: SharedString,
-        text: SharedString,
-        scheduled: bool,
-    },
-    /// A stored reply. `from` is the origin host's name when it came from another host.
-    Reply {
-        key: SharedString,
-        text: SharedString,
-        runtime: RuntimeKind,
-        from: Option<SharedString>,
-        tools: Vec<ToolView>,
-    },
-    /// The reply being streamed for the active turn. `replying` is false once it stopped or
-    /// failed (the partial text stays, without the in-progress tag).
-    Streaming {
-        text: SharedString,
-        runtime: RuntimeKind,
-        thinking: bool,
-        replying: bool,
-        tools: Vec<ToolView>,
-    },
-    /// Something went wrong with the active turn (not stored).
-    Notice { text: SharedString, error: bool },
-}
 
 impl ChatView {
     fn host_label(&self, origin: &str) -> Option<SharedString> {

@@ -15,16 +15,16 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
+use evy_contracts::SESSIONS;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde_json::{Map, Value, json};
 
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
-use crate::contracts::SESSIONS;
 use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
 use crate::runtime::endpoints::ToolEndpoint;
 use crate::runtime::native_tools;
-use crate::runtime_names::RuntimeKind;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =

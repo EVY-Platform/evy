@@ -1,5 +1,6 @@
 //! The question EVY asks above the composer, and how it is answered.
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::{ApprovalPrompt, choice_id};
 use evy_desktop::settings::desktop;
@@ -7,8 +8,7 @@ use evy_host::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, Command,
     Event, OwnerDecision, RuntimeState,
 };
-use evy_host::record::now_ms;
-use evy_host::runtime_names::RuntimeKind;
+use evy_host::fresh::now_ms;
 use gpui::{Entity, TestAppContext, VisualTestContext, Window, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::mpsc;

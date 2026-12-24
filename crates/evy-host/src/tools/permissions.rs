@@ -19,32 +19,17 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
+use evy_contracts::{Denial, Outcome, PREFLIGHT, Verb, denial};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{IngressSlot, Refused, read_body};
+use super::ingress::{IngressSlot, Refused, Stamp, hook_caller, read_body};
 use crate::config::{Component, ToolSettings};
-use crate::contracts::{Denial, Outcome, PREFLIGHT, Verb, denial};
 use crate::log::LogSink;
 
 /// The engine's end of the route: every authenticated, well-formed call, in arrival order.
 pub(crate) type PermissionReceiver = mpsc::Receiver<HookRequest>;
-
-/// What the engine had published when a request's token was checked, before its body was read.
-///
-/// The engine compares it with what it holds when it acts: a call authenticated under an older
-/// launch reaches nothing, and neither does a check from outside the turn or an attach from before
-/// the open. A report needs only its launch, so one that arrives after its turn still counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Stamp {
-    /// The launch the token was issued for.
-    pub launch: u64,
-    /// The generation of the turn whose prompt was streaming.
-    pub turn: Option<u64>,
-    /// The latest session open the engine started.
-    pub open: u64,
-}
 
 /// One call from a runtime's hook. The engine owns the decision and every effect of it.
 pub(crate) enum HookRequest {
@@ -212,7 +197,7 @@ impl Body {
 /// A request with an `Origin` header, a wrong token, an oversized or slow body, an unknown verb or
 /// an unknown field is refused with an HTTP error and reaches nothing.
 async fn permissions(State(state): State<PermissionState>, request: Request) -> Response {
-    let stamp = match super::hook_caller(&state.ingress, request.headers()) {
+    let stamp = match hook_caller(&state.ingress, request.headers()) {
         Ok(stamp) => stamp,
         Err(refused) => return state.refuse(&refused),
     };

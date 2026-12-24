@@ -2208,11 +2208,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "evy-contracts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "data-encoding",
+ "jiff 1.1.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "evy-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "evy-contracts",
  "evy-host",
  "gpui",
  "gpui-kit",
@@ -2233,6 +2247,7 @@ dependencies = [
  "axum",
  "clap",
  "data-encoding",
+ "evy-contracts",
  "evy-test-support",
  "frust-connectivity",
  "futures",

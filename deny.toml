@@ -34,7 +34,7 @@ ignore = true
 # the ones that matter.
 multiple-versions = "allow"
 wildcards = "deny"
-# The workspace's own path dependencies (evy-host, evy-test-support) have no version.
+# The workspace's own path dependencies (evy-contracts, evy-host, evy-test-support) have no version.
 allow-wildcard-paths = true
 deny = [
     { crate = "openssl-sys", reason = "EVY uses rustls only" },

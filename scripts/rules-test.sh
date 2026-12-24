@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test scripts/rules.sh, scripts/rules-change.sh and scripts/lib/git-hooks.sh on throwaway
+# Test scripts/rules.sh, scripts/rules-change.sh and the scripts in scripts/lib on throwaway
 # repositories: each rule must fire on its failing examples and nowhere else. No build, no network.
 #
 #   scripts/rules-test.sh
@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # A git hook that runs this must not point it at the real repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX EVY_BASE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 TMP=$(mktemp -d)
@@ -375,12 +375,25 @@ echo '#[cfg_attr(test, allow(dead_code, reason = "a"), expect(unused, reason = "
 printf '#[cfg_attr(\n    test,\n    derive(Debug)\n)]\nfn a() { b.expect("c"); allow(d); }\n' >src/d.rs
 git add -A
 expect "W3 split over lines" "src/a.rs:3 W3" --all
-grep -q 'W3: 4 more .*(#\[\(allow\|expect\)\] +2, #\[\(allow\|expect\)\] +2)' "$TMP/out" ||
+grep -q 'W3: 4 more .*(#\[allow\] +2, #\[expect\] +2)' "$TMP/out" ||
     flunk "W3 miscounts a split cfg_attr: $(cat "$TMP/out")"
 printf '#[expect(\n    dead_code,\n    reason = "a"\n)]\nfn a() {}\n#[allow(\n    unused,\n    reason = "a"\n)]\nfn b() {}\n' >src/a.rs
 rm src/b.rs src/c.rs
 expect "W3 split over lines" "src/a.rs:6 W3" --all
 grep -q 'W3: 2 more ' "$TMP/out" || flunk "W3 miscounts a split attribute: $(cat "$TMP/out")"
+
+
+# The kinds are listed in one order, whichever awk counts them.
+fresh
+allow a >src/a.rs
+echo '#[expect(dead_code, reason = "a")]' >>src/a.rs
+printf 'import a  # noqa: F401  (registers itself)\nb = 1  # type: ignore[assignment]  # the stub is wrong\n' >src/a.py
+printf '# Either failing is an error.\n# shellcheck disable=SC2015\na && b || c\n' >src/a.sh
+printf '// biome-ignore lint/style/useConst: assigned by the loader\nlet a = 1;\n' >src/a.ts
+git add -A
+expect "W3 every kind" "src/a.py:2 W3" --all
+grep -qF '(#[allow] +1, #[expect] +1, biome-ignore +1, noqa +1, shellcheck +1, type: ignore +1)' "$TMP/out" ||
+    flunk "W3 does not sort the kinds: $(cat "$TMP/out")"
 
 fresh
 mkdir -p crates/a/tests crates/a/src/bin
@@ -482,6 +495,46 @@ expect "outside" "" --files "$TMP/outside.rs" ignored.rs
 if scripts/rules.sh --files src/missing.rs 2>/dev/null; then flunk "a missing file passed"; fi
 if scripts/rules.sh --all --base no-such-ref 2>/dev/null; then flunk "a missing base passed"; fi
 
+# The base branch: main, with `one` on it, `two` on that, and `three` on that.
+based() {
+    tests=$((tests + 1))
+    local got
+    got=$(scripts/lib/base-branch.sh 2>&1) || true
+    [ "$got" = "$2" ] || flunk "the base of $1: expected $2, got $got"
+}
+push() { git update-ref "refs/remotes/origin/$1" HEAD; }
+fresh
+based "the default branch" origin/main
+git checkout -q -b one
+commit one
+based "a branch on the default branch" origin/main
+push one
+based "the same once pushed" origin/main
+git checkout -q -b two
+based "a stacked branch without commits" origin/one
+lines 1001 'use a::b;' >src/a.rs
+commit two
+based "a stacked branch" origin/one
+push two
+based "the same once pushed" origin/one
+git checkout -q -b three
+commit three
+push three
+based "a branch on two others" origin/two
+lines 1002 'use a::b;' >src/a.rs
+expect "S2 in a stacked branch" "src/a.rs:1002 S2" --all
+git checkout -q -f two
+based "a branch that has another on it" origin/one
+git checkout -q --detach three
+based "a commit without its branch" origin/two
+export EVY_BASE=origin/one
+based "a branch with a base by name" origin/one
+export EVY_BASE=no-such-ref
+based "a base that does not exist" "EVY_BASE is not a commit: no-such-ref"
+unset EVY_BASE
+git update-ref refs/remotes/origin/main three
+based "a branch that is merged" origin/main
+
 # B3
 tests=$((tests + 1))
 fresh
@@ -542,7 +595,7 @@ done
 printf 'COVERAGE_FLOOR=90\nPREK_VERSION=2\n' >scripts/versions.env
 change "a floor" "scripts/versions.env"
 for file in clippy.toml rustfmt.toml deny.toml scripts/rules.sh scripts/rules-test.sh scripts/new.sh \
-    scripts/lib/new.awk scripts/check.sh .claude/new new.toml a/b/clippy.toml a/ruff.toml \
+    scripts/lib/new.awk scripts/check.sh scripts/layers.sh scripts/layers.json .claude/new new.toml a/b/clippy.toml a/ruff.toml \
     .claude/settings.json .claude/hooks/a.sh AGENTS.md CLAUDE.md docs/rules.md .github/dependabot.yml \
     ruff.toml biome.json rust-toolchain.toml .cargo/config.toml crates/a/.cargo/config.toml .config/nextest.toml; do
     mkdir -p "$(dirname "$file")"
@@ -618,4 +671,4 @@ states S2 "a file" "$(sed -nE 's/^MAX_FILE_LINES=([0-9]+)$/\1/p' scripts/rules.s
     echo "rules-test: $failures failures" >&2
     exit 1
 }
-echo "rules-test: $tests tests passed"
+echo "rules-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"

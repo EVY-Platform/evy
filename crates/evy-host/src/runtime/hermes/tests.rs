@@ -2,14 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
+use evy_contracts::runtime_names::ToolGroup;
 use serde_json::{Value, json};
 
 use super::import::{import_spec, message_uid};
 use super::*;
+use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{KillsGroup, in_install, started};
-use crate::runtime_names::{BrowserTarget, ToolGroup};
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
@@ -188,7 +189,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn config_in(root: &Path) -> HostConfig {
-    HostConfig::new(&FX.host.name, root, BrowserTarget::idle(root))
+    HostConfig::new(&FX.host.name, root, idle_target(root))
 }
 
 fn adapter(root: &Path) -> HermesAdapter {

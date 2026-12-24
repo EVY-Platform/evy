@@ -6,18 +6,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+use evy_contracts::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody};
+use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
+use evy_contracts::{ACP, PREFLIGHT, Verb, fill};
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
     ApprovalView, AuditView, Command, Event, HistoryRequest, OwnerDecision, RuntimeState, ToolView,
 };
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::{ACP, PREFLIGHT, fill};
 use evy_host::engine::{EngineHandle, PermissionRecords, Projected};
+use evy_host::fresh::now_ms;
 use evy_host::log::{LogLevel, LogLine};
-use evy_host::record::{ConversationBody, Record, RecordKind, ToolActivity, TurnBody, now_ms};
+use evy_host::runtime::browser::idle_target;
 use evy_host::runtime::endpoints::HookEndpoint;
-use evy_host::runtime_names::{BrowserTarget, RUNTIMES, RuntimeKind};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -101,17 +103,15 @@ async fn answer(
     if !authorized {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let [attach, check, _] = PREFLIGHT.verbs();
     let verb = request[&PREFLIGHT.envelope.verb].as_str();
-    if verb == Some(attach)
+    if verb == Some(Verb::Attach.as_str())
         && let Some(session) = request["session_id"].as_str()
     {
         state.attached.lock().unwrap().push(session.to_owned());
         return axum::Json(serde_json::json!({})).into_response();
     }
-    if verb == Some(check) {
-        let reason =
-            evy_host::contracts::denial(evy_host::contracts::Denial::NoActiveTurn.as_str());
+    if verb == Some(Verb::Check.as_str()) {
+        let reason = evy_contracts::denial(evy_contracts::Denial::NoActiveTurn.as_str());
         return axum::Json(serde_json::json!({"decision": "deny", "reason": reason}))
             .into_response();
     }
@@ -465,7 +465,7 @@ pub(crate) fn live_settings() -> Settings {
 /// A host whose browser tools attach to no browser: the owner's own is never a test's, and only
 /// `live_browser` names another, a throwaway one.
 fn isolated(name: &str, data_dir: &Path) -> HostConfig {
-    HostConfig::new(name, data_dir, BrowserTarget::idle(data_dir))
+    HostConfig::new(name, data_dir, idle_target(data_dir))
 }
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),

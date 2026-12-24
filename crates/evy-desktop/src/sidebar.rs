@@ -4,7 +4,7 @@
 //! from a list reply. The root view sets the width.
 
 use evy_host::api::{ConversationSummary, HistoryRequest};
-use evy_host::record::now_ms;
+use evy_host::fresh::now_ms;
 use gpui::{
     Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,

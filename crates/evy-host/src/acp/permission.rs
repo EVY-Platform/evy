@@ -420,7 +420,7 @@ fn preview(call: &ShownCall) -> String {
 
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
     let result = RequestPermissionResponse::new(outcome);
-    json!({"jsonrpc": crate::contracts::RPC.jsonrpc, "id": id, "result": result})
+    json!({"jsonrpc": evy_contracts::RPC.jsonrpc, "id": id, "result": result})
 }
 
 pub(super) fn cancelled(id: &Value) -> Value {

@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use evy_contracts::record::{Record, short_id};
+use evy_contracts::{CloseCode, SYNC};
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
     Connection, ConnectionError, ReadExactError, RecvStream, SendStream, VarInt, presets,
@@ -31,10 +33,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus};
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
-use crate::contracts::{CloseCode, SYNC};
+use crate::fresh::now_ms;
 use crate::host_rank::HostRank;
 use crate::log::LogSink;
-use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -824,7 +825,7 @@ impl Shared {
                 InsertOutcome::Duplicate => {}
                 InsertOutcome::Gap { expected } => bail!(
                     "gap from {}: got #{seq}, expected #{expected}; resyncing from cursors",
-                    short(&origin)
+                    short_id(&origin)
                 ),
             }
         }
@@ -894,7 +895,7 @@ pub struct SchedulerOffer {
     pub seen: BTreeMap<String, String>,
 }
 
-/// On the wire: a `u32` big-endian length and JSON, at most `contracts::SYNC.max_frame_bytes`.
+/// On the wire: a `u32` big-endian length and JSON, at most `evy_contracts::SYNC.max_frame_bytes`.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Frame {
@@ -957,10 +958,6 @@ fn parse_id(id: &str) -> Result<EndpointId> {
     id.trim()
         .parse::<EndpointId>()
         .map_err(|e| anyhow!("{id:?} is not a host ID: {e}"))
-}
-
-fn short(id: &str) -> &str {
-    crate::config::short_id(id)
 }
 
 fn closed_error(conn: &Connection, error: anyhow::Error) -> anyhow::Error {

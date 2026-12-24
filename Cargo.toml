@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/evy-host", "crates/evy-desktop", "crates/test-support"]
+members = ["crates/evy-contracts", "crates/evy-host", "crates/evy-desktop", "crates/test-support"]
 # So a bare `cargo build` here makes the app as shipped: `test-support` turns on the host's test seams.
-default-members = ["crates/evy-host", "crates/evy-desktop"]
+default-members = ["crates/evy-contracts", "crates/evy-host", "crates/evy-desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ rust-version = "1.100"
 
 # Shared dependency versions. Member crates only say `{ workspace = true }` (plus extra features).
 [workspace.dependencies]
+evy-contracts = { path = "crates/evy-contracts" }
 evy-host = { path = "crates/evy-host" }
 evy-test-support = { path = "crates/test-support" }
 

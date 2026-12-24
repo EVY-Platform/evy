@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use evy_contracts::{OLLAMA, fill};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
@@ -21,7 +22,6 @@ use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
-use crate::contracts::{OLLAMA, fill};
 use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{
     Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,

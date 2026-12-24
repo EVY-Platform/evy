@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::config::{Component, HostConfig, short_id};
+use crate::config::{Component, HostConfig};
 use crate::log::LogSink;
 use crate::store::Store;
 use crate::sync::SyncService;
+use evy_contracts::record::short_id;
 
 pub(super) struct PeerBook {
     store: Arc<Store>,

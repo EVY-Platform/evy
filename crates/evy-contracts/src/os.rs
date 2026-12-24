@@ -7,7 +7,7 @@
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
-crate::contracts::wire_enum! {
+crate::wire_enum! {
     /// The wire name is the config and fixture key.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub enum Os {

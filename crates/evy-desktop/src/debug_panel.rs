@@ -4,13 +4,14 @@
 
 use std::collections::VecDeque;
 
+use evy_contracts::record::short_id;
 use evy_host::api::{
     Command, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState, ScheduleRank,
     SwitchStep,
 };
+use evy_host::fresh::now_ms;
 use evy_host::host_rank::{Connectivity, NetworkInterface};
 use evy_host::log::{LogLevel, LogLine};
-use evy_host::record::now_ms;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
@@ -28,7 +29,7 @@ use gpui_kit::component::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
-use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
+use crate::format::{clock, duration_ms, thousands, timestamp};
 use crate::gone;
 use crate::settings::{AppAction, DesktopSettings, current};
 

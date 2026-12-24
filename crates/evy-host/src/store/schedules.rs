@@ -1,176 +1,16 @@
 //! Immutable schedule revisions and occurrence events share the normal replicated log.
 //! SQL projects them in deterministic order, including histories received after a partition.
 
-use std::sync::LazyLock;
-
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+use evy_contracts::record::{ConversationBody, Record, RecordKind};
+use evy_contracts::schedule::{Occurrence, Recurrence, Run, RunState, Schedule, ScheduleStatus};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::{Store, append_conversation_if_absent, append_in};
-use crate::contracts::{SCHEDULES_SQL, wire_name};
-use crate::record::{ConversationBody, Record, RecordKind, new_id};
-use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule, ScheduleStatus};
-
-const SCHEDULE_QUERIES_SQL: &str =
-    include_str!("../../../../config/contracts/schedule-queries.sql");
-pub(crate) static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
-    ScheduleQueries::parse(SCHEDULE_QUERIES_SQL)
-        .and_then(|queries| queries.validate().map(|()| queries))
-        .unwrap_or_else(|e| {
-            panic!("packaged config/contracts/schedule-queries.sql is invalid: {e:#}")
-        })
-});
-
-/// `config/contracts/schedule-queries.sql`: rank-sensitive statements, by `-- name:`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ScheduleQueries {
-    pub upsert_attempt: String,
-    pub upsert_run: String,
-    pub queued_for_schedule: String,
-    pub requested_runs: String,
-    pub attempt_open: String,
-    pub open_attempts: String,
-}
-
-impl ScheduleQueries {
-    fn parse(text: &str) -> Result<Self> {
-        let mut queries = serde_json::Map::new();
-        let mut current: Option<(String, String)> = None;
-        for line in text.lines() {
-            if let Some(name) = line.strip_prefix("-- name:") {
-                if let Some((name, sql)) = current.take() {
-                    queries.insert(name, sql.trim().into());
-                }
-                let name = name.trim().to_owned();
-                if queries.contains_key(&name) {
-                    bail!("query {name} is defined twice");
-                }
-                current = Some((name, String::new()));
-            } else if let Some((_, sql)) = current.as_mut() {
-                sql.push_str(line);
-                sql.push('\n');
-            }
-        }
-        if let Some((name, sql)) = current {
-            queries.insert(name, sql.trim().into());
-        }
-        Ok(serde_json::from_value(serde_json::Value::Object(queries))?)
-    }
-
-    fn validate(&self) -> Result<()> {
-        let queued = format!("rank={REQUESTED}");
-        for (name, sql) in [
-            ("schedules.sql", SCHEDULES_SQL),
-            ("queued_for_schedule", self.queued_for_schedule.as_str()),
-            ("requested_runs", self.requested_runs.as_str()),
-        ] {
-            ensure!(
-                sql.contains(&queued),
-                "{name} must spell a queued run as {queued} to use the partial index"
-            );
-        }
-        let active = format!("'{}'", wire_name(&ScheduleStatus::Active));
-        ensure!(
-            self.requested_runs.contains(&active),
-            "requested_runs must filter on the {active} status"
-        );
-        Ok(())
-    }
-}
-
-pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Result<()> {
-    ensure!(
-        schedule.revision > 0 && i64::try_from(schedule.revision).is_ok(),
-        "invalid schedule revision"
-    );
-    ensure!(
-        !schedule.id.is_empty()
-            && !schedule.version.is_empty()
-            && !schedule.conversation_id.is_empty(),
-        "missing schedule identity"
-    );
-    ensure!(
-        !schedule.prompt.trim().is_empty(),
-        "schedule prompt is empty"
-    );
-    schedule.recurrence.validate()?;
-    tx.execute(
-        "INSERT INTO schedules (id,version,revision,removed,body) VALUES (?1,?2,?3,?4,?5)
-         ON CONFLICT(id) DO UPDATE SET version=excluded.version, revision=excluded.revision,
-            removed=excluded.removed, body=excluded.body
-         WHERE (excluded.removed,excluded.revision,excluded.version) >
-               (schedules.removed,schedules.revision,schedules.version)",
-        params![
-            schedule.id,
-            schedule.version,
-            schedule.revision as i64,
-            schedule.status == ScheduleStatus::Removed,
-            serde_json::to_string(schedule)?
-        ],
-    )?;
-    Ok(())
-}
-
-/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
-/// `rank=0` so they can use the partial index.
-const REQUESTED: u8 = 0;
-
-/// From here up, the occurrence reached a runtime.
-const STARTED: u8 = 2;
-
-// The strongest evidence wins. A reported completion is authoritative even when a different
-// partition marked a dispatch interrupted or skipped. Ties use an immutable event ID.
-fn precedence(state: &RunState) -> u8 {
-    match state {
-        RunState::Requested => REQUESTED,
-        RunState::Skipped => 1,
-        RunState::Started => STARTED,
-        RunState::Interrupted => 3,
-        RunState::Failed { .. } => 4,
-        RunState::Completed { .. } => 5,
-    }
-}
-
-pub(super) fn project_run(tx: &Transaction<'_>, record: &Record, event: &RunEvent) -> Result<()> {
-    let run = &event.run;
-    ensure!(
-        record.origin == run.host
-            && !run.version.is_empty()
-            && !run.occurrence.schedule_id.is_empty(),
-        "invalid scheduled run identity"
-    );
-    let occurrence = serde_json::to_string(&run.occurrence)?;
-    let rank = precedence(&run.state);
-    let turn_id = if let RunState::Completed { turn_id } = &run.state {
-        tx.execute(
-            "INSERT INTO schedule_results (turn_id,occurrence) VALUES (?1,?2)",
-            params![turn_id, occurrence],
-        )?;
-        Some(turn_id)
-    } else {
-        None
-    };
-    if rank >= STARTED {
-        tx.execute(
-            &SCHEDULE_QUERIES.upsert_attempt,
-            params![occurrence, run.version, run.host, rank],
-        )?;
-    }
-    tx.execute(
-        &SCHEDULE_QUERIES.upsert_run,
-        params![
-            occurrence,
-            rank,
-            event.id,
-            serde_json::to_string(run)?,
-            turn_id
-        ],
-    )?;
-    Ok(())
-}
+use super::Store;
+use super::log::{append_conversation_if_absent, append_in, append_run, finish_in};
+use super::projection::{SCHEDULE_QUERIES, STARTED};
+use crate::fresh::new_id;
 
 fn get_body<T: DeserializeOwned>(conn: &Connection, sql: &str, id: &str) -> Result<Option<T>> {
     let body: Option<String> = conn.query_row(sql, [id], |row| row.get(0)).optional()?;
@@ -239,33 +79,6 @@ fn save_revision(
     Ok((schedule, records))
 }
 
-fn append_run(
-    tx: &Transaction<'_>,
-    origin: &str,
-    occurrence: &Occurrence,
-    version: &str,
-    state: RunState,
-    now: i64,
-) -> Result<Record> {
-    let event = RunEvent {
-        id: new_id(),
-        run: Run {
-            occurrence: occurrence.clone(),
-            version: version.into(),
-            host: origin.into(),
-            state,
-            at_ms: now,
-        },
-    };
-    append_in(
-        tx,
-        origin,
-        RecordKind::Run,
-        &event.id,
-        serde_json::to_value(&event)?,
-    )
-}
-
 fn eligible(
     tx: &Transaction<'_>,
     occurrence: &Occurrence,
@@ -314,29 +127,6 @@ fn open_in(
         None => state != RunState::Started || occurrence.manual_id.is_none(),
     };
     if !admissible {
-        return Ok(None);
-    }
-    Ok(Some(append_run(
-        tx, origin, occurrence, version, state, now,
-    )?))
-}
-
-/// Terminal reports refer to a local dispatch. An observer's newer pause or another host's
-/// completion must not discard evidence of what this host already sent to its runtime.
-pub(super) fn finish_in(
-    tx: &Transaction<'_>,
-    origin: &str,
-    occurrence: &Occurrence,
-    version: &str,
-    state: RunState,
-    now: i64,
-) -> Result<Option<Record>> {
-    let open: bool = tx.query_row(
-        &SCHEDULE_QUERIES.attempt_open,
-        params![serde_json::to_string(occurrence)?, version, origin, STARTED],
-        |row| row.get(0),
-    )?;
-    if !open {
         return Ok(None);
     }
     Ok(Some(append_run(
@@ -620,7 +410,7 @@ struct ScheduledTurnFixture {
 }
 
 #[cfg(test)]
-static TEST_FX: LazyLock<TestFixture> = LazyLock::new(|| {
+static TEST_FX: std::sync::LazyLock<TestFixture> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../config/fixtures/host/schedules.json"
     ))
@@ -637,7 +427,7 @@ impl Store {
             created_at_ms: h.created_at_ms,
         };
         let recurrence = Recurrence {
-            frequency: crate::schedule::Frequency::Hourly,
+            frequency: evy_contracts::schedule::Frequency::Hourly,
             start_local: h.start_local.clone(),
             timezone: h.timezone.clone(),
         };
@@ -655,29 +445,10 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::TurnBody;
-    use crate::runtime_names::RuntimeKind;
-    use crate::schedule::Frequency;
     use crate::store::InsertOutcome;
-
-    #[test]
-    fn named_queries_reject_unknown_missing_and_repeated_names() {
-        let text = SCHEDULE_QUERIES_SQL;
-        assert!(ScheduleQueries::parse(text).is_ok());
-        let extra = format!("{text}\n-- name: surprise\nSELECT 1\n");
-        assert!(ScheduleQueries::parse(&extra).is_err());
-        let repeated = format!("{text}\n-- name: open_attempts\nSELECT 1\n");
-        assert!(ScheduleQueries::parse(&repeated).is_err());
-        let missing = text.replace("-- name: open_attempts", "-- open attempts");
-        assert!(ScheduleQueries::parse(&missing).is_err());
-    }
-
-    #[test]
-    fn queued_runs_share_the_index_predicate() {
-        let mut queries = ScheduleQueries::parse(SCHEDULE_QUERIES_SQL).unwrap();
-        queries.requested_runs = queries.requested_runs.replace("rank=0", "rank<1");
-        assert!(queries.validate().is_err());
-    }
+    use evy_contracts::record::TurnBody;
+    use evy_contracts::runtime_names::RuntimeKind;
+    use evy_contracts::schedule::Frequency;
 
     fn fx() -> &'static TestFixture {
         &TEST_FX
@@ -814,7 +585,7 @@ mod tests {
     fn finish(store: &Store, origin: &str, s: &Schedule, due: &Occurrence) {
         let t = &fx().scheduled_turn;
         let turn = TurnBody {
-            id: crate::contracts::fill(&t.id, &[("origin", origin)]),
+            id: evy_contracts::fill(&t.id, &[("origin", origin)]),
             conversation_id: s.conversation_id.clone(),
             parent_turn_id: None,
             runtime: RuntimeKind::Pi,

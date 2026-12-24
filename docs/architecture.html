@@ -133,7 +133,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 
 <section id="components">
   <h2>Components</h2>
-  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles runtime installs and processes, Ollama and peer connections. The diagram shows the default local setup with EVY's hooks.</p>
+  <p>The app is three crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. <code>evy-contracts</code> has the contracts, records and names both use, and imports neither. <code>scripts/layers.json</code> gives the order of the host's modules, lowest first. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles runtime installs and processes, Ollama and peer connections. The diagram shows the default local setup with EVY's hooks.</p>
   <figure>
     <div class="scroll diagram">
       <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot, and sends history requests that the engine's history worker answers with one reply each. The engine schedules turns, decides permissions and drives the store, sync service, model manager and runtime adapters. Intent extraction runs on every interactive turn that uses a native tool. Runtimes use MCP for time and schedules. EVY's hooks call the private permissions route. Outside the process are the Pi and Hermes processes with EVY's hooks, Ollama, the data folder with the chat store and the permission store, and another EVY host.">
@@ -297,6 +297,15 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>File</th><th>Responsibility</th></tr></thead>
       <tbody>
+        <tr><th scope="rowgroup" colspan="2">crates/evy-contracts/src/ · Contracts, records and names</th></tr>
+        <tr><td><a href="../crates/evy-contracts/src/lib.rs"><code>lib.rs</code></a></td><td>Typed resources for protocols, sessions, storage and the permission route.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/runtime_names.rs"><code>runtime_names.rs</code></a></td><td>What the host calls the runtimes, their tool groups and the browsers, with the facts of each runtime and how both name an MCP server's tools.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/record.rs"><code>record.rs</code></a></td><td>Record types, the tool calls saved with a turn, decoding, short IDs and conversation titles.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/schedule.rs"><code>schedule.rs</code></a></td><td>The schedule contract, local recurrence rules, UTC occurrences and run states.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/utc.rs"><code>utc.rs</code></a></td><td>Epoch milliseconds as UTC text.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/os.rs"><code>os.rs</code></a></td><td>The systems EVY runs on, and a value for each.</td></tr>
+      </tbody>
+      <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Host and engine</th></tr>
         <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td></tr>
         <tr><td><a href="../crates/evy-host/src/log.rs"><code>log.rs</code></a></td><td>The host log: its lines and the sink every part writes them to.</td></tr>
@@ -304,7 +313,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/text.rs"><code>text.rs</code></a></td><td>Cutting text at a byte limit.</td></tr>
         <tr><td><a href="../crates/evy-host/src/disk.rs"><code>disk.rs</code></a></td><td>Makes a file created in or renamed into a folder survive a power loss, and removes a file that may be gone already.</td></tr>
         <tr><td><a href="../crates/evy-host/src/channel.rs"><code>channel.rs</code></a></td><td>Sends to a reader that may have stopped and wants nothing more.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/utc.rs"><code>utc.rs</code></a></td><td>Epoch milliseconds as UTC text.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/fresh.rs"><code>fresh.rs</code></a></td><td>What is new at each call: the time, IDs and secrets.</td></tr>
         <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types, and what the chat shows of a tool call. Imports the agent's and the runtime's descriptions from <code>acp.rs</code> and <code>runtime/mod.rs</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, snapshots and shutdown.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/parts.rs"><code>engine/parts.rs</code></a></td><td>The parts an engine is started with, and the test-only knobs and observations.</td></tr>
@@ -312,33 +321,40 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the saved peer list and of sync's allowlist.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/turn_state.rs"><code>engine/turn_state.rs</code></a></td><td>Where a turn is, how it ends and the schedule occurrence it runs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, the due turn, missed runs, claims and recovery.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/clock.rs"><code>engine/clock.rs</code></a></td><td>The engine's one source of time. Tests move it forward instead of waiting.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/records.rs"><code>engine/records.rs</code></a></td><td>Read-only view of the permission records, built only for tests.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/switch.rs"><code>engine/switch.rs</code></a></td><td>Runtime preparation, draining, launch, commit and rollback.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/switch_state.rs"><code>engine/switch_state.rs</code></a></td><td>The runtime switch in progress.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/approval.rs"><code>engine/approval.rs</code></a></td><td>Hook checks and reports, questions, native permission requests, intent and their lifetime within a turn.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/approval/models.rs"><code>engine/approval/models.rs</code></a></td><td>The local models' jobs for a turn's checks: reading the request, naming page subjects and scoring.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/approval/native.rs"><code>engine/approval/native.rs</code></a></td><td>Answers the questions a runtime asks through ACP, with the narrowest option each decision may pick.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/approval/view.rs"><code>engine/approval/view.rs</code></a></td><td>Builds the owner's question from an operation or a runtime request: wording, previews and choices.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/launched.rs"><code>engine/launched.rs</code></a></td><td>One launch as its hook sees it: its sessions, its allowed calls and the count of a turn's tool calls.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/texts.rs"><code>engine/texts.rs</code></a></td><td>What the engine tells the owner in its own words.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/scripts.rs"><code>engine/scripts.rs</code></a></td><td>Scripted answers in place of the local models, built only for tests.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/policy.rs"><code>engine/policy.rs</code></a></td><td>The assessment of an operation, grants and the decision rules.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/policy/operation.rs"><code>engine/policy/operation.rs</code></a></td><td>One operation: its verified facts and the turn it belongs to.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/policy/table.rs"><code>engine/policy/table.rs</code></a></td><td>The labels and the packaged decision table.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/facts.rs"><code>engine/facts.rs</code></a></td><td>Turns a native tool call into policy facts.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/facts/contract.rs"><code>engine/facts/contract.rs</code></a></td><td>The packaged tool facts and their rules.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/grants.rs"><code>engine/grants.rs</code></a></td><td>The permission store and its contract: saved permissions and revocation.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/operations.rs"><code>engine/operations.rs</code></a></td><td>Operation records, dispatch, outcomes, restart recovery and history.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/audit.rs"><code>engine/audit.rs</code></a></td><td>The rows of the permission history: who decided and why.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent.rs"><code>engine/intent.rs</code></a></td><td>Owner intent candidates and their checks.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/contract.rs"><code>engine/intent/contract.rs</code></a></td><td>The prompts, reply schemas and limits of the two local-model questions.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/coverage.rs"><code>engine/intent/coverage.rs</code></a></td><td>Matches the owner's request with an operation's verified facts.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama intent extractor.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>The CatBoost classifier worker that scores every native operation, and its startup.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/classifier/heads.rs"><code>engine/classifier/heads.rs</code></a></td><td>The four heads, what scores them, and why they may not load.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings, cached sessions and the history reads the UI gets.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/store/log.rs"><code>store/log.rs</code></a></td><td>Appends records and reads the cursors of the log.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/store/projection.rs"><code>store/projection.rs</code></a></td><td>Projects schedule and run records into their tables.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results, with their named queries.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>schedule.rs</code></a></td><td>The schedule contract, local recurrence rules, UTC occurrences and run states.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/record.rs"><code>record.rs</code></a></td><td>Record types, the tool calls saved with a turn, decoding, IDs and conversation titles.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/tools/ingress.rs"><code>tools/ingress.rs</code></a></td><td>What both routes check before a request counts: the caller, its token, its size and the active turn.</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td><td>The private <code>/permissions</code> route: <code>attach</code>, <code>check</code> and <code>report</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout, and what the agent says of itself.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td><td>Validates <code>session/request_permission</code> and guarantees one answer.</td></tr>
@@ -346,7 +362,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td></tr>
       </tbody>
       <tbody>
-        <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Configuration and contracts</th></tr>
+        <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Configuration</th></tr>
         <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings, renders <code>.env.example</code> and defines <code>HostConfig</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/data_dir.rs"><code>config/data_dir.rs</code></a></td><td>The data folder: its paths, the single-process lock and the host key.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td></tr>
@@ -355,12 +371,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations and retry delays.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/limits.rs"><code>config/limits.rs</code></a></td><td>Component limits and the lower memory threshold.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/operational.rs"><code>config/operational.rs</code></a></td><td>Maps timings and limits to components and defines log sources.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a></td><td>Typed resources for protocols, sessions, storage and the permission route. Imports nothing else of the crate.</td></tr>
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Runtimes</th></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, runtime descriptions, session ID checks and the history an import writes.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime_names.rs"><code>runtime_names.rs</code></a></td><td>What the host calls the runtimes, their tool groups and the browsers, with the facts of each runtime and how both name an MCP server's tools.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/files.rs"><code>runtime/files.rs</code></a></td><td>Atomic writes of the files EVY generates.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/endpoints.rs"><code>runtime/endpoints.rs</code></a></td><td>Where a launch reaches EVY's tools and its permission route, with that launch's credential.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a></td><td>Downloads pinned toolchains and runtimes, checks their hashes, installs them into digest-named folders and finds an intact install.</td></tr>
@@ -391,12 +405,14 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-desktop/src/chat_view/header.rs"><code>chat_view/header.rs</code></a></td><td>Title, status line, runtime switcher and the panel toggles.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/transcript.rs"><code>chat_view/transcript.rs</code></a></td><td>Messages, tool activity and the streaming reply.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/approval.rs"><code>chat_view/approval.rs</code></a></td><td>Permission questions.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/chat_view/question.rs"><code>chat_view/question.rs</code></a></td><td>What a permission question asks and what I answered, without its drawing.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/chat_view/permissions.rs"><code>chat_view/permissions.rs</code></a></td><td>The permissions panel: remembered permissions and the permission history.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/chat_view/state.rs"><code>chat_view/state.rs</code></a></td><td>The transcript's rows and the state of the permissions panel.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/sidebar.rs"><code>sidebar.rs</code></a></td><td>Conversation list and its history requests, new chat and sidebar sizing.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/history.rs"><code>history.rs</code></a></td><td>History request helpers, the read loop and the one-in-flight, generation-checked request state both views share.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/gone.rs"><code>gone.rs</code></a></td><td>Commands to an engine, and updates to a view, that may already be gone.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/debug_panel.rs"><code>debug_panel.rs</code></a></td><td>Host rank and resource readings, runtime and model status, peers, store counts and logs.</td></tr>
-        <tr><td><a href="../crates/evy-desktop/src/format.rs"><code>format.rs</code></a></td><td>Shared time, duration, number and ID formatting.</td></tr>
+        <tr><td><a href="../crates/evy-desktop/src/format.rs"><code>format.rs</code></a></td><td>Shared time, duration and number formatting.</td></tr>
         <tr><td><a href="../crates/evy-desktop/src/theme.rs"><code>theme.rs</code></a></td><td>Applies the configured palette to the app.</td></tr>
       </tbody>
       <tbody>
@@ -428,7 +444,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
     </table>
   </div>
-  <p><code>config/contracts/</code> holds the contracts that something besides Rust reads (the training scripts, SQL and owner-facing text), including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema and the classifier pins. <code>config/runtimes/</code> holds the pinned downloads (<a href="../config/runtimes/toolchain.json"><code>toolchain.json</code></a>, <code>pi/install.json</code>, <code>hermes/install.json</code>) and profile templates, and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the browser server's tools, the hook files and the environment a command runs with. Names and constants only Rust uses (JSON-RPC codes, ACP methods, the sync wire format, record limits, Unix modes, enum spellings) are typed constants in <a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a>. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
+  <p><code>config/contracts/</code> holds the contracts that something besides Rust reads (the training scripts, SQL and owner-facing text), including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema and the classifier pins. <code>config/runtimes/</code> holds the pinned downloads (<a href="../config/runtimes/toolchain.json"><code>toolchain.json</code></a>, <code>pi/install.json</code>, <code>hermes/install.json</code>) and profile templates, and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the browser server's tools, the hook files and the environment a command runs with. Names and constants only Rust uses (JSON-RPC codes, ACP methods, the sync wire format, record limits, Unix modes, enum spellings) are typed constants in <a href="../crates/evy-contracts/src/lib.rs"><code>evy-contracts/src/lib.rs</code></a>. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
 </section>
 
 <section id="data">
@@ -1167,7 +1183,7 @@ stateDiagram-v2
     </table>
   </div>
   <h3 id="limits">Timeouts and limits</h3>
-  <p>The <a href="#configuration">packaged settings</a> supply the timing and resource limits. Each duration below is its own setting in <a href="../config/timing.json"><code>timing.json</code></a>, under the component named in the last column. Frame and record sizes are constants in <a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a>. The last column links to the code that uses each value.</p>
+  <p>The <a href="#configuration">packaged settings</a> supply the timing and resource limits. Each duration below is its own setting in <a href="../config/timing.json"><code>timing.json</code></a>, under the component named in the last column. Frame and record sizes are constants in <a href="../crates/evy-contracts/src/lib.rs"><code>evy-contracts/src/lib.rs</code></a>. The last column links to the code that uses each value.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>Limit</th><th>Value</th><th>Where</th></tr></thead>
@@ -1190,7 +1206,7 @@ stateDiagram-v2
         <tr><td>Recorded tool calls per turn · each input or output</td><td class="n">32 · 32 KiB</td><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a>, <a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td></tr>
         <tr><td>Sync dial attempt · backoff</td><td class="n">2 s · 250 ms to 5 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>
         <tr><td>Sync handshake · grace per shutdown step</td><td class="n">10 s · 3 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>
-        <tr><td>Sync frame · record body · backlog page</td><td class="n">8 MiB · 4 MiB · 200</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a>, <a href="../crates/evy-host/src/record.rs"><code>record.rs</code></a></td></tr>
+        <tr><td>Sync frame · record body · backlog page</td><td class="n">8 MiB · 4 MiB · 200</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a>, <a href="../crates/evy-contracts/src/record.rs"><code>record.rs</code></a></td></tr>
         <tr><td>Ollama status calls · pull idle</td><td class="n">5 s · 120 s</td><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td></tr>
         <tr><td>Ollama startup deadline · startup poll</td><td class="n">15 s · 250 ms</td><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td></tr>
         <tr><td>Quit cap in the window</td><td class="n">20 s</td><td><a href="../crates/evy-desktop/src/app_view.rs"><code>app_view.rs</code></a></td></tr>
@@ -1210,7 +1226,7 @@ stateDiagram-v2
       <thead><tr><th>File</th><th>What it exercises</th><th>Extra requirements</th></tr></thead>
       <tbody>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>evy-host/src/host_rank.rs</code></a></td><td>Memory thresholds, network cost, CPU availability and tie-breaking.</td><td>None</td></tr>
-        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>evy-host/src/schedule.rs</code></a>, <a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a>, <a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Clock changes, elections, revisions, claims and competing results after a partition.</td><td>None</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/schedule.rs"><code>evy-contracts/src/schedule.rs</code></a>, <a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a>, <a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Clock changes, elections, revisions, claims and competing results after a partition.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>evy-host/src/runtime/install.rs</code></a>, <a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a>, <a href="../crates/evy-host/src/runtime/marks.rs"><code>runtime/marks.rs</code></a>, <a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Install pins and identities, hash mismatches, interrupted installs, process groups and records, what commands leave running, profile rendering and session identity. The installer tests serve small archives from a local server.</td><td>Loopback</td></tr>
         <tr><td><a href="../crates/evy-host/tests/configuration.rs"><code>evy-host/tests/configuration.rs</code></a></td><td>Defaults, injected overrides, the environment example and validation before startup.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/constant_policy.rs"><code>evy-host/tests/constant_policy.rs</code></a></td><td>Checks source and scripts for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values.</td><td>None</td></tr>

@@ -9,7 +9,7 @@ use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{fill, load, placeholders, wire_name};
+use crate::{fill, load, placeholders, wire_name};
 
 const SCHEDULES_JSON: &str = include_str!("../../../config/contracts/schedules.json");
 pub(crate) static SCHEDULES: LazyLock<SchedulesContract> = LazyLock::new(|| {
@@ -112,13 +112,13 @@ impl Recurrence {
         Ok((start, zone))
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.parsed().map(|_| ())
     }
 
     /// Earliest UTC instant strictly later than `after_ms`. Nonexistent recurring wall times are
     /// skipped. Hourly schedules visit both instants in a repeated hour. Other rules use the first.
-    pub(crate) fn next_after(&self, after_ms: i64) -> Result<Option<i64>> {
+    pub fn next_after(&self, after_ms: i64) -> Result<Option<i64>> {
         let (start, zone) = self.parsed()?;
         let interval = match self.frequency {
             Frequency::Once => {
@@ -175,7 +175,7 @@ impl Recurrence {
 
 /// The IANA zone named exactly `name` (case included) in the time zone database bundled into the
 /// binary, so every host reads the same rules whatever its system has installed.
-pub(crate) fn time_zone(name: &str) -> Option<TimeZone> {
+pub fn time_zone(name: &str) -> Option<TimeZone> {
     TimeZoneDatabase::bundled()
         .get(name)
         .ok()
@@ -237,7 +237,7 @@ impl Occurrence {
         }
     }
 
-    pub(crate) fn prompt_text(&self, text: &str) -> String {
+    pub fn prompt_text(&self, text: &str) -> String {
         SCHEDULES.prompt(&crate::utc::format_utc_ms(self.due_ms), text)
     }
 }

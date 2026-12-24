@@ -72,10 +72,6 @@ pub fn timestamp(ms: i64, now_ms: i64) -> String {
         .replace("{ago}", &ago(ms, now_ms))
 }
 
-pub fn short_id(id: &str) -> &str {
-    evy_host::config::short_id(id)
-}
-
 pub fn thousands(n: u64) -> String {
     let grouping = &formatting().thousands;
     let digits = n.to_string();

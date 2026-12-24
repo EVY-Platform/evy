@@ -12,11 +12,14 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use data_encoding::HEXLOWER;
+use evy_contracts::load;
+use evy_contracts::os::Os;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,13 +27,12 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
+pub mod progress;
 
-use crate::config::{InstallSettings, Os, Settings};
-use crate::contracts::load;
+use crate::config::{InstallSettings, Settings};
 use crate::digest::sha256_hex;
 use crate::runtime::files::{path_text, write_atomic};
-use crate::runtime_names::RuntimeKind;
-use std::fmt;
+use progress::ProgressSink;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
@@ -381,7 +383,7 @@ impl Plan {
             };
             let url = match platform_name {
                 Some(platform_name) => {
-                    crate::contracts::fill(&archive.url, &[("platform", platform_name)])
+                    evy_contracts::fill(&archive.url, &[("platform", platform_name)])
                 }
                 None => archive.url.clone(),
             };
@@ -539,7 +541,7 @@ impl Installed {
     /// Fails if a placeholder is left.
     pub(crate) fn fill(&self, template: &str, extra: &[(&str, &str)]) -> Result<String> {
         let text = self.values.fill(template)?;
-        let text = crate::contracts::fill(&text, extra);
+        let text = evy_contracts::fill(&text, extra);
         for (name, _) in extra {
             ensure!(
                 !text.contains(&format!("{{{name}}}")),
@@ -697,7 +699,7 @@ impl Installer {
             write_atomic(Path::new(&path), text.as_bytes()).unwrap();
             if matches!(check, Check::Program { .. }) {
                 use std::os::unix::fs::PermissionsExt as _;
-                let mode = crate::contracts::FILES.private_dir_mode;
+                let mode = evy_contracts::FILES.private_dir_mode;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
             }
         }
@@ -1086,7 +1088,7 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
                 .permissions()
                 .mode();
             ensure!(
-                Path::new(&path).is_file() && mode & crate::contracts::FILES.executable_bits != 0,
+                Path::new(&path).is_file() && mode & evy_contracts::FILES.executable_bits != 0,
                 "{label}: {path} cannot be executed"
             );
         }
@@ -1171,7 +1173,7 @@ fn make_writable(dir: &Path) {
     if let Ok(meta) = dir.symlink_metadata()
         && meta.is_dir()
     {
-        let mode = meta.permissions().mode() | crate::contracts::FILES.private_dir_mode;
+        let mode = meta.permissions().mode() | evy_contracts::FILES.private_dir_mode;
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the removal that follows reports a folder that stayed read-only"
@@ -1201,47 +1203,6 @@ async fn lock(path: &Path) -> Result<std::fs::File> {
     })
     .await
     .context("waiting for the installs lock")?
-}
-
-/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
-/// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
-#[derive(Clone)]
-pub struct ProgressSink {
-    f: Option<Arc<dyn Fn(String) + Send + Sync>>,
-}
-
-impl ProgressSink {
-    pub fn new(f: impl Fn(String) + Send + Sync + 'static) -> Self {
-        ProgressSink {
-            f: Some(Arc::new(f)),
-        }
-    }
-
-    pub fn discard() -> Self {
-        ProgressSink { f: None }
-    }
-
-    pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (
-            ProgressSink::new(move |s| {
-                crate::channel::tell(&tx, s);
-            }),
-            rx,
-        )
-    }
-
-    pub fn report(&self, step: impl Into<String>) {
-        if let Some(f) = &self.f {
-            f(step.into());
-        }
-    }
-}
-
-impl fmt::Debug for ProgressSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ProgressSink")
-    }
 }
 
 #[cfg(test)]

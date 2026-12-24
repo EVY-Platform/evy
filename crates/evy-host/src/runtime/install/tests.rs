@@ -10,11 +10,11 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 
+use evy_contracts::fill;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 use super::*;
-use crate::contracts::fill;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -504,7 +504,7 @@ async fn a_changed_install_is_refused_before_activation() {
         .ensure(&plan, &ProgressSink::discard())
         .await
         .unwrap();
-    let plain = std::fs::Permissions::from_mode(crate::contracts::FILES.private_mode);
+    let plain = std::fs::Permissions::from_mode(evy_contracts::FILES.private_mode);
     std::fs::set_permissions(dir.join("tool/bin/tool"), plain).unwrap();
     let error = installer.locate(&plan).unwrap_err().to_string();
     assert!(error.contains(message("not_executable")), "{error}");

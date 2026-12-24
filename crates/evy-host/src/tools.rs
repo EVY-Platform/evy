@@ -2,32 +2,30 @@
 //! permission route beside it ([`permissions`]). The two share one loopback listener and the
 //! active turn, and nothing else: each has its own route and its own credentials.
 
+pub(crate) mod ingress;
 pub(crate) mod permissions;
 
-use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::body::{Bytes, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::ScheduleStatus;
+use evy_contracts::{APP_VERSION, MCP, McpTool, RPC, ToolAction};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use self::permissions::{PermissionReceiver, PermissionState, Stamp};
+use self::ingress::{IngressSlot, Stamp, bearer, read_body, refuse_browser, same_secret};
+use self::permissions::{PermissionReceiver, PermissionState};
 use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Component, Settings, ToolSettings};
-use crate::contracts::{APP_VERSION, MCP, McpTool, PREFLIGHT, RPC, ToolAction};
+use crate::fresh::secret;
 use crate::log::LogSink;
-use crate::record::secret;
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
-use crate::runtime_names::RuntimeKind;
-use crate::schedule::ScheduleStatus;
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
@@ -64,72 +62,6 @@ pub(crate) struct ToolServer {
     ingress: IngressSlot,
     /// Dropping the server closes both routes.
     _stop: DropGuard,
-}
-
-/// What both routes stamp a request with when it arrives, as the engine published it.
-type IngressSlot = Arc<Mutex<Ingress>>;
-
-#[derive(Default)]
-struct Ingress {
-    /// The token of the launch whose hook may call the permission route. Never one of the
-    /// MCP credentials.
-    token: Option<String>,
-    stamp: Stamp,
-    /// The reasons the permission route logged a refusal for since that launch started.
-    refused: HashSet<&'static str>,
-}
-
-/// A request refused before anything acts on it.
-struct Refused {
-    status: StatusCode,
-    /// The reason word the permission route logs.
-    why: &'static str,
-}
-
-/// The stamp of a hook whose token the `Authorization` header carries, compared without
-/// stopping at the first difference.
-fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, Refused> {
-    refuse_browser(headers).map_err(|status| Refused {
-        status,
-        why: "browser_origin",
-    })?;
-    let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
-    let ingress = ingress.lock().expect("ingress lock");
-    match (candidate, &ingress.token) {
-        (Some(candidate), Some(token)) if same_secret(candidate, token) => Ok(ingress.stamp),
-        _ => Err(Refused {
-            status: StatusCode::UNAUTHORIZED,
-            why: "wrong_token",
-        }),
-    }
-}
-
-/// Only native clients can call either route: a request from a browser page is refused before
-/// its credential is looked at.
-fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
-    if headers.contains_key(header::ORIGIN) {
-        Err(StatusCode::FORBIDDEN)
-    } else {
-        Ok(())
-    }
-}
-
-fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix(scheme)?
-        .strip_prefix(' ')
-}
-
-fn same_secret(candidate: &str, expected: &str) -> bool {
-    candidate.len() == expected.len()
-        && candidate
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0, |difference, (a, b)| difference | (a ^ b))
-            == 0
 }
 
 impl ToolServer {
@@ -367,21 +299,6 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
 }
 
-/// The whole request body, within `limit` bytes and `wait`.
-async fn read_body(request: Request, limit: usize, wait: Duration) -> Result<Bytes, Refused> {
-    match tokio::time::timeout(wait, to_bytes(request.into_body(), limit)).await {
-        Ok(Ok(body)) => Ok(body),
-        Ok(Err(_)) => Err(Refused {
-            status: StatusCode::PAYLOAD_TOO_LARGE,
-            why: "oversized",
-        }),
-        Err(_) => Err(Refused {
-            status: StatusCode::REQUEST_TIMEOUT,
-            why: "slow_body",
-        }),
-    }
-}
-
 fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
         .into_response()
@@ -452,6 +369,7 @@ fn tool_list() -> Vec<Value> {
 mod tests {
     use std::sync::LazyLock;
 
+    use axum::http::header;
     use serde::Deserialize;
 
     use super::*;

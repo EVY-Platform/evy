@@ -4,8 +4,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use evy_contracts::FILES;
 
-use crate::contracts::FILES;
 use crate::disk::sync_dir;
 
 pub(crate) fn path_text(path: &Path) -> Result<&str> {

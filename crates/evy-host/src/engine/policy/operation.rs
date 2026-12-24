@@ -2,10 +2,10 @@
 //! to. Nothing here decides: the labels, the grants and the rules are in [`super`].
 
 use anyhow::{Result, anyhow, bail, ensure};
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::policy::table::{Audience, EffectKind};
-use crate::runtime_names::RuntimeKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::config::HostConfig;
-use crate::runtime_names::BrowserTarget;
+use crate::runtime::browser::idle_target;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +95,7 @@ fn layout_paths() {
         HostConfig::new(
             case.host_name.as_str(),
             &case.data_dir,
-            BrowserTarget::idle(&case.data_dir)
+            idle_target(&case.data_dir)
         )
         .layout(),
         l
@@ -206,7 +206,10 @@ fn secret_key_round_trips_with_mode_0600() {
     assert_eq!(id.len(), case.hex_chars);
     assert_eq!(id, created.public().to_string());
     assert_eq!(id.parse::<iroh::EndpointId>().unwrap(), created.public());
-    assert_eq!(Some(short_id(&id)), id.get(..case.short_id_chars));
+    assert_eq!(
+        Some(evy_contracts::record::short_id(&id)),
+        id.get(..case.short_id_chars)
+    );
 }
 
 #[test]

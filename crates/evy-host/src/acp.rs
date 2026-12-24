@@ -26,6 +26,8 @@ use agent_client_protocol_schema::v1::{
     SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use evy_contracts::record::ToolActivity;
+use evy_contracts::{ACP, APP_VERSION, RPC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -35,9 +37,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::channel;
 use crate::config::{AcpSettings, Component};
-use crate::contracts::{ACP, APP_VERSION, RPC};
 use crate::log::LogSink;
-use crate::record::ToolActivity;
 use crate::text::clip;
 
 pub use permission::{
@@ -110,7 +110,7 @@ pub struct AcpConnection {
     log: LogSink,
 }
 
-/// Connections opened so far in this process; ids count from `contracts::ACP.first_connection_id`.
+/// Connections opened so far in this process; ids count from `evy_contracts::ACP.first_connection_id`.
 static CONNECTIONS_OPENED: LazyLock<AtomicU64> = LazyLock::new(AtomicU64::default);
 
 /// State shared between the public API (which registers requests) and the dispatcher (which

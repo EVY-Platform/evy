@@ -6,7 +6,7 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, SessionNotification, SessionUpdate, TextContent, ToolCall,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
-use evy_host::contracts::{ACP, RPC};
+use evy_contracts::{ACP, RPC};
 use serde::Serialize;
 use serde_json::{Value, json};
 

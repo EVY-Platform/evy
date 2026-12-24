@@ -10,13 +10,16 @@
 //! `approval.rs` and `hooks.rs`.
 
 mod approval;
+pub(crate) mod audit;
 mod classifier;
 mod clock;
+mod data_folder;
 pub(crate) mod facts;
 pub(crate) mod grants;
 mod history;
 mod hooks;
 pub(crate) mod intent;
+mod launched;
 pub(crate) mod operations;
 mod parts;
 mod peers;
@@ -28,8 +31,10 @@ mod scheduler;
 pub mod scripts;
 mod supervise;
 mod switch;
+mod switch_state;
 mod texts;
 mod turn;
+mod turn_state;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -55,6 +60,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
+use evy_contracts::record::Record;
+use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
 use iroh::SecretKey;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -64,21 +71,20 @@ use tokio::time::Instant;
 use crate::acp::{AcpConnection, PromptStream, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
-use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of, short_id};
+use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
-use crate::record::Record;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
-use crate::runtime_names::RuntimeKind;
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
+use evy_contracts::record::short_id;
 
-/// The embedded resources of the engine's private modules, for `contracts::force_all`.
+/// The embedded resources of the engine's private modules, for the test that loads them all.
 #[cfg(test)]
 pub(crate) fn force_contracts() {
     use std::sync::LazyLock;
@@ -86,7 +92,7 @@ pub(crate) fn force_contracts() {
     LazyLock::force(&grants::PERMISSION_STORE);
     LazyLock::force(&intent::contract::INTENT);
     LazyLock::force(&intent::contract::PAGE_SUBJECT);
-    LazyLock::force(&facts::TOOL_FACTS);
+    LazyLock::force(&facts::contract::TOOL_FACTS);
     LazyLock::force(&TEXT);
     classifier::force_contracts();
 }
@@ -96,7 +102,7 @@ use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
 use supervise::{AfterStop, Runtime, StartReason};
-use switch::Switch;
+use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
 
@@ -240,7 +246,7 @@ fn start_inner<T>(
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
-    let layout = data_folder(&mut config)?;
+    let layout = data_folder::create(&mut config)?;
     let lock = layout.lock()?;
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
     let saved = saved_runtime(&store)?;
@@ -518,7 +524,7 @@ pub(crate) struct Core {
     permission_requests: PermissionReceiver,
     approvals: approval::Services,
     /// The hook of the launch that is running or starting.
-    launched: Option<hooks::Launched>,
+    launched: Option<launched::Launched>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
@@ -1141,66 +1147,4 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 
 fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
-}
-
-/// Creates the data folder and its folders, and names it in `config` by its real path from then
-/// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should
-/// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
-/// each workspace two names: the one EVY decides on, and the real one the runtimes work in and
-/// every open file reports, which EVY would then take for outside it.
-/// The folder may not exist before this, so it is created first.
-fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
-    config.data_dir = std::path::absolute(&config.data_dir)
-        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
-    config.layout().create_dirs()?;
-    config.data_dir = std::fs::canonicalize(&config.data_dir)
-        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
-    Ok(config.layout())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::hermes::HermesAdapter;
-    use crate::runtime::pi::PiAdapter;
-
-    fn fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/operational.json"
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_data_folder_under_a_link_is_named_by_its_real_path() {
-        let names = &fixture()["linked_data_dir"];
-        let name = |key: &str| names[key].as_str().unwrap().to_owned();
-        let tmp = tempfile::tempdir().unwrap();
-        let top = std::fs::canonicalize(tmp.path()).unwrap();
-        let real = top.join(name("real"));
-        std::fs::create_dir(&real).unwrap();
-        std::os::unix::fs::symlink(&real, top.join(name("link"))).unwrap();
-        let named = top.join(name("link")).join(name("data_dir"));
-        let mut config = HostConfig::new(
-            "linked",
-            &named,
-            crate::runtime_names::BrowserTarget::idle(&named),
-        );
-
-        let layout = data_folder(&mut config).unwrap();
-        let data = real.join(name("data_dir"));
-        assert_eq!(config.data_dir, data);
-        assert_eq!(layout, config.layout());
-        for workspace in [layout.pi_workspace(), layout.hermes_workspace()] {
-            assert!(workspace.starts_with(&data), "{}", workspace.display());
-            assert_eq!(std::fs::canonicalize(&workspace).unwrap(), workspace);
-        }
-        let pi = PiAdapter::new(&config).describe();
-        let hermes = HermesAdapter::new(&config).describe();
-        assert_eq!(pi.session_cwd, layout.pi_workspace().display().to_string());
-        assert_eq!(
-            hermes.session_cwd,
-            layout.hermes_workspace().display().to_string()
-        );
-    }
 }

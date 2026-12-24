@@ -7,12 +7,12 @@
 
 use std::sync::LazyLock;
 
+use evy_contracts::{ACP, fill};
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::config::HostConfig;
-use evy_host::contracts::{ACP, fill};
 use evy_host::log::LogSink;
 use evy_host::runtime::hermes::HermesAdapter;
-use evy_host::runtime::install::ProgressSink;
+use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter};
 use evy_test_support::processes::RuntimeGuard;
@@ -205,7 +205,7 @@ fn turn(user: &str, assistant: &str) -> HistoryTurn {
         turn_id: uuid::Uuid::now_v7().to_string(),
         user_text: user.into(),
         assistant_text: assistant.into(),
-        completed_at_ms: evy_host::record::now_ms(),
+        completed_at_ms: evy_host::fresh::now_ms(),
     }
 }
 

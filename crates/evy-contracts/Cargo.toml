@@ -1,0 +1,23 @@
+[package]
+name = "evy-contracts"
+description = "What EVY's crates agree on: fixed contracts, record types and shared names, with no behaviour"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# The leaf of the workspace: it depends on no other crate of it, so Cargo refuses an import back up.
+[dependencies]
+anyhow.workspace = true
+data-encoding.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

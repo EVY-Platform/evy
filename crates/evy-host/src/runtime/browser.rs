@@ -13,18 +13,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use evy_contracts::load;
+use evy_contracts::os::Os;
+use evy_contracts::runtime_names::{
+    Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::{HostConfig, Os};
-use crate::contracts::load;
+use crate::config::HostConfig;
 use crate::runtime::files::path_text;
 use crate::runtime::install::app::AppRecipe;
-use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan, ProgressSink};
+use crate::runtime::install::progress::ProgressSink;
+use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
 use crate::runtime::native_tools;
-use crate::runtime_names::{
-    Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
-};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
@@ -258,15 +260,13 @@ pub(crate) fn is_server_tool(tool: &str) -> bool {
     CATALOG.is_server_tool(tool)
 }
 
-impl BrowserTarget {
-    /// A profile no browser runs on: the browser server starts and can attach to nothing.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn idle(data_dir: &Path) -> BrowserTarget {
-        BrowserTarget::Profile(BrowserChoice {
-            browser: CATALOG.preference[0],
-            user_data_dir: data_dir.join(&CATALOG.placeholders.user_data_dir),
-        })
-    }
+/// A profile no browser runs on: the browser server starts and can attach to nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub fn idle_target(data_dir: &Path) -> BrowserTarget {
+    BrowserTarget::Profile(BrowserChoice {
+        browser: CATALOG.preference[0],
+        user_data_dir: data_dir.join(&CATALOG.placeholders.user_data_dir),
+    })
 }
 
 /// The default browser `default_id` when it is supported, else the first of the preference,
@@ -278,7 +278,7 @@ fn choose(
     installed: impl Fn(&Path) -> bool,
 ) -> Option<BrowserChoice> {
     let fill = |template: &str| {
-        crate::contracts::fill(template, &[(CATALOG.placeholders.home.as_str(), home)])
+        evy_contracts::fill(template, &[(CATALOG.placeholders.home.as_str(), home)])
     };
     let by_default = default_id.and_then(|id| {
         CATALOG.browsers.iter().find_map(|(browser, entry)| {
@@ -329,7 +329,7 @@ async fn ask(probe: &DefaultProbe, home: &str, installer: &Installer) -> Option<
     let program = probe.program.iter().find(|p| p.is_file())?;
     let mut argv = vec![path_text(program).ok()?.to_owned()];
     let home_value = [(CATALOG.placeholders.home.as_str(), home)];
-    argv.extend((probe.args.iter()).map(|a| crate::contracts::fill(a, &home_value)));
+    argv.extend((probe.args.iter()).map(|a| evy_contracts::fill(a, &home_value)));
     let output = (installer.default_browser(&argv, Path::new(home)).await).ok()?;
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -371,7 +371,7 @@ impl AppInstall {
     fn destination(&self, host: &HostEnvironment) -> Result<PathBuf> {
         let home = owner_home(host)?;
         let home = [(CATALOG.placeholders.home.as_str(), path_text(&home)?)];
-        Ok(crate::contracts::fill(&self.app.destination, &home).into())
+        Ok(evy_contracts::fill(&self.app.destination, &home).into())
     }
 }
 
@@ -452,7 +452,7 @@ fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer
         .map(|a| installed.fill(a, &[]))
         .collect::<Result<Vec<_>>>()?;
     args.extend(rules.args.iter().map(|a| {
-        crate::contracts::fill(a, &[(CATALOG.placeholders.user_data_dir.as_str(), profile)])
+        evy_contracts::fill(a, &[(CATALOG.placeholders.user_data_dir.as_str(), profile)])
     }));
     Ok(BrowserServer {
         name: entry.server.clone(),
@@ -559,7 +559,7 @@ pub(crate) fn macos_app() -> &'static AppRecipe {
 pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
     let plan = servers_plan().unwrap();
     let installed = Installed::unchecked(plan, &plan.dir(installs)).unwrap();
-    let BrowserTarget::Profile(choice) = BrowserTarget::idle(installs) else {
+    let BrowserTarget::Profile(choice) = idle_target(installs) else {
         unreachable!("a profile")
     };
     server(&choice, &installed).unwrap()
@@ -672,7 +672,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_browser_one_is_installed_and_chosen() {
-        let BrowserTarget::Profile(choice) = BrowserTarget::idle(Path::new("data")) else {
+        let BrowserTarget::Profile(choice) = idle_target(Path::new("data")) else {
             panic!("a profile");
         };
         for os in Os::ALL {
@@ -761,7 +761,7 @@ mod tests {
             args.extend(f.server.trailing_args.iter().cloned());
             let choice = BrowserChoice {
                 browser: case.browser,
-                user_data_dir: PathBuf::from(crate::contracts::fill(
+                user_data_dir: PathBuf::from(evy_contracts::fill(
                     &CATALOG.browsers[&case.browser].user_data_dir[&case.os],
                     &[(CATALOG.placeholders.home.as_str(), f.home.as_str())],
                 )),
@@ -791,7 +791,7 @@ mod tests {
     #[tokio::test]
     async fn a_start_uses_what_its_prepare_found_while_the_server_is_there() {
         let dir = tempfile::tempdir().unwrap();
-        let config = HostConfig::new("browser", dir.path(), BrowserTarget::idle(dir.path()));
+        let config = HostConfig::new("browser", dir.path(), idle_target(dir.path()));
         let installer = Installer::new(
             dir.path(),
             &config.settings,

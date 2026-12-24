@@ -11,12 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use evy_contracts::load;
+use evy_contracts::os::Os;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Contract, Head, LoadError, features};
-use crate::config::Os;
-use crate::contracts::load;
+use super::features;
+use super::heads::{Contract, Head, LoadError};
 use crate::digest::sha256_hex;
 use crate::engine::classifier::features::{FeatureKind, PERMISSION_FEATURES};
 

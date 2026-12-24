@@ -15,25 +15,26 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use evy_contracts::PI_SESSION;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
-use crate::contracts::PI_SESSION;
+use crate::fresh::now_ms;
 use crate::log::LogSink;
-use crate::record::now_ms;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
-use crate::runtime::install::{self, Installed, Installer, ProgressSink};
+use crate::runtime::install::progress::ProgressSink;
+use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
     profiles, valid_session_id,
 };
-use crate::runtime_names::RuntimeKind;
 
 /// The `launch` section of `config/runtimes/pi/install.json`. Templates may name the install's
 /// values, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent directory), `{launcher}` (what pi-acp

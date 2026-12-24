@@ -13,13 +13,13 @@ use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use evy_contracts::Denial;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde_json::Value;
 
-use super::{PathRules, TOOL_FACTS, ToolRule};
-use crate::contracts::Denial;
+use super::contract::{PathRules, TOOL_FACTS, ToolRule};
 use crate::digest::sha256_hex_read;
 use crate::engine::policy::table::EffectKind;
-use crate::runtime_names::RuntimeKind;
 
 /// What one launch's file tools resolve paths against.
 #[derive(Clone, Debug)]

@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::config::HostRankSettings;
 use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
-use crate::record::now_ms;
+use crate::fresh::now_ms;
 
 /// Field order is preference order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

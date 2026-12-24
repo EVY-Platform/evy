@@ -17,6 +17,7 @@ async-trait.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
 data-encoding.workspace = true
+evy-contracts.workspace = true
 frust-connectivity.workspace = true
 futures.workspace = true
 iroh.workspace = true

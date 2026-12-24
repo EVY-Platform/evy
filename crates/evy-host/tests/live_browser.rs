@@ -11,10 +11,10 @@
 
 use std::sync::Arc;
 
+use evy_contracts::record::TurnBody;
+use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
 use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
-use evy_host::record::TurnBody;
-use evy_host::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::store::Store;
 use serde_json::Value;
 

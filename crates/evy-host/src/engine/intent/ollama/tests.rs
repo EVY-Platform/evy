@@ -194,7 +194,7 @@ fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
     let env = Environment::empty()
         .with(name(EnvTarget::OllamaUrl), endpoint)
         .with(name(EnvTarget::Model), &FX.fake.agent_model);
-    Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
+    Settings::resolve_with(evy_contracts::os::Os::current().unwrap(), &env, |o| {
         if let Some(timeout) = timeout {
             o.timing.intent.timeout = timeout;
             o.timing.page_subject.timeout = timeout;

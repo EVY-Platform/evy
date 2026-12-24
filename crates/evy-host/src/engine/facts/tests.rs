@@ -2,6 +2,7 @@ use super::fixture::{self, fixture_paths};
 use super::*;
 use crate::engine::policy::table::{AccessLabel, ActionLabel, Risk};
 use crate::engine::policy::{Operation, TurnContext, assess};
+use evy_contracts::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/tool-facts.json`.
 #[derive(Deserialize)]
@@ -107,30 +108,6 @@ fn derived(case: &Case) -> Derived {
     fixture::derived(case.runtime, request, &pages, &FX.subjects)
 }
 
-/// A nature the decision table does not know is an error when the facts load, never a
-/// resource nobody ruled on.
-#[test]
-fn tool_facts_name_only_what_the_decision_table_rules_on() {
-    let with = |change: &dyn Fn(&mut Value)| {
-        let mut facts: Value = serde_json::from_str(TOOL_FACTS_JSON).unwrap();
-        change(&mut facts);
-        serde_json::from_value::<ToolFacts>(facts)
-            .unwrap()
-            .validate()
-    };
-    with(&|_| {}).unwrap();
-    for part in ["files", "shell", "browser"] {
-        let unknown = with(&|facts| facts[part]["nature"] = Value::from("nothing"));
-        assert!(unknown.is_err(), "{part}");
-    }
-    let missing = with(&|facts| {
-        let subjects = facts["browser"]["subjects"].as_object_mut().unwrap();
-        let first = subjects.keys().next().unwrap().clone();
-        subjects.remove(&first);
-    });
-    assert!(missing.is_err());
-}
-
 /// The runtimes' tool groups (`config/runtimes/native_tools.json`) and the tools EVY has
 /// facts for name the same tools: each group's tools have that group's route. The groups
 /// keep their own lists because the runtime's launch must not depend on the engine's facts
@@ -138,7 +115,7 @@ fn tool_facts_name_only_what_the_decision_table_rules_on() {
 #[test]
 fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
     use crate::runtime::native_tools::tools;
-    use crate::runtime_names::ToolGroup;
+    use evy_contracts::runtime_names::ToolGroup;
     let names = |names: Vec<String>| names.into_iter().collect::<BTreeSet<_>>();
     let group_of = |rule: &ToolRule| match rule {
         ToolRule::File { .. } => ToolGroup::Files,
@@ -290,6 +267,14 @@ fn tool_facts_a_listing_is_believed_only_when_whole() {
     for (why, reply) in &FX.pages.ambiguous {
         assert_eq!(Pages::from_listing(&reply.to_string()), None, "{why}");
     }
+}
+
+/// Pi's hook puts a server's structured content in this field, and its own suite holds it to that.
+#[test]
+fn tool_facts_a_listing_is_read_from_the_contracts_field() {
+    let field = evy_contracts::PREFLIGHT.report.structured_content.as_str();
+    let listing = serde_json::json!({ field: { "pages": [] } });
+    assert_eq!(listed(&listing), Pages::default());
 }
 
 #[test]

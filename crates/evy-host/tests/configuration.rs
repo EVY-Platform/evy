@@ -12,16 +12,18 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStringExt as _;
 
+use evy_contracts::os::{Os, PerOs};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, RuntimeState};
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
-use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
+use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::RuntimeAdapter;
+use evy_host::runtime::browser::idle_target;
 use evy_host::runtime::fake::FakeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
-use evy_host::runtime_names::{BrowserTarget, RuntimeKind};
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
 
@@ -225,7 +227,7 @@ async fn a_runtime_fails_to_start_on_settings_it_cannot_run_with() {
     for case in fixture().rejected_at_start {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("host");
-        let mut config = HostConfig::new("host", &dir, BrowserTarget::idle(&dir));
+        let mut config = HostConfig::new("host", &dir, idle_target(&dir));
         config.settings = std::sync::Arc::new(Settings::resolve(&env(&case.env)).unwrap());
         config.runtime = Some(case.runtime);
         let adapters: [std::sync::Arc<dyn RuntimeAdapter>; 2] = [
@@ -321,7 +323,7 @@ async fn invalid_config_creates_nothing() {
         std::sync::Arc::new(NoopModelManager::new()),
         SyncConfig::disabled(),
     );
-    let config = HostConfig::new(&fixture().invalid_name, &dir, BrowserTarget::idle(&dir));
+    let config = HostConfig::new(&fixture().invalid_name, &dir, idle_target(&dir));
     let err = Engine::start_with(config, parts).expect_err("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());

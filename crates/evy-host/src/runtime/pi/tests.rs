@@ -1,15 +1,15 @@
 use std::sync::LazyLock;
 
+use evy_contracts::fill;
+use evy_contracts::runtime_names::ToolGroup;
 use serde::Deserialize;
 
 use super::*;
+use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{in_install, started};
-use crate::runtime_names::{BrowserTarget, ToolGroup};
 use serde_json::json;
-
-use crate::contracts::fill;
 
 impl PiAdapter {
     fn launch_now(&self) -> LaunchGroups {
@@ -137,7 +137,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn config_in(root: &Path) -> HostConfig {
-    HostConfig::new(&FX.host.name, root, BrowserTarget::idle(root))
+    HostConfig::new(&FX.host.name, root, idle_target(root))
 }
 
 fn adapter() -> PiAdapter {

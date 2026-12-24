@@ -13,17 +13,18 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use evy_contracts::{Denial, wire_name};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Core;
-use super::facts::{self, Derived, Observation, PageQuery, Shown, TOOL_FACTS, ToolRule};
-use super::grants::{GrantId, NewGrant, PermissionStore};
-use super::hooks::{Allowed, CallState, Detail};
+use super::audit::{AuditReason, Code, Source};
+use super::facts::contract::{TOOL_FACTS, ToolRule};
+use super::facts::{self, Derived, Observation, PageQuery, Shown};
+use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
 use super::intent::{Candidates, IntentExtractor, PageNamer};
-use super::operations::{
-    AuditReason, Authority, Code, DispatchPermit, Event as Audit, Refusal, Source, Verdict,
-};
+use super::launched::{Allowed, Call, CallState, Detail};
+use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
     self, Basis, Category, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
 };
@@ -33,11 +34,11 @@ use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
-use crate::contracts::{Denial, wire_name};
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
+use crate::fresh::new_id;
 use crate::log::LogSink;
-use crate::record::new_id;
-use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest, Stamp};
+use crate::tools::ingress::Stamp;
+use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest};
 
 mod models;
 mod native;
@@ -226,7 +227,7 @@ impl CheckedOp {
 }
 
 /// Where a waiting check is. Once answered it leaves the turn; an allowed one for its call's
-/// record ([`super::hooks::Call`]).
+/// record ([`Call`]).
 enum OpState {
     /// Waiting for intent extraction, or for the page's subject, before deciding.
     Held,
@@ -279,40 +280,6 @@ fn edit_asked_about(
         _ => false,
     };
     call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
-}
-
-impl Audit {
-    fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
-        Audit {
-            kind: None,
-            category,
-            source,
-            verdict,
-            reason: Some(reason),
-            check: None,
-        }
-    }
-
-    /// A denial without a question: by the owner's own words when they prohibited it, else by
-    /// policy.
-    fn denied(category: Category, reason: AuditReason) -> Audit {
-        let source = match reason {
-            AuditReason::Policy(Reason::OwnerProhibited) => Source::OwnerRequest,
-            _ => Source::Policy,
-        };
-        Audit::decided(category, source, Verdict::Denied, reason)
-    }
-
-    fn prompted(check: &Check, verdict: Verdict) -> Audit {
-        Audit {
-            kind: Some(check.kind),
-            category: check.category.clone(),
-            source: Source::Prompt,
-            verdict,
-            reason: Some(AuditReason::Policy(check.reason)),
-            check: Some(check.source),
-        }
-    }
 }
 
 /// Opens the permission store and recovers it before the engine or its history reader sees it. A
@@ -870,7 +837,7 @@ impl Core {
     /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
     /// call's record until its report. Without a permit the operation is known in memory only.
     fn dispatch(&mut self, id: &str) {
-        let key = crate::record::secret();
+        let key = crate::fresh::secret();
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -900,7 +867,7 @@ impl Core {
             let context = entry.op.context();
             (context.generation, context.session.clone())
         };
-        let call = super::hooks::Call {
+        let call = Call {
             key,
             generation,
             session,
@@ -927,12 +894,12 @@ impl Core {
     /// One of EVY's own tools: it runs under its own MCP rules, so nothing is recorded here.
     /// The call is remembered until its report.
     fn allow_own(&mut self, request: &CheckRequest, reply: oneshot::Sender<CheckReply>) {
-        let key = crate::record::secret();
+        let key = crate::fresh::secret();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         turn.calls.allow(&request.tool_call_id);
-        let call = super::hooks::Call {
+        let call = Call {
             key: key.clone(),
             generation: turn.generation,
             session: request.session_id.clone(),

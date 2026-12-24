@@ -1,8 +1,8 @@
 # EVY
 
-A personal assistant that runs on the owner's computers. `crates/evy-host` is the headless host and
-`crates/evy-desktop` its GPUI app; the host drives the Pi and Hermes agent runtimes through thin
-hooks in `runtimes/`. Settings, contracts and fixtures are in `config/`; `README.md` has the rest.
+A personal assistant on the owner's computers. `crates/evy-host` is the headless host, `crates/evy-desktop`
+its GPUI app and `crates/evy-contracts` the plain data of both. The host drives the Pi and Hermes agents
+through thin hooks in `runtimes/`. Settings and contracts are in `config/`; `README.md` has the rest.
 
 ## Standing rules
 
@@ -39,12 +39,12 @@ failure. (r) means no check exists or it has not landed: nothing will catch you.
 - [T8](docs/rules.md#t8) (r) A unit test covers something no integration test already does.
 - [S1](docs/rules.md#s1) A function is at most 150 lines.
 - [S2](docs/rules.md#s2) A file over 1,000 lines does not grow, and a file under it does not cross it.
-- [L1](docs/rules.md#l1) (r) Contracts, model and shared names do not import behaviour.
-- [L2](docs/rules.md#l2) (r) Inside `evy-host`, modules import only downward.
-- [L3](docs/rules.md#l3) (r) The largest import cycle does not grow.
-- [L4](docs/rules.md#l4) (r) `evy-desktop` uses `evy_host::api` and a few listed helpers.
+- [L1](docs/rules.md#l1) Contracts, model and shared names do not import behaviour.
+- [L2](docs/rules.md#l2) Inside `evy-host`, modules import only downward.
+- [L3](docs/rules.md#l3) No import cycle, except the ones listed with a reason.
+- [L4](docs/rules.md#l4) `evy-desktop` uses `evy_host::api` and a few listed helpers.
 - [L5](docs/rules.md#l5) No `super::super::`, and nothing is `pub` that the crate does not export.
-- [L6](docs/rules.md#l6) (r) A value both the hooks and the host need comes from `config/contracts`.
+- [L6](docs/rules.md#l6) A value both the hooks and the host need comes from `config/contracts`.
 - [B1](docs/rules.md#b1) The build has no warnings.
 - [B2](docs/rules.md#b2) `check.sh` and CI run the same checks.
 - [B3](docs/rules.md#b3) The git hooks are installed (`prek install`).

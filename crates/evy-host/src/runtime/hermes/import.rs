@@ -5,10 +5,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use evy_contracts::{HERMES_SESSION, SESSIONS};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 
-use crate::contracts::{HERMES_SESSION, SESSIONS};
 use crate::disk::remove_if_present;
 use crate::runtime::HistoryTurn;
 use crate::runtime::files::write_atomic;

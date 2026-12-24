@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use evy_contracts::runtime_names::RuntimeKind;
 use rustix::io::Errno;
 use rustix::process::{
     Pid as UnixPid, Signal, getpgid, kill_process_group, test_kill_process_group,
@@ -21,7 +22,6 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::files::{path_text, write_atomic};
-use crate::runtime_names::RuntimeKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -321,8 +321,8 @@ mod tests {
     use evy_test_support::waits;
 
     use super::*;
-    use crate::contracts::fill;
     use crate::runtime::tests::{KillsGroup, grace, poll, start_child};
+    use evy_contracts::fill;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

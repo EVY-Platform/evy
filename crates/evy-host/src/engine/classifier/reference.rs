@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::bundle::{self, CONTRACT, Calibration};
-use super::{Decision, Head, features, projection};
+use super::heads::Head;
+use super::{Decision, features, projection};
 use crate::engine::policy::table::{AccessLabel, ActionLabel, Kind, Risk};
 use crate::engine::policy::{self, Assessment, Category, Coverage, Facts, Operation, TurnContext};
 

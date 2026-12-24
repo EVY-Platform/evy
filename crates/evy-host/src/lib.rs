@@ -8,24 +8,42 @@ pub mod acp;
 pub mod api;
 mod channel;
 pub mod config;
-pub mod contracts;
 mod digest;
 mod disk;
 pub mod engine;
+pub mod fresh;
 pub mod host_rank;
 pub mod log;
 pub mod model;
-pub mod record;
 pub mod runtime;
-pub mod runtime_names;
-pub mod schedule;
 pub mod store;
 pub mod sync;
 mod text;
 mod tools;
-pub mod utc;
 
 /// The model benchmark's narrow entry point (`examples/model_benchmark`): the host's local intent
 /// extractor and matcher over JSON. See `engine::intent::benchmark`.
 #[cfg(feature = "test-support")]
 pub use engine::intent::benchmark as intent_benchmark;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::LazyLock;
+
+    use crate::config::{defaults, limits, operational, timing};
+
+    /// Loads and validates every resource this crate embeds, so a broken one fails here by name
+    /// and not at the first start that happens to read it.
+    #[test]
+    fn packaged_resources_parse_and_validate() {
+        LazyLock::force(&crate::store::projection::SCHEDULE_QUERIES);
+        crate::engine::force_contracts();
+        LazyLock::force(&defaults::HOST);
+        LazyLock::force(&defaults::MODEL);
+        LazyLock::force(&defaults::ENV);
+        LazyLock::force(&defaults::DEV);
+        LazyLock::force(&operational::PACKAGED);
+        LazyLock::force(&timing::PACKAGED);
+        LazyLock::force(&limits::PACKAGED);
+    }
+}

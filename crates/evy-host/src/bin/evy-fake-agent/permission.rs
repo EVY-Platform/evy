@@ -10,7 +10,7 @@ use agent_client_protocol_schema::v1::{
     PermissionOption, PermissionOptionKind, RequestPermissionRequest, SessionUpdate, ToolCall,
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
-use evy_host::contracts::{ACP, RPC, fill};
+use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::FAKE;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;

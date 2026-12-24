@@ -12,15 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, anyhow, ensure};
+use evy_contracts::{FILES, fill, load, placeholders, wire_name};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
-use super::operations::{self, AuditReason, Code, Refusal, Source};
+use serde::Deserialize;
+
+use super::audit::{self, AuditReason, Code, Source, from_word, unreadable, word};
 use super::policy::{Category, Grant, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
 use crate::config::{DataLayout, PermissionSettings, create_private_dir};
-use crate::contracts::{FILES, fill, load, placeholders, wire_name};
 use crate::engine::policy::table::{CheckSource, EffectKind, Kind, PERMISSIONS, Risk};
 use crate::store::set_pragmas;
 
@@ -61,6 +61,40 @@ impl GrantId {
 impl From<String> for GrantId {
     fn from(id: String) -> GrantId {
         GrantId(id)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    Refused(Code),
+    /// Pause protected work.
+    Unavailable(StoreUnavailable),
+}
+
+impl Refusal {
+    #[cfg(test)]
+    pub(crate) fn code(&self) -> Option<Code> {
+        match self {
+            Refusal::Refused(code) => Some(*code),
+            Refusal::Unavailable(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Refused(code) => write!(f, "refused: {}", word(code)),
+            Refusal::Unavailable(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<StoreUnavailable> for Refusal {
+    fn from(e: StoreUnavailable) -> Refusal {
+        Refusal::Unavailable(e)
     }
 }
 
@@ -195,6 +229,23 @@ impl PermissionStore {
         let value = f(&tx)?;
         tx.commit().context("committing")?;
         Ok(value)
+    }
+
+    /// [`PermissionStore::transact`] for work that appends audit events: the oldest beyond the
+    /// newest `audit_rows` are dropped once, just before the commit.
+    pub(super) fn audited<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
+    ) -> Result<T, StoreUnavailable> {
+        let keep = i64::try_from(self.settings.limits.audit_rows).unwrap_or(i64::MAX);
+        self.transact(|tx| {
+            let value = f(tx)?;
+            tx.execute(
+                "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?1",
+                [keep],
+            )?;
+            Ok(value)
+        })
     }
 
     /// [`Self::remember`] for one grant.
@@ -370,9 +421,9 @@ struct Ended<'a> {
 
 impl Ended<'_> {
     fn record(&self, tx: &Transaction<'_>, now_ms: i64) -> anyhow::Result<()> {
-        operations::append(
+        audit::append(
             tx,
-            &operations::Row {
+            &audit::Row {
                 ts_ms: now_ms,
                 operation: None,
                 grant: Some(self.id),
@@ -432,7 +483,7 @@ fn insert_grant(
                 AND expires_at_ms <= ?1 AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL",
         params![now_ms, new.owner, new.host],
     )?;
-    let id = crate::record::new_id();
+    let id = crate::fresh::new_id();
     tx.execute(
         "INSERT INTO grants(id, owner, host, account, account_label, category, kind,
                             selector, operation, issued_at_ms, expires_at_ms)
@@ -582,22 +633,6 @@ pub(super) fn approval_kind(kind: Kind) -> ApprovalKind {
         Kind::Access => ApprovalKind::Access,
         Kind::Action => ApprovalKind::Action,
     }
-}
-
-/// The stored word of a unit variant.
-pub(super) fn word<T: Serialize>(value: &T) -> String {
-    wire_name(value)
-}
-
-/// What the word stored in `column` names.
-pub(super) fn from_word<T: DeserializeOwned>(column: &str, word: &str) -> anyhow::Result<T> {
-    serde_json::from_value(serde_json::Value::String(word.to_owned()))
-        .map_err(|_error| unreadable(column))
-}
-
-/// The stored value itself is left out: it may be anything, and errors are logged.
-pub(super) fn unreadable(column: &str) -> anyhow::Error {
-    anyhow!("the permission store holds a {column} EVY does not write")
 }
 
 type SchemaObject = (String, String, Option<String>);

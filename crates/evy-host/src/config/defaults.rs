@@ -1,17 +1,16 @@
 //! Packaged defaults: the JSON resources under `config/`, embedded at compile time so they never
 //! depend on the working directory, and deserialized into strict types (every field required,
-//! unknown fields rejected). A malformed resource is a build defect: `contracts::force_all`
-//! parses each one in a test, so it fails `cargo test` before it can ship.
+//! unknown fields rejected). A malformed resource is a build defect: a test parses each one,
+//! so it fails `cargo test` before it can ship.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use evy_contracts::embedded;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
-
-use crate::contracts::embedded;
-use crate::runtime_names::RuntimeKind;
 
 pub(crate) const HOST_JSON: &str = include_str!("../../../../config/host.json");
 pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json");
@@ -35,7 +34,8 @@ pub(crate) struct HostResource {
     pub runtime_fallback: RuntimeKind,
     /// The native tool groups each managed runtime may use, each call checked by EVY. `browser` is
     /// required.
-    pub native_tools: std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime_names::ToolGroup>>,
+    pub native_tools:
+        std::collections::BTreeMap<RuntimeKind, Vec<evy_contracts::runtime_names::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
     pub tool_server: ToolServerResource,
@@ -47,9 +47,9 @@ pub(crate) struct HostResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProbesResource {
-    pub power_probe: super::os::PerOs<PowerProbe>,
-    pub memory_probe: super::os::PerOs<MemoryProbe>,
-    pub connectivity_probe: super::os::PerOs<ConnectivityProbe>,
+    pub power_probe: evy_contracts::os::PerOs<PowerProbe>,
+    pub memory_probe: evy_contracts::os::PerOs<MemoryProbe>,
+    pub connectivity_probe: evy_contracts::os::PerOs<ConnectivityProbe>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,7 +63,7 @@ pub(crate) struct DiscoveryResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DataDirResource {
     pub home_fallback: String,
-    pub relative_to_home: super::os::PerOs<String>,
+    pub relative_to_home: evy_contracts::os::PerOs<String>,
     /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
     /// EVY directory.
     pub relative_to_data_home: String,
@@ -93,7 +93,7 @@ pub(crate) struct ModelResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelIdentityResource {
     /// One model per OS: an MLX build does not run on Linux.
-    pub ids: super::os::PerOs<String>,
+    pub ids: evy_contracts::os::PerOs<String>,
     /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
     /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
     pub reasoning_effort: String,
@@ -195,7 +195,7 @@ impl DevResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvResource {
     /// How `.env.example` names each OS when a default differs (`macOS`, `Linux`).
-    pub os_labels: super::os::PerOs<String>,
+    pub os_labels: evy_contracts::os::PerOs<String>,
     pub variables: Vec<EnvVariable>,
 }
 

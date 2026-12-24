@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
+use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 
 use crate::disk::sync_dir;
-use crate::runtime_names::RuntimeKind;
+use crate::fresh::secret;
 
 struct LayoutNames {
     lock: &'static str,
@@ -193,14 +194,14 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, crate::contracts::FILES.private_dir_mode);
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, evy_contracts::FILES.private_dir_mode);
     builder
         .create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::Permissions::from_mode(crate::contracts::FILES.private_dir_mode);
+        let mode = std::fs::Permissions::from_mode(evy_contracts::FILES.private_dir_mode);
         std::fs::set_permissions(dir, mode)
             .with_context(|| format!("restricting {}", dir.display()))?;
     }
@@ -288,12 +289,12 @@ fn create_secret_key(path: &Path) -> Result<SecretKey> {
         .with_context(|| format!("{} has no parent directory", path.display()))?;
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     let key = SecretKey::generate();
-    let tmp = parent.join(format!(".secret.key.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = parent.join(format!(".secret.key.{}.tmp", secret()));
     let published = (|| -> std::io::Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, crate::contracts::FILES.private_mode);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, evy_contracts::FILES.private_mode);
         let mut f = opts.open(&tmp)?;
         f.write_all(HEXLOWER.encode(&key.to_bytes()).as_bytes())?;
         f.sync_all()?;
@@ -322,10 +323,6 @@ fn create_secret_key(path: &Path) -> Result<SecretKey> {
 /// The host ID: the key's Iroh public key (`EndpointId`) as 64 lowercase hex chars.
 pub fn host_id(key: &SecretKey) -> String {
     key.public().to_string()
-}
-
-pub fn short_id(host_id: &str) -> &str {
-    host_id.get(..8).unwrap_or(host_id)
 }
 
 #[cfg(test)]

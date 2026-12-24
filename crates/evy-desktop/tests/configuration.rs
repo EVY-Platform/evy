@@ -58,11 +58,11 @@ fn key_file(dir: &Path) -> std::path::PathBuf {
 fn print_id_uses_the_packaged_default_under_home() {
     let tmp = tempfile::tempdir().unwrap();
     let id = printed_id(&evy(tmp.path(), &[], &["--print-id"]));
-    let rel: evy_host::config::PerOs<String> =
+    let rel: evy_contracts::os::PerOs<String> =
         serde_json::from_value(fixture()["default_data_dir_under_home"].clone()).unwrap();
     let dir = tmp
         .path()
-        .join(rel.get(evy_host::config::Os::current().unwrap()));
+        .join(rel.get(evy_contracts::os::Os::current().unwrap()));
     assert!(key_file(&dir).is_file());
     assert_eq!(
         printed_id(&evy(tmp.path(), &[], &["--print-id"])),
@@ -134,10 +134,10 @@ fn an_invalid_override_fails_before_creating_anything() {
 mod desktop_settings {
     use std::time::Duration;
 
+    use evy_contracts::os::{Os, PerOs};
     use evy_desktop::settings::{
         AppAction, DESKTOP_JSON, DesktopSettings, KeyBindingSetting, desktop,
     };
-    use evy_host::config::{Os, PerOs};
     use serde_json::{Value, json};
 
     /// Position edits target the macOS bindings. `cmd` is the platform modifier on every host,

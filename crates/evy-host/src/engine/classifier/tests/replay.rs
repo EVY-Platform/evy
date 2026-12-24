@@ -15,20 +15,20 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::wire_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
-use crate::contracts::wire_name;
 use crate::engine::policy::table::{AccessLabel, ActionLabel, CheckSource, Kind};
 use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
     Coverage, Decision as Ruled, Grant, Joined, Operation, assess, category_grant, decide_check,
     join, spelled,
 };
-use crate::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/host-replay.json`.
 #[derive(Deserialize)]

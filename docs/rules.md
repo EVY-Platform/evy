@@ -12,8 +12,9 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
   rule applies now, and nothing will catch you.
 - `scripts/rules.sh` prints the right fix and the wrong one with each violation. The entries of its
   rules do not repeat them: they give the reason and an example.
-- `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the default
-  branch. On the default branch itself there is nothing to compare: the pull request was the check.
+- `scripts/rules.sh --all` compares some rules (C2, F2, W3, S2) with the merge base of the base
+  branch: the one a branch is stacked on, else the default branch. On the default branch itself there
+  is nothing to compare: the pull request was the check.
 - Changing a check, a threshold or this file needs the owner and the `rules-change` label. The
   `EVY Rules change` job fails without it; `scripts/rules-change.sh` says which files count. The job
   runs the base branch's workflow and script, so a pull request cannot edit the check it has to pass,
@@ -336,41 +337,60 @@ keeps its length there. The owner's `rules-change` label lets an increase throug
 **Contracts, model and shared names do not import behaviour.**
 
 **Why:** everything imports them. One import back up ties most of the host into a single cycle.
-**Checked by:** review only until its check lands (a leaf crate, so Cargo rejects the cycle).
+**Checked by:** Cargo; `scripts/layers.sh`. They are the crate `evy-contracts`, which the host and
+the desktop depend on, so Cargo refuses the way back as a cycle. Cargo would still allow a crate
+that does not use it, and a dev-dependency even on the host; the script refuses every crate of the
+workspace, of any kind.
 **Fix:** move the type to its only user, or move the shared name down. The intent contract is in
-`engine/intent/contract.rs`, beside the code that uses it, and `RuntimeKind` is in `runtime_names.rs`,
-which imports only `contracts`.
-**Not:** a `pub use` at the old path, which keeps the cycle, or a trait that only hides the import.
+`engine/intent/contract.rs`, beside the code that uses it, and `RuntimeKind` is in
+`evy_contracts::runtime_names`. `now_ms` and `new_id` read the clock, so they are in the host's
+`fresh.rs` and not beside the records they stamp.
+**Not:** a `pub use` at the old path, which hides the owner, or a trait that only hides the import.
 
 ### L2
 
 **Inside `evy-host`, modules import only downward.**
 
 **Why:** an upward import means that neither module can be read, tested or changed alone.
-**Checked by:** review only until its check lands. The planned `scripts/layers.toml` will declare the
-order.
-**Fix:** put the shared type in the lower module. `Verb`, `Outcome` and `Denial` are words of the hook
-contract, so they are in `contracts.rs`, and both the engine and the HTTP route import them from there.
-**Not:** a second copy of the type, or a callback passed down only to avoid the import.
+**Checked by:** `scripts/layers.sh`. `order` in `scripts/layers.json` lists the top-level modules,
+lowest first. The files of one module may import each other; L3 covers them. A new module needs its
+place, and `#[path]` is refused outside the tests, since the script knows a module by where its file
+is. The host's binaries are not checked: nothing imports them.
+**Fix:** put what is shared in the lower module, or move the code that needs it up. `Verb`,
+`Outcome` and `Denial` are words of the hook contract, so they are in `evy-contracts`, and both the
+engine and the HTTP route import them from there.
+**Not:** a second copy of the type, a callback passed down only to avoid the import, or a new order.
 
 ### L3
 
-**The largest import cycle does not grow.**
+**No import cycle, except the ones listed with a reason.**
 
 **Why:** the engine loop is one actor in several files, and it is the only cycle allowed.
-**Checked by:** review only until its check lands.
-**Fix:** a new engine file takes what it needs as arguments and returns a result, as
-`engine/clock.rs` and `engine/facts.rs` do. Only the loop's own steps add an `impl Core` block.
-**Not:** reaching into `Core` from a helper because the field is visible.
+**Checked by:** `scripts/layers.sh`, in every crate. `cycles` in `scripts/layers.json` names each
+member, so a cycle that gains a module fails. One member, the `hub`, may import the others and they
+it; every other import inside the cycle is in `edges`, with its reason. An entry that is no longer
+true fails too. The limit: the engine's steps also call each other's methods on `Core`, which is no
+import, so the script does not see that. It does not judge imports to and from the hub either. L3 is
+all a new crate gets, and the host's binaries are outside it.
+**Fix:** move what two modules share into a third that imports neither. `chat_view/question.rs`
+holds what a question asks, so `approval.rs` and `chat_view.rs` both import it.
+`engine/turn_state.rs` does the same for the turn, the scheduler and the supervisor. A new engine
+file takes what it needs as arguments and returns a result, as `engine/clock.rs` and
+`engine/facts.rs` do. Only the loop's own steps add an `impl Core` block.
+**Not:** a longer list, or reaching into `Core` from a helper because the field is visible.
 
 ### L4
 
 **`evy-desktop` uses `evy_host::api` and a few listed helpers.**
 
 **Why:** the desktop is a client. If it reads the host's internals, they cannot change without it.
-**Checked by:** review only until its check lands, which will also hold the list.
+**Checked by:** `scripts/layers.sh`. `desktop` in `scripts/layers.json` is the list, with a reason
+for each path; one that nothing uses any more fails too. So that nothing gets round it, `api` has no
+`pub use`, and `evy-host` and `evy-contracts` are the only crates of the workspace among the app's
+`[dependencies]`. The desktop's `tests/` and dev-dependencies are outside this rule.
 **Fix:** add what the view needs to `api` as display data. The transcript shows `api::ToolView`, not
-the tool record the store keeps.
+the tool record the store keeps. What is plain data for both goes in `evy-contracts`, as `short_id`
+did.
 **Not:** making a host module `pub` for one view, or rebuilding a host rule in the desktop.
 
 ### L5
@@ -396,10 +416,14 @@ Use `pub(super)` for the parent module and `pub(crate)` for the crate.
 
 **Why:** the hooks are Python and TypeScript and the host is Rust, so no compiler notices when one
 copy changes.
-**Checked by:** review only until its check lands. `the_hooks_block_with_the_contracts_texts` already
-ties the texts a hook blocks with to `preflight.json`; it does not cover every shared value.
-**Fix:** put the value in the contract file and tie the hook's copy to it with a test. The sentence a
-hook shows when EVY gives no usable answer is `denials.unavailable` in `config/contracts/preflight.json`.
+**Checked by:** tests, in two steps. Both hook suites compare all their hook sends, reads and shows
+with `config/fixtures/hooks/wire.json`, and the tests in
+`crates/evy-host/src/tools/permissions/tests.rs` hold that file to
+`config/contracts/preflight.json`, with a case for each of its words.
+**Fix:** put the value in the contract file and tie the hook's copy to it with a test. The sentence
+a hook shows when EVY gives no usable answer is `denials.unavailable` in
+`config/contracts/preflight.json`, and the field in which Pi's hook reports an MCP server's
+structured content is `report.structured_content`.
 **Not:** a literal in the hook with a comment that asks people to keep it the same.
 
 ## Build and checks

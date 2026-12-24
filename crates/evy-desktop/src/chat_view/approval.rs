@@ -9,17 +9,15 @@
 //! composer. Withdrawal and timeout (the key leaves the snapshot), the engine stopping and the
 //! window closing all clear the question.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use evy_host::api::{
-    ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, Command, OwnerDecision,
-};
-use evy_host::record::now_ms;
+use evy_host::api::{ApprovalKey, ApprovalView, Command, OwnerDecision};
+use evy_host::fresh::now_ms;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, div, prelude::FluentBuilder as _, relative,
+    div, prelude::FluentBuilder as _, relative,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
@@ -31,155 +29,10 @@ use gpui_kit::component::{
     v_flex,
 };
 
+use super::question::{Answer, ApprovalPrompt, choice_id, offered, prepare};
 use super::{ChatView, EngineLink, content_max_width};
-use crate::format::{countdown, escape_controls};
+use crate::format::countdown;
 use crate::settings::{DesktopSettings, ThemeSettings};
-
-/// What I answered. `delivered` is false when the command channel was closed: the question then
-/// says my answer did not reach EVY and offers no retry.
-#[derive(Debug)]
-struct Answer {
-    decision: OwnerDecision,
-    delivered: bool,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct Approvals {
-    /// Questions I answered. Their buttons stay disabled until a snapshot no longer lists them.
-    answers: HashMap<ApprovalKey, Answer>,
-    details_open: HashSet<ApprovalKey>,
-    shown: Option<ApprovalKey>,
-    /// A question that just appeared ignores clicks for the arm delay, so a click aimed at the
-    /// question it replaced cannot answer it.
-    armed: bool,
-    arm: Option<Task<()>>,
-    /// The question's scrolling text, from the top for each new question.
-    body_scroll: ScrollHandle,
-    /// Redraws the remaining time while any question waits.
-    tick: Option<Task<()>>,
-    /// The question on screen.
-    asked: Option<Rc<ApprovalQuestion>>,
-}
-
-/// What a question asks, with every engine string already escaped. Prepared once and shared, so a
-/// countdown tick does not escape or copy the detail preview again.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ApprovalQuestion {
-    pub request: ApprovalKey,
-    pub question: String,
-    pub explanation: String,
-    /// The exact effect: label and value.
-    pub facts: Vec<(String, String)>,
-    /// The subject and kind of question, e.g. "email action".
-    pub subject: String,
-    /// What my answer covers, or why approving is not offered.
-    pub covers: String,
-    /// The buttons, in display order. Decline is always one of them.
-    pub choices: Vec<(OwnerDecision, String)>,
-    /// Runtime name, command or diff; `None` when there are none.
-    pub details: Option<String>,
-    /// The full action cannot be shown: only declining is offered.
-    pub clipped: bool,
-    pub scheduled: bool,
-    expires_at_ms: i64,
-}
-
-/// The question on screen, as drawn now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovalPrompt {
-    pub asked: Rc<ApprovalQuestion>,
-    /// "1 min 45 s left".
-    pub remaining: String,
-    /// The deadline has passed on this Mac's clock: nothing can be answered.
-    pub expired: bool,
-    /// Further questions waiting after this one.
-    pub more: usize,
-    pub details_open: bool,
-    /// What I answered, while EVY has not taken the question away yet.
-    pub answered: Option<OwnerDecision>,
-    pub undelivered: bool,
-}
-
-/// The buttons a question gets: the engine's choices in its order, without approval when the
-/// action cannot be shown in full and without remembering when nothing may be kept (never at
-/// high risk), plus a decline button if the engine offered none.
-fn offered(view: &ApprovalView) -> Vec<(OwnerDecision, String)> {
-    let mut choices: Vec<(OwnerDecision, String)> = Vec::new();
-    for choice in &view.choices {
-        let allowed = match choice.decision {
-            OwnerDecision::Decline => true,
-            OwnerDecision::Approve => !view.details_clipped,
-            OwnerDecision::Remember => {
-                !view.details_clipped && view.risk != ApprovalRisk::High && view.remembers.is_some()
-            }
-        };
-        if allowed && !choices.iter().any(|(d, _)| *d == choice.decision) {
-            choices.push((choice.decision, escape_controls(&choice.label)));
-        }
-    }
-    if !choices.iter().any(|(d, _)| *d == OwnerDecision::Decline) {
-        choices.push((OwnerDecision::Decline, "Don't allow".into()));
-    }
-    choices
-}
-
-fn covers(view: &ApprovalView) -> String {
-    if view.details_clipped {
-        return "EVY can't show this whole action, so I can only decline it.".into();
-    }
-    if view.risk == ApprovalRisk::High {
-        return "My answer covers only this action. EVY will ask again next time.".into();
-    }
-    match &view.remembers {
-        None => "My answer covers only this request.".into(),
-        Some(remembers) => format!(
-            "If I remember this, EVY won't ask again for {}. I can withdraw it in Permissions.",
-            escape_controls(remembers)
-        ),
-    }
-}
-
-fn subject(view: &ApprovalView) -> String {
-    let kind = match view.kind {
-        ApprovalKind::Access => "access",
-        ApprovalKind::Action => "action",
-    };
-    format!("{} {kind}", escape_controls(&view.category))
-}
-
-fn decision_id(decision: OwnerDecision) -> &'static str {
-    match decision {
-        OwnerDecision::Approve => "approve",
-        OwnerDecision::Remember => "remember",
-        OwnerDecision::Decline => "decline",
-    }
-}
-
-/// A button's element id. It carries the request key, so a new question gets new elements and a
-/// keyboard focus left on the last question's button cannot answer it.
-pub fn choice_id(request: &ApprovalKey, decision: OwnerDecision) -> String {
-    format!("approval-{}-{}", decision_id(decision), request.0)
-}
-
-fn prepare(view: &ApprovalView) -> ApprovalQuestion {
-    ApprovalQuestion {
-        request: view.request.clone(),
-        question: escape_controls(&view.question),
-        explanation: escape_controls(&view.explanation),
-        facts: view
-            .effect
-            .iter()
-            .map(|f| (escape_controls(&f.label), escape_controls(&f.value)))
-            .collect(),
-        subject: subject(view),
-        covers: covers(view),
-        choices: offered(view),
-        details: (!view.details.is_empty()).then(|| escape_controls(&view.details)),
-        clipped: view.details_clipped,
-        scheduled: view.scheduled,
-        expires_at_ms: view.expires_at_ms,
-    }
-}
 
 impl ChatView {
     /// The question on screen: the oldest pending one, when its chat is open.

@@ -9,7 +9,7 @@
 //!   [`Store::subscribe`] fires only after that transaction has committed, in commit order (the
 //!   lock is held until the records are announced, so the feed never reorders seqs).
 //! - `seq` is per origin and contiguous from 1; [`Store::insert_remote`] accepts only the next seq.
-//! - Record bodies over [`max_body_bytes`] are rejected, local or remote.
+//! - Record bodies over [`max_body_bytes`](evy_contracts::record::max_body_bytes) are rejected, local or remote.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use data_encoding::HEXLOWER;
+use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::schedule::RunState;
+use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -29,16 +33,16 @@ use crate::api::{
     ConversationHistory, ConversationSummary, ConversationTurn, StoreCounts, ToolView,
 };
 use crate::config::StoreSettings;
-use crate::contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
-use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, max_body_bytes};
-use crate::runtime_names::RuntimeKind;
-use crate::schedule::RunState;
 
-pub(crate) mod schedules;
+mod log;
+pub(crate) mod projection;
+mod schedules;
+
+use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
-    use crate::contracts::STORAGE;
+    use evy_contracts::STORAGE;
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -284,7 +288,7 @@ impl Store {
             )?);
 
             if let Some((occurrence, version)) = turn.scheduled.as_ref().zip(version) {
-                let record = schedules::finish_in(
+                let record = finish_in(
                     tx,
                     origin,
                     occurrence,
@@ -618,15 +622,6 @@ fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRow> 
     })
 }
 
-fn cursor_in(conn: &Connection, origin: &str) -> Result<u64> {
-    let seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM records WHERE origin = ?1",
-        [origin],
-        |r| r.get(0),
-    )?;
-    Ok(seq as u64)
-}
-
 fn turn_rows_in(conn: &Connection, conversation_id: &str) -> Result<Vec<TurnRow>> {
     let mut stmt = conn.prepare_cached(
         "SELECT records.body, t.origin FROM visible_turns t JOIN records ON records.id=t.id
@@ -666,113 +661,5 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
             i64::from(s.dirty)
         ],
     )?;
-    Ok(())
-}
-
-/// Multiple operations can establish a new conversation (including a tool before its turn ends).
-fn append_conversation_if_absent(
-    tx: &Transaction<'_>,
-    origin: &str,
-    conversation: &ConversationBody,
-) -> Result<Option<Record>> {
-    let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
-        [&conversation.id],
-        |row| row.get(0),
-    )?;
-    if exists {
-        return Ok(None);
-    }
-    Ok(Some(append_in(
-        tx,
-        origin,
-        RecordKind::Conversation,
-        &conversation.id,
-        serde_json::to_value(conversation)?,
-    )?))
-}
-
-fn append_in(
-    tx: &Transaction<'_>,
-    origin: &str,
-    kind: RecordKind,
-    id: &str,
-    body: serde_json::Value,
-) -> Result<Record> {
-    let record = Record {
-        id: id.to_string(),
-        origin: origin.to_string(),
-        seq: cursor_in(tx, origin)? + 1,
-        kind,
-        body,
-    };
-    insert_in(tx, &record)?;
-    Ok(record)
-}
-
-fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
-    let body_text = serde_json::to_string(&record.body)?;
-    if body_text.len() > max_body_bytes() {
-        bail!(
-            "record {} is too large ({} bytes; the limit is {})",
-            record.id,
-            body_text.len(),
-            max_body_bytes()
-        );
-    }
-    let body = record.decode()?;
-    tx.execute(
-        "INSERT INTO records(id, origin, seq, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            record.id,
-            record.origin,
-            record.seq as i64,
-            record.kind.as_str(),
-            body_text
-        ],
-    )
-    .with_context(|| {
-        format!(
-            "storing record {} ({}#{})",
-            record.id, record.origin, record.seq
-        )
-    })?;
-    match body {
-        RecordBody::Conversation(c) => {
-            tx.execute(
-                "INSERT INTO conversations(id, title, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, MAX(?3, COALESCE(
-                    (SELECT MAX(completed_at_ms) FROM turns WHERE conversation_id = ?1), ?3)))",
-                params![c.id, c.title, c.created_at_ms],
-            )
-            .with_context(|| format!("projecting conversation {}", c.id))?;
-        }
-        RecordBody::Schedule(s) => schedules::project_schedule(tx, &s)?,
-        RecordBody::Run(e) => schedules::project_run(tx, record, &e)?,
-        RecordBody::Turn(t) => {
-            tx.execute(
-                "INSERT INTO turns(id, conversation_id, parent_turn_id, runtime, model, user_text,
-                                   assistant_text, started_at_ms, completed_at_ms, origin)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    t.id,
-                    t.conversation_id,
-                    t.parent_turn_id,
-                    t.runtime.as_str(),
-                    t.model,
-                    t.user_text,
-                    t.assistant_text,
-                    t.started_at_ms,
-                    t.completed_at_ms,
-                    record.origin
-                ],
-            )
-            .with_context(|| format!("projecting turn {}", t.id))?;
-            tx.execute(
-                "UPDATE conversations SET updated_at_ms = MAX(updated_at_ms, ?2) WHERE id = ?1",
-                params![t.conversation_id, t.completed_at_ms],
-            )?;
-        }
-    }
     Ok(())
 }

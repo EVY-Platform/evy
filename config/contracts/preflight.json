@@ -9,6 +9,9 @@
   "envelope": {
     "verb": "verb"
   },
+  "report": {
+    "structured_content": "structuredContent"
+  },
   "denials": {
     "default": "EVY did not allow this step.",
     "declined": "The owner declined this step.",

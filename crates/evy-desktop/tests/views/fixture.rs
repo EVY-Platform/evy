@@ -2,8 +2,8 @@
 
 use std::sync::LazyLock;
 
+use evy_contracts::os::PerOs;
 use evy_host::api::{ApprovalKind, AuditOutcome, OwnerDecision};
-use evy_host::config::PerOs;
 use gpui::{point, px};
 
 #[derive(serde::Deserialize)]

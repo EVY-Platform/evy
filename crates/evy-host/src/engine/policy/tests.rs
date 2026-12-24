@@ -6,7 +6,7 @@ use crate::engine::facts::fixture;
 use crate::engine::intent::coverage::match_intent;
 use crate::engine::intent::{Candidate, Candidates, Exclusion};
 use crate::engine::policy::operation::Amount;
-use crate::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/permissions.json`.
 #[derive(Deserialize)]

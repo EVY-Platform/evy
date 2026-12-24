@@ -26,16 +26,16 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::{PREFLIGHT, Verb};
 use evy_host::acp::AcpConnection;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
-use evy_host::contracts::PREFLIGHT;
 use evy_host::log::LogSink;
 use evy_host::runtime::endpoints::HookEndpoint;
-use evy_host::runtime::install::ProgressSink;
+use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::process::LeftRunning;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
-use evy_host::runtime_names::RuntimeKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -154,7 +154,7 @@ impl RuntimeAdapter for Hooked {
         self.inner.describe()
     }
 
-    fn stream(&self) -> &'static evy_host::runtime_names::StreamFacts {
+    fn stream(&self) -> &'static evy_contracts::runtime_names::StreamFacts {
         self.inner.stream()
     }
 
@@ -278,7 +278,7 @@ impl RouteProxy {
 async fn pass(State(state): State<Arc<ProxyState>>, headers: HeaderMap, body: Bytes) -> Response {
     if state.answer_checks.load(Ordering::SeqCst) {
         let request: Value = serde_json::from_slice(&body).unwrap_or_default();
-        if request[&PREFLIGHT.envelope.verb] == PREFLIGHT.verbs()[1] {
+        if request[&PREFLIGHT.envelope.verb] == Verb::Check.as_str() {
             let allow = &PROBE.allow;
             return Json(json!({
                 "decision": allow.decision,

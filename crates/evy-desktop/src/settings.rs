@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use evy_host::config::{Os, PerOs};
+use evy_contracts::os::{Os, PerOs};
 use gpui::{App, Global, Hsla, Keystroke, OperatingSystem, Pixels, Rems, rems};
 use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};

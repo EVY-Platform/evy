@@ -24,15 +24,15 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use evy_contracts::fill;
+use evy_contracts::record::{ToolActivity, TurnBody};
+use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
-use crate::contracts::fill;
 use crate::log::LogSink;
-use crate::record::{ToolActivity, TurnBody};
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
-use crate::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
 fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
