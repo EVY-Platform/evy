@@ -19,3 +19,10 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
     conversation_id TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
     seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)),
     PRIMARY KEY (conversation_id, runtime));
+
+-- The messages I sent while EVY was working, by `position` the next one to run first. Never synced:
+-- only `records` is. A `sent` one is part of the turn `turn_id`, which has not ended.
+CREATE TABLE IF NOT EXISTS waiting_prompts (
+    position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
+    text TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('waiting', 'sent')), turn_id TEXT,
+    CHECK ((state = 'sent') = (turn_id IS NOT NULL)));

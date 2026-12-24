@@ -5,7 +5,7 @@ use evy_contracts::record::said;
 use evy_host::api::WaitingPrompt;
 use evy_host::runtime::fake::FakeSteering;
 
-use super::waiting::message;
+use super::waiting::{message, saved_line};
 use super::*;
 
 const TASK: &str = "paint the fence red";
@@ -14,10 +14,10 @@ const DETAIL: &str = "and the gate too";
 const OTHER: &str = "what's the weather tomorrow";
 
 /// What the reader was asked: the task's message and the new one.
-type Asked = Arc<Mutex<Vec<(String, String)>>>;
+pub(super) type Asked = Arc<Mutex<Vec<(String, String)>>>;
 
 /// A reader that says `about` for each message but [`OTHER`], which is for later.
-fn reader(about: &'static str) -> (Option<SteerScript>, Asked) {
+pub(super) fn reader(about: &'static str) -> (Option<SteerScript>, Asked) {
     let asked = Asked::default();
     let seen = Arc::clone(&asked);
     let script: SteerScript = Arc::new(move |task: &str, message: &str| {
@@ -138,8 +138,10 @@ impl Working {
         self.host.seen.iter().filter(started).count()
     }
 
+    /// Every message is done with by now, so none runs again at the next start.
     async fn end(mut self) {
         self.host.shutdown().await;
+        assert_eq!(saved_line(&self.fixture.dir), []);
         self.fixture.assert_intact();
     }
 }
@@ -401,6 +403,22 @@ async fn a_message_hermes_queued_runs_once() {
     assert!(sessions.iter().all(|session| *session == sessions[0]));
     assert!(w.fake().imports().is_empty());
     w.end().await;
+}
+
+/// The Hermes that kept it is gone, so EVY sends it again, in the order I sent it.
+#[tokio::test]
+async fn a_message_hermes_queued_waits_again_after_a_crash() {
+    let (mut w, later, kept) = kept_by_hermes(FakeSteering::Queues).await;
+    w.host.kill().await;
+    let Working { fixture, host, .. } = w;
+    drop(host);
+    fixture.fakes.hermes.release_turns().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting, [later.clone(), kept.clone()]);
+    host.echoes_next(&later).await;
+    host.echoes_next(&kept).await;
+    host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// The session Hermes ran it in also holds the stopped task, which the chat does not.

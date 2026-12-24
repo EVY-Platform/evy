@@ -1,7 +1,9 @@
 //! Messages sent while a turn runs: they wait in line and run in order, one at a time.
 
 use evy_host::api::{PromptRefusal, WaitingPrompt};
+use evy_host::runtime::fake::FakeSteering;
 
+use super::steer::reader;
 use super::*;
 
 pub(super) fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
@@ -10,6 +12,20 @@ pub(super) fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
         conversation_id: conversation_id.to_owned(),
         text: text.to_owned(),
     }
+}
+
+/// The text and state of each message the host in `dir` saved, in line order.
+pub(super) fn saved_line(dir: &Path) -> Vec<(String, String)> {
+    let db = rusqlite::Connection::open(DataLayout::new(dir).db()).unwrap();
+    let mut query = db
+        .prepare("SELECT text, state FROM waiting_prompts ORDER BY position")
+        .unwrap();
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+fn saved(message: &WaitingPrompt, state: &str) -> (String, String) {
+    (message.text.clone(), state.to_owned())
 }
 
 impl Host {
@@ -309,4 +325,217 @@ async fn no_second_prompt_reaches_a_working_agent() {
     assert_eq!(pi.prompted().len(), 3);
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn waiting_messages_survive_a_restart() {
+    let (fixture, mut host, chat) = working(Opts::default()).await;
+    let first = message(&chat, &FX.prompts.probe);
+    let withdrawn = message(&chat, &FX.prompts.story);
+    let second = message(&new_id(), &FX.prompts.greeting);
+    for message in [&first, &withdrawn, &second] {
+        host.send_message(message);
+    }
+    host.send(Command::WithdrawWaiting {
+        message_id: withdrawn.message_id.clone(),
+    });
+    host.wait_line(&[&first, &second]).await;
+    host.shutdown().await;
+    drop(host);
+
+    fixture.fakes.pi.release_turns().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting, [first.clone(), second.clone()]);
+    host.echoes_next(&first).await;
+    host.echoes_next(&second).await;
+    host.shutdown().await;
+    assert_eq!(saved_line(&fixture.dir), []);
+    fixture.assert_intact();
+}
+
+/// The agent had finished the reply, and the host died before it saved it.
+#[tokio::test]
+async fn a_message_handed_to_a_task_that_never_saved_waits_again_after_a_crash() {
+    let hooks = EngineHooks::default();
+    let (fixture, mut host, chat) = working(Opts {
+        hooks: hooks.clone(),
+        ..Opts::default()
+    })
+    .await;
+    let handed = message(&chat, &FX.prompts.probe);
+    let next = message(&chat, &FX.prompts.greeting);
+    host.send_message(&handed);
+    host.send_message(&next);
+    host.wait_line(&[&handed, &next]).await;
+    assert!(host.stop(&chat).await.cancelled);
+    host.wait_started().await;
+    host.wait_line(&[&next]).await;
+    let line = [saved(&handed, "sent"), saved(&next, "waiting")];
+    assert_eq!(saved_line(&fixture.dir), line);
+    hooks.die_before_commit.store(true, Ordering::SeqCst);
+    fixture.fakes.pi.release_turns().unwrap();
+    host.wait_done().await;
+    assert!(host.turn_ids(&chat).is_empty());
+    drop(host);
+
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting, [handed.clone(), next.clone()]);
+    host.echoes_next(&handed).await;
+    host.echoes_next(&next).await;
+    assert_eq!(host.turn_ids(&chat).len(), 2);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Its row is there while the task runs and gone once I am told how it ended, so a crash right
+/// after does not run it again. The same goes for a task I stopped.
+#[tokio::test]
+async fn a_waiting_row_is_removed_after_the_turn_is_saved() {
+    for stopped in [false, true] {
+        let (fixture, mut host, chat) = working(Opts::default()).await;
+        let next = message(&chat, &FX.prompts.probe);
+        host.send_message(&next);
+        host.wait_line(&[&next]).await;
+        assert!(host.stop(&chat).await.cancelled);
+        host.wait_started().await;
+        host.wait_line(&[]).await;
+        assert_eq!(saved_line(&fixture.dir), [saved(&next, "sent")]);
+        if stopped {
+            assert!(host.stop(&chat).await.cancelled);
+        } else {
+            fixture.fakes.pi.release_turns().unwrap();
+            host.finish(&chat).await.ok();
+        }
+        assert_eq!(saved_line(&fixture.dir), []);
+        host.kill().await;
+        drop(host);
+
+        let mut host = fixture.ready().await;
+        assert_eq!(host.snap().waiting, []);
+        assert_eq!(host.turn_ids(&chat).len(), usize::from(!stopped));
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
+}
+
+/// The task it joined dies with the host, so it is a message of its own again, before the one that
+/// waited all along.
+#[tokio::test]
+async fn a_message_that_steered_waits_again_after_a_crash() {
+    let (fixture, mut host, chat) = working(Opts {
+        steer: reader("now").0,
+        ..Opts::default()
+    })
+    .await;
+    let elsewhere = message(&new_id(), &FX.prompts.greeting);
+    let steering = message(&chat, &FX.prompts.probe);
+    host.send_message(&elsewhere);
+    host.send_message(&steering);
+    host.wait_event(|e| matches!(e, Event::PromptSteered { .. }))
+        .await;
+    let line = [saved(&elsewhere, "waiting"), saved(&steering, "sent")];
+    assert_eq!(saved_line(&fixture.dir), line);
+    host.kill().await;
+    drop(host);
+
+    fixture.fakes.pi.release_turns().unwrap();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.snap().waiting, [steering.clone(), elsewhere.clone()]);
+    host.echoes_next(&steering).await;
+    host.echoes_next(&elsewhere).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Both messages are in the chat of the first, and the reader takes everything it is asked about
+/// for a correction. The one I send after the restart shows that it is asked.
+#[tokio::test]
+async fn a_restored_message_is_never_steered() {
+    let (fixture, mut host, chat) = working(Opts::default()).await;
+    let first = message(&chat, &FX.prompts.probe);
+    let restored = message(&chat, &FX.prompts.greeting);
+    host.send_message(&first);
+    host.send_message(&restored);
+    host.wait_line(&[&first, &restored]).await;
+    host.shutdown().await;
+    drop(host);
+
+    let pi = &fixture.fakes.pi;
+    pi.set_steering(FakeSteering::Takes);
+    let (steer, asked) = reader("now");
+    let opts = Opts {
+        steer,
+        ..Opts::default()
+    };
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+    host.wait_started().await;
+    host.wait_chunk(&chat).await;
+    let typed = message(&chat, &FX.prompts.story);
+    host.send_message(&typed);
+    host.wait_event(|e| matches!(e, Event::PromptSteered { .. }))
+        .await;
+    host.wait_line(&[&restored]).await;
+    let question = (first.text.clone(), typed.text.clone());
+    assert_eq!(*asked.lock().unwrap(), [question]);
+    assert_eq!(pi.steered().unwrap(), [typed.text]);
+
+    pi.release_turns().unwrap();
+    host.finish(&chat).await.ok();
+    host.echoes_next(&restored).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn a_message_that_cannot_be_saved_comes_back() {
+    let (fixture, mut host, chat) = working(Opts::default()).await;
+    let db = DataLayout::new(&fixture.dir).db();
+    let fault = WriteFault::on(&db, "waiting_prompts", &[Write::Insert]);
+    let unsaved = message(&chat, &FX.prompts.probe);
+    host.send_message(&unsaved);
+    let event = host
+        .wait_event(|e| matches!(e, Event::PromptRefused { .. }))
+        .await;
+    let refused = Event::PromptRefused {
+        message_id: unsaved.message_id,
+        conversation_id: unsaved.conversation_id,
+        text: unsaved.text,
+        reason: PromptRefusal::NotSaved,
+    };
+    assert_eq!(event, refused);
+    assert_eq!(host.snap().waiting, []);
+    drop(fault);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// Going on would run a message twice, or one I took back: the host stops, and the next start has
+/// the line as it was saved.
+#[tokio::test]
+async fn a_line_that_cannot_be_saved_stops_the_host() {
+    for write in [Write::Update, Write::Delete] {
+        let (fixture, mut host, chat) = working(Opts::default()).await;
+        let next = message(&chat, &FX.prompts.probe);
+        host.send_message(&next);
+        host.wait_line(&[&next]).await;
+        let db = DataLayout::new(&fixture.dir).db();
+        let fault = WriteFault::on(&db, "waiting_prompts", &[write]);
+        host.send(match write {
+            Write::Delete => Command::WithdrawWaiting {
+                message_id: next.message_id.clone(),
+            },
+            _ => Command::CancelTurn,
+        });
+        host.wait_done().await;
+        host.wait_logged(faults::MESSAGE).await;
+        assert_eq!(fixture.fakes.pi.prompted().len(), 1, "{write:?}");
+        drop((fault, host));
+
+        fixture.fakes.pi.release_turns().unwrap();
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+        assert_eq!(host.snap().waiting, std::slice::from_ref(&next));
+        host.echoes_next(&next).await;
+        host.shutdown().await;
+        fixture.assert_intact();
+    }
 }

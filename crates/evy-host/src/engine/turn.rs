@@ -747,7 +747,8 @@ impl Core {
     }
 
     /// Takes the turn out of the engine with everything that acts for it: its checks, the open
-    /// in flight, its stamp on the tool routes and what its calls kept. Reports nothing:
+    /// in flight, its stamp on the tool routes, what its calls kept and its messages' place in the
+    /// saved line. Reports nothing:
     /// [`Self::finish_turn`] does that, except for a scheduled turn withdrawn before its claim,
     /// which nobody saw, and at shutdown, which sends its own event.
     pub(super) fn retire_turn(&mut self) -> Option<Turn> {
@@ -758,6 +759,8 @@ impl Core {
         let turn = self.turn.take()?;
         self.tool_server.publish(|stamp| stamp.turn = None);
         self.end_calls_of(turn.generation);
+        let settled = self.waiting.settle(&turn.turn_id);
+        self.line_saved(settled);
         Some(turn)
     }
 

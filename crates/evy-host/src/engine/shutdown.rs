@@ -60,4 +60,10 @@ impl Core {
         self.drain_logs();
         self.publish();
     }
+
+    fn drain_logs(&mut self) {
+        while let Ok(line) = self.log_rx.try_recv() {
+            self.on_log(line);
+        }
+    }
 }

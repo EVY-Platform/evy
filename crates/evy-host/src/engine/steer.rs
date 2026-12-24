@@ -5,9 +5,10 @@
 //! its task, one at a time, and [`Core::on_steered`] does what the agent's answer says. Whatever
 //! does not steer runs as a turn of its own ([`Core::start_waiting`]).
 //!
-//! Only a message that arrives from me during the turn is ever read. One put in line any other way
-//! goes to [`super::waiting::WaitingLine::add`] alone, and so never steers.
+//! Only a message that arrives from me during the turn is ever read. One that a restart put back in
+//! line ([`super::waiting::WaitingLine::open`]) is not, and so never steers.
 
+use anyhow::Result;
 use evy_contracts::record::{SteeringMessage, said};
 
 use super::intent::Failure;
@@ -28,11 +29,13 @@ impl Core {
         }
         let message_id = prompt.message_id.clone();
         let question = self.steer_question(&prompt);
-        if let Err(prompt) = self.waiting.add(prompt) {
-            let origin = Origin::Owner {
-                message_id: prompt.message_id,
-            };
-            let refusal = (PromptRefusal::LineFull, "the line is full".to_owned());
+        let refusal = match self.waiting.add(&prompt) {
+            Ok(true) => None,
+            Ok(false) => Some((PromptRefusal::LineFull, "the line is full".to_owned())),
+            Err(e) => Some((PromptRefusal::NotSaved, format!("{e:#}"))),
+        };
+        if let Some(refusal) = refusal {
+            let origin = Origin::Owner { message_id };
             return self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, refusal);
         }
         if let Some(question) = question {
@@ -48,7 +51,11 @@ impl Core {
     }
 
     pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
-        let line = if let Some(prompt) = self.waiting.withdraw(message_id) {
+        let withdrawn = self.waiting.withdraw(message_id);
+        let Some(withdrawn) = self.line_saved(withdrawn) else {
+            return;
+        };
+        let line = if let Some(prompt) = withdrawn {
             let line = format!("message withdrawn in {}", prompt.conversation_id);
             let held = (self.held.as_mut()).filter(|held| held.message_id == message_id);
             if let Some(held) = held {
@@ -63,12 +70,25 @@ impl Core {
         self.log.info(Component::Engine, line);
     }
 
+    /// What a change of the line returned. One that could not be written stops the host: the next
+    /// start would lose a message or run one twice.
+    pub(super) fn line_saved<T>(&mut self, changed: Result<T>) -> Option<T> {
+        match changed {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.log.error(Component::Engine, format!("{e:#}"));
+                self.stop = Some(Exit::Abort("the waiting messages could not be saved"));
+                None
+            }
+        }
+    }
+
     /// Starts the next message once nothing runs and EVY takes prompts: the one the agent holds,
     /// else the front of the line. Called after every input, so the line moves on after a turn, a
     /// switch or a restart alike, and never while one of them is half done. A message that cannot
     /// start is refused, and the next one gets its turn.
     pub(super) fn start_waiting(&mut self) {
-        if self.turn.is_some() {
+        if self.turn.is_some() || self.stop.is_some() {
             return;
         }
         // A connection that ended took what its agent held with it, and the message still waits.
@@ -80,10 +100,22 @@ impl Core {
         }
         while self.turn.is_none()
             && self.admission_error().is_none()
-            && let Some(prompt) = self.waiting.take_front()
+            && self.stop.is_none()
+            && let Some(prompt) = self.waiting.front().cloned()
         {
+            let message_id = prompt.message_id.clone();
             self.admit_mine(prompt);
+            self.leave_line(&message_id);
         }
+    }
+
+    /// The message `message_id` starts the active turn, or was refused when there is none.
+    fn leave_line(&mut self, message_id: &str) {
+        let left = match &self.turn {
+            Some(turn) => self.waiting.hand(message_id, &turn.turn_id),
+            None => self.waiting.withdraw(message_id),
+        };
+        self.line_saved(left);
     }
 
     /// What to ask about `prompt`. `None` when it cannot be about the running task: that task is in
@@ -207,8 +239,9 @@ impl Core {
         match steered {
             // One I took back too late is part of the turn all the same.
             Steered::Taken => {
-                let prompt = withdrawn.or_else(|| self.waiting.withdraw(message_id));
-                if let Some(prompt) = prompt {
+                let handed = self.waiting.hand(message_id, &turn.turn_id);
+                let handed = self.line_saved(handed).flatten();
+                if let Some(prompt) = withdrawn.or(handed) {
                     self.join_turn(prompt);
                 }
             }
@@ -256,7 +289,7 @@ impl Core {
     /// something of it ([`Self::announce_held`]).
     fn start_held(&mut self, held: HeldPrompt) {
         let withdrawn = held.withdrawn.is_some();
-        let prompt = (held.withdrawn).or_else(|| self.waiting.withdraw(&held.message_id));
+        let prompt = (held.withdrawn).or_else(|| self.waiting.get(&held.message_id).cloned());
         let Some(prompt) = prompt else {
             return;
         };
@@ -269,6 +302,7 @@ impl Core {
                 if let Some(conn) = self.conn() {
                     conn.cancel(&held.session_id);
                 }
+                self.leave_line(&held.message_id);
                 let origin = Origin::Owner {
                     message_id: held.message_id,
                 };
@@ -287,11 +321,12 @@ impl Core {
             stream: held.stream,
         };
         turn.unannounced = Some(Unannounced {
-            message_id: held.message_id,
+            message_id: held.message_id.clone(),
             sent_to: held.sent_to,
             withdrawn,
         });
         self.turn = Some(turn);
+        self.leave_line(&held.message_id);
         self.tool_server
             .publish(|stamp| stamp.turn = Some(generation));
         self.defer_intent(prompt.text);
@@ -302,7 +337,7 @@ impl Core {
 
     /// The saved turns of `chat`, and whether its native session holds exactly those. The session
     /// is dirty from here on, as before every prompt.
-    fn held_base(&self, chat: &str) -> anyhow::Result<(Vec<String>, bool)> {
+    fn held_base(&self, chat: &str) -> Result<(Vec<String>, bool)> {
         let base = self.store.turn_ids(chat)?;
         let row = self.store.runtime_session(chat, self.kind)?;
         self.store.mark_runtime_session_dirty(chat, self.kind)?;

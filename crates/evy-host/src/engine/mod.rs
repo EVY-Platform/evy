@@ -295,6 +295,8 @@ fn start_inner<T>(
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;
+    let waiting = WaitingLine::open(store.clone(), config.settings.engine().limits.max_waiting)?;
+    snap.waiting = waiting.views();
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
@@ -322,7 +324,6 @@ fn start_inner<T>(
             rank_tx,
         ));
     }
-    let waiting = WaitingLine::new(config.settings.engine().limits.max_waiting);
     let peers = PeerBook::new(store.clone(), host_id.clone(), &config);
     let core = Core {
         host_rank,
@@ -361,6 +362,7 @@ fn start_inner<T>(
         switch: None,
         restart_failures: 0,
         closing: None,
+        stop: None,
         commands_closed: false,
         refresh_at: None,
         store_changed: false,
@@ -536,7 +538,6 @@ pub(crate) struct Core {
     kind: RuntimeKind,
     runtime: Runtime,
     turn: Option<Turn>,
-    /// The messages I sent while a turn ran.
     waiting: WaitingLine,
     /// The waiting message the agent runs by itself once the active turn ends.
     held: Option<steer_state::HeldPrompt>,
@@ -545,6 +546,8 @@ pub(crate) struct Core {
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
+    /// A required part failed while an input was handled: the loop ends with this.
+    stop: Option<Exit>,
     /// Every sender was dropped after `Shutdown`: nothing more can arrive.
     commands_closed: bool,
     refresh_at: Option<Instant>,
@@ -584,6 +587,9 @@ impl Core {
             self.continue_switch();
             self.steer_next();
             self.start_waiting();
+            if let Some(exit) = self.stop.take() {
+                break exit;
+            }
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
             }
@@ -1031,12 +1037,6 @@ impl Core {
                     )));
                 }
             }
-        }
-    }
-
-    fn drain_logs(&mut self) {
-        while let Ok(line) = self.log_rx.try_recv() {
-            self.on_log(line);
         }
     }
 

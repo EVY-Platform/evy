@@ -325,6 +325,10 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
             PromptRefusal::ChatUnreadable,
             "EVY couldn't send that: it couldn't read this chat.",
         ),
+        (
+            PromptRefusal::NotSaved,
+            "EVY couldn't send that: it couldn't save your message.",
+        ),
     ] {
         fx.send(refused(reason));
         cx.run_until_parked();

@@ -111,6 +111,7 @@ impl ChatView {
             PromptRefusal::NotReady => getting_ready(runtime),
             PromptRefusal::RuntimeFailed => stopped_working(runtime, self.settings),
             PromptRefusal::ChatUnreadable => not_sent("it couldn't read this chat."),
+            PromptRefusal::NotSaved => not_sent("it couldn't save your message."),
         }
     }
 }

@@ -1,5 +1,5 @@
 //! SQLite store: the canonical record log, its projections (conversations, turns), settings and
-//! the local-only runtime-session map.
+//! the local-only runtime-session map and waiting messages.
 //!
 //! - One `Mutex<Connection>` inside; every method takes `&self` and may wait for that lock, so
 //!   callers keep it off UI threads. Views read saved chats through the engine's
@@ -37,6 +37,7 @@ use crate::config::StoreSettings;
 mod log;
 pub(crate) mod projection;
 mod schedules;
+mod waiting;
 
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 
@@ -252,6 +253,8 @@ impl Store {
     /// exactly that after the insert; otherwise it is written dirty. Returns the new records
     /// (conversation first).
     ///
+    /// The messages that waited for this turn or steered it stop waiting (`waiting_prompts`).
+    ///
     /// A scheduled turn also records its dispatch as completed, so `version` is the schedule
     /// version this host claimed.
     pub fn commit_turn(
@@ -301,6 +304,7 @@ impl Store {
                 )?;
                 records.push(record.context("the scheduled dispatch is not open on this host")?);
             }
+            settle_waiting_in(tx, &turn.id)?;
             let mut expected = base.to_vec();
             expected.push(turn.id.clone());
             let actual = turn_ids_in(tx, &turn.conversation_id)?;
@@ -645,6 +649,13 @@ fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> 
     )?;
     let ids = stmt.query_map([conversation_id], |r| r.get(0))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes the waiting messages that are part of the turn `turn_id`.
+fn settle_waiting_in(conn: &Connection, turn_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM waiting_prompts WHERE turn_id = ?1", [turn_id])
+        .context("removing the messages of an ended turn")?;
+    Ok(())
 }
 
 fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {

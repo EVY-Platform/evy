@@ -187,6 +187,8 @@ pub enum PromptRefusal {
     RuntimeFailed,
     /// The saved chat could not be read.
     ChatUnreadable,
+    /// The message could not be saved to wait.
+    NotSaved,
 }
 
 /// A tool call as the chat shows it.
