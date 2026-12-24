@@ -35,6 +35,8 @@ pub struct Limits {
 #[serde(deny_unknown_fields)]
 pub struct EngineLimits {
     pub max_tool_activities: usize,
+    /// The most messages that wait in line while a turn runs.
+    pub max_waiting: usize,
     /// Characters of a conversation title derived from its first prompt.
     pub title_chars: usize,
 }
@@ -168,6 +170,7 @@ impl Limits {
                 "engine tool activity limit",
                 self.engine.max_tool_activities,
             ),
+            ("waiting message limit", self.engine.max_waiting),
             ("conversation title length", self.engine.title_chars),
             ("missed run listing limit", self.scheduler.missed_listed),
             ("ACP list page limit", self.acp.list_pages),

@@ -74,13 +74,7 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     let model = ready_snapshot().model.model;
     assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: None,
-            text: "draft".into()
-        }]
-    );
+    assert_eq!(fx.sent_in_new_chat(), ["draft"]);
 }
 
 #[gpui::test]

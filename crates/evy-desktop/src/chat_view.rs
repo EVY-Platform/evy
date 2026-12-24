@@ -523,6 +523,11 @@ impl ChatView {
                 }
                 self.rebuild_rows(cx);
             }
+            Event::PromptRefused { .. } => {
+                self.sending = false;
+                self.awaiting_new = false;
+                self.notice = Some("it is holding as many messages as it can.".into());
+            }
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             Event::Log(_) => {}
@@ -540,10 +545,7 @@ impl ChatView {
         }
         if self
             .commands
-            .send(Command::SendPrompt {
-                conversation_id: self.open.clone(),
-                text,
-            })
+            .send(Command::prompt(self.open.clone(), text))
             .is_err()
         {
             self.notice = Some("EVY is not running.".into());

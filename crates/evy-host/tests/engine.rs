@@ -79,6 +79,8 @@ mod schedules;
 mod switching;
 #[path = "engine/turns.rs"]
 mod turns;
+#[path = "engine/waiting.rs"]
+mod waiting;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -760,10 +762,8 @@ impl Host {
     }
 
     fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
-        self.send(Command::SendPrompt {
-            conversation_id: conversation_id.map(str::to_owned),
-            text: text.to_owned(),
-        });
+        let conversation_id = conversation_id.map(str::to_owned);
+        self.send(Command::prompt(conversation_id, text.to_owned()));
     }
 
     async fn wait_started(&mut self) -> (String, RuntimeKind) {
@@ -1333,10 +1333,7 @@ impl Host {
     }
 
     async fn streaming_request(&mut self, case: &IntentCase) -> (String, Hook) {
-        self.send(Command::SendPrompt {
-            conversation_id: None,
-            text: case.text.clone(),
-        });
+        self.send_prompt(None, &case.text);
         let (chat, _) = self.wait_started().await;
         let hook = self.hook_for(&chat).await;
         (chat, hook)

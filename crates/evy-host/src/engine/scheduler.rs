@@ -131,11 +131,13 @@ impl Core {
     }
 
     /// Whether this host could take a scheduled prompt now. A scheduled turn still preparing
-    /// its session does not count against it: that turn is the one waiting to be claimed.
+    /// its session does not count against it: that turn is the one waiting to be claimed. My
+    /// waiting messages go first.
     fn can_dispatch_schedules(&self) -> bool {
         self.conn().is_some()
             && self.snap.model.state == ModelState::Ready
             && self.closing.is_none()
+            && self.waiting.is_empty()
             && self
                 .turn
                 .as_ref()
@@ -229,7 +231,8 @@ impl Core {
     fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
         let open_since = election.open_since;
         let schedules = self.store.schedules()?;
-        let can_dispatch = election.elected && self.admission_error().is_none();
+        let can_dispatch =
+            election.elected && self.turn.is_none() && self.admission_error().is_none();
         let requested = if can_dispatch {
             self.store.requested_runs()?
         } else {

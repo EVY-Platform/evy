@@ -20,6 +20,7 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
@@ -47,10 +48,16 @@ impl Commands {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// `None` starts a new conversation (its id is announced by `Event::TurnStarted`).
+    /// A message of mine, under ids the app made ([`Command::prompt`]). It starts a turn, or waits
+    /// in [`HostSnapshot::waiting`] while one runs. A conversation that is not saved yet is new.
     SendPrompt {
-        conversation_id: Option<String>,
+        message_id: String,
+        conversation_id: String,
         text: String,
+    },
+    /// Take a message out of the line. Ignored once it has left it.
+    WithdrawWaiting {
+        message_id: String,
     },
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
@@ -81,6 +88,17 @@ pub enum Command {
     Shutdown,
 }
 
+impl Command {
+    /// Sends `text` in `conversation_id`, or in a new conversation, under a fresh message id.
+    pub fn prompt(conversation_id: Option<String>, text: String) -> Command {
+        Command::SendPrompt {
+            message_id: new_id(),
+            conversation_id: conversation_id.unwrap_or_else(new_id),
+            text,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChunkKind {
@@ -100,6 +118,12 @@ pub enum Event {
         scheduled: bool,
         /// The title a new chat gets from this prompt.
         title: String,
+    },
+    /// The line was full (`engine.max_waiting`), so EVY did not take this message.
+    PromptRefused {
+        message_id: String,
+        conversation_id: String,
+        text: String,
     },
     ScheduledRunFailed {
         conversation_id: String,
@@ -438,6 +462,8 @@ pub struct HostSnapshot {
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
+    /// The messages waiting for the active turn to end, the next one to run first.
+    pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
     /// watch receiver can skip updates, so each snapshot carries the whole list.
@@ -480,6 +506,7 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
+            waiting: Vec::new(),
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
@@ -708,6 +735,14 @@ pub struct ActiveTurn {
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+}
+
+/// A message I sent while EVY was working, until its turn starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WaitingPrompt {
+    pub message_id: String,
+    pub conversation_id: String,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

@@ -12,7 +12,7 @@
 
 mod permission;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,27 +188,7 @@ struct Prompt {
     tx: mpsc::UnboundedSender<TurnEvent>,
     /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
     cancelled: bool,
-    cards: Cards,
-}
-
-/// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
-///
-/// A `tool_call_update` for an id that only a question named mirrors that question and is dropped.
-/// The start of a real call and every update after it arrive, whether or not the question still
-/// waits.
-#[derive(Default)]
-struct Cards {
-    /// Named by a permission request, however that was answered.
-    asked: HashSet<String>,
-    /// Announced by a `tool_call`: a real call, even when a question names it too.
-    started: HashSet<String>,
-}
-
-impl Cards {
-    /// Hermes closes the card of a question after its answer, under an id no tool call has.
-    fn only_asked(&self, id: &str) -> bool {
-        self.asked.contains(id) && !self.started.contains(id)
-    }
+    cards: permission::Cards,
 }
 
 impl State {
@@ -604,7 +584,7 @@ impl AcpConnection {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
             cancelled: false,
-            cards: Cards::default(),
+            cards: permission::Cards::default(),
         };
         let sent = to_params(&request).and_then(|params| {
             let pending = Pending::Operation(Operation::Prompt(prompt));
@@ -703,6 +683,11 @@ impl AcpConnection {
             // The dispatcher publishes a reason before it ends, so it died without one.
             Err(_) => "connection task ended".to_owned(),
         }
+    }
+
+    /// Whether [`Self::closed`] resolves, or is about to: known by the time the close ends a prompt.
+    pub fn is_closed(&self) -> bool {
+        self.shared.lock().closed.is_some()
     }
 
     /// Close stdin, wait up to `grace` for the child to exit, then kill it. Any in-flight prompt

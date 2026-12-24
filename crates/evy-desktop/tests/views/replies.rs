@@ -24,13 +24,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
 
     cx.simulate_input("what next?");
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: Some("c1".into()),
-            text: "what next?".into()
-        }]
-    );
+    assert_eq!(fx.sent_in("c1"), ["what next?"]);
     fx.start_user_turn("c1", "t3", "what next?", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
@@ -100,13 +94,7 @@ fn enter_sends_the_prompt_and_clears_the_composer(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     cx.simulate_input("hello EVY");
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: None,
-            text: "hello EVY".into()
-        }]
-    );
+    assert_eq!(fx.sent_in_new_chat(), ["hello EVY"]);
     assert_eq!(composer_text(&app, cx), "");
 
     cx.simulate_input("   ");
@@ -123,13 +111,7 @@ fn shift_enter_adds_a_line(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&app, cx), "one\ntwo");
     assert!(fx.commands().is_empty());
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: None,
-            text: "one\ntwo".into()
-        }]
-    );
+    assert_eq!(fx.sent_in_new_chat(), ["one\ntwo"]);
 }
 
 #[gpui::test]
@@ -385,13 +367,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     cx.simulate_input("second");
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: Some("c1".into()),
-            text: "first".into()
-        }]
-    );
+    assert_eq!(fx.sent_in("c1"), ["first"]);
     assert_eq!(composer_text(&app, cx), "second");
     click(cx, "send");
     assert!(fx.commands().is_empty());
@@ -424,13 +400,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: Some("c1".into()),
-            text: "second".into()
-        }]
-    );
+    assert_eq!(fx.sent_in("c1"), ["second"]);
 }
 
 #[gpui::test]

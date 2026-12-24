@@ -4,10 +4,10 @@
 //! report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled
 //! promptly and a late answer for an abandoned operation is recognised and dropped.
 //!
-//! One turn runs at a time per host (`turn.rs`); a prompt sent while `Busy` is rejected. Starting,
-//! stopping and restarting the runtime is in `supervise.rs`, runtime switches in `switch.rs`, peers
-//! in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
-//! `approval.rs` and `hooks.rs`.
+//! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
+//! (`waiting.rs`). Starting, stopping and restarting the runtime is in `supervise.rs`, runtime
+//! switches in `switch.rs`, peers in `peers.rs`, saved chats and permission history in
+//! `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
 mod approval;
 pub(crate) mod audit;
@@ -29,12 +29,14 @@ mod records;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;
+mod sources;
 mod supervise;
 mod switch;
 mod switch_state;
 mod texts;
 mod turn;
 mod turn_state;
+mod waiting;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -68,8 +70,10 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::acp::{AcpConnection, PromptStream, TurnEvent};
-use crate::api::{ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot};
+use crate::acp::TurnEvent;
+use crate::api::{
+    ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot, WaitingPrompt,
+};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
@@ -80,7 +84,7 @@ use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
-use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
+use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 use evy_contracts::record::short_id;
 
@@ -101,10 +105,12 @@ use history::HistoryWorker;
 use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
+use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
+use waiting::WaitingLine;
 
 #[derive(Debug)]
 pub struct EngineHandle {
@@ -311,6 +317,7 @@ fn start_inner<T>(
             rank_tx,
         ));
     }
+    let waiting = WaitingLine::new(config.settings.engine().limits.max_waiting);
     let peers = PeerBook::new(store.clone(), host_id.clone(), &config);
     let core = Core {
         host_rank,
@@ -343,6 +350,7 @@ fn start_inner<T>(
         kind: selected,
         runtime: Runtime::Stopped,
         turn: None,
+        waiting,
         switch: None,
         restart_failures: 0,
         closing: None,
@@ -507,6 +515,8 @@ pub(crate) struct Core {
     kind: RuntimeKind,
     runtime: Runtime,
     turn: Option<Turn>,
+    /// The messages I sent while a turn ran.
+    waiting: WaitingLine,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
@@ -548,6 +558,7 @@ impl Core {
                 break exit;
             }
             self.continue_switch();
+            self.start_waiting();
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
             }
@@ -710,9 +721,15 @@ impl Core {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::SendPrompt {
+                message_id,
                 conversation_id,
                 text,
-            } => self.admit_prompt(conversation_id, text, None),
+            } => self.take_prompt(WaitingPrompt {
+                message_id,
+                conversation_id,
+                text,
+            }),
+            Command::WithdrawWaiting { message_id } => self.withdraw_waiting(&message_id),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
@@ -772,7 +789,8 @@ impl Core {
         }
     }
 
-    /// Why no turn can start now, in words for the owner.
+    /// Why EVY takes no message now, in words for the owner. A running turn is no reason: a
+    /// message sent meanwhile waits for it.
     fn admission_error(&self) -> Option<String> {
         if self.closing.is_some() {
             return Some("EVY is closing.".to_owned());
@@ -785,11 +803,9 @@ impl Core {
                 s.to
             ));
         }
-        if self.turn.is_some() {
-            return Some("EVY is still answering. Wait for the reply or stop it first.".to_owned());
-        }
         match &self.runtime {
-            Runtime::Running(_) => None,
+            // An exited agent ends its prompt before the loop hears that it exited.
+            Runtime::Running(conn) if !conn.is_closed() => None,
             Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
             Runtime::Stopping {
                 then: AfterStop::Fail { why },
@@ -815,7 +831,7 @@ impl Core {
         if self.scheduler.tick_at <= now
             && let Some(due) = self.tick_scheduler()
         {
-            self.admit_prompt(Some(due.conversation_id), due.prompt, Some(due.turn));
+            self.admit_prompt(due.conversation_id, due.prompt, Some(due.turn));
         }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
@@ -931,6 +947,7 @@ impl Core {
             scheduled: t.scheduled.is_some(),
         });
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
+        self.snap.waiting = self.waiting.views();
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }
@@ -1106,34 +1123,6 @@ impl Core {
         self.lock.take();
         self.drain_logs();
         self.publish();
-    }
-}
-
-async fn recv_turn(stream: Option<&mut PromptStream>) -> Option<TurnEvent> {
-    match stream {
-        Some(stream) => stream.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn check_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::CheckReply>>) {
-    if waiting.is_empty() {
-        return std::future::pending().await;
-    }
-    futures::future::select_all(waiting.into_iter().map(|reply| Box::pin(reply.closed()))).await;
-}
-
-async fn conn_closed(conn: Option<Arc<AcpConnection>>) -> (u64, String) {
-    match conn {
-        Some(conn) => (conn.id(), conn.closed().await),
-        None => std::future::pending().await,
-    }
-}
-
-async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
-    match rx {
-        Some(rx) => rx.changed().await.is_ok(),
-        None => std::future::pending().await,
     }
 }
 

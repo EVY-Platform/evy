@@ -547,10 +547,7 @@ pub(crate) async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind)
 
 pub(crate) fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
     host.commands
-        .send(Command::SendPrompt {
-            conversation_id,
-            text: text.to_owned(),
-        })
+        .send(Command::prompt(conversation_id, text.to_owned()))
         .unwrap();
 }
 

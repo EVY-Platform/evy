@@ -84,6 +84,38 @@ impl Harness {
         out
     }
 
+    /// The conversation and text of each prompt sent. Fails on any other command.
+    fn sent(&mut self) -> Vec<(String, String)> {
+        let sent = self.commands().into_iter().map(|command| match command {
+            Command::SendPrompt {
+                conversation_id,
+                text,
+                ..
+            } => (conversation_id, text),
+            other => panic!("not a prompt: {other:?}"),
+        });
+        sent.collect()
+    }
+
+    /// The prompts sent, all in the chat `conversation_id`.
+    pub(crate) fn sent_in(&mut self, conversation_id: &str) -> Vec<String> {
+        let sent = self.sent().into_iter().map(|(chat, text)| {
+            assert_eq!(chat, conversation_id);
+            text
+        });
+        sent.collect()
+    }
+
+    /// The prompts sent, each in a chat that is not saved.
+    pub(crate) fn sent_in_new_chat(&mut self) -> Vec<String> {
+        let sent = self.sent();
+        for (chat, _) in &sent {
+            assert!(!chat.is_empty());
+            assert!(self.store.conversation(chat).unwrap().is_none(), "{chat}");
+        }
+        sent.into_iter().map(|(_, text)| text).collect()
+    }
+
     pub(crate) fn set_snapshot(&self, f: impl FnOnce(&mut HostSnapshot)) {
         self.snapshot.send_modify(f);
     }

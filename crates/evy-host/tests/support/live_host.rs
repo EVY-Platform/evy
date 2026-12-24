@@ -246,10 +246,8 @@ impl Host {
     }
 
     pub(crate) fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
-        self.send(Command::SendPrompt {
-            conversation_id: conversation_id.map(str::to_owned),
-            text: text.to_owned(),
-        });
+        let conversation_id = conversation_id.map(str::to_owned);
+        self.send(Command::prompt(conversation_id, text.to_owned()));
     }
 
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).

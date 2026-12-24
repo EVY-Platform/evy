@@ -87,29 +87,6 @@ async fn second_prompt_reuses_the_native_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prompt_while_busy_is_refused() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-
-    let conv = host.begin(None, &FAKE.keywords.slow).await;
-    host.wait_chunk(&conv).await;
-    host.wait_snap("busy", |s| {
-        s.runtime.state == RuntimeState::Busy && !s.can_send()
-    })
-    .await;
-    let error = host.refused(Some(&conv), &FX.prompts.probe).await;
-    assert!(error.contains("still answering"), "{error}");
-    let error = host.refused(None, &FX.prompts.probe).await;
-    assert!(error.contains("still answering"), "{error}");
-
-    host.send(Command::CancelTurn);
-    let reply = host.finish(&conv).await;
-    assert!(reply.cancelled, "{reply:?}");
-    assert_eq!(host.store.counts().unwrap().records, 0);
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;

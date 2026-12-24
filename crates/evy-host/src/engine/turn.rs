@@ -1,5 +1,8 @@
 //! One turn: ensure-session + prompt + record.
 //!
+//! [`Core::take_prompt`] puts a message sent during a turn in line, and [`Core::start_waiting`] runs
+//! it once the turn has ended.
+//!
 //! [`Core::admit_prompt`] captures `base`, the conversation's ordered canonical turn ids, allocates
 //! the turn's id and chooses a [`SessionPlan`], which a spawned [`SessionJob`] runs.
 //! [`Core::prompt_session`] marks the session row dirty and only then sends the prompt,
@@ -23,7 +26,7 @@ use super::texts::TEXT;
 use super::turn_state::{ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, ToolView};
+use crate::api::{ChunkKind, Event, ToolView, WaitingPrompt};
 use crate::config::Component;
 use crate::fresh::new_id;
 use crate::log::LogSink;
@@ -279,13 +282,49 @@ impl SessionJob {
 }
 
 impl Core {
+    /// A message I sent: it starts a turn, or waits in line while one runs.
+    pub(super) fn take_prompt(&mut self, prompt: WaitingPrompt) {
+        if self.turn.is_none() || self.admission_error().is_some() {
+            return self.admit_prompt(prompt.conversation_id, prompt.text, None);
+        }
+        if let Err(prompt) = self.waiting.add(prompt) {
+            self.log
+                .info(Component::Engine, "prompt refused: the line is full");
+            self.emit(Event::PromptRefused {
+                message_id: prompt.message_id,
+                conversation_id: prompt.conversation_id,
+                text: prompt.text,
+            });
+        }
+    }
+
+    pub(super) fn withdraw_waiting(&mut self, message_id: &str) {
+        let line = match self.waiting.withdraw(message_id) {
+            Some(prompt) => format!("message withdrawn in {}", prompt.conversation_id),
+            None => "message not withdrawn: it is not waiting".to_owned(),
+        };
+        self.log.info(Component::Engine, line);
+    }
+
+    /// Starts the front message once nothing runs and EVY takes prompts. Called after every input,
+    /// so the line moves on after a turn, a switch or a restart alike, and never while one of them
+    /// is half done. A message that cannot start is told as failed, and the next one gets its turn.
+    pub(super) fn start_waiting(&mut self) {
+        while self.turn.is_none()
+            && self.admission_error().is_none()
+            && let Some(prompt) = self.waiting.take_front()
+        {
+            self.admit_prompt(prompt.conversation_id, prompt.text, None);
+        }
+    }
+
+    /// Starts a turn, when EVY takes prompts. The caller checked that none runs.
     pub(super) fn admit_prompt(
         &mut self,
-        conversation_id: Option<String>,
+        conversation_id: String,
         text: String,
         scheduled: Option<ScheduledTurn>,
     ) {
-        let conversation_id = conversation_id.unwrap_or_else(new_id);
         if let Some(error) = self.admission_error() {
             self.log
                 .info(Component::Engine, format!("prompt refused: {error}"));
@@ -376,6 +415,7 @@ impl Core {
             self.emit(event);
         }
     }
+
     /// Runs `job` for the live turn, as an open of its own when it opens a session.
     fn open_session(&mut self, job: SessionJob) -> u64 {
         let op = self.next_op();
