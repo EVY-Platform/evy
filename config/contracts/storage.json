@@ -7,6 +7,6 @@
   "settings_keys": {
     "selected_runtime": "selected_runtime",
     "name": "name",
-    "reinstalled": "reinstalled.{runtime}"
+    "reinstalled_prefix": "reinstalled."
   }
 }

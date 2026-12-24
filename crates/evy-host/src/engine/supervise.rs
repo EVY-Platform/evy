@@ -48,8 +48,10 @@ pub(super) enum Runtime {
         step: Option<String>,
     },
     Running(Arc<AcpConnection>),
+    /// The next supervised restart is due at `until`, after `preparation`.
     Backoff {
         until: Instant,
+        preparation: Preparation,
     },
     Failed {
         error: String,
@@ -289,10 +291,12 @@ impl Core {
     }
 
     pub(super) fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
-        let why = match &self.runtime {
+        let (why, prepared) = match &self.runtime {
             Runtime::Starting {
-                op: current, why, ..
-            } if *current == op => *why,
+                op: current,
+                why,
+                step,
+            } if *current == op => (*why, step.is_none()),
             _ => {
                 if result.is_ok() {
                     // Dropping it kills the child.
@@ -328,7 +332,13 @@ impl Core {
                 Err(e) if why == StartReason::Supervised => {
                     self.restart_failures += 1;
                     self.log.warn(Component::Engine, format!("{e:#}"));
-                    self.schedule_restart(&format!("{e:#}"));
+                    // What preparing left unfinished, only preparing again completes.
+                    let preparation = if prepared {
+                        Preparation::Skip
+                    } else {
+                        Preparation::Ensure
+                    };
+                    self.schedule_restart(&format!("{e:#}"), preparation);
                 }
                 Err(e) => self.fail_start(&e),
             },
@@ -424,7 +434,7 @@ impl Core {
         if self.closing.is_some() {
             self.runtime = Runtime::Stopped;
         } else {
-            self.schedule_restart(reason);
+            self.schedule_restart(reason, Preparation::Skip);
         }
         if self.turn.is_some() {
             self.fail_turn(format!(
@@ -440,7 +450,9 @@ impl Core {
         )
     }
 
-    fn schedule_restart(&mut self, error: &str) {
+    /// Starts the runtime again after the next delay and `preparation`, or fails it with `error`
+    /// when no delay is left.
+    fn schedule_restart(&mut self, error: &str, preparation: Preparation) {
         let delays = self.backoff();
         let kind = self.kind;
         if let Some(delay) = delays.get(self.restart_failures) {
@@ -455,6 +467,7 @@ impl Core {
             );
             self.runtime = Runtime::Backoff {
                 until: self.clock.now() + *delay,
+                preparation,
             };
         } else {
             self.log.error(
@@ -472,7 +485,7 @@ impl Core {
 
     /// Starts the runtime again once its restart delay passed.
     pub(super) fn end_backoff(&mut self, now: Instant) {
-        if let Runtime::Backoff { until } = self.runtime
+        if let Runtime::Backoff { until, preparation } = self.runtime
             && until <= now
         {
             self.snap.runtime.restart_count += 1;
@@ -480,16 +493,6 @@ impl Core {
                 Component::Engine,
                 format!("restarting {} after it stopped", self.kind),
             );
-            // A rebuild that failed is tried again, which only preparing does.
-            let reinstalled = match self.reinstalled(self.kind) {
-                Ok(reinstalled) => reinstalled,
-                Err(e) => return self.fail_start(&e),
-            };
-            let preparation = if reinstalled {
-                Preparation::Ensure
-            } else {
-                Preparation::Skip
-            };
             self.launch(self.kind, StartReason::Supervised, preparation);
         }
     }

@@ -177,6 +177,46 @@ async fn a_reinstall_that_failed_is_tried_again() {
     host.shutdown().await;
 }
 
+/// Any supervised launch that failed before it was prepared prepares again: here one that could not
+/// mark the install, so no reinstall is saved, then one that only prepared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_supervised_restart_prepares_until_preparing_succeeds() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let backoff = &FX.restart_backoff;
+    let opts = backoff.opts(backoff.delay);
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+
+    pi.omit_on_next_starts(Feature::Steering, 1);
+    pi.fail_next_condemn();
+    pi.fail_next_prepare();
+    host.prompt(None, &FAKE.keywords.crash).await;
+    host.wait_snap("restarted three times", |s| {
+        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 3
+    })
+    .await;
+    assert_eq!(runs(pi), [1, 3, 3]);
+    host.shutdown().await;
+}
+
+/// The saved reinstall is of one install: a runtime with other pins is reinstalled once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_pins_allow_another_reinstall() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.omit_on_next_starts(Feature::Steering, 3);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    host.wait_snap("failed", |s| unfit(s, NO_STEERING)).await;
+    assert_eq!(runs(pi), [1, 2, 2]);
+
+    pi.change_pins();
+    host.send(Command::RestartRuntime);
+    wait_until("the reinstall", || runs(pi) == [2, 4, 4]).await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
 /// The target of a switch is reinstalled once too; then the switch goes back. The next switch to it
 /// starts it without a rebuild.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

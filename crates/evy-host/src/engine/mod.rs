@@ -844,7 +844,7 @@ impl Core {
 
     fn next_deadline(&self) -> Option<Instant> {
         let backoff = match self.runtime {
-            Runtime::Backoff { until } => Some(until),
+            Runtime::Backoff { until, .. } => Some(until),
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());

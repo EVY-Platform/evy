@@ -473,6 +473,9 @@ type StopHook = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Knobs {
     refuse_settings: bool,
+    /// How often its pins changed.
+    pins: usize,
+    fail_condemn: usize,
     fail_prepare: usize,
     fail_start: usize,
     /// How many of the next agents lack each feature.
@@ -560,6 +563,16 @@ impl FakeAdapter {
     /// The runtime refuses its settings from now on, as the real ones do a context too small.
     pub fn refuse_settings(&self) {
         self.knobs().refuse_settings = true;
+    }
+
+    /// The runtime has other pins from now on, so another install.
+    pub fn change_pins(&self) {
+        self.knobs().pins += 1;
+    }
+
+    /// The next `condemn_install` fails (after counting it).
+    pub fn fail_next_condemn(&self) {
+        self.knobs().fail_condemn += 1;
     }
 
     pub fn fail_next_prepare(&self) {
@@ -764,7 +777,7 @@ impl RuntimeAdapter for FakeAdapter {
     fn describe(&self) -> RuntimeDescription {
         RuntimeDescription {
             kind: self.kind,
-            install: String::new(),
+            install: format!("{}-{}", self.kind.as_str(), self.knobs().pins),
             command: String::new(),
             session_cwd: self.state_dir.display().to_string(),
             versions: [(
@@ -795,6 +808,10 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn condemn_install(&self) -> Result<()> {
         self.condemns.fetch_add(1, Ordering::SeqCst);
+        ensure!(
+            !take(&mut self.knobs().fail_condemn),
+            "scripted condemn failure"
+        );
         Ok(())
     }
 

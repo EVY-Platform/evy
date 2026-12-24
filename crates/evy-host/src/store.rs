@@ -43,8 +43,8 @@ use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
+    use evy_contracts::STORAGE;
     use evy_contracts::runtime_names::RuntimeKind;
-    use evy_contracts::{STORAGE, fill};
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -56,8 +56,8 @@ pub mod settings_keys {
 
     /// The install EVY rebuilt because its agent did not fit, until that agent runs.
     pub fn reinstalled(kind: RuntimeKind) -> String {
-        let key = &STORAGE.settings_keys.reinstalled;
-        fill(key, &[("runtime", kind.as_str())])
+        let prefix = &STORAGE.settings_keys.reinstalled_prefix;
+        format!("{prefix}{}", kind.as_str())
     }
 }
 
