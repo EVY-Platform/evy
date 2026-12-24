@@ -8,9 +8,15 @@ use agent_client_protocol_schema::v1::{
 };
 use evy_contracts::{ACP, RPC};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub(crate) type RpcResult = Result<Value, (i64, String)>;
+
+/// The value of a flag that takes the name of a `T`.
+pub(crate) fn parse_name<T: DeserializeOwned>(name: &str) -> Result<T, String> {
+    serde_json::from_value(name.into()).map_err(|e| e.to_string())
+}
 
 /// Writes one JSON-RPC message as a line.
 pub(crate) fn send(message: &Value) {

@@ -17,6 +17,10 @@
     "name": "mcp__{server}__{tool}",
     "separator": "_"
   },
+  "features": {
+    "pi": { "steering": true, "session_close": true, "session_load": true },
+    "hermes": { "steering": false, "session_close": false, "session_load": true }
+  },
   "streams": {
     "pi": {
       "ran": "completion",

@@ -103,7 +103,7 @@ struct Gateway {
     group: u32,
 }
 
-/// ACP capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
+/// What EVY uses of Hermes over ACP is its `features` in `config/contracts/runtimes.json`.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -300,7 +300,8 @@ impl HermesAdapter {
     ) -> Result<(AcpConnection, AgentInfo)> {
         let mut command = spec.command();
         command.process_group(i32::try_from(group).context("a process group out of range")?);
-        let (conn, info) = AcpConnection::spawn(command, log.clone(), &self.acp).await?;
+        let (conn, info) =
+            AcpConnection::spawn(command, log.clone(), &self.acp, &self.kind().features()).await?;
         match conn.list_sessions().await {
             Ok(_) => Ok((conn, info)),
             Err(e) => {
@@ -560,6 +561,11 @@ impl RuntimeAdapter for HermesAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        let plan = install::packaged(RuntimeKind::Hermes)?;
+        self.installer.condemn(plan).await
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
@@ -586,12 +592,13 @@ impl RuntimeAdapter for HermesAdapter {
             record: &self.record_path(),
             log: &log,
         };
-        let (conn, info) = gateway
+        let ready = gateway
             .finish(
                 self.bring_up(&launch.specs, group, started, &log),
                 self.stop_gateway(),
             )
-            .await?;
+            .await;
+        let (conn, info) = ready?;
         Ok(StartedRuntime {
             conn,
             info,

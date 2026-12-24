@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::classifier::{Score, verified};
+use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
 use super::intent::{Candidates, Failure, IntentExtractor, PageNamer, PageQuestion};
 use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
@@ -22,6 +23,11 @@ pub type ClassifierScript =
 pub type PageScript = Arc<
     dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
 >;
+
+/// The message that started the task and the new message in, a word of `config/contracts/steer.json`
+/// out (`None`: the reading fails).
+pub type SteerScript =
+    Arc<dyn Fn(&str, &str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
@@ -47,6 +53,13 @@ impl EngineParts {
     pub fn with_intent_script(self, script: IntentScript) -> Self {
         self.with_intent(Arc::new(Scripted(script)))
     }
+
+    /// Answer whether a message sent during a task is about it from a script instead of a model,
+    /// for tests.
+    #[must_use]
+    pub fn with_steer_script(self, script: SteerScript) -> Self {
+        self.with_steer_reader(Arc::new(script))
+    }
 }
 
 /// An extractor answering from a script, for tests (see `EngineParts::with_intent_script`).
@@ -69,6 +82,21 @@ impl PageNamer for ScriptedPages {
         (self.0)(&page.address, page.title.as_deref())
             .await
             .ok_or(Failure::Unreachable)
+    }
+}
+
+/// A steer reader answering from a script, for tests (see `EngineParts::with_steer_script`).
+#[async_trait]
+impl SteerReader for SteerScript {
+    async fn read(&self, question: SteerQuestion) -> SteerReading {
+        let word = self(&question.task, &question.message).await;
+        word.ok_or(Failure::Unreachable)
+            .and_then(|word| {
+                (SteerAbout::ALL.into_iter())
+                    .find(|about| about.as_str() == word)
+                    .ok_or(Failure::InvalidReply)
+            })
+            .into()
     }
 }
 

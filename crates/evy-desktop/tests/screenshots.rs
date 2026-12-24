@@ -11,16 +11,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
+use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
-    ActiveTurn, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
-    ApprovalView, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView, HostSnapshot,
-    MissedSchedule, ModelState, OwnerDecision, PeerPath, PeerPathKind, PeerState, PeerStatus,
-    RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
+    ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
+    HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
+    PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -35,11 +34,16 @@ use gpui::{
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "screenshots/approvals.rs"]
+mod approvals;
 #[path = "support/history.rs"]
 mod history_support;
 use history_support::FakeHistory;
 #[path = "support/png.rs"]
 mod png;
+#[path = "support/prompts.rs"]
+mod prompts;
+use prompts::waiting;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,9 +119,12 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 11] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 14] = [
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
+        ("queued", scene_queued, default),
+        ("queued-no-steering", scene_queued_no_steering, default),
+        ("steered", scene_steered, default),
         ("reply-elsewhere", scene_reply_elsewhere, default),
         ("switching", scene_switching, default),
         (
@@ -126,12 +133,16 @@ fn main() {
             &FX.windows.fullscreen,
         ),
         ("scheduling", scene_scheduling, default),
-        ("hermes-long-diff", scene_approval_hermes_diff, default),
-        ("multiple-options", scene_approval_options, default),
-        ("narrow-window", scene_approval_options, &FX.windows.narrow),
+        ("hermes-long-diff", approvals::scene_hermes_diff, default),
+        ("multiple-options", approvals::scene_options, default),
+        (
+            "narrow-window",
+            approvals::scene_options,
+            &FX.windows.narrow,
+        ),
         (
             "background-schedule-opened",
-            scene_approval_background_opened,
+            approvals::scene_background_opened,
             default,
         ),
         ("permissions-panel", scene_permissions_panel, default),
@@ -221,6 +232,7 @@ impl Scene {
         self.send(Event::TurnStarted {
             conversation_id: conversation.into(),
             turn_id: format!("{conversation}-streaming"),
+            message_id: Some(format!("{conversation}-message")),
             user_text: user.into(),
             runtime,
             scheduled: false,
@@ -329,6 +341,7 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
         RuntimeKind::Pi,
     );
     s.runtime.state = RuntimeState::Ready;
+    s.refuses = None;
     s.model.state = ModelState::Ready;
     s.counts = store.counts().unwrap();
     s
@@ -364,6 +377,7 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
             r#"{"loadSession":true,"sessionCapabilities":{"close":{},"delete":{},"list":{}}}"#
                 .parse()
                 .expect("valid JSON"),
+        advertised: RuntimeKind::Pi.features(),
     });
     s.runtime.session_id = Some("evy-0193b6f1-02aa-7c3d-8e4f-a1b2c3d4e5f6".into());
     s.runtime.context_used = Some(3_412);
@@ -428,6 +442,7 @@ fn add_turn(
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: at - 2_000,
         completed_at_ms: at,
@@ -609,6 +624,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
             conversation_id: conversation.into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: prompt.clone(),
             started_at_ms: now,
@@ -621,6 +637,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
         turn_id: format!("{conversation}-scheduled"),
+        message_id: None,
         title: evy_contracts::record::title_from_prompt(
             &prompt,
             evy_host::config::Settings::defaults()
@@ -649,15 +666,29 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
 }
 
 fn scene_streaming(scene: &mut Scene) -> Result<()> {
+    let chunks = [
+        "Your booking code is ",
+        "**ZX-4471**. Show it at the ",
+        "gate together with",
+    ];
+    let prompt = "And what was my booking code again?";
+    replying(scene, RuntimeKind::Pi, prompt, &chunks)
+}
+
+/// `runtime` is part way through its reply to `prompt` in the open chat.
+fn replying(scene: &mut Scene, runtime: RuntimeKind, prompt: &str, chunks: &[&str]) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
     scene.set_snapshot(|s| {
         *s = snapshot;
+        s.selected_runtime = runtime;
+        s.runtime.kind = runtime;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: ferry().into(),
-            runtime: RuntimeKind::Pi,
-            user_text: "And what was my booking code again?".into(),
+            message_id: None,
+            runtime,
+            user_text: prompt.into(),
             started_at_ms: now_ms() - 1_200,
             cancelling: false,
             scheduled: false,
@@ -666,21 +697,67 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
     scene.open_conversation(ferry())?;
-    scene.stream(
-        ferry(),
-        "And what was my booking code again?",
-        RuntimeKind::Pi,
-        &[
-            "Your booking code is ",
-            "**ZX-4471**. Show it at the ",
-            "gate together with",
-        ],
-    );
+    scene.stream(ferry(), prompt, runtime, chunks);
     Ok(())
 }
 
-/// The first reply of a new chat streams while I read another chat: that chat is not stored yet,
-/// so the composer offers "Show reply" (the way back to it and its Stop button).
+/// Two messages wait under the reply in progress, and one in a new chat that only the sidebar lists.
+fn scene_queued(scene: &mut Scene) -> Result<()> {
+    scene_streaming(scene)?;
+    scene.set_snapshot(|s| {
+        s.waiting = vec![
+            waiting("m1", ferry(), "Then remind me an hour before boarding"),
+            waiting("m2", "new-chat", "Find a pharmacy open on Sunday"),
+            waiting(
+                "m3",
+                ferry(),
+                "And check whether the 07:30 ferry still leaves from gate E7, because last time \
+                 it had moved and I nearly missed it",
+            ),
+        ];
+    });
+    Ok(())
+}
+
+/// Hermes replies and cannot take a correction: the first of the two waiting messages says so.
+fn scene_queued_no_steering(scene: &mut Scene) -> Result<()> {
+    let chunks = ["Take the **08:00** ferry on Saturday and start with"];
+    let prompt = "Plan a weekend on Aegina";
+    replying(scene, RuntimeKind::Hermes, prompt, &chunks)?;
+    scene.set_snapshot(|s| {
+        s.waiting = vec![
+            waiting("m1", ferry(), "Make it Hydra instead"),
+            waiting("m2", ferry(), "And leave Sunday evening free"),
+        ];
+    });
+    Ok(())
+}
+
+/// The reply in progress took one waiting message and carries on below it. The other still waits.
+fn scene_steered(scene: &mut Scene) -> Result<()> {
+    scene_queued(scene)?;
+    scene.cx.run_until_parked();
+    scene.send(Event::PromptSteered {
+        message_id: "m1".into(),
+        turn_id: format!("{}-streaming", ferry()),
+        message: SteeringMessage {
+            text: "Then remind me an hour before boarding".into(),
+            reply_bytes: "Your booking code is **ZX-4471**. Show it at the gate together with"
+                .len(),
+            tool_calls: 0,
+        },
+    });
+    scene.send(Event::Chunk {
+        conversation_id: ferry().into(),
+        kind: ChunkKind::Message,
+        text: " your ID. I'll remind you at **06:30**, an hour before".into(),
+    });
+    scene.set_snapshot(|s| s.waiting.retain(|prompt| prompt.message_id != "m1"));
+    Ok(())
+}
+
+/// The first reply of a new chat streams while I read another chat: the composer offers "Show reply"
+/// (the way back to it and its Stop button), and the sidebar lists that chat.
 fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -691,6 +768,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
             conversation_id: new_chat.into(),
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: prompt.into(),
             started_at_ms: now_ms() - 2_400,
@@ -719,6 +797,9 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
         s.selected_runtime = RuntimeKind::Pi;
         s.runtime = evy_host::api::RuntimeStatus::new(RuntimeKind::Hermes);
         s.runtime.state = RuntimeState::Starting;
+        s.refuses = Some(PromptRefusal::Switching {
+            to: RuntimeKind::Hermes,
+        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -758,254 +839,6 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
         window.scroll("debug-sections", to_end, cx);
     })?;
     Ok(())
-}
-
-struct Ask<'a> {
-    request: &'a str,
-    conversation: &'a str,
-    runtime: RuntimeKind,
-    scheduled: bool,
-    kind: ApprovalKind,
-    risk: ApprovalRisk,
-    category: &'a str,
-    remembers: Option<&'a str>,
-    question: &'a str,
-    explanation: &'a str,
-    effect: &'a [(&'a str, &'a str)],
-    details: String,
-    choices: &'a [(OwnerDecision, &'a str)],
-    secs_left: i64,
-}
-
-impl Ask<'_> {
-    fn view(&self) -> ApprovalView {
-        ApprovalView {
-            request: ApprovalKey(self.request.into()),
-            conversation_id: self.conversation.into(),
-            runtime: self.runtime,
-            scheduled: self.scheduled,
-            kind: self.kind,
-            risk: self.risk,
-            category: self.category.into(),
-            remembers: self.remembers.map(str::to_string),
-            question: self.question.into(),
-            explanation: self.explanation.into(),
-            effect: self
-                .effect
-                .iter()
-                .map(|(label, value)| ApprovalFact {
-                    label: (*label).into(),
-                    value: (*value).into(),
-                })
-                .collect(),
-            details: self.details.clone(),
-            details_clipped: false,
-            choices: self
-                .choices
-                .iter()
-                .map(|(decision, label)| ApprovalChoice {
-                    decision: *decision,
-                    label: (*label).into(),
-                })
-                .collect(),
-            expires_at_ms: now_ms() + self.secs_left * 1_000,
-        }
-    }
-}
-
-fn asking_in_ferry(
-    scene: &mut Scene,
-    prompt: &str,
-    runtime: RuntimeKind,
-    reply: &[&str],
-    questions: Vec<ApprovalView>,
-) -> Result<()> {
-    seed(&scene.store, 2);
-    let snapshot = rich_snapshot(&scene.store);
-    scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.selected_runtime = runtime;
-        s.runtime.kind = runtime;
-        s.runtime.state = RuntimeState::Busy;
-        s.active_turn = Some(ActiveTurn {
-            conversation_id: ferry().into(),
-            runtime,
-            user_text: prompt.into(),
-            started_at_ms: now_ms() - 3_000,
-            cancelling: false,
-            scheduled: false,
-        });
-    });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.stream(ferry(), prompt, runtime, reply);
-    scene.cx.run_until_parked();
-    scene.set_snapshot(move |s| s.pending_approvals = questions);
-    scene.cx.run_until_parked();
-    Ok(())
-}
-
-/// Hermes asks to apply a long, high-risk diff: the details scroll, the buttons stay put.
-fn scene_approval_hermes_diff(scene: &mut Scene) -> Result<()> {
-    let mut lines = vec![
-        "Hermes · patch".to_string(),
-        "--- a/trip-planner/booking.py".to_string(),
-        "+++ b/trip-planner/booking.py".to_string(),
-        "@@ -12,31 +12,48 @@ def book_ferry(route, date, passengers):".to_string(),
-    ];
-    for n in 0..48 {
-        lines.push(format!(
-            "+    fare_{n} = quote(route, date, passengers, seat_class=\"economy\", retries={n})"
-        ));
-        if n % 3 == 0 {
-            lines.push(format!("-    fare_{n} = quote(route, date)"));
-        }
-    }
-    let ask = Ask {
-        request: "hermes-diff",
-        conversation: ferry(),
-        runtime: RuntimeKind::Hermes,
-        scheduled: false,
-        kind: ApprovalKind::Action,
-        risk: ApprovalRisk::High,
-        category: "code",
-        remembers: None,
-        question: "Can EVY change booking.py in my trip planner?",
-        explanation: "It rewrites how fares are fetched. This change runs my code the next time you book.",
-        effect: &[
-            ("File", "trip-planner/booking.py"),
-            ("Change", "48 lines added, 16 removed"),
-        ],
-        details: lines.join("\n"),
-        choices: &[
-            (OwnerDecision::Approve, "Apply change"),
-            (OwnerDecision::Decline, "Don't change"),
-        ],
-        secs_left: 72,
-    };
-    asking_in_ferry(
-        scene,
-        "Make the ferry booking script retry when a fare lookup fails",
-        RuntimeKind::Hermes,
-        &["I've prepared the change to `booking.py`."],
-        vec![ask.view()],
-    )?;
-    scene.click("approval-details-toggle")
-}
-
-fn scene_approval_options(scene: &mut Scene) -> Result<()> {
-    let send = Ask {
-        request: "send-email",
-        conversation: ferry(),
-        runtime: RuntimeKind::Pi,
-        scheduled: false,
-        kind: ApprovalKind::Action,
-        risk: ApprovalRisk::Medium,
-        category: "email",
-        remembers: Some("email actions for alice@example.com"),
-        question: "Send this email to Alice Chen at alice@example.com?",
-        explanation: "I asked for a draft, so sending is a separate step.",
-        effect: &[
-            ("To", "Alice Chen <alice@example.com>"),
-            ("Subject", "Naxos on Friday"),
-            (
-                "Message",
-                "The 6 pm flight works for me. Shall we go together? I'll bring the ferry \
-                 booking code ZX-4471.",
-            ),
-            ("Attachment", "packing-list.md"),
-        ],
-        details: "Pi · send_email\nto: alice@example.com\nattachments: 1".into(),
-        choices: &[
-            (OwnerDecision::Approve, "Send"),
-            (OwnerDecision::Remember, "Send and allow email actions"),
-            (OwnerDecision::Decline, "Cancel"),
-        ],
-        secs_left: 118,
-    };
-    let balance = Ask {
-        request: "read-balance",
-        kind: ApprovalKind::Access,
-        category: "bank balance",
-        remembers: None,
-        question: "Can EVY read the balance of my account ending in 4821?",
-        details: "Pi · bank.read_balance\naccount: ending in 4821".into(),
-        ..send
-    };
-    asking_in_ferry(
-        scene,
-        "Email Alice about the 6 pm flight and check I can afford the trip",
-        RuntimeKind::Pi,
-        &["Here's the draft. "],
-        vec![send.view(), balance.view(), {
-            let mut booking = balance.view();
-            booking.request = ApprovalKey("book-table".into());
-            booking
-        }],
-    )
-}
-
-/// A question from a schedule that ran in another chat, opened through the background-chat link.
-fn scene_approval_background_opened(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 3);
-    let quiz = "weekly-plan";
-    let prompt = "Every Monday at 8: plan my week from my calendar";
-    let now = now_ms();
-    add_conversation(
-        &scene.store,
-        me(),
-        quiz,
-        "Weekly plan",
-        now - 3 * 24 * 60 * 60_000,
-    );
-    let snapshot = rich_snapshot(&scene.store);
-    let ask = Ask {
-        request: "calendar",
-        conversation: quiz,
-        runtime: RuntimeKind::Pi,
-        scheduled: true,
-        kind: ApprovalKind::Access,
-        risk: ApprovalRisk::Low,
-        category: "calendar",
-        remembers: Some("reading the Work calendar"),
-        question: "Can EVY read my Work calendar for next week?",
-        explanation: "My Monday schedule plans the week from it. This only lets EVY read events.",
-        effect: &[("Calendar", "Work"), ("Dates", "Dec 14 to Dec 20")],
-        details: "Pi · calendar.list_events\ncalendar: work\nrange: 2026-12-14..2026-12-20".into(),
-        choices: &[
-            (OwnerDecision::Approve, "Allow this read"),
-            (OwnerDecision::Remember, "Always allow reading Work"),
-            (OwnerDecision::Decline, "Don't allow"),
-        ],
-        secs_left: 96,
-    };
-    scene.set_snapshot(|s| {
-        *s = snapshot;
-        s.runtime.state = RuntimeState::Busy;
-        s.active_turn = Some(ActiveTurn {
-            conversation_id: quiz.into(),
-            runtime: RuntimeKind::Pi,
-            user_text: prompt.into(),
-            started_at_ms: now - 4_000,
-            cancelling: false,
-            scheduled: true,
-        });
-        s.pending_approvals = vec![ask.view()];
-    });
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(ferry())?;
-    scene.send(Event::TurnStarted {
-        conversation_id: quiz.into(),
-        turn_id: format!("{quiz}-scheduled"),
-        user_text: prompt.into(),
-        runtime: RuntimeKind::Pi,
-        scheduled: true,
-        title: "Weekly plan".into(),
-    });
-    scene.cx.run_until_parked();
-    scene.click("show-reply")
 }
 
 fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {

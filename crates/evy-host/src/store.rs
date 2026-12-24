@@ -1,5 +1,5 @@
 //! SQLite store: the canonical record log, its projections (conversations, turns), settings and
-//! the local-only runtime-session map.
+//! the local-only runtime-session map and waiting messages.
 //!
 //! - One `Mutex<Connection>` inside; every method takes `&self` and may wait for that lock, so
 //!   callers keep it off UI threads. Views read saved chats through the engine's
@@ -37,12 +37,14 @@ use crate::config::StoreSettings;
 mod log;
 pub(crate) mod projection;
 mod schedules;
+mod waiting;
 
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
     use evy_contracts::STORAGE;
+    use evy_contracts::runtime_names::RuntimeKind;
 
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
@@ -50,6 +52,12 @@ pub mod settings_keys {
 
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
+    }
+
+    /// The install EVY rebuilt because its agent did not fit, until that agent runs.
+    pub fn reinstalled(kind: RuntimeKind) -> String {
+        let prefix = &STORAGE.settings_keys.reinstalled_prefix;
+        format!("{prefix}{}", kind.as_str())
     }
 }
 
@@ -64,6 +72,13 @@ pub struct RuntimeSession {
     pub seen_hash: String,
     /// Set before a prompt is sent; cleared only by a commit that found nothing else arrived.
     pub dirty: bool,
+}
+
+impl RuntimeSession {
+    /// Whether the native session holds exactly the turns of `history_hash`.
+    pub(crate) fn holds(&self, history_hash: &str) -> bool {
+        !self.dirty && self.seen_hash == history_hash
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +131,7 @@ impl From<TurnRow> for ConversationTurn {
             runtime: turn.runtime,
             scheduled: turn.scheduled.is_some(),
             tool_activity: turn.tool_activity.into_iter().map(ToolView::from).collect(),
+            steering: turn.steering,
         }
     }
 }
@@ -251,6 +267,8 @@ impl Store {
     /// exactly that after the insert; otherwise it is written dirty. Returns the new records
     /// (conversation first).
     ///
+    /// The messages that waited for this turn or steered it stop waiting (`waiting_prompts`).
+    ///
     /// A scheduled turn also records its dispatch as completed, so `version` is the schedule
     /// version this host claimed.
     pub fn commit_turn(
@@ -300,6 +318,7 @@ impl Store {
                 )?;
                 records.push(record.context("the scheduled dispatch is not open on this host")?);
             }
+            settle_waiting_in(tx, &turn.id)?;
             let mut expected = base.to_vec();
             expected.push(turn.id.clone());
             let actual = turn_ids_in(tx, &turn.conversation_id)?;
@@ -496,6 +515,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove_setting(&self, key: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM settings WHERE key = ?1", [key])
+            .with_context(|| format!("removing setting {key}"))?;
+        Ok(())
+    }
+
     /// The peers the owner added, sorted by ID.
     pub fn peers(&self) -> Result<Vec<String>> {
         let conn = self.lock();
@@ -644,6 +670,13 @@ fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> 
     )?;
     let ids = stmt.query_map([conversation_id], |r| r.get(0))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes the waiting messages that are part of the turn `turn_id`.
+fn settle_waiting_in(conn: &Connection, turn_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM waiting_prompts WHERE turn_id = ?1", [turn_id])
+        .context("removing the messages of an ended turn")?;
+    Ok(())
 }
 
 fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {

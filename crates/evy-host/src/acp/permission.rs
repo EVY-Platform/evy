@@ -22,6 +22,26 @@ use serde_json::{Value, json};
 
 use crate::config::limits::AcpLimits;
 
+/// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
+///
+/// A `tool_call_update` for an id that only a question named mirrors that question and is dropped.
+/// The start of a real call and every update after it arrive, whether or not the question still
+/// waits.
+#[derive(Default)]
+pub(super) struct Cards {
+    /// Named by a permission request, however that was answered.
+    pub(super) asked: HashSet<String>,
+    /// Announced by a `tool_call`: a real call, even when a question names it too.
+    pub(super) started: HashSet<String>,
+}
+
+impl Cards {
+    /// Hermes closes the card of a question after its answer, under an id no tool call has.
+    pub(super) fn only_asked(&self, id: &str) -> bool {
+        self.asked.contains(id) && !self.started.contains(id)
+    }
+}
+
 /// A JSON-RPC id with its type: `7` and `"7"` name different requests.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WireId {

@@ -5,7 +5,8 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    ClassifierStatus, Command, MissedSchedule, RuntimeState, SwitchStatus, SwitchStep,
+    ClassifierStatus, Command, MissedSchedule, PromptRefusal, RuntimeState, SwitchStatus,
+    SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
@@ -30,6 +31,7 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     preparing.runtime.state = RuntimeState::Preparing {
         step: "checking the Pi install…".into(),
     };
+    preparing.refuses = Some(PromptRefusal::NotReady);
     let (app, cx, mut fx) = open_app(cx, preparing);
     let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
@@ -46,6 +48,9 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
 
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Draining;
+        s.refuses = Some(PromptRefusal::Switching {
+            to: RuntimeKind::Hermes,
+        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -62,25 +67,23 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
         s.runtime.state = RuntimeState::Failed {
             error: "Pi did not start".into(),
         };
+        s.refuses = Some(PromptRefusal::RuntimeFailed);
         s.switch = None;
     });
     cx.run_until_parked();
     assert!(reason(&app, cx).is_some());
 
-    fx.set_snapshot(|s| s.runtime.state = RuntimeState::Ready);
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.refuses = None;
+    });
     cx.run_until_parked();
     assert_eq!(reason(&app, cx), None);
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
     let model = ready_snapshot().model.model;
     assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: None,
-            text: "draft".into()
-        }]
-    );
+    assert_eq!(fx.sent_in_new_chat(), ["draft"]);
 }
 
 #[gpui::test]
@@ -154,6 +157,9 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
 
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Starting;
+        s.refuses = Some(PromptRefusal::Switching {
+            to: RuntimeKind::Hermes,
+        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,
@@ -172,6 +178,9 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
     assert_eq!(highlighted(cx, "runtime-hermes"), Some(true));
 
     fx.set_snapshot(|s| {
+        s.refuses = Some(PromptRefusal::SwitchingBack {
+            to: RuntimeKind::Pi,
+        });
         s.switch = Some(SwitchStatus {
             from: RuntimeKind::Pi,
             to: RuntimeKind::Hermes,

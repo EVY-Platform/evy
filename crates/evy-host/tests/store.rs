@@ -17,7 +17,7 @@ use evy_test_support::faults::{self, Write, WriteFault};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::FileFailurePersistence;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::TryRecvError;
 
 #[path = "support/integrity.rs"]
@@ -118,6 +118,7 @@ fn turn(id: &str, conversation: &str, completed: i64) -> TurnBody {
         user_text: text(&FX.turn.user_text, id),
         assistant_text: text(&FX.turn.assistant_text, id),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: completed - FX.turn.duration_ms,
         completed_at_ms: completed,
@@ -144,24 +145,17 @@ fn turn_record(origin: &str, seq: u64, t: &TurnBody) -> Record {
     }
 }
 
+fn append(s: &Store, origin: &str, kind: RecordKind, id: &str, body: impl Serialize) -> Record {
+    let body = serde_json::to_value(body).unwrap();
+    s.append_local(origin, kind, id, body).unwrap()
+}
+
 fn append_conv(s: &Store, origin: &str, c: &ConversationBody) -> Record {
-    s.append_local(
-        origin,
-        RecordKind::Conversation,
-        &c.id,
-        serde_json::to_value(c).unwrap(),
-    )
-    .unwrap()
+    append(s, origin, RecordKind::Conversation, &c.id, c)
 }
 
 fn append_turn(s: &Store, origin: &str, t: &TurnBody) -> Record {
-    s.append_local(
-        origin,
-        RecordKind::Turn,
-        &t.id,
-        serde_json::to_value(t).unwrap(),
-    )
-    .unwrap()
+    append(s, origin, RecordKind::Turn, &t.id, t)
 }
 
 fn session(conversation: &str, runtime: RuntimeKind, session_id: &str) -> RuntimeSession {

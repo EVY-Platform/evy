@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::PI_SESSION;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -66,8 +66,8 @@ static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
         .expect("packaged Pi launch section is valid")
 });
 
-/// ACP capabilities: `loadSession`, `sessionCapabilities: {list, close, delete}`, no
-/// `session/resume`. `session/load` finds any `*.jsonl` under `agent/sessions/` by the id in its
+/// What EVY uses of Pi over ACP is its `features` in `config/contracts/runtimes.json`. `session/load`
+/// finds any `*.jsonl` under `agent/sessions/` by the id in its
 /// header and replays history as message chunks.
 #[expect(
     missing_debug_implementations,
@@ -419,6 +419,11 @@ impl RuntimeAdapter for PiAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        let plan = install::packaged(RuntimeKind::Pi)?;
+        self.installer.condemn(plan).await
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         *self
             .log
@@ -450,12 +455,14 @@ impl RuntimeAdapter for PiAdapter {
             record: &self.record_path(),
             log: &log,
         };
-        let (conn, info) = started
+        let needs = self.kind().features();
+        let ready = started
             .finish(
-                async { agent.initialize().await.context("starting Pi") },
+                async { (agent.initialize(&needs).await).context("starting Pi") },
                 self.stop(),
             )
-            .await?;
+            .await;
+        let (conn, info) = ready?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -494,7 +501,9 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
-        if let Err(e) = conn.close_session(session_id).await {
+        if self.kind().supports(Feature::SessionClose)
+            && let Err(e) = conn.close_session(session_id).await
+        {
             log.warn(
                 RuntimeKind::Pi.as_str(),
                 format!("closing session {session_id} failed: {e:#}"),

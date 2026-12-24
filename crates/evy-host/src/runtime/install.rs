@@ -27,6 +27,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
+mod checks;
 pub mod progress;
 
 use crate::config::{InstallSettings, Settings};
@@ -1094,59 +1095,6 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
         }
     }
     Ok(())
-}
-
-impl Installer {
-    async fn install_checks(&self, plan: &Plan, values: &Values, dir: &Path) -> Result<()> {
-        let env = self.step_environment(plan, values)?;
-        for check in &plan.recipe.install_checks {
-            self.install_check(plan, values, check, &env, dir).await?;
-        }
-        Ok(())
-    }
-
-    async fn install_check(
-        &self,
-        plan: &Plan,
-        values: &Values,
-        check: &MinimumCheck,
-        env: &[(OsString, OsString)],
-        cwd: &Path,
-    ) -> Result<()> {
-        let label = &plan.label;
-        let argv = check
-            .minimum
-            .iter()
-            .map(|a| values.fill(a))
-            .collect::<Result<Vec<_>>>()?;
-        let output = command_output(&argv, cwd, env, self.settings.check_timeout).await?;
-        ensure!(
-            output.status.success(),
-            "{label}: checking {} failed ({})",
-            check.what,
-            output.status
-        );
-        let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let at_least = values.fill(&check.at_least)?;
-        ensure!(
-            version_at_least(&found, &at_least)?,
-            "{label}: {} is {found}, EVY needs at least {at_least}",
-            check.what
-        );
-        Ok(())
-    }
-}
-
-fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
-    let parse = |text: &str| -> Result<Vec<u64>> {
-        text.split('.')
-            .map(|part| {
-                part.parse::<u64>()
-                    .with_context(|| format!("{text:?} is not a dotted version"))
-            })
-            .collect()
-    };
-    Ok(parse(found)? >= parse(minimum)?)
 }
 
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made

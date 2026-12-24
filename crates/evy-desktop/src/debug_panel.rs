@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 
 use evy_contracts::record::short_id;
+use evy_contracts::runtime_names::Feature;
 use evy_host::api::{
     Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
     ScheduleRank, SwitchStep,
@@ -277,6 +278,7 @@ impl DebugPanel {
         let mut rows = vec![
             kv(ui, "kind", r.kind.display_name()),
             kv_colored(ui, "state", state, color),
+            kv(ui, "features", feature_names(&r.kind.features())),
         ];
         match &r.description {
             Some(d) => {
@@ -297,6 +299,8 @@ impl DebugPanel {
             Some(a) => {
                 rows.push(kv(ui, "agent", format!("{} {}", a.name, a.version)));
                 rows.push(kv(ui, "protocol", format!("v{}", a.protocol_version)));
+                let unused = feature_names(&a.unused(&r.kind.features()));
+                rows.push(kv(ui, "advertised, not used", unused));
                 // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
                 rows.push(kv_mono(ui, "capabilities", format!("{:#}", a.capabilities)));
             }
@@ -722,6 +726,11 @@ fn or_dash(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+fn feature_names(features: &[Feature]) -> String {
+    let names: Vec<&str> = features.iter().map(|feature| feature.as_str()).collect();
+    or_dash(&names.join(", "))
 }
 
 fn section_title(ui: &DesktopSettings, title: &'static str) -> impl IntoElement {

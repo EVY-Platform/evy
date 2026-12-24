@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Command, Event, HostSnapshot, RuntimeState};
+use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, WaitingPrompt};
 use evy_host::config::Settings;
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::log::LogLevel;
@@ -104,8 +104,12 @@ impl Host {
                     &config.settings,
                     &config.layout(),
                 )));
-                Engine::start_with_observed(config, EngineParts::new(adapters, model, *sync))
-                    .expect("engine start")
+                // The scripted model reads no message: whatever is sent during a task is about it.
+                let parts =
+                    EngineParts::new(adapters, model, *sync).with_steer_script(Arc::new(|_, _| {
+                        Box::pin(std::future::ready(Some("now".to_owned())))
+                    }));
+                Engine::start_with_observed(config, parts).expect("engine start")
             }
         };
         assert_eq!(handle.snapshot.borrow().host_id, dir.host_id);
@@ -246,10 +250,8 @@ impl Host {
     }
 
     pub(crate) fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
-        self.send(Command::SendPrompt {
-            conversation_id: conversation_id.map(str::to_owned),
-            text: text.to_owned(),
-        });
+        let prompt = WaitingPrompt::new(conversation_id.map(str::to_owned), text.to_owned());
+        self.send(Command::SendPrompt(prompt));
     }
 
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).

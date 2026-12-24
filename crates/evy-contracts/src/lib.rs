@@ -204,6 +204,8 @@ pub struct AcpMethods {
     pub session_close: &'static str,
     pub session_prompt: &'static str,
     pub session_cancel: &'static str,
+    /// An extension, not in ACP v1.
+    pub session_steering: &'static str,
     pub request_permission: &'static str,
     pub session_update: &'static str,
 }
@@ -219,6 +221,7 @@ pub static ACP: AcpContract = AcpContract {
         session_close: "session/close",
         session_prompt: "session/prompt",
         session_cancel: "session/cancel",
+        session_steering: "_session/steering",
         request_permission: "session/request_permission",
         session_update: "session/update",
     },
@@ -580,6 +583,8 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     pub selected_runtime: String,
     pub name: String,
+    /// The runtime's name follows it.
+    pub reinstalled_prefix: String,
 }
 
 #[derive(Debug)]

@@ -2,11 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
-use evy_contracts::runtime_names::ToolGroup;
+use evy_contracts::runtime_names::{Feature, ToolGroup};
 use serde_json::{Value, json};
 
 use super::import::{import_spec, imported, message_uid};
 use super::*;
+use crate::acp::{Unfit, UnfitInstall};
 use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
@@ -650,6 +651,31 @@ async fn acp_starts_once_while_the_gateway_becomes_ready() {
         assert!(!logged.contains(&bin.ticket), "{logged}");
         assert_nothing_left(&a, group).await;
     }
+}
+
+/// The gateway is stopped with the start that failed. The install stays until the engine condemns
+/// it.
+#[tokio::test]
+async fn an_acp_that_cannot_load_sessions_is_unfit_and_can_be_condemned() {
+    let bin = &FX.fake_bin;
+    let tmp = tempfile::tempdir().unwrap();
+    let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
+    let a = quick(tmp.path(), packaged);
+    let attach = fill(
+        &bin.attach,
+        &[("ticket", &bin.ticket), ("ready", &bin.never)],
+    );
+    let acp = bin.acp.replace("loadSession", "other");
+    seeded(&a, &format!("{}{attach}{acp}", bin.gateway), "");
+    a.installed().unwrap();
+    let (result, group, _) = started(&a).await;
+    let error = result.expect_err("the start fails");
+    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+    assert_eq!(unfit.why, Unfit::Lacks(Feature::SessionLoad));
+    assert_nothing_left(&a, group).await;
+    a.installed().unwrap();
+    a.condemn_install().await.unwrap();
+    a.installed().unwrap_err();
 }
 
 #[tokio::test]

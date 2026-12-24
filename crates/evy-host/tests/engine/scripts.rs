@@ -1,0 +1,51 @@
+//! The answers of the scripted local models.
+
+use evy_host::engine::scripts::{IntentScript, PageScript};
+
+use super::*;
+
+/// The scripted page namer: each fixture site's subject, by the address's site; the slow site
+/// never answers. Counts the sites it was asked about.
+pub(super) fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let script: PageScript = Arc::new(move |address: &str, _title: Option<&str>| {
+        let url = url::Url::parse(address).expect("an address");
+        let host = url.host_str().unwrap_or_default();
+        let site = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        seen.lock().unwrap().push(site.clone());
+        if site == FX.approvals.slow_site {
+            return Box::pin(std::future::pending());
+        }
+        let answer = FX.approvals.page_subjects.get(&site).cloned().flatten();
+        Box::pin(std::future::ready(answer))
+    });
+    (script, asked)
+}
+
+pub(super) fn scripted_intent() -> IntentScript {
+    Arc::new(|text: &str| {
+        let answer = FX
+            .approvals
+            .intents
+            .values()
+            .find(|case| case.text == text)
+            .map(|case| case.candidates.to_string());
+        Box::pin(std::future::ready(answer))
+    })
+}
+
+pub(super) fn counted_intent(
+    answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> (IntentScript, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let script: IntentScript = Arc::new(move |text| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(answer(text)))
+    });
+    (script, calls)
+}

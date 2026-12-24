@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
-use evy_contracts::record::{ToolActivity, TurnBody};
+use evy_contracts::record::{ToolActivity, TurnBody, said};
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +54,10 @@ pub struct HistoryTurn {
 
 impl From<TurnBody> for HistoryTurn {
     fn from(t: TurnBody) -> Self {
+        let asked = said(&t.user_text, &t.steering);
         let mut user_text = match t.scheduled {
-            Some(occurrence) => occurrence.prompt_text(&t.user_text),
-            None => t.user_text,
+            Some(occurrence) => occurrence.prompt_text(&asked),
+            None => asked,
         };
         // The reply stays what the runtime said. The tool record follows the request instead.
         if let Some(note) = tool_note(t.runtime, &t.tool_activity) {
@@ -111,14 +112,14 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
-    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`
-    /// (empty for the fake adapter).
+    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`:
+    /// other pins have another one.
     pub install: String,
     /// The command a start runs (empty for the fake adapter).
     pub command: String,
     /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
     pub session_cwd: String,
-    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "69377cb5"}`.
+    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "47dacdf9"}`.
     pub versions: BTreeMap<String, String>,
 }
 
@@ -154,6 +155,11 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
+
+    /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
+    /// agent that `start` found to be no build EVY can use
+    /// ([`UnfitInstall`](crate::acp::UnfitInstall)).
+    async fn condemn_install(&self) -> Result<()>;
 
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
     async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;

@@ -1,21 +1,22 @@
 //! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
 //! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
-//! applied when it comes (see `crate::history`). The selection is the chat view's, never taken
+//! applied when it comes (see `crate::history`). A chat that is not saved yet, but where EVY replies
+//! or a message waits, comes first, from the snapshot. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
 
-use evy_host::api::{ConversationSummary, HistoryRequest};
+use evy_host::api::{ConversationSummary, HistoryRequest, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
-use crate::format::relative_time;
+use crate::format::{first_message_title, relative_time};
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, current};
 
@@ -25,12 +26,39 @@ pub enum SidebarEvent {
     Open(String),
 }
 
+/// A chat the snapshot has and the saved list may not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnsavedChat {
+    id: String,
+    title: String,
+    state: ChatState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatState {
+    Replying,
+    Queued,
+    /// Its turn ended. The list being read says whether that saved the chat.
+    Ended,
+}
+
+impl ChatState {
+    fn label(self) -> &'static str {
+        match self {
+            ChatState::Replying => "replying",
+            ChatState::Queued => "queued",
+            ChatState::Ended => "now",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Sidebar {
     history: UnboundedSender<HistoryRequest>,
     host_id: String,
     host_name: SharedString,
     conversations: Vec<ConversationSummary>,
+    unsaved: Vec<UnsavedChat>,
     selected: Option<String>,
     load_error: Option<String>,
     /// A list has arrived (until then "No chats yet" would be a guess).
@@ -55,6 +83,7 @@ impl Sidebar {
             host_id: host_id.into(),
             host_name: host_name.into(),
             conversations: Vec::new(),
+            unsaved: Vec::new(),
             selected: None,
             load_error: None,
             loaded: false,
@@ -104,6 +133,10 @@ impl Sidebar {
                     self.conversations = rows;
                     self.load_error = None;
                     self.loaded = true;
+                    // With a follow-up, this read may be from before a turn ended.
+                    if done.follow_up.is_none() {
+                        self.unsaved.retain(|chat| chat.state != ChatState::Ended);
+                    }
                 }
                 // The rows I had stay; the error says they may be stale.
                 Err(e) => self.load_error = Some(e),
@@ -126,6 +159,54 @@ impl Sidebar {
         }
     }
 
+    /// Takes the chats of the running turn and of the waiting messages from `snapshot`. A chat whose
+    /// turn ended stays until a list read after that says whether it is saved.
+    pub fn set_unsaved(&mut self, snapshot: &HostSnapshot, cx: &mut Context<Self>) {
+        let running = (snapshot.active_turn.iter())
+            .map(|turn| (&turn.conversation_id, &turn.user_text, ChatState::Replying));
+        let waiting = (snapshot.waiting.iter())
+            .map(|prompt| (&prompt.conversation_id, &prompt.text, ChatState::Queued));
+        let mut chats: Vec<UnsavedChat> = Vec::new();
+        for (id, text, state) in running.chain(waiting) {
+            if !chats.iter().any(|chat| chat.id == *id) {
+                chats.push(UnsavedChat {
+                    id: id.clone(),
+                    title: first_message_title(text),
+                    state,
+                });
+            }
+        }
+        let ended = (self.unsaved.iter())
+            .filter(|old| old.state != ChatState::Queued)
+            .filter(|old| !chats.iter().any(|chat| chat.id == old.id) && !self.is_saved(&old.id));
+        let ended: Vec<UnsavedChat> = ended.cloned().collect();
+        let ended_now = ended.iter().any(|old| old.state == ChatState::Replying);
+        chats.extend(ended.into_iter().map(|old| UnsavedChat {
+            state: ChatState::Ended,
+            ..old
+        }));
+        if self.unsaved == chats {
+            return;
+        }
+        self.unsaved = chats;
+        if ended_now {
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
+    /// The unsaved chats to show above the saved list.
+    fn unsaved_chats(&self) -> impl Iterator<Item = &UnsavedChat> {
+        // Until the list arrives, any of these chats may be a saved one.
+        (self.unsaved.iter())
+            .filter(|_| self.loaded)
+            .filter(|chat| !self.is_saved(&chat.id))
+    }
+
+    fn is_saved(&self, id: &str) -> bool {
+        self.conversations.iter().any(|chat| chat.id == id)
+    }
+
     pub fn set_host(&mut self, host_id: &str, name: &str, cx: &mut Context<Self>) {
         if self.host_name.as_ref() != name {
             self.host_name = name.to_string().into();
@@ -140,15 +221,17 @@ impl Sidebar {
 
     fn render_row(
         &self,
-        row: &ConversationSummary,
-        now: i64,
+        id: &str,
+        title: String,
+        when: String,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.selected.as_deref() == Some(row.id.as_str());
-        let id = row.id.clone();
+    ) -> impl IntoElement + use<> {
+        let selected = self.selected.as_deref() == Some(id);
+        let row_id = SharedString::from(format!("conversation-{id}"));
+        let id = id.to_owned();
         let t = &current(cx).theme;
         h_flex()
-            .id(SharedString::from(format!("conversation-{}", row.id)))
+            .id(row_id)
             .test_support()
             .mx(t.spacing.md)
             .px(t.spacing.md)
@@ -173,14 +256,14 @@ impl Sidebar {
                     } else {
                         t.palette.secondary_foreground
                     })
-                    .child(row.title.clone()),
+                    .child(title),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(t.text.small)
                     .text_color(t.palette.subtle_foreground)
-                    .child(relative_time(row.updated_at_ms, now)),
+                    .child(when),
             )
     }
 }
@@ -225,6 +308,18 @@ impl Render for Sidebar {
                     .children(settings.shortcut_hint(AppAction::NewChat)),
             );
 
+        let unsaved = self.unsaved_chats().map(|chat| {
+            let when = chat.state.label().to_owned();
+            self.render_row(&chat.id, chat.title.clone(), when, cx)
+                .into_any_element()
+        });
+        let mut rows: Vec<AnyElement> = unsaved.collect();
+        rows.extend(self.conversations.iter().map(|chat| {
+            let when = relative_time(chat.updated_at_ms, now);
+            self.render_row(&chat.id, chat.title.clone(), when, cx)
+                .into_any_element()
+        }));
+
         let list = v_flex()
             .id("conversation-list")
             .flex_1()
@@ -253,7 +348,7 @@ impl Render for Sidebar {
                         .child(e),
                 )
             })
-            .when(self.loaded && self.conversations.is_empty(), |el| {
+            .when(self.loaded && rows.is_empty(), |el| {
                 el.child(
                     div()
                         .px(t.spacing.xl)
@@ -264,12 +359,7 @@ impl Render for Sidebar {
                         .child("No chats yet"),
                 )
             })
-            .children(
-                self.conversations
-                    .clone()
-                    .iter()
-                    .map(|row| self.render_row(row, now, cx).into_any_element()),
-            );
+            .children(rows);
 
         v_flex()
             .id("sidebar")

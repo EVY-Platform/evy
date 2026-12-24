@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::engine::intent::Candidates;
 use crate::engine::intent::contract::Term;
+use crate::engine::intent::{Candidate, Candidates};
 use crate::engine::policy::table::{EffectKind, Kind, PERMISSIONS};
 use crate::engine::policy::{Coverage, Operation, Route, TaskSource};
 
@@ -73,6 +73,23 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
         path.ancestors().any(|p| p.ends_with(&named))
             || (named.extension().is_none() && path.with_extension("").ends_with(&named)),
     )
+}
+
+/// Which requests of a new reading are the ones `spent` in an earlier one. The model may word a
+/// request differently each time, so sharing the evidence or the target is enough: a new request
+/// taken for a spent one costs the owner a question, and the reverse would allow a step twice.
+pub(crate) fn spent_in(candidates: &Candidates, spent: &[Candidate]) -> BTreeSet<usize> {
+    let same = |new: &Candidate, old: &Candidate| {
+        let (said, before) = (new.evidence.trim(), old.evidence.trim());
+        new.kind == old.kind
+            && (said.contains(before)
+                || before.contains(said)
+                || refers_to(&words(&new.target), &old.target))
+    };
+    (candidates.requests.iter().enumerate())
+        .filter(|(_, new)| spent.iter().any(|old| same(new, old)))
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// Which kinds of `op` the owner's current instruction covers, from the extractor's

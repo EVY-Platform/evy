@@ -5,14 +5,15 @@
 
 use std::sync::Arc;
 
-use super::{AbortOnDrop, Intent, OpState};
+use super::{Intent, OpState};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
 use crate::engine::facts::{self, PageQuery};
-use crate::engine::intent::{Candidates, Failure};
+use crate::engine::intent::{Candidates, Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
+use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier};
 use evy_contracts::wire_name;
 
@@ -26,18 +27,42 @@ impl Core {
     /// uses no native tool needs no extraction at all.
     pub(in crate::engine) fn defer_intent(&mut self, text: String) {
         let settings = &self.config.settings.engine().intent;
-        if text.len() > settings.limits.max_request_bytes {
+        let intent = if text.len() > settings.limits.max_request_bytes {
             self.log.info(
                 Component::Engine,
                 "this request is too long to read; ordinary permission checks apply",
             );
-            return;
-        }
+            Intent::None
+        } else {
+            Intent::Deferred(text)
+        };
         let turn = self
             .turn
             .as_mut()
             .expect("intent is kept for an admitted turn");
-        turn.approvals.intent = Intent::Deferred(text);
+        turn.approvals.intent = intent;
+    }
+
+    /// A message joined the turn, so `text` is all I asked for in it now. The earlier reading no
+    /// longer decides anything, whether it ended or not: steps wait for the new one, as they do at
+    /// the start of a turn. What was spent stays spent.
+    pub(in crate::engine) fn reread_intent(&mut self, text: String) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let approvals = &mut turn.approvals;
+        approvals.extraction = None;
+        let consumed = std::mem::take(&mut approvals.consumed);
+        if let Intent::Ready { candidates, .. } = &approvals.intent {
+            let spent = (consumed.iter()).filter_map(|at| candidates.requests.get(*at));
+            approvals.spent.extend(spent.cloned());
+        }
+        let steps_wait = (approvals.ops.iter()).any(|op| matches!(op.state, OpState::Held));
+        self.defer_intent(text);
+        if steps_wait {
+            self.begin_intent();
+            self.decide_waiting();
+        }
     }
 
     /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
@@ -88,14 +113,11 @@ impl Core {
         conn_id: Option<u64>,
         result: Result<(String, Candidates), String>,
     ) {
-        let current = self.conn().map(|conn| conn.id());
-        let Some(turn) = self.turn.as_mut() else {
+        let log = self.log.clone();
+        let Some(turn) = self.turn_of(generation, conn_id) else {
             return;
         };
-        if turn.generation != generation
-            || current != conn_id
-            || turn.approvals.extraction.take().is_none()
-        {
+        if turn.approvals.extraction.take().is_none() {
             return;
         }
         let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
@@ -103,10 +125,13 @@ impl Core {
             Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
         });
         turn.approvals.intent = match checked {
-            Ok((text, candidates)) => Intent::Ready { text, candidates },
+            Ok((text, candidates)) => {
+                turn.approvals.consumed = coverage::spent_in(&candidates, &turn.approvals.spent);
+                Intent::Ready { text, candidates }
+            }
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.
-                self.log.info(
+                log.info(
                     Component::Engine,
                     format!(
                         "could not read what was asked in this turn ({reason}); ordinary \
@@ -116,6 +141,11 @@ impl Core {
                 Intent::None
             }
         };
+        self.decide_waiting();
+    }
+
+    /// Decides every step that waits for nothing more.
+    fn decide_waiting(&mut self) {
         self.start_naming();
         let Some(turn) = self.turn.as_mut() else {
             return;

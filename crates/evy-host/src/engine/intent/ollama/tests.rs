@@ -12,6 +12,9 @@ use crate::config::Environment;
 use crate::config::defaults::EnvTarget;
 use crate::config::environment::name;
 use crate::config::timing::millis;
+use crate::engine::intent::Unavailable;
+use crate::engine::intent::steer::SteerAbout;
+use crate::engine::scripts::SteerScript;
 
 /// `config/fixtures/host/intent.json`.
 #[derive(Deserialize)]
@@ -194,6 +197,7 @@ fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
         if let Some(timeout) = timeout {
             o.timing.intent.timeout = timeout;
             o.timing.page_subject.timeout = timeout;
+            o.timing.steer.timeout = timeout;
         }
     })
     .unwrap()
@@ -296,8 +300,7 @@ async fn page_subject_a_remote_origin_receives_nothing() {
     let extractor = OllamaExtractor::with(
         remote,
         settings.model().id(),
-        &settings.engine().intent,
-        &settings.engine().page_subject,
+        settings.engine(),
         settings.model().timing(),
     );
     assert_eq!(
@@ -505,4 +508,198 @@ async fn intent_unreachable_ollama_gives_nothing() {
         Err(Failure::Unreachable)
     );
     assert_eq!(extractor.probe().await.failure, Some(Failure::Unreachable));
+}
+
+/// `config/fixtures/host/steer.json` (the sections these tests read).
+#[derive(Deserialize)]
+struct SteerFixture {
+    warm_up: SteerPair,
+    replies: SteerReplies,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteerPair {
+    task: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteerReplies {
+    /// The reply that says each word.
+    valid: std::collections::BTreeMap<SteerAbout, String>,
+    /// Not exactly one word the schema offers.
+    outside: Vec<String>,
+}
+
+static STEER_FX: LazyLock<SteerFixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../../config/fixtures/host/steer.json"
+    ))
+    .unwrap()
+});
+
+fn steer_question() -> SteerQuestion {
+    SteerQuestion {
+        task: STEER_FX.warm_up.task.clone(),
+        message: STEER_FX.warm_up.message.clone(),
+    }
+}
+
+/// A reply that says `now`: a reading that is unsure all the same was refused by the host.
+fn says_now() -> Reply {
+    Reply::Content(STEER_FX.replies.valid[&SteerAbout::Now].clone())
+}
+
+fn unsure(failure: Failure) -> SteerReading {
+    SteerReading {
+        about: SteerAbout::Unsure,
+        failure: Some(failure),
+    }
+}
+
+async fn steer_with(
+    reply: Reply,
+    question: &SteerQuestion,
+    timeout: Option<Duration>,
+) -> (SteerReading, Arc<Fake>) {
+    let fake = Fake::new(reply);
+    let endpoint = serve(fake.clone()).await;
+    let reading = OllamaExtractor::new(&settings(&endpoint, timeout))
+        .read(question.clone())
+        .await;
+    (reading, fake)
+}
+
+#[tokio::test]
+async fn steer_reading_is_one_fresh_tool_free_call_with_both_messages() {
+    let question = steer_question();
+    assert_eq!(STEER_FX.replies.valid.len(), SteerAbout::ALL.len());
+    for (&about, reply) in &STEER_FX.replies.valid {
+        let (reading, fake) = steer_with(Reply::Content(reply.clone()), &question, None).await;
+        assert_eq!(reading, Ok(about).into());
+        let chats = fake.chats.lock().unwrap();
+        let [body] = chats.as_slice() else {
+            panic!("one call: {chats:?}");
+        };
+        assert_eq!(body["model"], FX.fake.agent_model.as_str());
+        assert_eq!(body["format"], STEER.schema);
+        assert_eq!(body["stream"], json!(false));
+        assert_eq!(body["think"], json!(STEER.think));
+        assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
+        assert_eq!(body["options"]["num_ctx"], json!(INTENT.options.num_ctx));
+        for absent in ["tools", "keep_alive", "context"] {
+            assert!(body.get(absent).is_none(), "{absent}");
+        }
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], STEER.roles.system.as_str());
+        assert_eq!(messages[0]["content"], STEER.system.join("\n"));
+        assert_eq!(messages[1]["role"], STEER.roles.user.as_str());
+        let user = messages[1]["content"].as_str().unwrap();
+        let (task, message) = user.split_once(&STEER.user.separator).unwrap();
+        assert!(task.contains(&question.task) && !task.contains(&question.message));
+        assert!(message.contains(&question.message) && !message.contains(&question.task));
+    }
+}
+
+#[tokio::test]
+async fn steer_an_invalid_reply_or_a_failed_call_is_unsure() {
+    let question = steer_question();
+    for reply in &STEER_FX.replies.outside {
+        let (reading, _) = steer_with(Reply::Content(reply.clone()), &question, None).await;
+        assert_eq!(reading, unsure(Failure::InvalidReply), "{reply}");
+    }
+    let (reading, _) = steer_with(Reply::Status(StatusCode::NOT_FOUND), &question, None).await;
+    assert_eq!(reading, unsure(Failure::MissingWeights));
+    let mut body = envelope(&STEER_FX.replies.valid[&SteerAbout::Now]);
+    body["prompt_eval_count"] = json!(STEER.options.num_ctx);
+    let (reading, _) = steer_with(Reply::Body(body), &question, None).await;
+    assert_eq!(reading, unsure(Failure::Truncated));
+}
+
+#[tokio::test]
+async fn steer_a_late_or_oversized_reply_is_unsure() {
+    let question = steer_question();
+    let started = tokio::time::Instant::now();
+    let (reading, _) = steer_with(Reply::Never, &question, Some(FX.fake.timeout)).await;
+    assert_eq!(reading, unsure(Failure::Timeout));
+    assert!(started.elapsed() < FX.fake.delay);
+
+    let limit = Settings::defaults()
+        .engine()
+        .steer
+        .limits
+        .max_response_bytes;
+    let mut body = envelope(&STEER_FX.replies.valid[&SteerAbout::Now]);
+    body["padding"] = FX
+        .fake
+        .filler
+        .repeat(limit / FX.fake.filler.len() + 1)
+        .into();
+    let (reading, _) = steer_with(Reply::Body(body), &question, None).await;
+    assert_eq!(reading, unsure(Failure::OversizedReply));
+}
+
+#[tokio::test]
+async fn steer_an_oversized_message_is_unsure_and_never_sent() {
+    let limit = Settings::defaults().engine().steer.limits.max_request_bytes;
+    let long = FX.fake.filler.repeat(limit / FX.fake.filler.len() + 1);
+    let long_task = SteerQuestion {
+        task: long.clone(),
+        ..steer_question()
+    };
+    let long_message = SteerQuestion {
+        message: long,
+        ..steer_question()
+    };
+    for question in [long_task, long_message] {
+        let (reading, fake) = steer_with(says_now(), &question, None).await;
+        assert_eq!(reading, unsure(Failure::OversizedRequest));
+        assert_eq!(fake.hits(), 0);
+    }
+}
+
+#[tokio::test]
+async fn steer_a_remote_origin_receives_nothing() {
+    let fake = Fake::new(says_now());
+    let endpoint = serve(fake.clone()).await;
+    let settings = settings(&endpoint, None);
+    let extractor = OllamaExtractor::with(
+        OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap()),
+        settings.model().id(),
+        settings.engine(),
+        settings.model().timing(),
+    );
+    assert_eq!(
+        extractor.read(steer_question()).await,
+        unsure(Failure::NotLoopback)
+    );
+    assert_eq!(fake.hits(), 0);
+}
+
+#[tokio::test]
+async fn steer_readers_without_a_model_answer_as_the_real_one_does() {
+    let question = steer_question();
+    assert_eq!(
+        Unavailable.read(question.clone()).await,
+        unsure(Failure::Unreachable)
+    );
+    // The new message is the scripted answer, and an empty one is no answer.
+    let script: SteerScript = Arc::new(|_task, message| {
+        let answer = (!message.is_empty()).then(|| message.to_owned());
+        Box::pin(std::future::ready(answer))
+    });
+    let read = |message: &str| {
+        script.read(SteerQuestion {
+            message: message.to_owned(),
+            ..question.clone()
+        })
+    };
+    for about in SteerAbout::ALL {
+        assert_eq!(read(about.as_str()).await, Ok(about).into());
+    }
+    assert_eq!(read("soon").await, unsure(Failure::InvalidReply));
+    assert_eq!(read("").await, unsure(Failure::Unreachable));
 }

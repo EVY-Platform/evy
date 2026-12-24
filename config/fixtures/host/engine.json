@@ -429,6 +429,39 @@
           "unresolved": []
         }
       },
+      "taxes_with_a_detail": {
+        "text": "Check my Taxly tax return.\n\nLook at last year too.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Taxly return",
+              "evidence": "my Taxly tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      "taxes_then_forbidden": {
+        "text": "Check my Taxly tax return.\n\nActually, don't open it.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [],
+          "constraints": [],
+          "exclusions": [
+            {
+              "operation": "open",
+              "target": "",
+              "evidence": "don't open it"
+            }
+          ],
+          "unresolved": []
+        }
+      },
       "bank": {
         "text": "Open my Northbank account.",
         "candidates": {

@@ -159,29 +159,21 @@ fn approval_after_turn_events_shows_the_exact_effect_above_the_composer(cx: &mut
 }
 
 #[gpui::test]
-fn approval_arriving_before_the_turn_starts_opens_with_its_new_chat(cx: &mut TestAppContext) {
+fn approval_arriving_before_the_turn_starts_shows_in_its_new_chat(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    cx.simulate_input("email Alice");
-    cx.simulate_keystrokes("enter");
-    fx.commands();
+    let chat = fx.send_in_new_chat(cx, "email Alice");
     // The question and the busy snapshot overtake `TurnStarted`.
-    fx.set_snapshot(busy_in("new1"));
-    ask(&fx, vec![question("q1", "new1")]);
+    fx.set_snapshot(busy_in(&chat));
+    ask(&fx, vec![question("q1", &chat)]);
     cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx), None);
-    assert_eq!(prompt(&app, cx), None);
-    let elsewhere = app.read_with(cx, |a, cx| {
-        a.chat().read(cx).asking_elsewhere().map(str::to_string)
-    });
-    assert_eq!(elsewhere.as_deref(), Some("new1"));
+    let shown = prompt(&app, cx).map(|p| p.asked.request.clone());
+    assert_eq!(shown, Some(key("q1")));
 
-    fx.start_user_turn("new1", "t-new1", "email Alice", RuntimeKind::Pi);
+    fx.start_user_turn(&chat, "t-new1", "email Alice", RuntimeKind::Pi);
     cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx).as_deref(), Some("new1"));
-    assert_eq!(
-        prompt(&app, cx).map(|p| p.asked.request.clone()),
-        Some(key("q1"))
-    );
+    assert_eq!(open_conversation(&app, cx), Some(chat));
+    let shown = prompt(&app, cx).map(|p| p.asked.request.clone());
+    assert_eq!(shown, Some(key("q1")));
     assert!(has(cx, "stop"));
     arm(cx);
     click(cx, &choice("q1", OwnerDecision::Decline));
@@ -304,9 +296,9 @@ fn approval_stop_while_a_question_waits_cancels_the_turn_without_answering(
     let a = ap();
     ask(&fx, vec![question("q1", &a.conversation)]);
     cx.run_until_parked();
-    let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+    let hint = label(cx, "composer-hint");
     assert!(
-        reason.is_some_and(|r| r.contains("waiting for my answer")),
+        hint.is_some_and(|h| h.contains("waiting for my answer")),
         "the composer points at the question"
     );
     click(cx, "stop");
@@ -397,8 +389,8 @@ fn approval_enter_in_the_composer_never_answers(cx: &mut TestAppContext) {
     cx.simulate_input("yes, send it");
     cx.simulate_keystrokes("enter");
     cx.simulate_keystrokes("enter");
-    assert!(fx.commands().is_empty());
-    assert_eq!(composer_text(&app, cx), "yes, send it");
+    assert_eq!(fx.sent_in(&a.conversation), ["yes, send it"]);
+    assert_eq!(composer_text(&app, cx), "");
     assert_eq!(prompt(&app, cx).unwrap().answered, None);
 
     fx.set_snapshot(|s| {

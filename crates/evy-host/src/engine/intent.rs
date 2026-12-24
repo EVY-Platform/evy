@@ -24,6 +24,7 @@ pub mod benchmark;
 pub(crate) mod contract;
 pub(crate) mod coverage;
 pub(crate) mod ollama;
+pub(crate) mod steer;
 
 /// The extractor's proposal for one owner turn. Zero or many requests are both valid.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

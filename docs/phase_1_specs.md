@@ -624,3 +624,35 @@ The GUI follows Linear's look exactly. Settings is aimed at technical users. Mos
 - [Linear design spec on shadcn.io](https://www.shadcn.io/design/linear)
 - [Linear DESIGN.md on getdesign.md](https://getdesign.md/linear.app/design-md)
 - [Linear brand guidelines](https://linear.app/brand)
+
+## Upstream work to come back to
+
+### Steering on Hermes
+
+Hermes steering is off: `features.hermes.steering` is `false` in `config/contracts/runtimes.json`. A message sent during a Hermes task only queues, and the first one waiting in the chat of that task says that Hermes can't be corrected mid-task. The app derives that from the flag, so it goes once the flag is `true`. EVY steers Pi through the bridge's `_session/steering` method, and Hermes has no such method over ACP. [The upstream note](upstream/hermes-structured-steering.md) has the details.
+
+Every runtime states every feature in `features`, and `session_load` must be `true`. At each start EVY checks that the agent has those features and speaks its ACP protocol version. A runtime that does not is reinstalled once, and then fails without another reinstall until it has run. A later feature is added as a `Feature` with a value for each runtime and the way an agent advertises it ([what a runtime can do](architecture.html#features)).
+
+Hermes does have structured steering elsewhere: `if_busy: steer` on `POST /v1/runs` and the gateway's `session.steer`. Neither is reachable over ACP.
+
+| Upstream change | State on 25 Dec 2026 | What EVY does when it lands |
+| --- | --- | --- |
+| [hermes-agent#170980](https://github.com/NousResearch/hermes-agent/pull/170980): `_session/steering` over ACP, answering `injected` or `promptRequired`, and never queueing the text | Open, P3, one review comment | Turn Hermes steering on, as below. |
+| [hermes-agent#161264](https://github.com/NousResearch/hermes-agent/pull/161264): durable `session.steer` on the gateway's own protocol | Open | Nothing, unless EVY stops using ACP for Hermes. |
+| [agent-client-protocol#1261](https://github.com/agentclientprotocol/agent-client-protocol/pull/1261): `delivery: "steer" \| "queue"` on `session/prompt` in protocol v2 | Open | Move both agents to the standard field and drop the extension call. |
+
+When hermes-agent#170980 lands:
+
+1. Check the two races below. They decide whether a steer near the end of a task can be lost, so leave the flag `false` until that is settled.
+2. Move the Hermes pin. EVY pins Hermes at a commit from 8 December 2026, before v1.0.8 and v1.1.0. The live test `hermes_does_not_advertise_steering_yet` fails once the pinned build has the method.
+3. Set `features.hermes.steering` to `true` and delete that test.
+4. Turn the live test `a_message_sent_during_a_hermes_task_only_queues` back into one of a steered task.
+
+### Two Hermes races at the end of a task
+
+Both are open upstream. Neither affects EVY while Hermes steering is off.
+
+| Race | Upstream fix |
+| --- | --- |
+| A steer that arrives after the task's last drain is accepted, then lost or picked up by an unrelated task. | [hermes-agent#169116](https://github.com/NousResearch/hermes-agent/pull/169116) |
+| A steer that arrives just after the agent finished, while its reply is still being sent, goes to an agent that will never read it. The fix makes it my next message. | [hermes-agent#174625](https://github.com/NousResearch/hermes-agent/pull/174625) |

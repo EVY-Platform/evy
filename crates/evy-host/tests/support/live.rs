@@ -12,6 +12,7 @@ use evy_contracts::{ACP, PREFLIGHT, Verb, fill};
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{
     ApprovalView, AuditView, Command, Event, HistoryRequest, OwnerDecision, RuntimeState, ToolView,
+    WaitingPrompt,
 };
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
@@ -176,6 +177,8 @@ pub(crate) struct Live {
     pub held: HeldReply,
     /// What the scripted model says to anything else.
     pub other_answer: String,
+    /// A message for the task in hand while it gives the held reply.
+    pub correction: String,
     /// The names of the two hosts of an engine test.
     pub hosts: Hosts,
     /// Events shown when a wait on an engine times out.
@@ -366,6 +369,7 @@ impl SwitchHistory {
                 user_text: turn.user,
                 assistant_text: turn.assistant,
                 tool_activity: turn.tool_activity,
+                steering: Vec::new(),
                 scheduled: None,
                 started_at_ms: completed_at_ms - self.turn_duration_ms,
                 completed_at_ms,
@@ -546,12 +550,8 @@ pub(crate) async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind)
 }
 
 pub(crate) fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
-    host.commands
-        .send(Command::SendPrompt {
-            conversation_id,
-            text: text.to_owned(),
-        })
-        .unwrap();
+    let prompt = WaitingPrompt::new(conversation_id, text.to_owned());
+    host.commands.send(Command::SendPrompt(prompt)).unwrap();
 }
 
 /// How one prompt ended.
@@ -672,6 +672,14 @@ pub(crate) fn imported_session_id() -> String {
         RUNTIMES.imported_session_prefix,
         uuid::Uuid::now_v7()
     )
+}
+
+/// `reply` is the held reply, whole, and then only the model's answer to [`Live::correction`].
+#[track_caller]
+pub(crate) fn assert_steered(reply: &str) {
+    let after = (reply.strip_prefix(&LIVE.held.whole()))
+        .unwrap_or_else(|| panic!("the reply under way was changed: {reply:?}"));
+    assert_eq!(after.trim(), LIVE.other_answer, "{reply:?}");
 }
 
 #[derive(Debug)]

@@ -1,3 +1,4 @@
+use evy_contracts::APP_VERSION;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -150,10 +151,12 @@ fn initialize_parsing_is_lenient() {
     assert_eq!(info.name, cases.name);
     assert_eq!(info.version, cases.version);
     assert_eq!(info.capabilities["loadSession"], true);
+    assert_eq!(info.advertised, [Feature::SessionLoad]);
 
     let bare = parse_initialize(&cases.bare).unwrap();
     assert_eq!(bare.name, "");
     assert_eq!(bare.capabilities, json!({}));
+    assert_eq!(bare.advertised, []);
     assert!(parse_initialize(&cases.invalid).is_err());
 }
 
@@ -234,7 +237,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             closed_rx,
             kill: CancellationToken::new(),
             pid: None,
-            capabilities: Value::Null,
+            features: Feature::ALL.to_vec(),
             log: log.clone(),
         },
         dispatcher: Dispatcher {
@@ -775,7 +778,7 @@ async fn close_withdraws_waiting_permission_requests() {
         TurnEvent::PermissionWithdrawn(request.key.clone())
     );
     assert!(
-        matches!(&events[1], TurnEvent::Done(TurnOutcome::Failed(reason)) if reason.contains(&p.close_reason)),
+        matches!(&events[1], TurnEvent::Done(TurnOutcome::Closed(reason)) if *reason == p.close_reason),
         "{events:?}"
     );
     assert_eq!(w.answers(&p.ids.number), [cancelled()]);
@@ -803,3 +806,5 @@ fn a_reply_that_came_too_late_is_no_error_but_a_wrong_one_is() {
     assert!(ResolveError::PromptEnded.is_over() && ResolveError::AlreadyAnswered.is_over());
     assert!(!ResolveError::Unknown.is_over() && !ResolveError::NotOffered.is_over());
 }
+
+mod steering;

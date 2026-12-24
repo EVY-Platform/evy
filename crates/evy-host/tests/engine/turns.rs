@@ -9,7 +9,7 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     let mut host = Host::start(&fixture.dir, fakes, Opts::default());
 
     let snap = host.wait_ready(RuntimeKind::Pi).await;
-    assert!(snap.can_send());
+    assert_eq!(snap.refuses, None);
     assert_eq!(snap.runtime.agent.as_ref().unwrap().name, FX.agent_names.pi);
     assert_eq!(fakes.pi.cleanups(), 1);
     assert_eq!(fakes.hermes.cleanups(), 1);
@@ -84,29 +84,6 @@ async fn second_prompt_reuses_the_native_session() {
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
     fixture.assert_intact();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prompt_while_busy_is_refused() {
-    let fixture = HostFixture::new();
-    let mut host = fixture.ready().await;
-
-    let conv = host.begin(None, &FAKE.keywords.slow).await;
-    host.wait_chunk(&conv).await;
-    host.wait_snap("busy", |s| {
-        s.runtime.state == RuntimeState::Busy && !s.can_send()
-    })
-    .await;
-    let error = host.refused(Some(&conv), &FX.prompts.probe).await;
-    assert!(error.contains("still answering"), "{error}");
-    let error = host.refused(None, &FX.prompts.probe).await;
-    assert!(error.contains("still answering"), "{error}");
-
-    host.send(Command::CancelTurn);
-    let reply = host.finish(&conv).await;
-    assert!(reply.cancelled, "{reply:?}");
-    assert_eq!(host.store.counts().unwrap().records, 0);
-    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

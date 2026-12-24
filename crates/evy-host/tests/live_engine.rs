@@ -26,7 +26,7 @@ use serde::Deserialize;
 mod support;
 use evy_test_support::processes::{RuntimeGuard, kill};
 use evy_test_support::timing::TIMING;
-use support::live::{Dir, LIVE, RECALL, fixture};
+use support::live::{Dir, LIVE, RECALL, assert_steered, fixture};
 use support::live_host::{Build, Host, Reply};
 use support::scripted_model::{Hold, ModelFixture, Remembers};
 
@@ -307,24 +307,28 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     .await;
     host.send_prompt(Some(&conv), &FX.refused_prompt);
     let refused = host
-        .wait_event(
-            "refused prompt",
-            TIMING.timeout(),
-            |e| matches!(e, Event::TurnFailed { conversation_id, .. } if conversation_id == &conv),
-        )
+        .wait_event("refused prompt", TIMING.timeout(), |e| {
+            matches!(e, Event::PromptRefused { .. })
+        })
         .await;
-    match refused {
-        Event::TurnFailed {
-            error, cancelled, ..
-        } => {
-            assert!(!cancelled, "{error}");
-            assert!(
-                error.contains("switching to Hermes"),
-                "refusal should say why: {error}"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    let Event::PromptRefused {
+        conversation_id,
+        text,
+        ..
+    } = refused
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (conversation_id, text),
+        (conv.clone(), FX.refused_prompt.clone())
+    );
+    host.wait_event(
+        "why it was refused",
+        TIMING.timeout(),
+        |e| matches!(e, Event::Log(line) if line.message.contains("switching to Hermes")),
+    )
+    .await;
 
     rig.hold.release();
     let story = host.finish(&conv, start, began).await;
@@ -456,6 +460,75 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
         host.runtimes(&conv),
         [RuntimeKind::Hermes, RuntimeKind::Hermes]
     );
+
+    host.shutdown().await;
+    rig.guard.assert_none_left().await;
+}
+
+/// The correction reaches the task in the middle of its reply: what the model said stays, the
+/// reply follows the correction in the same turn, and no text of the agent's bridge appears.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+async fn a_pi_task_is_steered_mid_reply() {
+    let mut rig = Rig::start(RuntimeKind::Pi).await;
+    let host = &mut rig.host;
+    let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
+
+    host.send_prompt(Some(&conv), &LIVE.correction);
+    host.wait_event("the task takes the correction", TIMING.live(), |e| {
+        matches!(e, Event::PromptSteered { .. })
+    })
+    .await;
+    assert_eq!(rig.hold.open(), 1, "the task was restarted");
+    // The snapshot is published after the event.
+    host.wait_snap("the line is empty", TIMING.timeout(), |s| {
+        s.waiting.is_empty()
+    })
+    .await;
+
+    rig.hold.release();
+    let reply = host.finish(&conv, start, began).await;
+    assert_steered(reply.ok());
+    assert_eq!(rig.model.messages_for(&LIVE.correction).len(), 1);
+
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns.len(), 1, "the correction ran as a turn of its own");
+    assert_eq!(turns[0].user_text, LIVE.held.prompt);
+    let steering: Vec<&str> = (turns[0].steering.iter())
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(steering, [&LIVE.correction]);
+
+    host.shutdown().await;
+    rig.guard.assert_none_left().await;
+}
+
+/// EVY does not steer Hermes: the message waits for the task to end, then runs as its own turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+async fn a_message_sent_during_a_hermes_task_only_queues() {
+    let mut rig = Rig::start(RuntimeKind::Hermes).await;
+    let host = &mut rig.host;
+    let (conv, start, began) = begin_held_reply(host, None, &rig.hold).await;
+
+    host.send_prompt(Some(&conv), &LIVE.correction);
+    host.wait_snap("the message is in line", TIMING.timeout(), |s| {
+        s.waiting.iter().any(|m| m.text == LIVE.correction)
+    })
+    .await;
+    rig.hold.release();
+    let task = host.finish(&conv, start, began).await;
+    assert_eq!(task.ok(), LIVE.held.whole());
+    let (_, _, start) = host.wait_started().await;
+    let next = host.finish(&conv, start, Instant::now()).await;
+    assert_eq!(next.ok(), LIVE.other_answer);
+
+    let steered = |e: &Event| matches!(e, Event::PromptSteered { .. });
+    assert!(!host.seen.iter().any(steered));
+    let turns = host.store.turns(&conv).unwrap();
+    let texts: Vec<&str> = turns.iter().map(|turn| turn.user_text.as_str()).collect();
+    assert_eq!(texts, [&LIVE.held.prompt, &LIVE.correction]);
+    assert!(turns.iter().all(|turn| turn.steering.is_empty()));
 
     host.shutdown().await;
     rig.guard.assert_none_left().await;

@@ -5,6 +5,7 @@
 //! prompt makes the agent do is on [`FakeKeywords`], and the session files the two share are on
 //! [`FakeSessionFiles`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -12,7 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::fill;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -43,7 +44,7 @@ pub struct FakeResource {
     pub permission: FakePermission,
     pub hook: FakeHook,
     /// What the stand-in agent's stream and session open show, as each runtime it stands in for.
-    pub streams: std::collections::BTreeMap<RuntimeKind, evy_contracts::runtime_names::StreamFacts>,
+    pub streams: BTreeMap<RuntimeKind, evy_contracts::runtime_names::StreamFacts>,
 }
 
 /// What the agent's stand-in hook checks and runs.
@@ -51,9 +52,9 @@ pub struct FakeResource {
 #[serde(deny_unknown_fields)]
 pub struct FakeHook {
     /// The call `checked_call` checks, by runtime.
-    pub calls: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    pub calls: BTreeMap<RuntimeKind, FakeHookCall>,
     /// The command `checked_question_other` checks, by runtime.
-    pub commands: std::collections::BTreeMap<RuntimeKind, FakeHookCall>,
+    pub commands: BTreeMap<RuntimeKind, FakeHookCall>,
     pub unchecked: FakeUnchecked,
     pub steps: FakeSteps,
 }
@@ -125,6 +126,8 @@ pub struct FakeSessionFiles {
     pub opens_file: String,
     /// Each session the fake process received a prompt in, one line per prompt.
     pub prompted_file: String,
+    /// Each message a running turn took to steer it, one JSON string per line.
+    pub steered_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -164,7 +167,6 @@ pub struct FakeAgentEnv {
     pub state_dir: String,
     pub name: String,
     pub chunk_delay_ms: String,
-    pub no_close: String,
     pub ignore_eof: String,
 }
 
@@ -173,6 +175,22 @@ pub struct FakeAgentEnv {
 pub struct FakeExitCodes {
     pub state_dir: i32,
     pub crash: i32,
+}
+
+/// What the agent answers a `_session/steering` request while a turn runs. With none running it
+/// answers `promptRequired`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FakeSteering {
+    /// `injected`: the running turn takes the message.
+    #[default]
+    Takes,
+    /// `failed`.
+    Refuses,
+    /// `promptRequired`, as if the turn had just ended.
+    Declines,
+    /// Something the client does not know.
+    Unrecognised,
 }
 
 /// Synthetic token accounting: `len / chars_per_token + per_message` per message.
@@ -414,6 +432,10 @@ pub fn prompted_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.prompted_file)
 }
 
+pub fn steered_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.steered_file)
+}
+
 pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
@@ -435,13 +457,30 @@ pub enum FakeOpen {
     Refuse,
 }
 
+/// The messages the agent wrote to `path`, one JSON string per line.
+fn recorded(path: &std::path::Path) -> Result<Vec<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => (text.lines())
+            .map(|line| serde_json::from_str(line).context("reading a recorded message"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
 type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Knobs {
     refuse_settings: bool,
+    /// How often its pins changed.
+    pins: usize,
+    fail_condemn: usize,
     fail_prepare: usize,
     fail_start: usize,
+    /// How many of the next agents lack each feature.
+    omit: BTreeMap<Feature, usize>,
+    other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
     corrupt_import: usize,
@@ -450,6 +489,7 @@ struct Knobs {
     left_running: Vec<u32>,
     end_turn_after_cancel: bool,
     skip_attach: bool,
+    steering: FakeSteering,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -469,6 +509,7 @@ pub struct FakeAdapter {
     starts: AtomicUsize,
     stops: AtomicUsize,
     cleanups: AtomicUsize,
+    condemns: AtomicUsize,
     knobs: Mutex<Knobs>,
     acp: AcpSettings,
     context_window: u64,
@@ -492,6 +533,7 @@ impl FakeAdapter {
             starts: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
+            condemns: AtomicUsize::new(0),
             knobs: Mutex::new(Knobs::default()),
             acp: Settings::defaults().engine().acp.clone(),
             context_window: Settings::defaults().model().ollama_context(),
@@ -523,12 +565,32 @@ impl FakeAdapter {
         self.knobs().refuse_settings = true;
     }
 
+    /// The runtime has other pins from now on, so another install.
+    pub fn change_pins(&self) {
+        self.knobs().pins += 1;
+    }
+
+    /// The next `condemn_install` fails (after counting it).
+    pub fn fail_next_condemn(&self) {
+        self.knobs().fail_condemn += 1;
+    }
+
     pub fn fail_next_prepare(&self) {
         self.knobs().fail_prepare += 1;
     }
 
     pub fn fail_next_starts(&self, n: usize) {
         self.knobs().fail_start += n;
+    }
+
+    /// The next `n` agents lack `feature`, whatever the contract says.
+    pub fn omit_on_next_starts(&self, feature: Feature, n: usize) {
+        *self.knobs().omit.entry(feature).or_default() += n;
+    }
+
+    /// The next `n` agents speak a version of the protocol that EVY does not.
+    pub fn speak_other_protocol_on_next_starts(&self, n: usize) {
+        self.knobs().other_protocol += n;
     }
 
     pub fn fail_next_import(&self) {
@@ -561,6 +623,11 @@ impl FakeAdapter {
     /// whose hook did not load would.
     pub fn skip_attach(&self) {
         self.knobs().skip_attach = true;
+    }
+
+    /// What agents started from now on do with a steering message.
+    pub fn set_steering(&self, steering: FakeSteering) {
+        self.knobs().steering = steering;
     }
 
     /// The next session opens end as `opens` says, one each, in a running agent too. Opens
@@ -613,6 +680,11 @@ impl FakeAdapter {
         )
     }
 
+    /// The messages running turns took to steer them, in order.
+    pub fn steered(&self) -> Result<Vec<String>> {
+        recorded(&steered_path(&self.state_dir))
+    }
+
     /// The next `stop` says it left the processes `pids` running.
     pub fn leave_running_on_next_stop(&self, pids: Vec<u32>) {
         self.knobs().left_running = pids;
@@ -645,6 +717,11 @@ impl FakeAdapter {
 
     pub fn cleanups(&self) -> usize {
         self.cleanups.load(Ordering::SeqCst)
+    }
+
+    /// Calls to `condemn_install`: how often the engine asked for a rebuild.
+    pub fn condemns(&self) -> usize {
+        self.condemns.load(Ordering::SeqCst)
     }
 
     pub fn imports(&self) -> Vec<FakeImport> {
@@ -700,7 +777,7 @@ impl RuntimeAdapter for FakeAdapter {
     fn describe(&self) -> RuntimeDescription {
         RuntimeDescription {
             kind: self.kind,
-            install: String::new(),
+            install: format!("{}-{}", self.kind.as_str(), self.knobs().pins),
             command: String::new(),
             session_cwd: self.state_dir.display().to_string(),
             versions: [(
@@ -729,6 +806,15 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
+    async fn condemn_install(&self) -> Result<()> {
+        self.condemns.fetch_add(1, Ordering::SeqCst);
+        ensure!(
+            !take(&mut self.knobs().fail_condemn),
+            "scripted condemn failure"
+        );
+        Ok(())
+    }
+
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         if take(&mut self.knobs().fail_start) {
@@ -746,7 +832,18 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.kind.as_str());
         cmd.envs(hook.env());
         {
-            let knobs = self.knobs();
+            let mut knobs = self.knobs();
+            cmd.arg("--steering")
+                .arg(evy_contracts::wire_name(&knobs.steering));
+            for feature in Feature::ALL {
+                let omitted = knobs.omit.get_mut(&feature).is_some_and(take);
+                if omitted || !self.kind.supports(feature) {
+                    cmd.arg("--without").arg(feature.as_str());
+                }
+            }
+            if take(&mut knobs.other_protocol) {
+                cmd.arg("--other-protocol");
+            }
             if knobs.end_turn_after_cancel {
                 cmd.arg("--end-turn-after-cancel");
             }
@@ -757,7 +854,7 @@ impl RuntimeAdapter for FakeAdapter {
                 cmd.arg("--held-reply").arg(reply);
             }
         }
-        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp, &self.kind.features()).await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -804,11 +901,13 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.knobs().discarded.push(session_id.to_owned());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the agent may have exited; the session file below is what must go"
-        )]
-        let _ = conn.close_session(session_id).await;
+        if self.kind.supports(Feature::SessionClose) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the agent may have exited; the session file below is what must go"
+            )]
+            let _ = conn.close_session(session_id).await;
+        }
         remove_if_present(&self.session_file(session_id)).expect("the session file can be removed");
     }
 

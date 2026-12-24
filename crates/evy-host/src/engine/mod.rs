@@ -4,11 +4,12 @@
 //! report back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled
 //! promptly and a late answer for an abandoned operation is recognised and dropped.
 //!
-//! One turn runs at a time per host (`turn.rs`); a prompt sent while `Busy` is rejected. Starting,
-//! stopping and restarting the runtime is in `supervise.rs`, runtime switches in `switch.rs`, peers
-//! in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
-//! `approval.rs` and `hooks.rs`.
+//! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
+//! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
+//! `supervise.rs`, runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and permission
+//! history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
+mod admission;
 mod approval;
 pub(crate) mod audit;
 mod classifier;
@@ -29,12 +30,18 @@ mod records;
 mod scheduler;
 #[cfg(feature = "test-support")]
 pub mod scripts;
+mod shutdown;
+mod sources;
+mod steer;
+mod steer_state;
 mod supervise;
 mod switch;
 mod switch_state;
 mod texts;
 mod turn;
 mod turn_state;
+mod waiting;
+mod waiting_state;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
@@ -68,8 +75,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::acp::{AcpConnection, PromptStream, TurnEvent};
-use crate::api::{ActiveTurn, Command, Commands, Event, HistoryRequest, HostSnapshot};
+use crate::acp::TurnEvent;
+use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
 use crate::host_rank::{self, HostRankSample};
@@ -80,7 +87,7 @@ use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
-use crate::tools::permissions::{self as tools_permissions, HookRequest, PermissionReceiver};
+use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 use evy_contracts::record::short_id;
 
@@ -92,6 +99,7 @@ pub(crate) fn force_contracts() {
     LazyLock::force(&grants::PERMISSION_STORE);
     LazyLock::force(&intent::contract::INTENT);
     LazyLock::force(&intent::contract::PAGE_SUBJECT);
+    LazyLock::force(&intent::steer::STEER);
     LazyLock::force(&facts::contract::TOOL_FACTS);
     LazyLock::force(&TEXT);
     classifier::force_contracts();
@@ -101,10 +109,12 @@ use history::HistoryWorker;
 use parts::ClassifierSource;
 use peers::PeerBook;
 use scheduler::Scheduler;
-use supervise::{AfterStop, Runtime, StartReason};
+use sources::{check_left, conn_closed, recv_turn, watch_changed};
+use supervise::{AfterStop, Preparation, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
 use turn::{SessionReady, Turn};
+use waiting_state::WaitingLine;
 
 #[derive(Debug)]
 pub struct EngineHandle {
@@ -284,6 +294,9 @@ fn start_inner<T>(
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;
+    let mut waiting =
+        WaitingLine::open(store.clone(), config.settings.engine().limits.max_waiting)?;
+    snap.waiting = waiting.changed().unwrap_or_default();
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
@@ -343,9 +356,12 @@ fn start_inner<T>(
         kind: selected,
         runtime: Runtime::Stopped,
         turn: None,
+        waiting,
+        steer_reader: parts.steer,
         switch: None,
         restart_failures: 0,
         closing: None,
+        stop: None,
         commands_closed: false,
         refresh_at: None,
         store_changed: false,
@@ -397,6 +413,13 @@ enum TaskMsg {
         conn_id: Option<u64>,
         /// An error is a failure's reason code only.
         result: Result<(String, intent::Candidates), String>,
+    },
+    /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
+    SteerRead {
+        generation: u64,
+        conn_id: Option<u64>,
+        message_id: String,
+        result: intent::steer::SteerReading,
     },
     /// What the local model named a site's subject. An error is a failure's reason code only.
     PageSubject {
@@ -507,10 +530,14 @@ pub(crate) struct Core {
     kind: RuntimeKind,
     runtime: Runtime,
     turn: Option<Turn>,
+    waiting: WaitingLine,
+    steer_reader: Arc<dyn intent::steer::SteerReader>,
     switch: Option<Switch>,
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
+    /// A required part failed while an input was handled: the loop ends with this.
+    stop: Option<Exit>,
     /// Every sender was dropped after `Shutdown`: nothing more can arrive.
     commands_closed: bool,
     refresh_at: Option<Instant>,
@@ -548,6 +575,11 @@ impl Core {
                 break exit;
             }
             self.continue_switch();
+            self.steer_next();
+            self.start_waiting();
+            if let Some(exit) = self.stop.take() {
+                break exit;
+            }
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
             }
@@ -630,7 +662,7 @@ impl Core {
             self.start_model();
         }
 
-        self.launch(self.selected, StartReason::Initial, true);
+        self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         self.recover_schedules();
     }
 
@@ -709,10 +741,8 @@ impl Core {
 
     fn on_command(&mut self, cmd: Command) {
         match cmd {
-            Command::SendPrompt {
-                conversation_id,
-                text,
-            } => self.admit_prompt(conversation_id, text, None),
+            Command::SendPrompt(prompt) => self.take_prompt(prompt),
+            Command::WithdrawWaiting { message_id } => self.withdraw_waiting(&message_id),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
@@ -746,6 +776,12 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
+            TaskMsg::SteerRead {
+                generation,
+                conn_id,
+                message_id,
+                result,
+            } => self.on_steer_read(generation, conn_id, &message_id, result),
             TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified {
@@ -772,36 +808,6 @@ impl Core {
         }
     }
 
-    /// Why no turn can start now, in words for the owner.
-    fn admission_error(&self) -> Option<String> {
-        if self.closing.is_some() {
-            return Some("EVY is closing.".to_owned());
-        }
-        if let Some(s) = &self.switch
-            && s.admission_closed()
-        {
-            return Some(format!(
-                "EVY is switching to {}. Try again in a moment.",
-                s.to
-            ));
-        }
-        if self.turn.is_some() {
-            return Some("EVY is still answering. Wait for the reply or stop it first.".to_owned());
-        }
-        match &self.runtime {
-            Runtime::Running(_) => None,
-            Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
-            Runtime::Stopping {
-                then: AfterStop::Fail { why },
-                ..
-            } => Some(format!(
-                "EVY can't answer right now: {}",
-                self.stopped_text(why, &TEXT.runtime_stops.stopping)
-            )),
-            _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
-        }
-    }
-
     fn on_timer(&mut self) -> Option<Exit> {
         self.expire_approvals();
         self.expire_attach();
@@ -815,7 +821,8 @@ impl Core {
         if self.scheduler.tick_at <= now
             && let Some(due) = self.tick_scheduler()
         {
-            self.admit_prompt(Some(due.conversation_id), due.prompt, Some(due.turn));
+            let origin = turn_state::Origin::Schedule(due.turn);
+            self.admit_prompt(due.conversation_id, due.prompt, origin);
         }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
@@ -837,7 +844,7 @@ impl Core {
 
     fn next_deadline(&self) -> Option<Instant> {
         let backoff = match self.runtime {
-            Runtime::Backoff { until } => Some(until),
+            Runtime::Backoff { until, .. } => Some(until),
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());
@@ -922,15 +929,12 @@ impl Core {
         self.snap.selected_runtime = self.selected;
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.state = self.runtime_state();
-        self.snap.active_turn = self.turn.as_ref().map(|t| ActiveTurn {
-            conversation_id: t.conversation_id.clone(),
-            runtime: t.runtime,
-            user_text: t.user_text.clone(),
-            started_at_ms: t.started_at_ms,
-            cancelling: t.cancelling,
-            scheduled: t.scheduled.is_some(),
-        });
+        self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
+        self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
+        if let Some(line) = self.waiting.changed() {
+            self.snap.waiting = line;
+        }
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }
@@ -1002,12 +1006,6 @@ impl Core {
         }
     }
 
-    fn drain_logs(&mut self) {
-        while let Ok(line) = self.log_rx.try_recv() {
-            self.on_log(line);
-        }
-    }
-
     /// Logs a warning when the model serves less context than the selected runtime plans for: the
     /// model manager does not know which runtime is selected.
     fn check_model_context(&mut self) {
@@ -1052,88 +1050,6 @@ impl Core {
                 .warn(Component::Engine, format!("peer not removed: {e:#}")),
         }
         self.schedule_refresh();
-    }
-
-    /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
-    /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
-    /// release the lock. Ollama keeps running.
-    async fn shutdown(&mut self) {
-        if let Some(turn) = self.retire_turn() {
-            self.emit(Event::TurnFailed {
-                conversation_id: turn.conversation_id,
-                error: "EVY closed before finishing this reply.".to_owned(),
-                cancelled: true,
-            });
-        }
-        // Abort in-flight work (a launch task drops its connection, which kills the child).
-        self.tasks.shutdown().await;
-        self.switch = None;
-        if let Some(conn) = self.take_conn() {
-            conn.shutdown(self.config.settings.engine().stop_grace)
-                .await;
-        }
-        // Both, not only the current one: a switch in flight, or a rollback whose stop failed, can
-        // leave the other runtime running. Stopping one that never ran is quick and quiet.
-        for kind in [self.kind, self.kind.other()] {
-            if let Err(e) = self.adapter(kind).stop().await {
-                self.log
-                    .warn(Component::Engine, format!("stopping {kind}: {e:#}"));
-            }
-        }
-        self.model.shutdown().await;
-        if let Some(sync) = self.sync.take() {
-            sync.shutdown().await;
-        }
-        self.runtime = Runtime::Stopped;
-        self.history.join().await;
-        self.lock.take();
-        self.log.info(Component::Engine, "stopped");
-        self.drain_logs();
-        self.publish();
-    }
-
-    /// Drops everything at once, as if the process died: children are killed, nothing more is
-    /// committed. A history read already running is still awaited: the lock must outlive it.
-    async fn abort(&mut self, why: &str) {
-        self.log
-            .warn(Component::Engine, format!("stopping abruptly: {why}"));
-        self.tasks.abort_all();
-        self.turn = None;
-        self.runtime = Runtime::Stopped;
-        self.switch = None;
-        self.sync.take();
-        self.history.join().await;
-        self.lock.take();
-        self.drain_logs();
-        self.publish();
-    }
-}
-
-async fn recv_turn(stream: Option<&mut PromptStream>) -> Option<TurnEvent> {
-    match stream {
-        Some(stream) => stream.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn check_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::CheckReply>>) {
-    if waiting.is_empty() {
-        return std::future::pending().await;
-    }
-    futures::future::select_all(waiting.into_iter().map(|reply| Box::pin(reply.closed()))).await;
-}
-
-async fn conn_closed(conn: Option<Arc<AcpConnection>>) -> (u64, String) {
-    match conn {
-        Some(conn) => (conn.id(), conn.closed().await),
-        None => std::future::pending().await,
-    }
-}
-
-async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
-    match rx {
-        Some(rx) => rx.changed().await.is_ok(),
-        None => std::future::pending().await,
     }
 }
 

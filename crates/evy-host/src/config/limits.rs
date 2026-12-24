@@ -25,6 +25,7 @@ pub struct Limits {
     pub permissions: PermissionLimits,
     pub intent: IntentLimits,
     pub page_subject: PageSubjectLimits,
+    pub steer: SteerLimits,
     pub install: InstallLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
@@ -35,6 +36,8 @@ pub struct Limits {
 #[serde(deny_unknown_fields)]
 pub struct EngineLimits {
     pub max_tool_activities: usize,
+    /// The most messages that wait in line while a turn runs.
+    pub max_waiting: usize,
     /// Characters of a conversation title derived from its first prompt.
     pub title_chars: usize,
 }
@@ -148,6 +151,14 @@ pub struct PageSubjectLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SteerLimits {
+    /// Largest request sent (prompt and both messages). Neither message is ever shortened.
+    pub max_request_bytes: usize,
+    pub max_response_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallLimits {
     /// Lines of a failed install command's output kept for its error message.
     pub output_tail_lines: usize,
@@ -168,6 +179,7 @@ impl Limits {
                 "engine tool activity limit",
                 self.engine.max_tool_activities,
             ),
+            ("waiting message limit", self.engine.max_waiting),
             ("conversation title length", self.engine.title_chars),
             ("missed run listing limit", self.scheduler.missed_listed),
             ("ACP list page limit", self.acp.list_pages),
@@ -217,6 +229,8 @@ impl Limits {
                 "page subject response limit",
                 self.page_subject.max_response_bytes,
             ),
+            ("steer request limit", self.steer.max_request_bytes),
+            ("steer response limit", self.steer.max_response_bytes),
             ("install output tail", self.install.output_tail_lines),
             ("session id length", self.session_id_bytes),
         ];

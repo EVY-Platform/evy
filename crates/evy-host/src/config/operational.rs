@@ -12,7 +12,7 @@ use evy_contracts::os::Os;
 pub use super::limits::Limits;
 use super::limits::{
     AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PageSubjectLimits, PermissionLimits,
-    SchedulerLimits,
+    SchedulerLimits, SteerLimits,
 };
 pub use super::timing::Timing;
 use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
@@ -68,6 +68,7 @@ pub struct EngineSettings {
     pub permissions: PermissionSettings,
     pub intent: IntentSettings,
     pub page_subject: PageSubjectSettings,
+    pub steer: SteerSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +105,15 @@ pub struct PageSubjectSettings {
     /// Bound on one naming, during which the browser step waits.
     pub timeout: Duration,
     pub limits: PageSubjectLimits,
+}
+
+/// How the agent's model on the local Ollama reads whether a message sent during a task is about
+/// that task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteerSettings {
+    /// Bound on one reading. The message is already in line, so only its steering waits.
+    pub timeout: Duration,
+    pub limits: SteerLimits,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,6 +277,10 @@ impl Operational {
                 page_subject: PageSubjectSettings {
                     timeout: t.page_subject.timeout,
                     limits: l.page_subject,
+                },
+                steer: SteerSettings {
+                    timeout: t.steer.timeout,
+                    limits: l.steer,
                 },
             },
             sync: SyncSettings {
@@ -503,6 +517,18 @@ mod tests {
             (
                 "page subject request limit",
                 Box::new(|o| o.limits.page_subject.max_request_bytes = 0),
+            ),
+            (
+                "steer.timeout_ms must be positive",
+                Box::new(|o| o.timing.steer.timeout = Duration::ZERO),
+            ),
+            (
+                "steer request limit",
+                Box::new(|o| o.limits.steer.max_request_bytes = 0),
+            ),
+            (
+                "steer response limit",
+                Box::new(|o| o.limits.steer.max_response_bytes = 0),
             ),
             (
                 "pending approval limit",

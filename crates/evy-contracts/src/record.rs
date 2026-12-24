@@ -74,10 +74,30 @@ pub struct TurnBody {
     pub assistant_text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_activity: Vec<ToolActivity>,
+    /// What I added while the turn ran, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<Occurrence>,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
+}
+
+/// A message of mine that a running turn took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteeringMessage {
+    pub text: String,
+    /// Where the reply stood when the turn took it: this many bytes of `assistant_text` and this
+    /// many calls of `tool_activity` come before the message.
+    pub reply_bytes: usize,
+    pub tool_calls: usize,
+}
+
+/// All I asked for in one turn: the message that started it, then what I added while it ran.
+pub fn said(user_text: &str, steering: &[SteeringMessage]) -> String {
+    let mut all = vec![user_text];
+    all.extend(steering.iter().map(|message| message.text.as_str()));
+    all.join("\n\n")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +294,7 @@ mod tests {
             user_text: t.user_text.clone(),
             assistant_text: t.assistant_text.clone(),
             tool_activity: Vec::new(),
+            steering: Vec::new(),
             scheduled: None,
             started_at_ms: t.started_at_ms,
             completed_at_ms: t.completed_at_ms,

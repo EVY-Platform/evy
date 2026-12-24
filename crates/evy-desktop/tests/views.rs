@@ -10,6 +10,8 @@
 
 #[path = "support/history.rs"]
 mod history_support;
+#[path = "support/prompts.rs"]
+mod prompts;
 
 #[path = "views/approval_prompt.rs"]
 mod approval_prompt;
@@ -25,5 +27,9 @@ mod reads;
 mod replies;
 #[path = "views/runtime.rs"]
 mod runtime;
+#[path = "views/steering.rs"]
+mod steering;
+#[path = "views/waiting.rs"]
+mod waiting;
 #[path = "views/window.rs"]
 mod window;

@@ -1,11 +1,12 @@
 use std::sync::LazyLock;
 
 use evy_contracts::fill;
-use evy_contracts::runtime_names::ToolGroup;
+use evy_contracts::runtime_names::{Feature, ToolGroup};
 use evy_test_support::environment;
 use serde::Deserialize;
 
 use super::*;
+use crate::acp::{Unfit, UnfitInstall};
 use crate::runtime::browser::idle_target;
 use crate::runtime::files::block_atomic_write;
 use crate::runtime::process::ProcessRecord;
@@ -46,6 +47,8 @@ struct LaunchCase {
     /// In place of `program`: leaves a process running in its group, and exits on the first
     /// ACP request, having copied its record to `recorded` in the workspace.
     fake_program: String,
+    /// In place of `program`: answers `initialize` as a pi-acp without steering, then waits.
+    bare_program: String,
     args: Vec<String>,
     path_first: Vec<String>,
     home: String,
@@ -496,6 +499,26 @@ async fn a_failed_handshake_leaves_nothing_running() {
     assert!(!process::group_alive(group.0));
     assert!(a.group.lock().unwrap().is_none());
     assert!(!a.record_path().exists());
+}
+
+/// A pi-acp without the steering patch. The install stays until the engine condemns it.
+#[tokio::test]
+async fn a_bridge_without_steering_is_unfit_and_can_be_condemned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, installed) = launching(tmp.path());
+    a.installer
+        .seed(install::packaged(RuntimeKind::Pi).unwrap());
+    crate::runtime::browser::seed_server(&a.installer);
+    place_executable(&FX.launch.program, &FX.launch.bare_program, &installed);
+    a.installed().unwrap();
+    let (result, group, _) = started(&a).await;
+    let error = result.expect_err("the start fails");
+    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+    assert_eq!(unfit.why, Unfit::Lacks(Feature::Steering));
+    assert!(!process::group_alive(group.0));
+    a.installed().unwrap();
+    a.condemn_install().await.unwrap();
+    a.installed().unwrap_err();
 }
 
 #[tokio::test]

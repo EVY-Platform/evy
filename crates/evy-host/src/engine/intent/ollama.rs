@@ -1,12 +1,14 @@
-//! The local model's two answers for the host, each one tool-free call to Ollama's native chat
-//! endpoint: what the owner asked for in a turn, and what a web page is about.
+//! The local model's answers for the host, each one tool-free call to Ollama's native chat
+//! endpoint: what the owner asked for in a turn, what a web page is about, and whether a message
+//! sent during a task is about that task.
 //!
-//! Both use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
+//! All use the agent's model for this platform (`settings.model().id()`), so nothing is downloaded
 //! or loaded twice. The model manager pulls it, this never does: with the model missing a call
 //! fails as [`Failure::MissingWeights`].
 //!
 //! Every call is a new conversation with a versioned prompt and reply schema
-//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`), at temperature zero.
+//! (`config/contracts/intent.json`, `config/contracts/page-subject.json`,
+//! `config/contracts/steer.json`), at temperature zero.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -15,17 +17,20 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::{OLLAMA, fill};
 use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
 use super::{Candidates, IntentExtractor, PageNamer, PageQuestion, quoted_spans};
+use crate::config::SteerSettings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
-use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
+use crate::config::{EngineSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{
     Chat, INTENT, IntentOptions, PAGE_SUBJECT, PageSubjectReply,
 };
+use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
@@ -51,6 +56,7 @@ pub(crate) struct OllamaExtractor {
     probe_timeout: Duration,
     limits: IntentLimits,
     page: PageSubjectSettings,
+    steer: SteerSettings,
     http: reqwest::Client,
 }
 
@@ -118,8 +124,7 @@ impl OllamaExtractor {
         OllamaExtractor::with(
             model.ollama().clone(),
             model.id(),
-            &settings.engine().intent,
-            &settings.engine().page_subject,
+            settings.engine(),
             model.timing(),
         )
     }
@@ -129,8 +134,7 @@ impl OllamaExtractor {
     fn with(
         origin: OllamaOrigin,
         model: &str,
-        intent: &IntentSettings,
-        page: &PageSubjectSettings,
+        engine: &EngineSettings,
         timing: ModelTiming,
     ) -> OllamaExtractor {
         let http = reqwest::Client::builder()
@@ -142,11 +146,12 @@ impl OllamaExtractor {
         OllamaExtractor {
             origin,
             model: model.to_owned(),
-            timeout: intent.timeout,
+            timeout: engine.intent.timeout,
             #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
-            limits: intent.limits,
-            page: page.clone(),
+            limits: engine.intent.limits,
+            page: engine.page_subject.clone(),
+            steer: engine.steer.clone(),
             http,
         }
     }
@@ -216,7 +221,7 @@ impl OllamaExtractor {
     }
 
     #[cfg(feature = "test-support")]
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Ok(self
             .http
             .get(self.url(path))
@@ -258,21 +263,33 @@ impl OllamaExtractor {
     /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
     /// (a permission category, or the unknown word).
     pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
-        let chat = PAGE_SUBJECT.chat();
         let limits = &self.page.limits;
         let user = page_turn(page, limits.max_field_bytes);
-        let request = (self.request(&chat, user, limits.max_request_bytes)?)
-            .ok_or(Failure::OversizedRequest)?;
-        let reply = (self.chat(&request, self.page.timeout, limits.max_response_bytes)).await?;
-        if reply.used() >= chat.options.num_ctx {
-            return Err(Failure::Truncated);
-        }
-        let named: PageSubjectReply = serde_json::from_str(&reply.message.content)
-            .map_err(|_invalid| Failure::InvalidReply)?;
+        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
+        let named: PageSubjectReply =
+            (self.ask(&PAGE_SUBJECT.chat(), user, bytes, self.page.timeout)).await?;
         if !PERMISSIONS.vocabulary.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)
+    }
+
+    /// The model's reply to `user` under `chat`. A request or a reply over its size of `max_bytes`
+    /// is a failure; neither is ever shortened.
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        chat: &Chat<'_>,
+        user: String,
+        max_bytes: (usize, usize),
+        timeout: Duration,
+    ) -> Result<T, Failure> {
+        let (max_request, max_response) = max_bytes;
+        let request = (self.request(chat, user, max_request)?).ok_or(Failure::OversizedRequest)?;
+        let reply = self.chat(&request, timeout, max_response).await?;
+        if reply.used() >= chat.options.num_ctx {
+            return Err(Failure::Truncated);
+        }
+        serde_json::from_str(&reply.message.content).map_err(|_invalid| Failure::InvalidReply)
     }
 
     /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. `None` when the request is
@@ -377,6 +394,20 @@ impl IntentExtractor for OllamaExtractor {
 impl PageNamer for OllamaExtractor {
     async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
         self.name_page(&page).await
+    }
+}
+
+#[async_trait]
+impl SteerReader for OllamaExtractor {
+    async fn read(&self, question: SteerQuestion) -> SteerReading {
+        let limits = &self.steer.limits;
+        let bytes = (limits.max_request_bytes, limits.max_response_bytes);
+        let user = STEER.user_turn(&question);
+        (self
+            .ask(&STEER.chat(), user, bytes, self.steer.timeout)
+            .await)
+            .map(|read: SteerReply| read.about)
+            .into()
     }
 }
 

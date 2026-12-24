@@ -468,13 +468,7 @@ fn a_held_read_never_blocks_typing_or_quit(cx: &mut TestAppContext) {
     cx.simulate_input("draft");
     assert_eq!(composer_text(&app, cx), "draft");
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: Some("c1".into()),
-            text: "draft".into()
-        }]
-    );
+    assert_eq!(fx.sent_in("c1"), ["draft"]);
     fx.start_user_turn("c1", "t2", "draft", RuntimeKind::Pi);
     fx.send(message("c1", "Sure"));
     cx.run_until_parked();

@@ -35,7 +35,7 @@ pub use operational::Component;
 pub use operational::{
     AcpSettings, ApprovalSettings, EngineSettings, HermesLifecycle, HostRankSettings,
     InstallSettings, IntentSettings, Operational, PageSubjectSettings, PermissionSettings,
-    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
+    PiLifecycle, SchedulerSettings, SteerSettings, StoreSettings, SyncSettings,
 };
 pub use timing::{ModelTiming, Timing};
 

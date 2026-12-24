@@ -6,6 +6,34 @@ use tokio::time::Instant;
 
 use crate::acp::PromptStream;
 
+/// A task off the loop that is cancelled when this is dropped: when the turn it works for is
+/// retired, including on early exits.
+pub(super) struct AbortOnDrop(pub(super) tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Where a prompt comes from.
+pub(super) enum Origin {
+    /// Me, under the id the app gave the message.
+    Owner {
+        message_id: String,
+    },
+    Schedule(ScheduledTurn),
+}
+
+impl Origin {
+    pub(super) fn message_id(&self) -> Option<&str> {
+        match self {
+            Origin::Owner { message_id } => Some(message_id),
+            Origin::Schedule(_) => None,
+        }
+    }
+}
+
 pub(super) enum TurnPhase {
     Session {
         op: u64,

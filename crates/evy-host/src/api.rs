@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
-use evy_contracts::record::ToolActivity;
+use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
 use crate::runtime::RuntimeDescription;
@@ -47,10 +48,12 @@ impl Commands {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// `None` starts a new conversation (its id is announced by `Event::TurnStarted`).
-    SendPrompt {
-        conversation_id: Option<String>,
-        text: String,
+    /// A message of mine. It starts a turn, or waits in [`HostSnapshot::waiting`] while one runs.
+    /// A conversation that is not saved yet is new.
+    SendPrompt(WaitingPrompt),
+    /// Take a message out of the line. Ignored once it has left it or the agent has it.
+    WithdrawWaiting {
+        message_id: String,
     },
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
@@ -95,11 +98,26 @@ pub enum Event {
         conversation_id: String,
         /// The id this turn is saved under if it commits; `TurnFinished` carries the same id.
         turn_id: String,
+        /// The message that starts it. `None` for a scheduled prompt.
+        message_id: Option<String>,
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
         /// The title a new chat gets from this prompt.
         title: String,
+    },
+    /// The running turn took this waiting message, which stands in its reply where `message` says.
+    PromptSteered {
+        message_id: String,
+        turn_id: String,
+        message: SteeringMessage,
+    },
+    /// EVY did not take this message. The turn that runs, if any, is not affected.
+    PromptRefused {
+        message_id: String,
+        conversation_id: String,
+        text: String,
+        reason: PromptRefusal,
     },
     ScheduledRunFailed {
         conversation_id: String,
@@ -137,6 +155,30 @@ pub enum Event {
         outcome: RevokeOutcome,
     },
     Log(LogLine),
+}
+
+/// Why EVY did not take a message. The log has the details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptRefusal {
+    /// As many messages wait as the line holds (`engine.max_waiting`).
+    LineFull,
+    Closing,
+    Switching {
+        to: RuntimeKind,
+    },
+    /// A switch failed, and the runtime from before it starts again.
+    SwitchingBack {
+        to: RuntimeKind,
+    },
+    /// The runtime is starting, or starting again.
+    NotReady,
+    /// The runtime stopped working, and stays so until I restart it.
+    RuntimeFailed,
+    /// The saved chat could not be read.
+    ChatUnreadable,
+    /// The message could not be saved to wait.
+    NotSaved,
 }
 
 /// A tool call as the chat shows it.
@@ -237,6 +279,8 @@ pub struct ConversationTurn {
     pub runtime: RuntimeKind,
     pub scheduled: bool,
     pub tool_activity: Vec<ToolView>,
+    /// What I added while it ran, in order.
+    pub steering: Vec<SteeringMessage>,
 }
 
 /// Runs of one schedule that came due while EVY was closed on every host, waiting for my
@@ -437,7 +481,12 @@ pub struct HostSnapshot {
     pub cursors: BTreeMap<String, u64>,
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
+    /// The turn [`Event::TurnStarted`] told of, or a scheduled one that is being prepared.
     pub active_turn: Option<ActiveTurn>,
+    /// Why EVY takes no message now. One sent all the same is refused for this reason.
+    pub refuses: Option<PromptRefusal>,
+    /// The messages that wait for a turn, the next one to run first.
+    pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
     /// watch receiver can skip updates, so each snapshot carries the whole list.
@@ -480,15 +529,13 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
+            refuses: Some(PromptRefusal::NotReady),
+            waiting: Vec::new(),
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
         }
-    }
-
-    pub fn can_send(&self) -> bool {
-        self.runtime.state == RuntimeState::Ready && self.active_turn.is_none()
     }
 }
 
@@ -702,12 +749,34 @@ pub enum SwitchStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ActiveTurn {
     pub conversation_id: String,
+    /// The message that started it. `None` for a scheduled turn.
+    pub message_id: Option<String>,
     pub runtime: RuntimeKind,
     pub user_text: String,
     pub started_at_ms: i64,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+}
+
+/// A message I send. While EVY is working it waits, until its turn starts or the running one takes
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingPrompt {
+    pub message_id: String,
+    pub conversation_id: String,
+    pub text: String,
+}
+
+impl WaitingPrompt {
+    /// `text` in `conversation_id`, or in a new conversation, under a fresh message id.
+    pub fn new(conversation_id: Option<String>, text: String) -> WaitingPrompt {
+        WaitingPrompt {
+            message_id: new_id(),
+            conversation_id: conversation_id.unwrap_or_else(new_id),
+            text,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

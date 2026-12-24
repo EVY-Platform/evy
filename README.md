@@ -269,6 +269,7 @@ Chrome the runner image ships.
 
 - `intent` extracts the owner's request from each case in `training/permissions/intent/cases.jsonl`. It prints the delays and every miss, and writes one JSON line per case under `training/permissions/artifacts/intent/`; `python3 training/permissions/intent/evaluate.py` adds up the scores from there. A run the model cannot finish writes nothing.
 - `pages` names 72 fictional sites from their address and title. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
+- `steer` reads whether each of 80 fictional messages, sent while EVY works on a task, is about that task. It prints every miss, the score of each label and the delays, and fails if a message that should wait would steer, or if under 80% of those about the task do.
 
 `--split tune` runs the half to work on the prompt with; `--split final` runs the held-out half.
 
@@ -276,6 +277,7 @@ Chrome the runner image ships.
 cargo run --locked -p evy-host --example model_benchmark -- intent
 python3 training/permissions/intent/evaluate.py
 cargo run --locked -p evy-host --example model_benchmark -- pages --split final
+cargo run --locked -p evy-host --example model_benchmark -- steer
 ```
 
 The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; **EVY Classifier cost** runs it, on macOS. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:

@@ -13,6 +13,7 @@ use evy_desktop::chat_view::Row;
 use evy_desktop::settings::{AppAction, DesktopSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, ModelState, PeerState, PeerStatus, RuntimeState,
+    WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::store::Store;
@@ -26,6 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::fixture::{ap, me, peer};
 use crate::history_support::FakeHistory;
+pub(crate) use crate::prompts::waiting;
 
 pub(crate) struct Harness {
     pub commands: mpsc::UnboundedReceiver<Command>,
@@ -42,6 +44,7 @@ impl Harness {
         self.events.send(event).unwrap();
     }
 
+    /// Starts the turn `turn_id` for a message that did not wait.
     pub(crate) fn start_user_turn(
         &self,
         conversation_id: &str,
@@ -49,9 +52,21 @@ impl Harness {
         text: &str,
         runtime: RuntimeKind,
     ) {
+        let prompt = waiting(&format!("{turn_id}-message"), conversation_id, text);
+        self.start_turn_of(&prompt, turn_id, runtime);
+    }
+
+    pub(crate) fn start_turn_of(
+        &self,
+        prompt: &WaitingPrompt,
+        turn_id: &str,
+        runtime: RuntimeKind,
+    ) {
+        let text = prompt.text.as_str();
         self.send(Event::TurnStarted {
-            conversation_id: conversation_id.into(),
+            conversation_id: prompt.conversation_id.clone(),
             turn_id: turn_id.into(),
+            message_id: Some(prompt.message_id.clone()),
             user_text: text.into(),
             runtime,
             scheduled: false,
@@ -69,6 +84,7 @@ impl Harness {
         self.send(Event::TurnStarted {
             conversation_id: conversation_id.into(),
             turn_id: turn_id.into(),
+            message_id: None,
             user_text: text.into(),
             runtime: RuntimeKind::Pi,
             scheduled: true,
@@ -84,6 +100,45 @@ impl Harness {
         out
     }
 
+    /// Types `text` in a new chat and sends it. Returns the id the app gave the chat.
+    pub(crate) fn send_in_new_chat(&mut self, cx: &mut VisualTestContext, text: &str) -> String {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        let mut sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let prompt = sent.remove(0);
+        assert_eq!(prompt.text, text);
+        prompt.conversation_id
+    }
+
+    /// The prompts sent. Fails on any other command.
+    pub(crate) fn sent(&mut self) -> Vec<WaitingPrompt> {
+        let sent = self.commands().into_iter().map(|command| match command {
+            Command::SendPrompt(prompt) => prompt,
+            other => panic!("not a prompt: {other:?}"),
+        });
+        sent.collect()
+    }
+
+    /// The prompts sent, all in the chat `conversation_id`.
+    pub(crate) fn sent_in(&mut self, conversation_id: &str) -> Vec<String> {
+        let sent = self.sent().into_iter().map(|prompt| {
+            assert_eq!(prompt.conversation_id, conversation_id);
+            prompt.text
+        });
+        sent.collect()
+    }
+
+    /// The prompts sent, each in a chat that is not saved.
+    pub(crate) fn sent_in_new_chat(&mut self) -> Vec<String> {
+        let sent = self.sent();
+        for chat in sent.iter().map(|prompt| &prompt.conversation_id) {
+            assert!(!chat.is_empty());
+            assert!(self.store.conversation(chat).unwrap().is_none(), "{chat}");
+        }
+        sent.into_iter().map(|prompt| prompt.text).collect()
+    }
+
     pub(crate) fn set_snapshot(&self, f: impl FnOnce(&mut HostSnapshot)) {
         self.snapshot.send_modify(f);
     }
@@ -92,6 +147,7 @@ impl Harness {
 pub(crate) fn ready_snapshot() -> HostSnapshot {
     let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
+    s.refuses = None;
     s.model.state = ModelState::Ready;
     let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
@@ -261,7 +317,20 @@ pub(crate) fn add_turn(
     runtime: RuntimeKind,
     at: i64,
 ) {
-    let body = RecordBody::Turn(TurnBody {
+    let body = turn_body(conversation, id, user, reply, runtime, at);
+    save_turn(store, origin, body);
+}
+
+/// A turn as it is saved, without tool calls or steering messages.
+pub(crate) fn turn_body(
+    conversation: &str,
+    id: &str,
+    user: &str,
+    reply: &str,
+    runtime: RuntimeKind,
+    at: i64,
+) -> TurnBody {
+    TurnBody {
         id: id.into(),
         conversation_id: conversation.into(),
         parent_turn_id: None,
@@ -270,12 +339,18 @@ pub(crate) fn add_turn(
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
+        steering: Vec::new(),
         scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,
-    });
+    }
+}
+
+pub(crate) fn save_turn(store: &Store, origin: &str, body: TurnBody) {
+    let id = body.id.clone();
+    let body = RecordBody::Turn(body);
     store
-        .append_local(origin, RecordKind::Turn, id, body.to_value())
+        .append_local(origin, RecordKind::Turn, &id, body.to_value())
         .unwrap();
 }
 
@@ -339,6 +414,11 @@ pub(crate) fn click(cx: &mut VisualTestContext, id: &str) {
 pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
+            Row::Mine {
+                text,
+                waiting: Some(_),
+                ..
+            } => format!("queued: {text}"),
             Row::Mine { text, .. } => format!("me: {text}"),
             Row::Reply {
                 text,
@@ -361,6 +441,7 @@ pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
             conversation_id: conversation,
+            message_id: None,
             runtime: RuntimeKind::Pi,
             user_text: String::new(),
             started_at_ms: 0,

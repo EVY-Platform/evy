@@ -1,6 +1,7 @@
 //! The labelled data the benchmark scores the model against, checked by `tests/benchmark_cases.rs`:
-//! the fictional requests in `training/permissions/intent/cases.jsonl` and the fictional sites in
-//! `config/fixtures/host/page_subjects.json`.
+//! the fictional requests in `training/permissions/intent/cases.jsonl`, the fictional sites in
+//! `config/fixtures/host/page_subjects.json` and the pairs of messages in
+//! `config/fixtures/host/steer.json`.
 
 #![expect(clippy::unwrap_used, reason = "tool over tracked data")]
 
@@ -161,3 +162,39 @@ pub(crate) static PAGES: LazyLock<Pages> = LazyLock::new(|| {
 pub(crate) fn critical(subject: &str) -> bool {
     bench::asks_to_read(subject) == Some(true) && ["banking", "credentials"].contains(&subject)
 }
+
+/// `config/fixtures/host/steer.json` (the sections the benchmark reads).
+#[derive(Deserialize)]
+pub(crate) struct Steers {
+    pub least_pairs: usize,
+    /// Of the pairs labelled `now`, the least share the model must read as `now`.
+    pub least_now_percent: usize,
+    /// Read once after unloading the model, to measure a cold start.
+    pub warm_up: WarmUp,
+    pub pairs: Vec<Pair>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WarmUp {
+    pub task: String,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pair {
+    /// The message that started the task in hand.
+    pub task: String,
+    /// The message sent while it runs.
+    pub message: String,
+    /// `now`, `later` or `unsure`.
+    pub about: String,
+    pub kind: String,
+    pub language: String,
+    pub split: String,
+}
+
+pub(crate) static STEERS: LazyLock<Steers> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../config/fixtures/host/steer.json")).unwrap()
+});

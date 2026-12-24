@@ -22,7 +22,7 @@ use super::audit::{AuditReason, Code, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidates, IntentExtractor, PageNamer};
+use super::intent::{Candidate, Candidates, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
@@ -30,8 +30,9 @@ use super::policy::{
 };
 use super::texts::TEXT;
 use super::turn::Turn;
+use super::turn_state::AbortOnDrop;
 use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
-use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision};
+use crate::api::{ApprovalKey, ApprovalView, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
@@ -42,6 +43,7 @@ use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest};
 
 mod models;
 mod native;
+mod saved;
 mod view;
 use native::{allow_once, answer_native, refusal};
 use view::{Asked, check_view, native_view};
@@ -62,16 +64,6 @@ pub(super) enum Intent {
         text: String,
         candidates: Candidates,
     },
-}
-
-/// A task off the loop (intent extraction, scoring) that is cancelled when this is dropped: when
-/// the turn is retired, including on early exits.
-struct AbortOnDrop(tokio::task::AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 /// What deciding checks needs for the engine's life, whichever turn they belong to.
@@ -120,6 +112,9 @@ pub(super) struct Approvals {
     extraction: Option<AbortOnDrop>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
+    /// Requests of earlier readings that are spent: what I ask for is read again when a message
+    /// joins the turn, and the new reading must not cover them a second time.
+    spent: Vec<Candidate>,
     /// A question or native request was cancelled, expired or overflowed: a reply that still
     /// ends normally is not committed.
     pub interrupted: bool,
@@ -140,6 +135,10 @@ impl std::fmt::Debug for Approvals {
 impl Approvals {
     pub(super) fn views(&self) -> Vec<ApprovalView> {
         self.questions.iter().map(|q| q.view.clone()).collect()
+    }
+
+    pub(super) fn asking(&self) -> bool {
+        !self.questions.is_empty()
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -326,21 +325,6 @@ impl Core {
         }
     }
 
-    pub(super) fn refresh_grants(&mut self) -> bool {
-        let owner = self.owner();
-        match (self.approvals.store).views(&owner, &self.host_id, self.clock.now_ms()) {
-            Ok(views) => self.snap.grants = views,
-            Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("reading the saved permissions: {e}"),
-                );
-                return false;
-            }
-        }
-        true
-    }
-
     pub(super) fn on_permission(&mut self, request: HookRequest) {
         match request {
             HookRequest::Attach {
@@ -467,11 +451,8 @@ impl Core {
         key: &str,
         observed: Option<Observation>,
     ) {
-        let Some(turn) = self
-            .turn
-            .as_mut()
-            .filter(|turn| turn.generation == generation)
-        else {
+        let turn = self.turn.as_mut();
+        let Some(turn) = turn.filter(|turn| turn.generation == generation) else {
             return;
         };
         let looking = &mut turn.approvals.looking;
@@ -916,19 +897,6 @@ impl Core {
         );
     }
 
-    /// A report proves the runtime received the allow for this exact operation.
-    pub(super) fn save_staged(&mut self, staged: &[NewGrant]) {
-        if staged.is_empty() {
-            return;
-        }
-        if let Err(e) = (self.approvals.store).remember(staged, self.clock.now_ms()) {
-            self.log
-                .warn(Component::Engine, format!("permission not saved: {e}"));
-            return;
-        }
-        self.refresh_grants();
-    }
-
     /// Records the outcome the hook reported for the operation `operation`: whether it was
     /// recorded.
     pub(super) fn record_outcome(&self, operation: &str, completed: bool) -> bool {
@@ -1239,31 +1207,6 @@ impl Core {
             Some(authority) => self.begin_operation(id, Some(&authority)),
             None => self.ask_next(id),
         }
-    }
-
-    pub(super) fn revoke_grant(&mut self, grant: String) {
-        use crate::api::RevokeOutcome;
-        let write = (self.approvals.store)
-            .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
-            .map_err(|e| {
-                self.log
-                    .warn(Component::Engine, format!("withdrawing permission: {e}"));
-            });
-        // A committed write confirms removal even if refreshing the other grants fails.
-        if write.is_ok() {
-            self.snap.grants.retain(|g| g.id != grant);
-        }
-        let outcome = match write {
-            Err(()) => RevokeOutcome::Failed {
-                message: TEXT.revoke_failed.clone(),
-            },
-            Ok(false) => RevokeOutcome::Absent,
-            Ok(true) if self.refresh_grants() => RevokeOutcome::Revoked,
-            Ok(true) => RevokeOutcome::RefreshFailed {
-                message: TEXT.refresh_failed.clone(),
-            },
-        };
-        self.emit(Event::GrantRevoked { grant, outcome });
     }
 
     pub(super) fn overflow(&mut self) {

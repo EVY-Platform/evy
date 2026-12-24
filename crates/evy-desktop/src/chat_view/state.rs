@@ -1,8 +1,9 @@
 //! What the chat keeps between draws for its transcript and its permissions panel, which
-//! `transcript` and `permissions` draw.
+//! `transcript`, `reply` and `permissions` draw.
 
 use std::collections::{HashMap, HashSet};
 
+use evy_contracts::record::SteeringMessage;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{AuditView, ToolView};
 use gpui::{ScrollHandle, SharedString, Task};
@@ -13,6 +14,8 @@ pub enum Row {
         key: SharedString,
         text: SharedString,
         scheduled: bool,
+        /// Set while it waits for EVY to finish what it is doing.
+        waiting: Option<Waiting>,
     },
     /// A stored reply. `from` is the origin host's name when it came from another host.
     Reply {
@@ -21,18 +24,62 @@ pub enum Row {
         runtime: RuntimeKind,
         from: Option<SharedString>,
         tools: Vec<ToolView>,
+        /// A message of mine that its turn took is below, then more of the reply.
+        carries_on: bool,
     },
-    /// The reply being streamed for the active turn. `replying` is false once it stopped or
-    /// failed (the partial text stays, without the in-progress tag).
+    /// A reply that is not stored. `replying` is false once it stopped or failed (the partial text
+    /// stays, without the in-progress tag).
     Streaming {
+        key: SharedString,
         text: SharedString,
         runtime: RuntimeKind,
         thinking: bool,
         replying: bool,
         tools: Vec<ToolView>,
+        /// As for a stored reply.
+        carries_on: bool,
     },
-    /// Something went wrong with the active turn (not stored).
+    /// Why a reply ended (not stored).
     Notice { text: SharedString, error: bool },
+}
+
+/// What the mark under a waiting message needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub message_id: SharedString,
+    /// Why it cannot join the reply in progress, on the first such message only.
+    pub note: Option<SharedString>,
+}
+
+/// The reply in progress. Once it ended, its saved copy is still to be read.
+#[derive(Debug)]
+pub(super) struct ActiveReply {
+    pub(super) conversation_id: String,
+    /// The id the engine saves this turn under; its stored copy replaces the stream.
+    pub(super) turn_id: String,
+    /// The message that started it. `None` for a scheduled turn.
+    pub(super) message_id: Option<String>,
+    pub(super) user_text: String,
+    /// The title the engine derived for a new chat from this prompt.
+    pub(super) title: String,
+    pub(super) runtime: RuntimeKind,
+    pub(super) text: String,
+    pub(super) thinking: bool,
+    pub(super) scheduled: bool,
+    pub(super) tools: Vec<ToolView>,
+    /// The messages of mine the turn took, in order.
+    pub(super) steering: Vec<SteeringMessage>,
+}
+
+/// A reply that failed or was stopped, so it is not stored.
+#[derive(Debug)]
+pub(super) struct EndedReply {
+    pub(super) reply: ActiveReply,
+    pub(super) error: String,
+    /// It was stopped: `error` is not shown.
+    pub(super) cancelled: bool,
+    /// The turn that followed it in its chat, once there is one.
+    pub(super) before: Option<String>,
 }
 
 #[derive(Debug, Default)]

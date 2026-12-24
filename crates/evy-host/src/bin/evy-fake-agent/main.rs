@@ -16,6 +16,7 @@
 
 mod hook;
 mod permission;
+mod steering;
 mod wire;
 
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use std::time::Duration;
 
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock,
+    AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
     Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
     NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
@@ -34,9 +35,10 @@ use agent_client_protocol_schema::v1::{
     UsageUpdate,
 };
 use clap::Parser;
+use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, RPC, fill};
 use evy_host::runtime::fake::{
-    FAKE, FakeOpen, opens_path, prompted_path, reply_release_path, session_hold_path,
+    FAKE, FakeOpen, FakeSteering, opens_path, prompted_path, reply_release_path, session_hold_path,
     turn_hold_path,
 };
 use serde::de::DeserializeOwned;
@@ -46,6 +48,7 @@ use tokio::io::AsyncBufReadExt;
 
 use crate::hook::Hook;
 use crate::permission::Questions;
+use crate::steering::{Running, append_line, prompt_text};
 use crate::wire::{RpcResult, notify_update, respond, send, text_chunk, to_value, write_line};
 
 #[derive(Debug, Parser)]
@@ -70,10 +73,12 @@ struct Args {
     /// Delay between streamed chunks.
     #[arg(long, env = FAKE.agent.env.chunk_delay_ms.as_str(), default_value_t = FAKE.agent.chunk_delay_ms)]
     chunk_delay_ms: u64,
-    /// Do not advertise `sessionCapabilities.close`, and answer `session/close` with "method not
-    /// found".
-    #[arg(long, env = FAKE.agent.env.no_close.as_str())]
-    no_close: bool,
+    /// A feature not to advertise, and whose method to answer with "method not found". Repeatable.
+    #[arg(long, value_parser = wire::parse_name::<Feature>)]
+    without: Vec<Feature>,
+    /// Answer `initialize` with a version of the protocol that EVY does not speak.
+    #[arg(long)]
+    other_protocol: bool,
     /// Keep running after stdin closes (to test kill paths).
     #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
@@ -86,6 +91,9 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
+    /// What to answer a message that steers a running turn. Without it, the turn takes the message.
+    #[arg(long, value_parser = wire::parse_name::<FakeSteering>)]
+    steering: Option<FakeSteering>,
     #[command(flatten)]
     hook: Hook,
 }
@@ -106,6 +114,7 @@ struct Session {
     cwd: PathBuf,
     messages: Vec<Message>,
     cancel: Arc<AtomicBool>,
+    running: Running,
 }
 
 struct Agent {
@@ -123,6 +132,7 @@ struct Turn {
     /// The first word of `text`, in lower case.
     keyword: String,
     cancel: Arc<AtomicBool>,
+    running: Running,
 }
 
 impl Turn {
@@ -136,7 +146,7 @@ impl Turn {
     }
 
     fn answer(&self, result: RpcResult) {
-        respond(&self.id, result);
+        self.running.end(|| respond(&self.id, result));
     }
 
     fn answer_cancelled(&self) {
@@ -209,6 +219,10 @@ impl Agent {
         Duration::from_millis(self.args.chunk_delay_ms)
     }
 
+    fn has(&self, feature: Feature) -> bool {
+        !self.args.without.contains(&feature)
+    }
+
     fn session_path(&self, id: &str) -> PathBuf {
         self.args
             .state_dir
@@ -232,29 +246,23 @@ impl Agent {
             }
             (Some(method), None) => eprintln!("evy-fake-agent: ignoring notification {method}"),
             (Some(method), Some(id)) if method == ACP.methods.session_prompt => {
-                // Set up synchronously so a cancel on the next line is never lost, then stream
-                // in a task so cancels can be read meanwhile.
-                match self.begin_prompt(&id, &message) {
-                    Ok(turn) => {
-                        let prompted = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(prompted_path(&self.args.state_dir));
-                        if let Err(e) = prompted.and_then(|mut file| {
-                            std::io::Write::write_all(
-                                &mut file,
-                                format!("{}\n", turn.session_id).as_bytes(),
-                            )
-                        }) {
-                            eprintln!("evy-fake-agent: recording the prompt: {e}");
-                        }
-                        tokio::spawn(self.clone().run_prompt(turn));
-                    }
-                    Err(e) => respond(&id, Err(e)),
-                }
+                self.start_prompt(&id, &message);
             }
             (Some(method), Some(id)) => respond(&id, self.request(method, &message).await),
             (None, None) => eprintln!("evy-fake-agent: ignoring message {message}"),
+        }
+    }
+
+    /// Answers a `session/prompt`, in a task of its own.
+    fn start_prompt(self: Arc<Self>, id: &Value, message: &Value) {
+        // Set up synchronously so a cancel on the next line is never lost, then stream
+        // in a task so cancels can be read meanwhile.
+        match self.begin_prompt(id, message) {
+            Ok(turn) => {
+                append_line(&prompted_path(&self.args.state_dir), &turn.session_id);
+                tokio::spawn(self.run_prompt(turn));
+            }
+            Err(e) => respond(id, Err(e)),
         }
     }
 
@@ -282,7 +290,7 @@ impl Agent {
                     Err(e) => Err(e),
                 }
             }
-        } else if method == m.session_load {
+        } else if method == m.session_load && self.has(Feature::SessionLoad) {
             let scripted = self.next_open();
             if let Some(refusal) = self.refused(scripted) {
                 Err(refusal)
@@ -297,7 +305,9 @@ impl Agent {
             }
         } else if method == m.session_list {
             self.list_sessions(message)
-        } else if method == m.session_close && !self.args.no_close {
+        } else if method == m.session_steering && self.has(Feature::Steering) {
+            self.steer(self.args.steering.unwrap_or_default(), message)
+        } else if method == m.session_close && self.has(Feature::SessionClose) {
             self.close_session(message)
         } else {
             Err((
@@ -358,21 +368,26 @@ impl Agent {
             "evy-fake-agent: initialize from {:?}",
             request.client_info.map(|i| i.name)
         );
+        let version = ACP.protocol_version + u16::from(self.args.other_protocol);
         let mut sessions = SessionCapabilities::new().list(SessionListCapabilities::new());
-        if !self.args.no_close {
+        if self.has(Feature::SessionClose) {
             sessions = sessions.close(SessionCloseCapabilities::new());
         }
-        let response = InitializeResponse::new(ProtocolVersion::from(ACP.protocol_version))
+        let response = InitializeResponse::new(ProtocolVersion::from(version))
             .agent_capabilities(
                 AgentCapabilities::new()
-                    .load_session(true)
+                    .load_session(self.has(Feature::SessionLoad))
                     .session_capabilities(sessions),
             )
             .agent_info(Implementation::new(
                 self.args.name.clone(),
                 env!("CARGO_PKG_VERSION"),
             ));
-        Ok(to_value(&response))
+        let mut answer = to_value(&response);
+        if self.has(Feature::Steering) {
+            answer["_meta"] = json!({"steering": {"supported": true}});
+        }
+        Ok(answer)
     }
 
     fn new_session(&self, message: &Value) -> RpcResult {
@@ -386,6 +401,7 @@ impl Agent {
                 cwd: request.cwd,
                 messages: Vec::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
+                running: Running::default(),
             },
         );
         Ok(to_value(&NewSessionResponse::new(id)))
@@ -418,6 +434,7 @@ impl Agent {
                 cwd: request.cwd,
                 messages: file.messages,
                 cancel: Arc::new(AtomicBool::new(false)),
+                running: Running::default(),
             },
         );
         Ok(to_value(&LoadSessionResponse::new()))
@@ -460,20 +477,14 @@ impl Agent {
     fn begin_prompt(&self, id: &Value, message: &Value) -> Result<Turn, (i64, String)> {
         let request: PromptRequest = parse(message)?;
         let session_id = request.session_id.0.to_string();
-        let text: String = request
-            .prompt
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text(t) => Some(t.text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = prompt_text(message);
         let sessions = self.sessions.lock().unwrap();
         let session = sessions.get(&session_id).ok_or((
             RPC.codes.resource_not_found,
             format!("Session {session_id} not found (create or load it first)"),
         ))?;
         session.cancel.store(false, Ordering::SeqCst);
+        session.running.begin();
         let keyword = text.split_whitespace().next().unwrap_or_default();
         Ok(Turn {
             id: id.clone(),
@@ -481,6 +492,7 @@ impl Agent {
             keyword: keyword.to_ascii_lowercase(),
             text,
             cancel: session.cancel.clone(),
+            running: session.running.clone(),
         })
     }
 

@@ -10,28 +10,29 @@
 //! What a prompt's stream carries and in which order is on [`TurnEvent`]; where each message of the
 //! agent goes is on `Dispatcher` and its handlers.
 
+mod child;
+mod error;
+mod handshake;
 mod permission;
+mod steering;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Implementation,
-    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    SessionNotification, TextContent,
+    CancelNotification, CloseSessionRequest, ContentBlock, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PromptRequest, SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use evy_contracts::record::ToolActivity;
-use evy_contracts::{ACP, APP_VERSION, RPC};
-use serde::{Deserialize, Serialize};
+use evy_contracts::runtime_names::Feature;
+use evy_contracts::{ACP, RPC};
+use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -39,26 +40,20 @@ use crate::channel;
 use crate::config::{AcpSettings, Component};
 use crate::log::LogSink;
 use crate::text::clip;
+use child::{Outgoing, forward_stderr, queue, read_lines, wait_child, write_loop};
+use error::RpcError;
+use handshake::{initialize_request, parse_initialize};
 
+pub use error::{AgentError, Unfit, UnfitInstall};
+pub use handshake::AgentInfo;
 pub use permission::{
     NativeDiff, PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest,
     RequestKey, ResolveError, ToolKind, WireId,
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    /// `agentInfo.name` (empty if the agent sent none).
-    pub name: String,
-    /// `agentInfo.version` (empty if the agent sent none).
-    pub version: String,
-    pub protocol_version: u32,
-    /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: Value,
-}
-
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
 /// ends with exactly one `Done` (also when the connection dies).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum TurnEvent {
     /// `agent_message_chunk` text.
     MessageChunk(String),
@@ -82,6 +77,8 @@ pub enum TurnEvent {
     /// Another request would exceed what may wait. Pushed before those already waiting are
     /// withdrawn, so the engine stops the turn for too many questions.
     PermissionOverflow,
+    /// What became of the message sent to steer this prompt, where its reply stands now.
+    Steered(Steered),
     Done(TurnOutcome),
 }
 
@@ -90,8 +87,19 @@ pub enum TurnOutcome {
     /// `stopReason: "end_turn"`. Only these turns become records.
     EndTurn,
     Cancelled,
-    /// JSON-RPC error, unknown/other stop reason, or connection closed.
+    /// JSON-RPC error, or unknown/other stop reason.
     Failed(String),
+    /// The connection closed first, for the reason [`AcpConnection::closed`] gives.
+    Closed(String),
+}
+
+/// What became of a message sent to steer the prompt in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steered {
+    /// The running turn has the message; its reply goes on in that turn's stream.
+    Taken,
+    /// The agent did not confirm that it took the message. The log has the reason.
+    Refused,
 }
 
 /// A live ACP connection to one agent child process. `Send + Sync`; methods take `&self` so the
@@ -106,7 +114,8 @@ pub struct AcpConnection {
     /// Cancelling it makes the waiter task kill the child.
     kill: CancellationToken,
     pid: Option<u32>,
-    capabilities: Value,
+    /// What EVY needed of the agent, which it advertised.
+    features: Vec<Feature>,
     log: LogSink,
 }
 
@@ -120,6 +129,16 @@ struct Shared {
     settings: AcpSettings,
 }
 
+/// A steering message, until it is known what became of it.
+struct Steer {
+    session_id: String,
+    /// The stream of the prompt it steers.
+    steered: mpsc::UnboundedSender<TurnEvent>,
+    /// The steered prompt ended before the agent answered for the message. Its `Done` waits for
+    /// that answer, since the turn may have the message.
+    ended: Option<TurnOutcome>,
+}
+
 /// What the client and the agent wait for. The order of outgoing lines changes under the same lock:
 /// a line that answers or cancels something is queued with the lock held.
 #[derive(Default)]
@@ -129,6 +148,9 @@ struct State {
     /// The one `session/load` or `session/prompt` in flight, with its request id.
     /// A second one is refused with an error until the agent answered the first.
     operation: Option<(u64, Operation)>,
+    /// The message sent to steer the prompt in `operation`, with its request id, until it is known
+    /// what became of it.
+    steer: Option<(u64, Steer)>,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
     /// `shutdown` began: stdin is closing, so nothing more can be answered.
@@ -150,6 +172,7 @@ pub enum Stopped {
 enum Pending {
     Call(Call),
     Operation(Operation),
+    Steer(Steer),
 }
 
 struct Call {
@@ -180,35 +203,16 @@ impl Operation {
 
 /// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
 ///
-/// Every event but `Done` is pushed with the state lock held. The prompt's permission requests are
-/// retired and its registration removed in one critical section, and `Done` is sent after it, so
-/// `Done` follows every update that preceded the response on the wire, and nothing follows `Done`.
+/// Every event but the last ([`Dispatcher::prompt_ended`]) is pushed with the state lock held. The
+/// prompt's permission requests are retired and its registration removed in one critical section,
+/// and `Done` is sent after it, so `Done` follows every update that preceded the response on the
+/// wire, and nothing follows `Done`.
 struct Prompt {
     session_id: String,
     tx: mpsc::UnboundedSender<TurnEvent>,
     /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
     cancelled: bool,
-    cards: Cards,
-}
-
-/// The tool call ids one prompt used, to tell an agent's card for its question from a tool.
-///
-/// A `tool_call_update` for an id that only a question named mirrors that question and is dropped.
-/// The start of a real call and every update after it arrive, whether or not the question still
-/// waits.
-#[derive(Default)]
-struct Cards {
-    /// Named by a permission request, however that was answered.
-    asked: HashSet<String>,
-    /// Announced by a `tool_call`: a real call, even when a question names it too.
-    started: HashSet<String>,
-}
-
-impl Cards {
-    /// Hermes closes the card of a question after its answer, under an id no tool call has.
-    fn only_asked(&self, id: &str) -> bool {
-        self.asked.contains(id) && !self.started.contains(id)
-    }
+    cards: permission::Cards,
 }
 
 impl State {
@@ -231,6 +235,9 @@ impl State {
     fn take_pending(&mut self, id: u64) -> Option<Pending> {
         if let Some((_, operation)) = self.operation.take_if(|(running, _)| *running == id) {
             return Some(Pending::Operation(operation));
+        }
+        if let Some((_, steer)) = self.steer.take_if(|(sent, _)| *sent == id) {
+            return Some(Pending::Steer(steer));
         }
         self.calls.remove(&id).map(Pending::Call)
     }
@@ -336,57 +343,6 @@ fn cancel_line(session_id: &str) -> Result<String> {
     .to_string())
 }
 
-#[derive(Debug, Clone)]
-struct RpcError {
-    code: i64,
-    message: String,
-    data: Option<Value>,
-}
-
-impl fmt::Display for RpcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (code {})", self.message, self.code)?;
-        if let Some(data) = &self.data {
-            write!(f, ": {data}")?;
-        }
-        Ok(())
-    }
-}
-
-/// The agent answered a request with an error.
-#[derive(Debug)]
-pub struct AgentError {
-    method: String,
-    error: RpcError,
-}
-
-impl AgentError {
-    /// The agent failed inside, rather than refusing the request.
-    pub fn is_internal(&self) -> bool {
-        self.error.code == RPC.codes.internal_error
-    }
-}
-
-impl fmt::Display for AgentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: {}", self.method, self.error)
-    }
-}
-
-impl std::error::Error for AgentError {}
-
-enum Outgoing {
-    Line(String),
-    CloseStdin,
-}
-
-/// Queues `line` for the agent. `false` once the writer ended, because `shutdown` closed stdin or
-/// because a write failed. Callers may ignore that: in both cases the connection is closing, and
-/// the dispatcher then fails whatever is pending ([`Dispatcher::finish`]).
-fn queue(out: &mpsc::UnboundedSender<Outgoing>, line: String) -> bool {
-    out.send(Outgoing::Line(line)).is_ok()
-}
-
 /// An agent process that runs and has not been asked anything yet. Dropping it kills the child.
 pub(crate) struct LaunchedAgent {
     conn: AcpConnection,
@@ -398,8 +354,9 @@ impl LaunchedAgent {
         self.conn.pid()
     }
 
-    /// Runs `initialize` and checks the protocol version.
-    pub(crate) async fn initialize(self) -> Result<(AcpConnection, AgentInfo)> {
+    /// Runs `initialize` and checks that the agent speaks EVY's protocol version and advertises each
+    /// of `needs` ([`UnfitInstall`]).
+    pub(crate) async fn initialize(self, needs: &[Feature]) -> Result<(AcpConnection, AgentInfo)> {
         let LaunchedAgent { mut conn, program } = self;
         let timeout = conn.shared.settings.initialize_timeout;
         let request = initialize_request();
@@ -413,14 +370,6 @@ impl LaunchedAgent {
             Err(_) => bail!("agent {program} did not answer initialize within {timeout:?}"),
         };
         let info = parse_initialize(&result)?;
-        if info.protocol_version != u32::from(ACP.protocol_version) {
-            bail!(
-                "agent {program} speaks ACP protocol version {}, EVY needs {}",
-                info.protocol_version,
-                ACP.protocol_version
-            );
-        }
-        conn.capabilities = info.capabilities.clone();
         conn.log.info(
             Component::Acp,
             format!(
@@ -428,6 +377,21 @@ impl LaunchedAgent {
                 conn.id, info.name, info.version, info.protocol_version
             ),
         );
+        info.fits(needs, &program)?;
+        let unused: Vec<&str> = (info.unused(needs).into_iter())
+            .map(Feature::as_str)
+            .collect();
+        if !unused.is_empty() {
+            conn.log.info(
+                Component::Acp,
+                format!(
+                    "connection {}: advertised but not used by EVY: {}",
+                    conn.id,
+                    unused.join(", ")
+                ),
+            );
+        }
+        conn.features = needs.to_vec();
         Ok((conn, info))
     }
 }
@@ -436,14 +400,16 @@ impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
     /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
     /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
-    /// fails or times out.
+    /// fails or times out, and with [`UnfitInstall`] if the agent speaks another protocol version
+    /// or does not advertise one of `needs`. The connection refuses to use any other [`Feature`].
     pub async fn spawn(
         cmd: tokio::process::Command,
         log: LogSink,
         settings: &AcpSettings,
+        needs: &[Feature],
     ) -> Result<(AcpConnection, AgentInfo)> {
         AcpConnection::launch(cmd, log, settings)?
-            .initialize()
+            .initialize(needs)
             .await
     }
 
@@ -496,7 +462,7 @@ impl AcpConnection {
             closed_rx,
             kill,
             pid,
-            capabilities: Value::Null,
+            features: Vec::new(),
             log,
         };
         Ok(LaunchedAgent { conn, program })
@@ -529,8 +495,10 @@ impl AcpConnection {
 
     /// `session/load`. Every `session/update` received before the response is replay and is
     /// dropped. Returns once the agent answered, with the number of replayed updates dropped.
-    /// Fails, sending nothing, while another load or a prompt is in flight.
+    /// Fails, sending nothing, while another load or a prompt is in flight, and on a connection
+    /// that did not need [`Feature::SessionLoad`].
     pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<u64> {
+        self.require(Feature::SessionLoad)?;
         let params = to_params(
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
@@ -570,20 +538,10 @@ impl AcpConnection {
         bail!("session/list kept returning more pages")
     }
 
-    /// `session/close`. A no-op (`Ok`) if the agent lacks the capability.
+    /// `session/close`. Fails, sending nothing, on a connection that did not need
+    /// [`Feature::SessionClose`].
     pub async fn close_session(&self, session_id: &str) -> Result<()> {
-        let supported = self
-            .capabilities
-            .get("sessionCapabilities")
-            .and_then(|c| c.get("close"))
-            .is_some_and(|c| !c.is_null());
-        if !supported {
-            self.log.debug(
-                Component::Acp,
-                format!("session/close skipped for {session_id}: agent lacks the capability"),
-            );
-            return Ok(());
-        }
+        self.require(Feature::SessionClose)?;
         self.call(
             ACP.methods.session_close,
             to_params(&CloseSessionRequest::new(session_id.to_owned()))?,
@@ -596,16 +554,14 @@ impl AcpConnection {
     /// errors arrive as `Done(Failed(..))`, also when a load or another prompt is in flight.
     pub fn prompt(&self, session_id: &str, text: &str) -> PromptStream {
         let (tx, rx) = mpsc::unbounded_channel();
-        let request = PromptRequest::new(
-            session_id.to_owned(),
-            vec![ContentBlock::Text(TextContent::new(text))],
-        );
         let prompt = Prompt {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
             cancelled: false,
-            cards: Cards::default(),
+            cards: permission::Cards::default(),
         };
+        let block = ContentBlock::Text(TextContent::new(text));
+        let request = PromptRequest::new(session_id.to_owned(), vec![block]);
         let sent = to_params(&request).and_then(|params| {
             let pending = Pending::Operation(Operation::Prompt(prompt));
             self.send_request(ACP.methods.session_prompt, params, pending)
@@ -706,7 +662,7 @@ impl AcpConnection {
     }
 
     /// Close stdin, wait up to `grace` for the child to exit, then kill it. Any in-flight prompt
-    /// stream ends with `Done(Failed(..))`; permission requests still waiting are answered
+    /// stream ends with `Done(Closed(..))`; permission requests still waiting are answered
     /// `cancelled` first.
     ///
     /// This stops the agent whoever else still holds the connection, and every later request is
@@ -750,32 +706,44 @@ impl AcpConnection {
     /// Registers `pending` under a fresh id, then queues the request (registration first, so the
     /// response can never arrive before the dispatcher knows the id). Returns the id.
     fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<u64> {
-        let id = {
-            let mut state = self.shared.lock();
-            if let Some(reason) = &state.closed {
-                bail!("{method}: connection closed: {reason}");
+        self.send_locked(&mut self.shared.lock(), method, params, pending)
+    }
+
+    fn send_locked(
+        &self,
+        state: &mut State,
+        method: &str,
+        params: Value,
+        pending: Pending,
+    ) -> Result<u64> {
+        if let Some(reason) = &state.closed {
+            bail!("{method}: connection closed: {reason}");
+        }
+        if state.closing {
+            bail!("{method}: connection closing");
+        }
+        let id = state.next_request_id;
+        match pending {
+            Pending::Call(call) => {
+                state.calls.insert(id, call);
             }
-            if state.closing {
-                bail!("{method}: connection closing");
-            }
-            let id = state.next_request_id;
-            match pending {
-                Pending::Call(call) => {
-                    state.calls.insert(id, call);
+            Pending::Operation(operation) => {
+                if let Some((_, running)) = &state.operation {
+                    bail!(
+                        "{method}: refused while {} is in flight on this connection",
+                        running.method()
+                    );
                 }
-                Pending::Operation(operation) => {
-                    if let Some((_, running)) = &state.operation {
-                        bail!(
-                            "{method}: refused while {} is in flight on this connection",
-                            running.method()
-                        );
-                    }
-                    state.operation = Some((id, operation));
-                }
+                state.operation = Some((id, operation));
             }
-            state.next_request_id += 1;
-            id
-        };
+            Pending::Steer(steer) => {
+                if state.steer.is_some() {
+                    bail!("{method}: refused while another steering message is in flight");
+                }
+                state.steer = Some((id, steer));
+            }
+        }
+        state.next_request_id += 1;
         let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
         request["params"] = params;
         queue(&self.out, request.to_string());
@@ -843,131 +811,6 @@ fn finish_call<T>(
 
 fn to_params<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).context("failed to encode ACP request")
-}
-
-fn parse_initialize(result: &Value) -> Result<AgentInfo> {
-    let protocol_version = result
-        .get("protocolVersion")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| anyhow!("initialize result has no protocolVersion: {result}"))?;
-    let agent_info = result.get("agentInfo");
-    let field = |name: &str| {
-        agent_info
-            .and_then(|i| i.get(name))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    Ok(AgentInfo {
-        name: field("name"),
-        version: field("version"),
-        protocol_version: u32::try_from(protocol_version).unwrap_or(u32::MAX),
-        capabilities: result
-            .get("agentCapabilities")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    })
-}
-
-/// Owns the child's stdin. A failed write ends it and is reported through `failed`, which is
-/// dropped unused when stdin is closed on purpose.
-async fn write_loop(
-    mut stdin: ChildStdin,
-    mut rx: mpsc::UnboundedReceiver<Outgoing>,
-    failed: oneshot::Sender<String>,
-    log: LogSink,
-) {
-    while let Some(message) = rx.recv().await {
-        match message {
-            Outgoing::Line(mut line) => {
-                line.push('\n');
-                let written = async {
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.flush().await
-                }
-                .await;
-                if let Err(e) = written {
-                    let reason = format!("writing to the agent failed: {e}");
-                    log.warn(Component::Acp, reason.clone());
-                    channel::answer(failed, reason);
-                    return;
-                }
-            }
-            Outgoing::CloseStdin => return,
-        }
-    }
-}
-
-/// Owns the child's stdout and forwards its raw lines; the dispatcher parses them.
-async fn read_lines(
-    stdout: tokio::process::ChildStdout,
-    tx: mpsc::UnboundedSender<String>,
-    log: LogSink,
-) {
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) => return,
-            Ok(_) => {
-                if tx.send(String::from_utf8_lossy(&buf).into_owned()).is_err() {
-                    return;
-                }
-            }
-            Err(e) => {
-                log.warn(
-                    Component::Acp,
-                    format!("reading from the agent failed: {e}"),
-                );
-                return;
-            }
-        }
-    }
-}
-
-/// Forwards the child's stderr to the log line by line, never parsed.
-async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if !line.trim().is_empty() {
-            log.info(Component::Agent, line);
-        }
-    }
-}
-
-/// Owns the child: reports its exit, or kills it once `kill` is cancelled.
-async fn wait_child(mut child: Child, kill: CancellationToken, exit: oneshot::Sender<String>) {
-    let status = tokio::select! {
-        status = child.wait() => status,
-        () = kill.cancelled() => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "SIGKILL to a child not yet reaped cannot fail; the wait says how it ended"
-            )]
-            let _ = child.start_kill();
-            child.wait().await
-        }
-    };
-    let reason = match status {
-        Ok(status) => describe_exit(status),
-        Err(e) => format!("waiting for the agent failed: {e}"),
-    };
-    channel::answer(exit, reason);
-}
-
-fn describe_exit(status: std::process::ExitStatus) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return format!("agent exited on signal {signal}");
-        }
-    }
-    match status.code() {
-        Some(code) => format!("agent exited with code {code}"),
-        None => format!("agent exited ({status})"),
-    }
 }
 
 /// The one task that handles the agent's messages, in wire order, and makes every state transition
@@ -1045,21 +888,26 @@ impl Dispatcher {
 
     /// Fails everything pending and publishes the close reason. Runs once, last.
     fn finish(&self, reason: String, closed: &watch::Sender<Option<String>>) {
-        let (calls, operation) = {
+        let (calls, steer, operation) = {
             let mut state = self.shared.lock();
             state.closed = Some(reason.clone());
             // Withdrawn while the prompt is still registered, so its stream hears it before its
             // `Done`; the answers reach the agent only if it still reads.
             state.retire(&self.out);
-            (std::mem::take(&mut state.calls), state.operation.take())
+            (
+                std::mem::take(&mut state.calls),
+                state.steer.take(),
+                state.operation.take(),
+            )
         };
         // Callers of a call or a load read the reason from `State::closed`.
         drop(calls);
+        if let Some((_, steer)) = steer {
+            steer.lost(&self.log);
+        }
         if let Some((_, Operation::Prompt(prompt))) = operation {
-            channel::tell(
-                &prompt.tx,
-                TurnEvent::Done(TurnOutcome::Failed(format!("connection closed: {reason}"))),
-            );
+            let end = TurnOutcome::Closed(reason.clone());
+            channel::tell(&prompt.tx, TurnEvent::Done(end));
         }
         self.log.info(
             Component::Acp,
@@ -1137,17 +985,9 @@ impl Dispatcher {
             );
             return;
         };
-        let result: std::result::Result<Value, RpcError> = match message.get("error") {
-            Some(error) if !error.is_null() => Err(RpcError {
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                message: error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_owned(),
-                data: error.get("data").cloned().filter(|d| !d.is_null()),
-            }),
-            _ => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+        let result = match RpcError::of(message) {
+            Some(error) => Err(error),
+            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
         };
         match pending {
             Pending::Call(Call { method, tx }) => {
@@ -1157,6 +997,7 @@ impl Dispatcher {
                 }
                 channel::answer(tx, result);
             }
+            Pending::Steer(steer) => self.steer_answered(steer, result),
             Pending::Operation(Operation::Load { dropped, tx }) => {
                 if dropped > 0 {
                     self.log.debug(
@@ -1177,7 +1018,7 @@ impl Dispatcher {
                         format!("prompt in {session_id} failed: {reason}"),
                     );
                 }
-                channel::tell(&tx, TurnEvent::Done(outcome));
+                self.prompt_ended(&tx, outcome);
             }
         }
     }
@@ -1480,12 +1321,6 @@ fn fits(value: &Value, max_bytes: usize) -> bool {
         }
     }
     serde_json::to_writer(Budget(max_bytes), value).is_ok()
-}
-
-fn initialize_request() -> InitializeRequest {
-    InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
-        .client_capabilities(ClientCapabilities::default())
-        .client_info(Implementation::new(ACP.client_name, APP_VERSION))
 }
 
 #[cfg(test)]
