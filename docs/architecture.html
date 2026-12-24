@@ -304,14 +304,15 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-contracts/src/schedule.rs"><code>schedule.rs</code></a></td><td>The schedule contract, local recurrence rules, UTC occurrences and run states.</td></tr>
         <tr><td><a href="../crates/evy-contracts/src/utc.rs"><code>utc.rs</code></a></td><td>Epoch milliseconds as UTC text.</td></tr>
         <tr><td><a href="../crates/evy-contracts/src/os.rs"><code>os.rs</code></a></td><td>The systems EVY runs on, and a value for each.</td></tr>
+        <tr><td><a href="../crates/evy-contracts/src/installs.rs"><code>installs.rs</code></a></td><td>Who installed a tool.</td></tr>
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="2">crates/evy-host/src/ · Host and engine</th></tr>
         <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td></tr>
         <tr><td><a href="../crates/evy-host/src/log.rs"><code>log.rs</code></a></td><td>The host log: its lines and the sink every part writes them to.</td></tr>
         <tr><td><a href="../crates/evy-host/src/digest.rs"><code>digest.rs</code></a></td><td>SHA-256 as hex.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/text.rs"><code>text.rs</code></a></td><td>Cutting text at a byte limit.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/disk.rs"><code>disk.rs</code></a></td><td>Writes a file all or nothing, makes a file created in or renamed into a folder survive a power loss, and removes a file that may be gone already.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/text.rs"><code>text.rs</code></a></td><td>Cutting text at a byte limit, and quoting it for a shell.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/disk.rs"><code>disk.rs</code></a></td><td>Writes a file all or nothing, makes a file created in or renamed into a folder survive a power loss, removes a file that may be gone already, and runs such work off the async threads.</td></tr>
         <tr><td><a href="../crates/evy-host/src/process_group.rs"><code>process_group.rs</code></a></td><td>Signals a process group, and says whether one has a process left.</td></tr>
         <tr><td><a href="../crates/evy-host/src/channel.rs"><code>channel.rs</code></a></td><td>Sends to a reader that may have stopped and wants nothing more.</td></tr>
         <tr><td><a href="../crates/evy-host/src/fresh.rs"><code>fresh.rs</code></a></td><td>What is new at each call: the time, IDs and secrets.</td></tr>
@@ -368,7 +369,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout, and what the agent says of itself.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td><td>Validates <code>session/request_permission</code> and guarantees one answer.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama startup, model downloads and status.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/model/install.rs"><code>model/install.rs</code></a></td><td>Where the program comes from when no server answers: found, else installed, and when a failed install is tried again.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/model/install.rs"><code>model/install.rs</code></a></td><td>The program to start when no server answers, and what the host remembers of it.</td></tr>
         <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td></tr>
       </tbody>
       <tbody>
@@ -387,6 +388,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, runtime descriptions, session ID checks and the history an import writes.</td></tr>
         <tr><td><a href="../crates/evy-host/src/deps/mod.rs"><code>deps/mod.rs</code></a></td><td>The registry: which tool fills each purpose and how it is installed, read from <a href="../config/dependencies.json"><code>dependencies.json</code></a> and checked before EVY starts anything.</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/endpoints.rs"><code>runtime/endpoints.rs</code></a></td><td>Where a launch reaches EVY's tools and its permission route, with that launch's credential.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/deps/installs.rs"><code>deps/installs.rs</code></a></td><td>Looks for a tool, else installs it, and says when a failed install is tried again.</td></tr>
         <tr><td><a href="../crates/evy-host/src/deps/system.rs"><code>deps/system.rs</code></a></td><td>Finds a program in its official place on this computer, else runs its official installer by the steps of its spec and checks that it works.</td></tr>
         <tr><td><a href="../crates/evy-host/src/deps/elevate.rs"><code>deps/elevate.rs</code></a></td><td>Runs one command as an administrator, through the system's own password prompt.</td></tr>
         <tr><td><a href="../crates/evy-host/src/deps/recipe.rs"><code>deps/recipe.rs</code></a></td><td>Downloads pinned toolchains and runtimes, checks their hashes, installs them into digest-named folders and finds an intact install.</td></tr>
@@ -448,12 +450,12 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <thead><tr><th>Settings</th><th>What they control</th></tr></thead>
       <tbody>
         <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Runtime fallback, native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
-        <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes and the name of the executable.</td></tr>
+        <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes, and the arguments and variables <code>ollama serve</code> starts with.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, formatting, worker threads and shutdown limits.</td></tr>
         <tr><td><a href="../config/dependencies.json"><code>config/dependencies.json</code></a></td><td>The tool that fills each purpose (the model server, the agent runtimes, the browser tools), and each tool's name, provider, install folder and spec.</td></tr>
-        <tr><td><a href="../config/install/ollama.json"><code>config/install/ollama.json</code></a></td><td>Where Ollama can be on each system, the steps that install it, the check it has to pass and what I am told when an install fails. Beside it, <code>elevate.json</code> has the programs that ask for a password and <code>evy-install-ollama.sh</code> is the Linux install.</td></tr>
+        <tr><td><a href="../config/install/ollama.json"><code>config/install/ollama.json</code></a></td><td>The name of Ollama's program and where it can be on each system, the steps that install it and the check it has to pass. Beside it, <code>messages.json</code> has what I am told when the install of any tool fails, <code>elevate.json</code> the programs that ask for a password, and <code>evy-install-ollama.sh</code> is the Linux install.</td></tr>
         <tr><td><a href="../config/env.json"><code>config/env.json</code></a></td><td>Allowed environment names, their targets and help text. The resolver selects a parser for each target.</td></tr>
         <tr><td><a href="../config/dev.json"><code>config/dev.json</code></a></td><td>Two-host launcher defaults, including data root, port range and startup runtimes.</td></tr>
       </tbody>

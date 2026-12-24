@@ -5,18 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use evy_contracts::installs::Source;
 
 use super::progress::ProgressSink;
-
-evy_contracts::wire_enum! {
-    /// Who installed a tool.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Source {
-        /// It was there before EVY looked.
-        Found => "found",
-        InstalledByEvy => "installed_by_evy",
-    }
-}
 
 /// A tool that is on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +26,7 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// Read-only: where the tool is now, if it is there.
     fn locate(&self) -> Option<Resolved>;
 
-    /// Finds the tool, else installs it and checks that it works. The error is what to tell me, and
-    /// its chain what to log.
-    async fn ensure(&self, progress: &ProgressSink) -> Result<Resolved>;
+    /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
+    /// is what to tell me, and its chain what to log.
+    async fn install(&self, progress: &ProgressSink) -> Result<Resolved>;
 }

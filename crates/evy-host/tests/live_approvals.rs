@@ -838,8 +838,7 @@ fn probe_pins_match_the_install_recipes() {
             .unwrap()
             .plan(kind.as_str())
             .unwrap()
-            .versions()
-            .unwrap();
-        assert_eq!(FX.pins[kind.as_str()], pinned, "{kind}");
+            .versions();
+        assert_eq!(&FX.pins[kind.as_str()], pinned, "{kind}");
     }
 }

@@ -13,7 +13,6 @@
     "hermes_minimum_tokens": 64000
   },
   "binary": {
-    "executable": "ollama",
     "serve_args": [
       "serve"
     ],

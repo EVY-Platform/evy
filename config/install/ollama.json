@@ -1,11 +1,12 @@
 {
+  "program": "ollama",
   "pass": ["HOME"],
   "systems": {
     "macos": {
       "lookup": [
-        "{root}/Applications/Ollama.app/Contents/Resources/ollama",
-        "{root}/opt/homebrew/bin/ollama",
-        "{root}/usr/local/bin/ollama"
+        "{root}/Applications/Ollama.app/Contents/Resources",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
       ],
       "steps": [
         {
@@ -54,7 +55,7 @@
       ]
     },
     "linux": {
-      "lookup": ["{root}/usr/local/bin/ollama", "{root}/usr/bin/ollama"],
+      "lookup": ["{root}/usr/local/bin", "{root}/usr/bin"],
       "steps": [
         {
           "name": "preparing",
@@ -82,12 +83,7 @@
   "check": {
     "name": "waiting for it to start",
     "failure": "it did not start",
-    "url": "{server}/api/version",
+    "url": "{server}{version_path}",
     "version": "version"
-  },
-  "messages": {
-    "failed": "Ollama could not be installed: {reason}. {next}",
-    "retried": "EVY will try again in {minutes}.",
-    "stopped": "EVY will ask again the next time it starts."
   }
 }

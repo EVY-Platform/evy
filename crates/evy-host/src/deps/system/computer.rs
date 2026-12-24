@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -170,14 +171,14 @@ impl Computer {
     }
 
     /// The packaged spec, with this computer's server in the place of the official site.
-    fn spec() -> &'static str {
-        let (_, text) = crate::deps::SPECS[0];
-        text
+    pub(super) fn spec() -> &'static str {
+        crate::deps::registry().unwrap().spec(OLLAMA).unwrap()
     }
 
     pub(super) fn tool_with(
         &self,
-        candidates: Vec<PathBuf>,
+        named: Option<PathBuf>,
+        search_path: Vec<PathBuf>,
         settings: InstallSettings,
     ) -> SystemTool {
         let text = Self::spec();
@@ -192,9 +193,11 @@ impl Computer {
             os: self.os,
             root: Some(self.folder.path().to_owned()),
             work: self.path("work"),
-            candidates,
+            named,
+            search_path,
             values: [
                 ("server", self.server.as_str()),
+                ("version_path", evy_contracts::OLLAMA.paths.version),
                 ("context", &FX.context),
                 (
                     "context_variable",
@@ -206,12 +209,14 @@ impl Computer {
             settings,
             host: HostEnvironment::from_vars([("PATH".into(), environment::search_path())]),
         };
-        SystemTool::new(OLLAMA, SystemSpec::parse(&text).unwrap(), place)
+        // A tool keeps its spec for good, as the registry does.
+        let spec = Box::leak(Box::new(SystemSpec::parse(&text).unwrap()));
+        SystemTool::new(OLLAMA, spec, place)
     }
 
     /// Ollama on this computer, found nowhere but in the spec's own places.
     pub(crate) fn tool(&self) -> SystemTool {
-        self.tool_with(Vec::new(), quick())
+        self.tool_with(None, Vec::new(), quick())
     }
 }
 

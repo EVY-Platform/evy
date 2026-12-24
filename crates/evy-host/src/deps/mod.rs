@@ -5,6 +5,7 @@
 mod command;
 mod download;
 pub(crate) mod elevate;
+pub(crate) mod installs;
 pub mod progress;
 pub mod provider;
 pub mod recipe;

@@ -2,8 +2,9 @@
 //! before every command, joined by one newline. Pi applies it after EVY's hook and the ACP event,
 //! so those only ever carry the model's own command.
 
-use super::marks::{CommandMark, shell_word};
+use super::marks::CommandMark;
 use super::native_tools;
+use crate::text::shell_word;
 
 /// What goes before a command that runs with `owner_path` and `mark`, without the newline Pi puts
 /// after it.

@@ -4,11 +4,11 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use async_trait::async_trait;
 use evy_contracts::fill;
+use evy_contracts::installs::Source;
 use evy_contracts::os::{Os, PerOs};
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,11 +16,11 @@ use tokio::time::Instant;
 
 use super::elevate::{self, Refused};
 use super::progress::ProgressSink;
-use super::provider::{Provider, Resolved, Source};
+use super::provider::{Provider, Resolved};
 use super::recipe::{HostEnvironment, remove_path};
 use super::{command, download};
-use crate::config::InstallSettings;
-use crate::disk::{path_text, write_atomic_executable};
+use crate::config::{InstallSettings, create_private_dir};
+use crate::disk::{blocking, path_text, write_atomic_executable};
 
 /// The scripts a step may write.
 const SCRIPTS: [(&str, &str); 1] = [(
@@ -31,25 +31,26 @@ const SCRIPTS: [(&str, &str); 1] = [(
 /// A tool's spec. Its strings name values as `{name}`: `{root}` is the folder that stands for this
 /// computer (empty for the computer itself), `{work}` the folder of the running install, and the rest
 /// are the owner's of the tool ([`Place::values`]).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SystemSpec {
+    /// The name of its file, in every folder it is looked for.
+    program: String,
     /// The host's variables a step may read, besides those every install command gets.
     pass: Vec<String>,
     systems: PerOs<Steps>,
     check: Check,
-    pub(crate) messages: Messages,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Steps {
-    /// Where the program can be, tried after the places the settings name.
+    /// The folders the program can be in, tried after the places the settings name.
     lookup: Vec<String>,
     steps: Vec<Step>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
     /// What the status line says meanwhile.
@@ -60,7 +61,7 @@ struct Step {
     action: Action,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Download {
@@ -79,7 +80,7 @@ enum Action {
 }
 
 /// When a command needs an administrator's password.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Admin {
     Always,
@@ -87,24 +88,13 @@ enum Admin {
 }
 
 /// The installed server has to answer at `url` with its version in the field `version`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
     name: String,
     failure: String,
     url: String,
     version: String,
-}
-
-/// What I am told about a failed install.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Messages {
-    /// `{reason}`, and `{next}`: one of the two below.
-    pub failed: String,
-    /// `{minutes}` until the next attempt.
-    pub retried: String,
-    pub stopped: String,
 }
 
 impl SystemSpec {
@@ -136,15 +126,17 @@ fn packaged_script(path: &str) -> Result<&'static str> {
 }
 
 /// The computer a tool is installed on, and what EVY wants of the tool there.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Place {
     pub os: Os,
     /// [`HostConfig::install_home`](crate::config::HostConfig::install_home).
     pub root: Option<PathBuf>,
     /// Holds the downloads. Exists only while the installer runs.
     pub work: PathBuf,
-    /// Where the settings say the program is: its `EVY_*` variable, then `PATH`.
-    pub candidates: Vec<PathBuf>,
+    /// The program its `EVY_*` variable names.
+    pub named: Option<PathBuf>,
+    /// The folders of `PATH`.
+    pub search_path: Vec<PathBuf>,
     /// What the spec's strings may name.
     pub values: Vec<(String, String)>,
     pub settings: InstallSettings,
@@ -153,36 +145,41 @@ pub(crate) struct Place {
 
 #[derive(Debug)]
 pub(crate) struct SystemTool {
-    tool: String,
-    spec: SystemSpec,
+    tool: &'static str,
+    spec: &'static SystemSpec,
     place: Place,
-    /// `{root}`: empty for the computer itself, as the spec's paths go on with a slash.
-    root: String,
 }
 
 impl SystemTool {
-    pub(crate) fn new(tool: &str, spec: SystemSpec, place: Place) -> SystemTool {
-        SystemTool {
-            tool: tool.to_owned(),
-            spec,
-            root: (place.root.as_ref()).map_or_default(|root| root.display().to_string()),
-            place,
-        }
+    pub(crate) fn new(tool: &'static str, spec: &'static SystemSpec, place: Place) -> SystemTool {
+        SystemTool { tool, spec, place }
+    }
+
+    /// `{root}`: empty for the computer itself, as the spec's paths go on with a slash.
+    fn root(&self) -> String {
+        (self.place.root.as_ref()).map_or_default(|root| root.display().to_string())
     }
 
     fn steps(&self) -> &Steps {
         self.spec.systems.get(self.place.os)
     }
 
+    /// Every place the program can be. The first file wins.
     fn lookup(&self) -> impl Iterator<Item = PathBuf> {
+        let Place {
+            named, search_path, ..
+        } = &self.place;
+        let root = self.root();
         let listed = (self.steps().lookup.iter())
-            .map(|path| PathBuf::from(fill(path, &[("root", &self.root)])));
-        self.place.candidates.iter().cloned().chain(listed)
+            .map(move |folder| PathBuf::from(fill(folder, &[("root", &root)])));
+        let folders = search_path.iter().cloned().chain(listed);
+        (named.iter().cloned()).chain(folders.map(|folder| folder.join(&self.spec.program)))
     }
 
     fn fill(&self, template: &str) -> Result<String> {
+        let root = self.root();
         let mut values = vec![
-            ("root", self.root.as_str()),
+            ("root", root.as_str()),
             ("work", path_text(&self.place.work)?),
         ];
         values.extend((self.place.values.iter()).map(|(k, v)| (k.as_str(), v.as_str())));
@@ -191,13 +188,12 @@ impl SystemTool {
 
     /// The commands' environment. In a folder that stands for this computer, it is the home too.
     fn environment(&self) -> Result<Vec<(OsString, OsString)>> {
-        let home: Vec<(String, String)> = (self.place.root.iter())
-            .map(|_| ("HOME".to_owned(), self.root.clone()))
-            .collect();
-        self.place.host.child(&self.spec.pass, &[], &home)
+        let stands_in = self.place.root.is_some();
+        let home = stands_in.then(|| ("HOME".to_owned(), self.root()));
+        (self.place.host).child(&self.spec.pass, &[], home.as_slice())
     }
 
-    async fn install(&self, progress: &ProgressSink) -> Result<Resolved> {
+    async fn run_steps(&self, progress: &ProgressSink) -> Result<Resolved> {
         let env = self.environment()?;
         for step in &self.steps().steps {
             progress.report(&step.name);
@@ -222,13 +218,17 @@ impl SystemTool {
         match action {
             Action::Download { url, to } => {
                 let to = PathBuf::from(self.fill(to)?);
-                download::fetch(settings, &self.tool, &self.fill(url)?, &to, None)
+                download::fetch(settings, self.tool, &self.fill(url)?, &to, None)
                     .await
                     .map(drop)
             }
             Action::Write { script, to } => {
                 let to = PathBuf::from(self.fill(to)?);
-                write_atomic_executable(&to, packaged_script(script)?.as_bytes())
+                let text = packaged_script(script)?;
+                blocking("writing the installer", move || {
+                    write_atomic_executable(&to, text.as_bytes())
+                })
+                .await
             }
             Action::Run { command, admin } => {
                 let argv = (command.iter())
@@ -242,7 +242,7 @@ impl SystemTool {
                     }
                 };
                 if elevated {
-                    elevate::run(self.place.os, &self.root, settings, &argv, work, env).await
+                    elevate::run(self.place.os, &self.root(), settings, &argv, work, env).await
                 } else {
                     command::run(settings, &argv, work, env).await
                 }
@@ -301,28 +301,29 @@ impl Provider for SystemTool {
     fn locate(&self) -> Option<Resolved> {
         let program = self.lookup().find(|path| path.is_file())?;
         Some(Resolved {
-            tool: self.tool.clone(),
+            tool: self.tool.to_owned(),
             program,
             version: None,
             source: Source::Found,
         })
     }
 
-    async fn ensure(&self, progress: &ProgressSink) -> Result<Resolved> {
-        if let Some(found) = self.locate() {
-            return Ok(found);
-        }
-        let work = &self.place.work;
-        remove_path(work)?;
-        crate::config::create_private_dir(work)?;
-        let installed = self.install(progress).await;
+    async fn install(&self, progress: &ProgressSink) -> Result<Resolved> {
+        let work = self.place.work.clone();
+        blocking("preparing the install's folder", move || {
+            remove_path(&work)?;
+            create_private_dir(&work)
+        })
+        .await?;
+        let installed = self.run_steps(progress).await;
         // The command I am asked to run is in there.
         if let Err(error) = &installed
             && let Some(Refused::Unavailable { .. }) = error.downcast_ref()
         {
             return installed;
         }
-        let cleared = remove_path(work);
+        let work = self.place.work.clone();
+        let cleared = blocking("clearing the install's folder", move || remove_path(&work)).await;
         let installed = installed?;
         cleared?;
         Ok(installed)
@@ -340,14 +341,6 @@ fn explained(error: anyhow::Error, failure: &str) -> anyhow::Error {
 
 fn writable(folder: &Path) -> bool {
     rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
-}
-
-/// `wait` in whole minutes, as a sentence says it.
-pub(crate) fn minutes(wait: Duration) -> String {
-    match wait.as_secs().div_ceil(60) {
-        0 | 1 => "1 minute".to_owned(),
-        n => format!("{n} minutes"),
-    }
 }
 
 #[cfg(test)]

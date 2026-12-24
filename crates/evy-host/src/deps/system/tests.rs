@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use evy_test_support::environment;
@@ -5,12 +6,13 @@ use evy_test_support::environment;
 use super::computer::{Computer, FX, PROGRAM, quick};
 use super::*;
 use crate::config::Settings;
+use crate::deps::installs::{Installs, Look};
 use crate::store::Store;
 
 const CONTEXT: &str = "OLLAMA_CONTEXT_LENGTH";
 
 async fn failed(tool: &SystemTool) -> anyhow::Error {
-    tool.ensure(&ProgressSink::discard()).await.unwrap_err()
+    tool.install(&ProgressSink::discard()).await.unwrap_err()
 }
 
 fn refusal(error: &anyhow::Error) -> &Refused {
@@ -22,14 +24,25 @@ async fn ollama_is_found_before_anything_is_installed() {
     for os in Os::ALL {
         let computer = Computer::new(os).await;
         let listed = computer.put_file("usr/local/bin/ollama");
-        let named = computer.put_file("named/ollama");
+        let on_path = computer.put_file("path/ollama");
+        let named = computer.put_file("named/my-ollama");
         // A folder with the program's name is not the program.
-        let folder = computer.path("named");
-        let missing = computer.path("missing/ollama");
-        let tool = computer.tool_with(vec![missing, folder, named.clone()], quick());
-        let found = tool.ensure(&ProgressSink::discard()).await.unwrap();
-        assert_eq!(found.program, named, "{os:?}");
-        assert_eq!((found.source, found.version), (Source::Found, None));
+        std::fs::create_dir_all(computer.path("folder/ollama")).unwrap();
+        let search_path = ["missing", "folder", "path"].map(|dir| computer.path(dir));
+        for (variable, found) in [
+            (Some(named.clone()), &named),
+            (Some(computer.path("missing/ollama")), &on_path),
+            (None, &on_path),
+        ] {
+            let tool = computer.tool_with(variable, search_path.to_vec(), quick());
+            let settings = quick();
+            let look = Installs::new("Ollama", Arc::new(tool), &settings).look();
+            let Look::Found(resolved) = look else {
+                panic!("{os:?}: {look:?}");
+            };
+            assert_eq!(&resolved.program, found, "{os:?}");
+            assert_eq!((resolved.source, resolved.version), (Source::Found, None));
+        }
         assert_eq!(computer.tool().locate().unwrap().program, listed);
         assert!(computer.site.asked.lock().unwrap().is_empty());
         assert_eq!(computer.calls(), [""; 0]);
@@ -49,7 +62,7 @@ async fn a_missing_ollama_is_installed_from_the_official_source() {
     for os in Os::ALL {
         let computer = Computer::new(os).await;
         let (progress, mut steps) = ProgressSink::channel();
-        let installed = computer.tool().ensure(&progress).await.unwrap();
+        let installed = computer.tool().install(&progress).await.unwrap();
         assert_eq!(installed.source, Source::InstalledByEvy, "{os:?}");
         assert_eq!(installed.version.as_deref(), Some(FX.version.as_str()));
         let text = std::fs::read_to_string(&installed.program).unwrap();
@@ -132,7 +145,7 @@ async fn the_mac_install_asks_for_no_password() {
     computer.put_tool("usr/bin/osascript", &FX.osascript["asks"]);
     computer
         .tool()
-        .ensure(&ProgressSink::discard())
+        .install(&ProgressSink::discard())
         .await
         .unwrap();
     let calls = computer.calls();
@@ -149,7 +162,7 @@ async fn an_account_that_may_not_write_to_applications_is_asked_for_a_password()
     computer.put_tool("usr/bin/osascript", &FX.osascript["asks"]);
     computer.restrict_applications();
     let tool = computer.tool();
-    let installed = tool.ensure(&ProgressSink::discard()).await.unwrap();
+    let installed = tool.install(&ProgressSink::discard()).await.unwrap();
     assert_eq!(installed.program, computer.path(&FX.mac_app));
     let asked = |call: &&String| call.starts_with("osascript");
     // The move alone, and the prompt's own program gives it on word for word.
@@ -162,7 +175,7 @@ async fn an_ollama_evy_installs_serves_the_configured_context() {
         let computer = Computer::new(os).await;
         computer
             .tool()
-            .ensure(&ProgressSink::discard())
+            .install(&ProgressSink::discard())
             .await
             .unwrap();
         let calls = computer.calls();
@@ -208,7 +221,7 @@ async fn the_elevated_command_gets_no_stdin() {
     rustix::stdio::dup2_stdin(&ours).unwrap();
     computer
         .tool()
-        .ensure(&ProgressSink::discard())
+        .install(&ProgressSink::discard())
         .await
         .unwrap();
     assert_eq!(std::fs::read(computer.path("input")).unwrap(), b"");
@@ -247,7 +260,7 @@ async fn a_mac_without_a_screen_shows_the_command_quoted_for_a_shell() {
     let error = failed(&tool).await.to_string();
     let quoted = format!(
         "mv '{}/Application Support/it'\\''s/unpacked/Ollama.app' ",
-        tool.root
+        tool.root()
     );
     assert!(error.contains(&quoted), "{error}");
 }
@@ -258,7 +271,7 @@ async fn evy_remembers_which_programs_it_installed() {
     let db = computer.path("evy.db");
     let open = || Store::open(&db, &Settings::defaults().engine().store).unwrap();
     let tool = computer.tool();
-    let installed = tool.ensure(&ProgressSink::discard()).await.unwrap();
+    let installed = tool.install(&ProgressSink::discard()).await.unwrap();
     assert_eq!(open().installed_program("ollama").unwrap(), None);
     open().remember_program(installed.clone()).unwrap();
 
@@ -270,7 +283,10 @@ async fn evy_remembers_which_programs_it_installed() {
 
     // One in another place is not.
     let other = computer.put_file("mine/ollama");
-    let found = (computer.tool_with(vec![other.clone()], quick()).locate()).unwrap();
+    let found = (computer
+        .tool_with(Some(other.clone()), Vec::new(), quick())
+        .locate())
+    .unwrap();
     let saved = open().remember_program(found).unwrap();
     assert_eq!((saved.source, saved.program), (Source::Found, other));
     assert_eq!(saved.version, None, "the version was the other program's");
@@ -282,7 +298,7 @@ async fn a_server_that_restarts_is_waited_for() {
     let computer = Computer::new(Os::Macos).await;
     *computer.site.answers.lock().unwrap() = [true, true, false, true, false].into();
     let progress = ProgressSink::discard();
-    computer.tool().ensure(&progress).await.unwrap();
+    computer.tool().install(&progress).await.unwrap();
     let silent_at = computer.site.silent_at.lock().unwrap().unwrap();
     assert!(silent_at.elapsed() >= quick().server_settle);
 }
@@ -293,7 +309,7 @@ async fn a_server_that_never_answers_fails_the_install() {
     computer.put_tool("usr/bin/open", "exit 0");
     let mut settings = quick();
     settings.server_timeout = settings.server_settle;
-    let error = failed(&computer.tool_with(Vec::new(), settings)).await;
+    let error = failed(&computer.tool_with(None, Vec::new(), settings)).await;
     assert_eq!(error.to_string(), "it did not start");
     assert!(format!("{error:#}").contains("503"), "{error:#}");
 }
@@ -311,11 +327,11 @@ async fn an_installer_that_leaves_no_program_fails_the_install() {
 
 #[test]
 fn a_spec_that_cannot_work_is_refused() {
-    let (_, text) = crate::deps::SPECS[0];
+    let text = Computer::spec();
     for (from, to, says) in [
         ("config/install/evy-install-ollama.sh", "lynx.sh", "lynx.sh"),
         (
-            r#"["{root}/usr/local/bin/ollama", "{root}/usr/bin/ollama"]"#,
+            r#"["{root}/usr/local/bin", "{root}/usr/bin"]"#,
             "[]",
             "linux has no lookup",
         ),
@@ -407,11 +423,4 @@ async fn a_failure_in_the_linux_script_is_no_refused_password() {
         assert_eq!(run_script(&computer).await.status.code(), Some(1));
         assert!(!computer.calls().iter().any(|c| c.contains("systemctl")));
     }
-}
-
-#[test]
-fn a_wait_is_said_in_whole_minutes() {
-    let said = |seconds| minutes(Duration::from_secs(seconds));
-    assert_eq!([said(0), said(60)], ["1 minute"; 2]);
-    assert_eq!([said(61), said(120)], ["2 minutes"; 2]);
 }

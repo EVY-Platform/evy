@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
+use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
 use futures::StreamExt as _;
 use serde::Deserialize;
@@ -30,13 +31,14 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
-use crate::deps::provider::{Resolved, Source};
+use crate::deps::installs::Installs;
+use crate::deps::provider::Resolved;
 use crate::deps::recipe::HostEnvironment;
 use crate::deps::system::{Place, SystemTool};
 use crate::deps::{self, Purpose};
 use crate::log::LogSink;
 use crate::store::Store;
-use install::{Installs, ServerTool};
+use install::ServerTool;
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
@@ -95,6 +97,7 @@ impl OllamaConfig {
     fn install_values(&self) -> Vec<(String, String)> {
         vec![
             ("server".to_owned(), self.endpoint()),
+            ("version_path".to_owned(), OLLAMA.paths.version.to_owned()),
             ("context".to_owned(), self.context_length.to_string()),
             ("context_variable".to_owned(), self.context_variable.clone()),
         ]
@@ -111,24 +114,23 @@ impl ServerTool {
     ) -> Result<ServerTool> {
         let registry = deps::registry()?;
         let name = (registry.chosen(Purpose::ModelServer)).context("no model server is chosen")?;
-        let spec = registry.system(name)?;
-        let messages = spec.messages.clone();
-        let settings = *config.settings.install();
+        let settings = config.settings.install();
+        let model = config.settings.model();
         let place = Place {
             os: Os::current()?,
             root: config.install_home.clone(),
             work: config.layout().system_install_dir(name),
-            candidates: config.settings.model().binary_candidates().to_vec(),
+            named: model.named_program().map(Path::to_owned),
+            search_path: model.search_path().to_vec(),
             values: ollama.install_values(),
-            settings,
+            settings: *settings,
             host: owner.clone(),
         };
+        let provider = Arc::new(SystemTool::new(name, registry.system(name)?, place));
         Ok(ServerTool {
-            name: name.to_owned(),
-            provider: Arc::new(SystemTool::new(name, spec.clone(), place)),
+            name,
+            installs: Installs::new(registry.label(name)?, provider, settings),
             store,
-            messages,
-            settings,
         })
     }
 }
@@ -175,7 +177,7 @@ impl ModelManager for OllamaManager {
         }
         let worker = Worker {
             config: self.config.clone(),
-            installs: Installs::new(self.tool.clone()),
+            tool: self.tool.clone(),
             tx: self.tx.clone(),
             log,
             http: http_client(&self.config),
@@ -239,7 +241,7 @@ fn http_client(config: &OllamaConfig) -> reqwest::Client {
 
 struct Worker {
     config: OllamaConfig,
-    installs: Installs,
+    tool: ServerTool,
     tx: watch::Sender<ModelStatus>,
     log: LogSink,
     http: reqwest::Client,
@@ -340,7 +342,7 @@ impl Worker {
                     );
                 }
                 let here = !self.external();
-                (version, here.then(|| self.installs.running()).transpose()?)
+                (version, here.then(|| self.tool.running()).transpose()?)
             }
             // Never start or reconfigure a service EVY does not manage.
             Err(err) if self.external() => {
@@ -374,7 +376,7 @@ impl Worker {
     /// Starts the Ollama of this computer, installed first when there is none, and returns its version
     /// and who installed it. `err` says why no server answers.
     async fn bring_server(&mut self, err: &anyhow::Error) -> Result<(String, Source), String> {
-        let program = self.installs.program(&self.tx, &self.log).await?;
+        let program = self.tool.program(&self.tx, &self.log).await?;
         let version = match &program.version {
             Some(version) => {
                 let endpoint = self.config.endpoint();
@@ -386,7 +388,7 @@ impl Worker {
             }
             None => self.serve(&program.program, err).await?,
         };
-        let source = self.installs.remember(Resolved {
+        let source = self.tool.remember(Resolved {
             version: Some(version.clone()),
             ..program
         })?;

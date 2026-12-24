@@ -108,7 +108,6 @@ pub(crate) struct ContextResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
-    pub executable: String,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,

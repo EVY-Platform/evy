@@ -22,6 +22,15 @@ fn unless_unsupported(synced: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
+/// Runs `work`, which changes many files or syncs one, off the async threads. `what` names it if its
+/// thread fails. An abandoned `work` runs on until it ends.
+pub(crate) async fn blocking<T: Send + 'static>(
+    what: &'static str,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work).await.context(what)?
+}
+
 /// Removes the file `path`, unless there is no such file.
 pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {

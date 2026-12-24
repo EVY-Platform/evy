@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use evy_contracts::installs::Source;
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
 use super::Store;
-use crate::deps::provider::{Resolved, Source};
+use crate::deps::provider::Resolved;
 use crate::disk::path_text;
 
 impl Store {

@@ -3,38 +3,38 @@
 use super::*;
 use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
+use crate::deps::installs::Look;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
 
-fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: InstallSettings) -> ServerTool {
+fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
     let busy = &defaults().engine().store.clone();
     let registry = deps::registry().unwrap();
     let name = registry.chosen(Purpose::ModelServer).unwrap();
     ServerTool {
-        name: name.to_owned(),
-        provider,
+        name,
+        installs: Installs::new(registry.label(name).unwrap(), provider, settings),
         store: Arc::new(Store::open(&DataLayout::new(dir).db(), busy).unwrap()),
-        messages: registry.system(name).unwrap().messages.clone(),
-        settings,
     }
 }
 
-/// The manager of a host in `dir` that finds Ollama only among `candidates`, on a computer without
+/// The manager of a host in `dir` that finds Ollama only as `named` or in `dir`, on a computer without
 /// any program an install needs.
-pub(super) fn manager(config: OllamaConfig, dir: &Path, candidates: Vec<PathBuf>) -> OllamaManager {
+pub(super) fn manager(config: OllamaConfig, dir: &Path, named: Option<PathBuf>) -> OllamaManager {
     let place = Place {
         os: Os::current().unwrap(),
         root: Some(dir.join("computer")),
         work: dir.join("work"),
-        candidates,
+        named,
+        search_path: vec![dir.to_owned()],
         values: config.install_values(),
         settings: *defaults().install(),
         host: HostEnvironment::from_vars([]),
     };
-    let spec = deps::registry().unwrap().system("ollama").unwrap().clone();
+    let spec = deps::registry().unwrap().system("ollama").unwrap();
     let provider = Arc::new(SystemTool::new("ollama", spec, place));
-    let tool = server_tool(provider, dir, *defaults().install());
+    let tool = server_tool(provider, dir, defaults().install());
     OllamaManager::new(config, tool)
 }
 
@@ -68,7 +68,7 @@ impl Provider for NoProgram {
         None
     }
 
-    async fn ensure(&self, _progress: &ProgressSink) -> Result<Resolved> {
+    async fn install(&self, _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
     }
@@ -111,7 +111,7 @@ async fn a_missing_ollama_is_installed_and_becomes_ready() {
         let endpoint = serve(Arc::new(fake)).await;
         let tmp = tempfile::tempdir().unwrap();
         let start = || {
-            let tool = server_tool(Arc::new(computer.tool()), tmp.path(), *defaults().install());
+            let tool = server_tool(Arc::new(computer.tool()), tmp.path(), defaults().install());
             let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
             let states = record_states(&m);
             m.start(LogSink::discard());
@@ -143,7 +143,7 @@ async fn a_running_server_is_used_without_looking_for_a_program() {
     let endpoint = serve(Arc::new(fake_with_model())).await;
     let tmp = tempfile::tempdir().unwrap();
     let provider = NoProgram::new(stopped);
-    let tool = server_tool(provider.clone(), tmp.path(), *defaults().install());
+    let tool = server_tool(provider.clone(), tmp.path(), defaults().install());
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
@@ -156,7 +156,7 @@ async fn a_running_server_is_used_without_looking_for_a_program() {
 async fn a_remote_address_installs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let provider = NoProgram::new(stopped);
-    let tool = server_tool(provider.clone(), tmp.path(), *defaults().install());
+    let tool = server_tool(provider.clone(), tmp.path(), defaults().install());
     let remote = endpoint_at(&FX.fake_ollama.external_endpoint, dead_addr());
     let m = OllamaManager::new(test_config(&remote, tmp.path()), tool);
     m.start(LogSink::discard());
@@ -174,7 +174,7 @@ async fn polled(error: fn() -> anyhow::Error, wait: Duration, polls: usize) -> (
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
     let provider = NoProgram::new(error);
-    let tool = server_tool(provider.clone(), tmp.path(), retried_after(wait));
+    let tool = server_tool(provider.clone(), tmp.path(), &retried_after(wait));
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     m.start(LogSink::discard());
     waits::until("the polls", TIMING.timeout(), || {
@@ -212,18 +212,6 @@ async fn a_closed_password_prompt_is_not_shown_again() {
     );
 }
 
-#[test]
-fn each_failed_install_waits_longer_up_to_a_limit() {
-    let settings = *defaults().install();
-    let wait = |before| install::wait_after(&settings, before);
-    assert_eq!(wait(0), settings.retry_min);
-    assert_eq!(
-        wait(2),
-        settings.retry_min * settings.retry_multiplier.pow(2)
-    );
-    assert_eq!([wait(20), wait(u32::MAX)], [settings.retry_max; 2]);
-}
-
 /// The install worked, and its server does not answer in time: the program is EVY's, and is started
 /// like any other.
 #[tokio::test]
@@ -242,7 +230,7 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
             })
         }
 
-        async fn ensure(&self, _progress: &ProgressSink) -> Result<Resolved> {
+        async fn install(&self, _progress: &ProgressSink) -> Result<Resolved> {
             fake_binary(self.0.parent().unwrap(), &FX.serve.tails.long);
             bail!("it did not start")
         }
@@ -256,7 +244,7 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(Arc::new(fake)).await;
     let provider = Arc::new(Silent(tmp.path().join(&FX.serve.binary)));
-    let tool = server_tool(provider, tmp.path(), *defaults().install());
+    let tool = server_tool(provider, tmp.path(), defaults().install());
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
@@ -274,10 +262,13 @@ fn a_host_looks_for_programs_only_in_its_install_home() {
     config.install_home = Some(home.clone());
     let store = Store::open(&config.layout().db(), &config.settings.engine().store).unwrap();
     let owner = HostEnvironment::from_vars([]);
-    let m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
-    assert_eq!(m.tool.provider.locate(), None);
+    let mut m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
+    assert_eq!(m.tool.installs.look(), Look::Missing);
     let program = home.join("usr/local/bin/ollama");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::write(&program, "").unwrap();
-    assert_eq!(m.tool.provider.locate().unwrap().program, program);
+    let Look::Found(found) = m.tool.installs.look() else {
+        panic!("not found");
+    };
+    assert_eq!(found.program, program);
 }

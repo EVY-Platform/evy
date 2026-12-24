@@ -20,6 +20,7 @@ use crate::disk::{path_text, remove_if_present, write_atomic};
 use crate::log::LogSink;
 use crate::process_group::raw_pid;
 use crate::runtime::process::LeftRunning;
+use crate::text::shell_word;
 
 /// Where a runtime's mark is. A command gets the first of its two signs from the runtime's launch
 /// environment, and on Pi the second from Pi's `shellCommandPrefix` setting (`runtime::commands`):
@@ -89,11 +90,6 @@ pub(crate) struct Ending {
     /// inspected): left running.
     /// Such a process closed the file and dropped the variable.
     pub left: Vec<u32>,
-}
-
-/// `text` as one word of a POSIX shell command.
-pub(crate) fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl MarkPlace {
@@ -535,6 +531,5 @@ mod tests {
                 .prefix
                 .starts_with(&format!("exec {MARK_DESCRIPTOR}<'"))
         );
-        assert_eq!(shell_word("it's"), r"'it'\''s'");
     }
 }

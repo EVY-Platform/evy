@@ -408,9 +408,7 @@ impl RuntimeAdapter for PiAdapter {
             install: dir.map_or_default(|d| d.display().to_string()),
             command: command.map_or_default(|spec| spec.describe()),
             session_cwd: self.workspace().display().to_string(),
-            versions: plan
-                .and_then(|plan| plan.versions().ok())
-                .unwrap_or_default(),
+            versions: plan.map_or_default(|plan| plan.versions().clone()),
         }
     }
 

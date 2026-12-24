@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
+use evy_contracts::installs::Source;
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
@@ -20,7 +21,6 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::deps::provider::Source;
 use crate::deps::{self, Purpose};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
@@ -547,25 +547,23 @@ impl HostSnapshot {
         (Purpose::ALL.into_iter())
             .map(|purpose| {
                 let tool = (registry.chosen(purpose)).unwrap_or(self.selected_runtime.as_str());
-                let (versions, installed_by_evy) = match purpose {
+                let (versions, source) = match purpose {
                     Purpose::ModelServer => {
                         let version = self.model.version.iter();
-                        let source = self.model.source;
-                        (
-                            version.map(|v| (tool.to_owned(), v.clone())).collect(),
-                            source.map(|source| source == Source::InstalledByEvy),
-                        )
+                        let versions = version.map(|v| (tool.to_owned(), v.clone()));
+                        (versions.collect(), self.model.source)
                     }
                     Purpose::AgentRuntime | Purpose::BrowserTools => {
-                        let versions = registry.plan(tool)?.versions()?;
-                        (versions, self.runtime.is_installed().then_some(true))
+                        let versions = registry.plan(tool)?.versions().clone();
+                        let installed = self.runtime.is_installed();
+                        (versions, installed.then_some(Source::InstalledByEvy))
                     }
                 };
                 Ok(PurposeView {
                     purpose: purpose.as_str(),
                     tool: registry.label(tool)?.to_owned(),
                     versions,
-                    installed_by_evy,
+                    source,
                 })
             })
             .collect()
@@ -582,8 +580,8 @@ pub struct PurposeView {
     /// The version of each part: what a server on this computer or elsewhere says of itself, or what
     /// EVY's own recipe installs.
     pub versions: BTreeMap<String, String>,
-    /// Whether EVY installed it or found it here. `None` while EVY has not seen it on this computer.
-    pub installed_by_evy: Option<bool>,
+    /// Who installed it. `None` while EVY has not seen it on this computer.
+    pub source: Option<Source>,
 }
 
 /// The current runtime (the selected one, or the switch target while a switch starts it).
@@ -878,7 +876,7 @@ mod tests {
             for view in &purposes {
                 let server = view.purpose == Purpose::ModelServer.as_str();
                 assert_eq!(view.versions.is_empty(), server, "{view:?}");
-                assert_eq!(view.installed_by_evy, None, "nothing has started");
+                assert_eq!(view.source, None, "nothing has started");
                 let agent = view.purpose == Purpose::AgentRuntime.as_str();
                 assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
             }
@@ -890,11 +888,16 @@ mod tests {
         let mut host = HostSnapshot::new("", "", "", RuntimeKind::Pi);
         host.runtime.state = RuntimeState::Ready;
         host.model.version = Some("0.40.25".to_owned());
-        for (source, by_evy) in [(Source::Found, false), (Source::InstalledByEvy, true)] {
+        for source in Source::ALL {
             host.model.source = Some(source);
             for view in host.purposes().unwrap() {
                 let server = view.purpose == Purpose::ModelServer.as_str();
-                assert_eq!(view.installed_by_evy, Some(!server || by_evy), "{view:?}");
+                let expected = if server {
+                    source
+                } else {
+                    Source::InstalledByEvy
+                };
+                assert_eq!(view.source, Some(expected), "{view:?}");
                 if server {
                     assert_eq!(view.versions["ollama"], "0.40.25");
                 }

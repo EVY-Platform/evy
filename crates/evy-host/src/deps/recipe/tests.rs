@@ -257,7 +257,7 @@ async fn an_install_is_built_verified_and_reused() {
     let (progress, mut steps) = ProgressSink::channel();
     let installed = installer.ensure(&plan, &progress).await.unwrap();
     assert_eq!(installed.dir(), plan.dir(installs.path()));
-    assert_eq!(plan.versions().unwrap(), F.expected.versions);
+    assert_eq!(*plan.versions(), F.expected.versions);
     assert!(steps.try_recv().is_ok(), "progress is reported");
     let dir = installed.dir();
     let kept: Vec<String> = std::fs::read_dir(dir.join("extra"))
@@ -480,7 +480,7 @@ async fn a_new_identity_installs_beside_the_others() {
         .ensure(&second, &ProgressSink::discard())
         .await
         .unwrap();
-    assert_eq!(second.versions().unwrap()["tool"], F.changed_version);
+    assert_eq!(second.versions()["tool"], F.changed_version);
     installer.locate(&second).unwrap();
     installer.locate(&first).unwrap();
     let served = server.served();

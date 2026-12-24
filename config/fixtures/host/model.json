@@ -6,10 +6,10 @@
       "EVY_OLLAMA": "/custom/ollama",
       "PATH": "/p1:/p2"
     },
-    "expected": [
-      "/custom/ollama",
-      "/p1/ollama",
-      "/p2/ollama"
+    "named": "/custom/ollama",
+    "search_path": [
+      "/p1",
+      "/p2"
     ]
   },
   "real": {

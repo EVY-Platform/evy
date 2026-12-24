@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use super::command;
 use crate::config::InstallSettings;
+use crate::text::shell_word;
 
 const ELEVATE_JSON: &str = include_str!("../../../../config/install/elevate.json");
 
@@ -129,7 +130,7 @@ fn shell_line(argv: &[String]) -> String {
             if !word.is_empty() && word.chars().all(plain) {
                 word.clone()
             } else {
-                format!("'{}'", word.replace('\'', r"'\''"))
+                shell_word(word)
             }
         })
         .collect();

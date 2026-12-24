@@ -1,0 +1,5 @@
+{
+  "failed": "{tool} could not be installed: {reason}. {next}",
+  "retried": "EVY will try again in {minutes}.",
+  "stopped": "EVY will ask again the next time it starts."
+}

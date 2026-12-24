@@ -294,6 +294,7 @@ pub struct Plan {
     toolchain_values: BTreeMap<String, String>,
     short_chars: usize,
     identity_chars: usize,
+    versions: BTreeMap<String, String>,
 }
 
 impl Plan {
@@ -364,7 +365,7 @@ impl Plan {
         let identity = sha256_hex(
             &serde_json::to_vec(&identity_input).context("encoding the install identity")?,
         );
-        Ok(Plan {
+        let mut plan = Plan {
             name: name.to_owned(),
             label: label.to_owned(),
             identity,
@@ -373,11 +374,14 @@ impl Plan {
             toolchain_values: toolchain.values.clone(),
             short_chars: toolchain.short_chars,
             identity_chars: toolchain.layout.identity_chars,
-        })
+            versions: BTreeMap::new(),
+        };
+        plan.versions = versions(&plan, &plan.values(Path::new(""))?)?;
+        Ok(plan)
     }
 
-    pub fn versions(&self) -> Result<BTreeMap<String, String>> {
-        versions(self, &self.values(Path::new(""))?)
+    pub fn versions(&self) -> &BTreeMap<String, String> {
+        &self.versions
     }
 
     /// Hex SHA-256 of everything that determines the install.

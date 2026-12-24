@@ -198,7 +198,8 @@ pub struct ModelSettings {
     pi_context: u64,
     hermes_minimum: u64,
     timing: ModelTiming,
-    binary_candidates: Vec<PathBuf>,
+    named_program: Option<PathBuf>,
+    search_path: Vec<PathBuf>,
     serve_args: Vec<String>,
     context_variable: String,
     host_variable: String,
@@ -247,10 +248,14 @@ impl ModelSettings {
         self.timing
     }
 
-    /// `EVY_OLLAMA`, then every `PATH` entry. The first file wins, before the places
-    /// `config/install/ollama.json` lists.
-    pub(crate) fn binary_candidates(&self) -> &[PathBuf] {
-        &self.binary_candidates
+    /// `EVY_OLLAMA`: the server's program itself.
+    pub(crate) fn named_program(&self) -> Option<&Path> {
+        self.named_program.as_deref()
+    }
+
+    /// The folders of `PATH`.
+    pub(crate) fn search_path(&self) -> &[PathBuf] {
+        &self.search_path
     }
 
     pub(crate) fn serve_args(&self) -> &[String] {
@@ -335,10 +340,7 @@ impl Settings {
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = operational.timing.model;
-        let mut binary_candidates: Vec<PathBuf> =
-            env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
-        binary_candidates
-            .extend((search_path.iter()).map(|dir| dir.join(&MODEL.binary.executable)));
+        let named_program = env.path(EnvTarget::OllamaBinary)?;
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
@@ -348,7 +350,8 @@ impl Settings {
             pi_context,
             hermes_minimum: MODEL.context.hermes_minimum_tokens,
             timing,
-            binary_candidates,
+            named_program,
+            search_path,
             serve_args: MODEL.binary.serve_args.clone(),
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),

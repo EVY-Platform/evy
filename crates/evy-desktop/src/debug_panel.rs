@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use evy_contracts::installs::Source;
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::Feature;
 use evy_host::api::{
@@ -747,17 +748,17 @@ fn feature_names(features: &[Feature]) -> String {
     or_dash(&names.join(", "))
 }
 
-/// `pi 1.8.0, pi-acp 47dacdf9`.
 /// The tool of a purpose, its versions and who installed it.
 fn tool_line(purpose: &PurposeView) -> String {
     let line = format!("{} · {}", purpose.tool, version_list(&purpose.versions));
-    match purpose.installed_by_evy {
-        Some(true) => format!("{line} · installed by EVY"),
-        Some(false) => format!("{line} · found on this computer"),
+    match purpose.source {
+        Some(Source::InstalledByEvy) => format!("{line} · installed by EVY"),
+        Some(Source::Found) => format!("{line} · found on this computer"),
         None => line,
     }
 }
 
+/// `pi 1.8.0, pi-acp 47dacdf9`.
 fn version_list(versions: &BTreeMap<String, String>) -> String {
     let versions: Vec<String> = (versions.iter())
         .map(|(part, version)| format!("{part} {version}"))
@@ -856,14 +857,14 @@ mod tests {
             purpose: "model_server",
             tool: "Ollama".to_owned(),
             versions: BTreeMap::from([("ollama".to_owned(), "0.40.25".to_owned())]),
-            installed_by_evy: Some(true),
+            source: Some(Source::InstalledByEvy),
         };
         let version = "Ollama · ollama 0.40.25";
         assert_eq!(tool_line(&ollama), format!("{version} · installed by EVY"));
-        ollama.installed_by_evy = Some(false);
+        ollama.source = Some(Source::Found);
         let found = tool_line(&ollama);
         assert_eq!(found, format!("{version} · found on this computer"));
-        ollama.installed_by_evy = None;
+        ollama.source = None;
         assert_eq!(tool_line(&ollama), version);
     }
 }

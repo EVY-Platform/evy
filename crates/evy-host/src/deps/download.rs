@@ -18,7 +18,8 @@ pub(super) async fn fetch(
     max_bytes: Option<u64>,
 ) -> Result<String> {
     if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)
+        tokio::fs::create_dir_all(parent)
+            .await
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let client = reqwest::Client::builder()

@@ -46,7 +46,8 @@ struct Fixture {
 #[serde(deny_unknown_fields)]
 struct BinaryLookup {
     environment: BTreeMap<String, String>,
-    expected: Vec<PathBuf>,
+    named: PathBuf,
+    search_path: Vec<PathBuf>,
 }
 
 /// Expectations about the recorded `real_ps.json` and `real_tags.json`.
@@ -252,9 +253,8 @@ fn host_config_follows_the_settings() {
     assert_eq!(c.log_path, FX.log_path);
 }
 
-/// `EVY_OLLAMA` comes first, then `PATH`.
 #[test]
-fn binary_candidates_follow_the_environment() {
+fn where_ollama_is_looked_for_follows_the_environment() {
     let lookup = &FX.binary_lookup;
     let env = Environment::from_pairs(
         lookup
@@ -263,10 +263,8 @@ fn binary_candidates_follow_the_environment() {
             .map(|(k, v)| (k.as_str(), v.as_str())),
     );
     let settings = Settings::resolve(&env).unwrap();
-    assert_eq!(
-        settings.model().binary_candidates(),
-        lookup.expected.as_slice()
-    );
+    assert_eq!(settings.model().named_program(), Some(&*lookup.named));
+    assert_eq!(settings.model().search_path(), lookup.search_path);
 }
 
 #[test]
@@ -537,7 +535,7 @@ async fn detects_a_running_ollama_and_polls_ps() {
     let fake = Arc::new(fake_with_model());
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
     m.start(LogSink::discard());
 
     let f = &FX.fake_ollama;
@@ -585,7 +583,7 @@ async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() 
             o.timing.model.pull_idle_timeout = scenario.idle_timeout;
         }),
         tmp.path(),
-        Vec::new(),
+        None,
     );
     let states = record_states(&m);
     let (log, mut log_rx) = LogSink::channel();
@@ -638,7 +636,7 @@ async fn a_failed_pull_is_reported() {
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
     let states = record_states(&m);
     let (log, mut log_rx) = LogSink::channel();
     m.start(log);
@@ -692,7 +690,7 @@ async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
         let config = test_config(&endpoint, tmp.path());
         let idle = FX.timing.pull_idle_timeout;
         assert_eq!(config.timing.pull_idle_timeout, idle);
-        let m = manager(config, tmp.path(), Vec::new());
+        let m = manager(config, tmp.path(), None);
         let started = Instant::now();
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
@@ -731,7 +729,7 @@ async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
     let endpoint = serve(fake.clone()).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.model = other.to_owned();
-    let m = manager(config, tmp.path(), Vec::new());
+    let m = manager(config, tmp.path(), None);
     assert_eq!(m.status().borrow().model, other);
     assert_eq!(m.status().borrow().endpoint, endpoint);
     m.start(LogSink::discard());
@@ -750,7 +748,7 @@ async fn an_unreachable_external_origin_is_never_started() {
     let dead = endpoint_at(&FX.fake_ollama.external_endpoint, dead_addr());
     let config = test_config(&dead, tmp.path());
     assert_eq!(config.origin.management(), OllamaManagement::External);
-    let m = manager(config, tmp.path(), vec![bin]);
+    let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     let ModelState::Failed(message) = s.state else {
@@ -776,7 +774,7 @@ async fn an_external_origin_without_the_model_is_never_pulled_into() {
     let tmp = tempfile::tempdir().unwrap();
     let mut config = test_config(&endpoint, tmp.path());
     config.origin = OllamaOrigin::external_for_tests(config.origin.url().clone());
-    let m = manager(config, tmp.path(), Vec::new());
+    let m = manager(config, tmp.path(), None);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     let ModelState::Failed(message) = s.state else {
@@ -812,7 +810,7 @@ fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
 #[tokio::test]
 async fn spawns_a_detached_serve_with_the_context_length() {
     let tmp = tempfile::tempdir().unwrap();
-    let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
+    fake_binary(tmp.path(), &FX.serve.tails.long);
     let fake = Fake {
         up_marker: Some(tmp.path().join(&FX.serve.spawned)),
         ..fake_with_model()
@@ -820,11 +818,7 @@ async fn spawns_a_detached_serve_with_the_context_length() {
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(Arc::new(fake)).await;
     let config = test_config(&endpoint, tmp.path());
-    let m = manager(
-        config,
-        tmp.path(),
-        vec![tmp.path().join(&FX.serve.missing), bin],
-    );
+    let m = manager(config, tmp.path(), Some(tmp.path().join(&FX.serve.missing)));
     let states = record_states(&m);
     m.start(LogSink::discard());
 
@@ -866,7 +860,7 @@ async fn a_started_serve_stays_managed_across_failed_pulls_until_it_exits() {
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let config = test_config(&endpoint, tmp.path());
-    let m = manager(config, tmp.path(), vec![bin]);
+    let m = manager(config, tmp.path(), Some(bin));
     let (log, mut log_rx) = LogSink::channel();
     m.start(log);
 
@@ -914,7 +908,7 @@ async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
     let endpoint = serve(Arc::new(fake)).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.timing.start_timeout = FX.timing.short_start_timeout;
-    let m = manager(config, tmp.path(), vec![bin]);
+    let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
 
     // Only the failed pull: a serve too slow to start is `Failed` too, and not managed.
@@ -956,7 +950,7 @@ async fn losing_the_start_race_finds_the_winner() {
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(fake.clone()).await;
     let config = test_config(&endpoint, tmp.path());
-    let m = manager(config, tmp.path(), vec![bin]);
+    let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
 
     wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
@@ -984,7 +978,7 @@ async fn a_serve_that_answers_late_is_found_by_polls_a_start_poll_apart() {
     });
     assert_eq!(config.timing.start_poll, slow.start_poll);
     assert_eq!(config.timing.start_timeout, slow.start_timeout);
-    let m = manager(config, tmp.path(), vec![bin]);
+    let m = manager(config, tmp.path(), Some(bin));
     m.start(LogSink::discard());
 
     serve_spawned(tmp.path()).await;
@@ -1011,7 +1005,7 @@ async fn ollama_going_away_leaves_ready_and_recovers() {
     *fake.ps.lock().unwrap() = loaded_ps(context);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
     m.start(LogSink::discard());
     wait_for(&m, "loaded", |s| s.loaded && s.state == ModelState::Ready).await;
 

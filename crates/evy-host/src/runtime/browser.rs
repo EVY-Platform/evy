@@ -638,7 +638,7 @@ mod tests {
     fn the_catalog_and_the_install_load() {
         assert!(!CATALOG.browsers.is_empty());
         let plan = servers_plan().unwrap();
-        assert!(plan.versions().unwrap().len() >= CATALOG.servers.len());
+        assert!(plan.versions().len() >= CATALOG.servers.len());
         for runtime in RuntimeKind::ALL {
             let pinned = deps::registry().unwrap().plan(runtime.as_str()).unwrap();
             assert_ne!(plan.identity(), pinned.identity(), "{runtime}");

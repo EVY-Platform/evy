@@ -372,3 +372,97 @@ impl Timing {
 pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
 }
+
+/// The waits between attempts: from `min`, each `multiplier` times the last, up to `max`.
+#[derive(Clone, Debug)]
+pub(crate) struct Backoff {
+    next: Duration,
+    min: Duration,
+    max: Duration,
+    multiplier: u32,
+}
+
+impl Backoff {
+    pub(crate) fn new(min: Duration, max: Duration, multiplier: u32) -> Self {
+        Self {
+            next: min,
+            min,
+            max,
+            multiplier,
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = delay
+            .checked_mul(self.multiplier)
+            .map_or(self.max, |grown| grown.min(self.max));
+        delay
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    #[derive(Deserialize)]
+    struct Reconnect {
+        sync_reconnect_delays_ms: Vec<u64>,
+        overflowing_sync_backoff: Overflowing,
+    }
+
+    #[derive(Deserialize)]
+    struct Overflowing {
+        backoff_multiplier: u32,
+        #[serde(rename = "backoff_max_ms", deserialize_with = "millis")]
+        backoff_max: Duration,
+        attempts: usize,
+    }
+
+    fn sync_backoff(settings: &Settings) -> Backoff {
+        let sync = settings.sync();
+        Backoff::new(sync.backoff_min, sync.backoff_max, sync.backoff_multiplier)
+    }
+
+    fn reconnect() -> Reconnect {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn reconnect_delays_grow_stay_capped_and_reset() {
+        let settings = Settings::defaults();
+        let want: Vec<Duration> = reconnect()
+            .sync_reconnect_delays_ms
+            .into_iter()
+            .map(Duration::from_millis)
+            .collect();
+        let mut backoff = sync_backoff(&settings);
+        let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
+        assert_eq!(got, want);
+        assert_eq!(backoff.next(), settings.sync().backoff_max);
+        backoff.reset();
+        assert_eq!(backoff.next(), settings.sync().backoff_min);
+    }
+
+    #[test]
+    fn reconnect_growth_saturates_at_the_cap() {
+        let o = reconnect().overflowing_sync_backoff;
+        let settings = Settings::defaults_with(|op| {
+            op.timing.sync.backoff_multiplier = o.backoff_multiplier;
+            op.timing.sync.backoff_max = o.backoff_max;
+        })
+        .unwrap();
+        let mut backoff = sync_backoff(&settings);
+        let last = (0..o.attempts).map(|_| backoff.next()).last();
+        assert_eq!(last, Some(o.backoff_max));
+        assert_eq!(backoff.next(), o.backoff_max);
+    }
+}

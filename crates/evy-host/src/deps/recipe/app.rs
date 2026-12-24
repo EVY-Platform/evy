@@ -21,7 +21,7 @@ use super::{Installer, TOOLCHAIN, lock, remove_path};
 use crate::deps::download;
 use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
-use crate::disk::path_text;
+use crate::disk::{blocking, path_text};
 use crate::process_group::signal_group;
 
 #[derive(Debug, Deserialize)]
@@ -312,6 +312,8 @@ impl Installer {
     }
 }
 
+const CLEARING: &str = "clearing the install's folders";
+
 async fn cleared<M: Machine>(
     machine: &M,
     installs: &Path,
@@ -319,14 +321,8 @@ async fn cleared<M: Machine>(
     destination: &Path,
 ) -> Result<Workspace<M>> {
     let workspace = Workspace::open(machine, installs, recipe, destination).await?;
-    blocking(move || workspace.clear().map(|()| workspace)).await
-}
-
-/// Detaching blocks. An abandoned `work` runs on, and keeps the lock until it ends.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    (tokio::task::spawn_blocking(work).await).context("clearing the install's folders")?
+    // Detaching blocks. When this is abandoned it runs on, and keeps the lock until it ends.
+    blocking(CLEARING, move || workspace.clear().map(|()| workspace)).await
 }
 
 async fn install<M: Machine>(
@@ -343,7 +339,7 @@ async fn install<M: Machine>(
         return Ok(());
     }
     let installed = workspace.fill(label, destination, progress).await;
-    let cleaned = blocking(move || workspace.clear()).await;
+    let cleaned = blocking(CLEARING, move || workspace.clear()).await;
     match (installed, cleaned) {
         (Err(error), Err(left)) => Err(error.context(format!("{left:#}"))),
         (installed, cleaned) => installed.and(cleaned),
