@@ -1,6 +1,6 @@
-# Hooks run on commit unless they name a stage; Clippy and the layers run on push. CI (EVY Lint) runs
-# the commit hooks on every file, without the two cargo hooks, `rules` (EVY Rules) and gitleaks; EVY
-# Rules checks the layers too.
+# Hooks run on commit unless they name a stage; Clippy, the layers and the rules on every file run on
+# push. CI (EVY Lint) runs the commit hooks on every file, without the two cargo hooks, `rules` (EVY
+# Rules) and gitleaks; EVY Rules checks the layers and every file too.
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
 repos:
@@ -19,6 +19,14 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      # W3 and S2 compare the whole branch with its base, which scripts/lib/base-branch.sh finds.
+      - id: rules-all
+        name: rules on every file (docs/rules.md)
+        entry: scripts/rules.sh --all
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
       - id: cargo-clippy
         name: cargo clippy
         entry: scripts/clippy.sh

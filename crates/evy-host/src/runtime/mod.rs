@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::log::LogSink;
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.

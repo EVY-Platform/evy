@@ -282,40 +282,6 @@ fn edit_asked_about(
     call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
 }
 
-impl Audit {
-    fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
-        Audit {
-            kind: None,
-            category,
-            source,
-            verdict,
-            reason: Some(reason),
-            check: None,
-        }
-    }
-
-    /// A denial without a question: by the owner's own words when they prohibited it, else by
-    /// policy.
-    fn denied(category: Category, reason: AuditReason) -> Audit {
-        let source = match reason {
-            AuditReason::Policy(Reason::OwnerProhibited) => Source::OwnerRequest,
-            _ => Source::Policy,
-        };
-        Audit::decided(category, source, Verdict::Denied, reason)
-    }
-
-    fn prompted(check: &Check, verdict: Verdict) -> Audit {
-        Audit {
-            kind: Some(check.kind),
-            category: check.category.clone(),
-            source: Source::Prompt,
-            verdict,
-            reason: Some(AuditReason::Policy(check.reason)),
-            check: Some(check.source),
-        }
-    }
-}
-
 /// Opens the permission store and recovers it before the engine or its history reader sees it. A
 /// failure of either fails the start.
 pub(super) fn open_permissions(

@@ -22,7 +22,7 @@ use crate::config::{AcpSettings, Settings};
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");

@@ -1,0 +1,68 @@
+//! The data folder as the engine starts: created, and named by its real path.
+
+use anyhow::{Context as _, Result};
+
+use crate::config::{DataLayout, HostConfig};
+
+/// Creates the data folder and its folders, and names it in `config` by its real path from then
+/// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should
+/// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
+/// each workspace two names: the one EVY decides on, and the real one the runtimes work in and
+/// every open file reports, which EVY would then take for outside it.
+/// The folder may not exist before this, so it is created first.
+pub(super) fn create(config: &mut HostConfig) -> Result<DataLayout> {
+    config.data_dir = std::path::absolute(&config.data_dir)
+        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
+    config.layout().create_dirs()?;
+    config.data_dir = std::fs::canonicalize(&config.data_dir)
+        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
+    Ok(config.layout())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::RuntimeAdapter as _;
+    use crate::runtime::hermes::HermesAdapter;
+    use crate::runtime::pi::PiAdapter;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_data_folder_under_a_link_is_named_by_its_real_path() {
+        let names = &fixture()["linked_data_dir"];
+        let name = |key: &str| names[key].as_str().unwrap().to_owned();
+        let tmp = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = top.join(name("real"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, top.join(name("link"))).unwrap();
+        let named = top.join(name("link")).join(name("data_dir"));
+        let mut config = HostConfig::new(
+            "linked",
+            &named,
+            crate::runtime::browser::idle_target(&named),
+        );
+
+        let layout = create(&mut config).unwrap();
+        let data = real.join(name("data_dir"));
+        assert_eq!(config.data_dir, data);
+        assert_eq!(layout, config.layout());
+        for workspace in [layout.pi_workspace(), layout.hermes_workspace()] {
+            assert!(workspace.starts_with(&data), "{}", workspace.display());
+            assert_eq!(std::fs::canonicalize(&workspace).unwrap(), workspace);
+        }
+        let pi = PiAdapter::new(&config).describe();
+        let hermes = HermesAdapter::new(&config).describe();
+        assert_eq!(pi.session_cwd, layout.pi_workspace().display().to_string());
+        assert_eq!(
+            hermes.session_cwd,
+            layout.hermes_workspace().display().to_string()
+        );
+    }
+}

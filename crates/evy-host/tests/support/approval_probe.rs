@@ -33,7 +33,7 @@ use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::log::LogSink;
 use evy_host::runtime::endpoints::HookEndpoint;
-use evy_host::runtime::install::ProgressSink;
+use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::process::LeftRunning;
 use evy_host::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 use serde::Deserialize;

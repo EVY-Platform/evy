@@ -10,8 +10,9 @@
 #   file:line  <id>: <what is wrong>. Fix: <the right fix>. Not: <the tempting wrong fix>. See ...
 #
 # C2 and F2 read changed lines only: those that differ from the last commit (--files), the staged
-# ones (--staged), or those added since the merge base with <ref>, by default the remote's default
-# branch (--all).
+# ones (--staged), or those added since the merge base with <ref> (--all). By default <ref> is what
+# scripts/lib/base-branch.sh finds: $EVY_BASE, the branch this one is stacked on, or the remote's
+# default branch.
 #
 # W3 and S2 compare with that merge base too, so only --all checks them: the suppressions may not
 # grow in number, nor a file over 1,000 lines in length. On the default branch itself the merge base
@@ -133,7 +134,13 @@ check_growth() {
         }
         END {
             if (more <= 0) exit
-            for (kind in kinds) if (kinds[kind]) list = list (list == "" ? "" : ", ") kind " " (kinds[kind] > 0 ? "+" : "") kinds[kind]
+            # Sorted, because each awk walks `kinds` in an order of its own.
+            for (kind in kinds) {
+                if (!kinds[kind]) continue
+                for (i = ++n; i > 1 && sorted[i - 1] > kind; i--) sorted[i] = sorted[i - 1]
+                sorted[i] = kind
+            }
+            for (i = 1; i <= n; i++) list = list (i == 1 ? "" : ", ") sorted[i] " " (kinds[sorted[i]] > 0 ? "+" : "") kinds[sorted[i]]
             print where SEP line SEP "W3" SEP more " more suppression" (more > 1 ? "s" : "") " than the base (" list ")"
         }' "$TMP/names" "$TMP/base-counts" "$TMP/counts"
 }

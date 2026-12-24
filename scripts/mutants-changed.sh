@@ -4,8 +4,8 @@
 #
 #   scripts/mutants-changed.sh [--base <ref>] [--shard <k>/<n>] [--touched]
 #
-# <ref> is by default the remote's default branch; what differs from the merge base with it counts,
-# staged or not. --shard tests one part of the mutants, from 0/<n>. --touched only prints whether
+# <ref> is by default what scripts/lib/base-branch.sh finds; what differs from the merge base with it
+# counts, staged or not. --shard tests one part of the mutants, from 0/<n>. --touched only prints whether
 # the branch changes a file the mutants are made in, `true` or `false`, and needs no cargo.
 #
 # cargo-mutants works on a copy of the repository and builds in target/mutants, so the checkout is

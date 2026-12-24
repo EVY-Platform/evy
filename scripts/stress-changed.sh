@@ -3,8 +3,8 @@
 #
 #   scripts/stress-changed.sh [--base <ref>] [--profile <nextest profile>] [--print]
 #
-# <ref> is by default the remote's default branch; what differs from the merge base with it counts,
-# staged or not. A new file counts once git knows it (`git add`). --print shows the selection and
+# <ref> is by default what scripts/lib/base-branch.sh finds; what differs from the merge base with it
+# counts, staged or not. A new file counts once git knows it (`git add`). --print shows the selection and
 # runs nothing.
 #
 # A changed file selects tests like this:

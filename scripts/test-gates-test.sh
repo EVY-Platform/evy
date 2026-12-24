@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # A git hook that runs this must not point it at the real repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX CARGO_TARGET_DIR
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX CARGO_TARGET_DIR EVY_BASE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 TMP=$(mktemp -d)
@@ -144,6 +144,21 @@ for file in lib:tests bin/tool/main:tests engine:engine::tests; do
     selects "the inline module of $file" "((binary_id(=$id)) & test(/^${file#*:}::/))"
 done
 
+# On a branch stacked on another, only its own changes count, unless a base is named.
+fresh
+git checkout -q -b one
+echo '// changed' >>crates/a/tests/store.rs
+echo 'fn a() {}' >>crates/a/src/engine.rs
+commit one
+git update-ref refs/remotes/origin/one HEAD
+git checkout -q -b two
+echo '// changed' >>crates/a/tests/engine/turns.rs
+own="((binary_id(=a::engine)) & test(/^turns::/))"
+selects "a stacked branch" "$own"
+[ "$(scripts/mutants-changed.sh --touched)" = false ] || flunk "mutants takes the changes of the branch below"
+EVY_BASE=origin/main selects "a stacked branch with a base by name" "$own | (binary_id(=a::store))"
+[ "$(EVY_BASE=origin/main scripts/mutants-changed.sh --touched)" = true ] || flunk "mutants ignores EVY_BASE"
+
 # ran <what> <pattern>: what the script gave to `nextest run`.
 ran() {
     tests=$((tests + 1))
@@ -276,4 +291,4 @@ done
     echo "test-gates-test: $failures failures" >&2
     exit 1
 }
-echo "test-gates-test: $tests tests passed"
+echo "test-gates-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"

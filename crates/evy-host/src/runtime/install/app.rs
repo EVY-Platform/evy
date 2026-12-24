@@ -20,7 +20,7 @@ use serde::Deserialize;
 use super::{Installer, TOOLCHAIN, lock, remove_path};
 use crate::digest::sha256_hex;
 use crate::runtime::files::path_text;
-use crate::runtime::install::ProgressSink;
+use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process;
 
 #[derive(Debug, Deserialize)]

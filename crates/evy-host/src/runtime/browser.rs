@@ -24,7 +24,8 @@ use serde_json::Value;
 use crate::config::HostConfig;
 use crate::runtime::files::path_text;
 use crate::runtime::install::app::AppRecipe;
-use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan, ProgressSink};
+use crate::runtime::install::progress::ProgressSink;
+use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
 use crate::runtime::native_tools;
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");

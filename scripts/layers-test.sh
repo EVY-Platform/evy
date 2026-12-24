@@ -294,6 +294,34 @@ fresh
 desktop lib.rs 'mod view; use evy_host::api::Command; fn a() { view::draw() }'
 desktop view.rs 'use crate::App;'
 expect "L3 in another crate, with its root" "desktop/src/lib.rs:1 L3" "(lib -> view -> lib"
+# Each awk walks an array in an order of its own, so one crate could be right by chance.
+fresh
+want=""
+for n in 1 2 3 4 5 6 7 8; do
+    mkdir -p "crates/evy-x$n/src"
+    echo 'mod view; fn a() { view::draw() }' | tee "crates/evy-x$n/src/lib.rs" >"crates/evy-x$n/src/main.rs"
+    echo 'use crate::App;' >"crates/evy-x$n/src/view.rs"
+    want+="${want:+$'\n'}x$n/src/lib.rs:1 L3"
+done
+expect "L3 in crates with a library and a binary" "$want" "(lib -> view -> lib"
+fresh
+mkdir -p crates/evy-tool/src
+echo 'mod view; fn main() { view::draw() }' >crates/evy-tool/src/main.rs
+echo 'use crate::App;' >crates/evy-tool/src/view.rs
+expect "L3 in a crate with a binary only" "tool/src/main.rs:1 L3" "(lib -> view -> lib"
+fresh
+desktop lib.rs 'mod app; use evy_host::api::Command; fn a() { app::draw() }'
+desktop app.rs 'use crate::App;'
+layers '.cycles += [{crate: "evy-desktop", hub: "lib", modules: ["lib", "app"], edges: [], why: "a"}]'
+expect "L3 a listed cycle with the root" ""
+fresh
+mkdir crates/evy-host/src/bin
+host bin/tool.rs '#[cfg(test)]
+mod middle;'
+host bin/check.rs '#![cfg(test)]'
+host middle.rs 'use crate::high::High;'
+expect "a binary's test modules are not the library's" "host/src/middle.rs:1 L2
+host/src/middle.rs:1 L3"
 fresh
 host high/more.rs 'use super::High;'
 host high/mod.rs 'mod step; mod more; fn run() { step::go(); more::go() }'
@@ -422,4 +450,4 @@ done
     echo "layers-test: $failures failures" >&2
     exit 1
 }
-echo "layers-test: $tests tests passed"
+echo "layers-test: $tests tests passed with $(awk --version 2>&1 | sed -n 1p)"
