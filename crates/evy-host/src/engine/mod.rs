@@ -79,7 +79,7 @@ use crate::acp::TurnEvent;
 use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
-use crate::deps::{self, recipe::HostEnvironment};
+use crate::deps;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
@@ -134,15 +134,15 @@ pub struct Engine;
 
 impl Engine {
     /// Start with the real parts: `PiAdapter::new(&config)`,
-    /// `HermesAdapter::new(&config)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
+    /// `HermesAdapter::new(&config)`, `OllamaManager::for_host(..)`,
     /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        let parts = |config: &HostConfig, tools: &ToolServer, _: &Arc<Store>| {
-            (Self::real_parts(config, tools), ())
+        let parts = |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
+            Ok((EngineParts::real(config, tools, store)?, ()))
         };
         start_inner(config, parts).map(|(handle, ())| handle)
     }
@@ -150,7 +150,7 @@ impl Engine {
     /// [`Self::start`], with what a test reads of the engine.
     #[cfg(feature = "test-support")]
     pub fn start_observed(config: HostConfig) -> Result<(EngineHandle, Observed)> {
-        observed(config, Self::real_parts)
+        observed(config, EngineParts::real)
     }
 
     /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
@@ -160,31 +160,27 @@ impl Engine {
         config: HostConfig,
         wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools| {
-            let mut parts = Self::real_parts(config, tools);
+        observed(config, |config, tools, store| {
+            let mut parts = EngineParts::real(config, tools, store)?;
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
-            parts
+            Ok(parts)
         })
     }
 
     #[cfg(feature = "test-support")]
     pub fn start_observed_as(
         config: HostConfig,
-        owner: &HostEnvironment,
+        owner: &deps::recipe::HostEnvironment,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools| {
-            EngineParts::for_owner(config, tools, owner)
+        observed(config, |config, tools, store| {
+            EngineParts::for_owner(config, tools, store, owner)
         })
     }
 
-    fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        EngineParts::for_owner(config, tools, &HostEnvironment::from_process())
-    }
-
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _, _| (parts, ())).map(|(handle, ())| handle)
+        start_inner(config, |_, _, _| Ok((parts, ()))).map(|(handle, ())| handle)
     }
 
     /// [`Self::start_with`], with what a test reads of the engine.
@@ -193,20 +189,20 @@ impl Engine {
         config: HostConfig,
         parts: EngineParts,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |_, _| parts)
+        observed(config, |_, _, _| Ok(parts))
     }
 }
 
 #[cfg(feature = "test-support")]
 fn observed(
     config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed)> {
     start_inner(config, |config, tools, store| {
-        let mut parts = make_parts(config, tools);
+        let mut parts = make_parts(config, tools, store)?;
         let (projected, inputs) = mpsc::unbounded_channel();
         parts.hooks.projected = Some(projected);
-        (parts, Observed::of(store, tools, inputs))
+        Ok((parts, Observed::of(store, tools, inputs)))
     })
 }
 
@@ -248,7 +244,7 @@ fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Re
 /// reused. The rest of the start is [`Core::startup`], on the loop's task.
 fn start_inner<T>(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> (EngineParts, T),
+    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
 ) -> Result<(EngineHandle, T)> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
@@ -266,7 +262,7 @@ fn start_inner<T>(
     let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings, log.clone())
             .context("starting the host tool server")?;
-    let (parts, extra) = make_parts(&config, &tool_server, &store);
+    let (parts, extra) = make_parts(&config, &tool_server, &store)?;
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");

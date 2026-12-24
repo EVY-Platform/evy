@@ -71,7 +71,13 @@
     "step_timeout_ms": 1800000,
     "check_timeout_ms": 60000,
     "cleanup_timeout_ms": 30000,
-    "default_browser_timeout_ms": 5000
+    "default_browser_timeout_ms": 5000,
+    "server_timeout_ms": 120000,
+    "server_poll_ms": 500,
+    "server_settle_ms": 5000,
+    "retry_min_ms": 60000,
+    "retry_max_ms": 3600000,
+    "retry_multiplier": 2
   },
   "pi": {
     "stop_wait_ms": 5000,

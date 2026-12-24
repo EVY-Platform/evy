@@ -1,9 +1,11 @@
 {
   "purposes": {
+    "model_server": { "use": "ollama", "options": ["ollama"] },
     "agent_runtime": { "options": ["pi", "hermes"] },
     "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] }
   },
   "tools": {
+    "ollama": { "label": "Ollama", "provider": "system", "spec": "config/install/ollama.json" },
     "pi": { "label": "Pi", "provider": "recipe", "spec": "config/runtimes/pi/install.json" },
     "hermes": { "label": "Hermes", "provider": "recipe", "spec": "config/runtimes/hermes/install.json" },
     "chrome-devtools-mcp": {

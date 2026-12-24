@@ -9,9 +9,7 @@
     "expected": [
       "/custom/ollama",
       "/p1/ollama",
-      "/p2/ollama",
-      "/opt/homebrew/bin/ollama",
-      "/usr/local/bin/ollama"
+      "/p2/ollama"
     ]
   },
   "real": {
@@ -190,11 +188,7 @@
   },
   "serve": {
     "binary": "ollama",
-    "missing": [
-      "nope/ollama",
-      "no/ollama",
-      "missing/ollama"
-    ],
+    "missing": "missing/ollama",
     "spawned": "spawned",
     "spawned_tmp": "spawned.tmp",
     "mode": "755",

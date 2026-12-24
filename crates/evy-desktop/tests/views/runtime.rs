@@ -5,8 +5,8 @@ use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    ClassifierStatus, Command, MissedSchedule, PromptRefusal, RuntimeState, SwitchStatus,
-    SwitchStep,
+    ClassifierStatus, Command, MissedSchedule, ModelState, PromptRefusal, RuntimeState,
+    SwitchStatus, SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
@@ -84,6 +84,22 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.sent_in_new_chat(), ["draft"]);
+}
+
+#[gpui::test]
+fn the_status_line_says_what_an_ollama_install_does(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    fx.set_snapshot(|s| {
+        s.model.state = ModelState::Installing {
+            step: "downloading".into(),
+        };
+    });
+    cx.run_until_parked();
+    let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
+    assert!(
+        status.starts_with("Installing Ollama · downloading"),
+        "{status}"
+    );
 }
 
 #[gpui::test]

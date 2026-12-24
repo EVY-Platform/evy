@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, VecDeque};
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::Feature;
 use evy_host::api::{
-    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
-    ScheduleRank, SwitchStep,
+    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, PurposeView,
+    RuntimeState, ScheduleRank, SwitchStep,
 };
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::{Connectivity, NetworkInterface};
@@ -339,15 +339,12 @@ impl DebugPanel {
             .into_any_element()
     }
 
-    /// Each purpose with its tool and the versions EVY pins of it.
+    /// Each purpose with its tool.
     fn tools_section(&self) -> gpui::Div {
         let ui = self.settings;
         let rows = match self.snapshot.purposes() {
             Ok(purposes) => (purposes.into_iter())
-                .map(|p| {
-                    let tool = format!("{} · pinned {}", p.tool, version_list(&p.pinned));
-                    kv(ui, p.purpose.replace('_', " "), tool)
-                })
+                .map(|p| kv(ui, p.purpose.replace('_', " "), tool_line(&p)))
                 .collect(),
             Err(e) => vec![kv_colored(
                 ui,
@@ -365,6 +362,7 @@ impl DebugPanel {
         let m = &self.snapshot.model;
         let (state, color) = match &m.state {
             ModelState::Checking => ("checking".to_string(), t.palette.yellow),
+            ModelState::Installing { step } => (format!("installing: {step}"), t.palette.yellow),
             ModelState::Starting => ("starting".into(), t.palette.yellow),
             ModelState::Pulling {
                 status,
@@ -750,6 +748,16 @@ fn feature_names(features: &[Feature]) -> String {
 }
 
 /// `pi 1.8.0, pi-acp 47dacdf9`.
+/// The tool of a purpose, its versions and who installed it.
+fn tool_line(purpose: &PurposeView) -> String {
+    let line = format!("{} · {}", purpose.tool, version_list(&purpose.versions));
+    match purpose.installed_by_evy {
+        Some(true) => format!("{line} · installed by EVY"),
+        Some(false) => format!("{line} · found on this computer"),
+        None => line,
+    }
+}
+
 fn version_list(versions: &BTreeMap<String, String>) -> String {
     let versions: Vec<String> = (versions.iter())
         .map(|(part, version)| format!("{part} {version}"))
@@ -836,4 +844,26 @@ fn kv_mono(
             .text_color(t.palette.secondary_foreground)
             .child(value.into()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_is_shown_with_its_version_and_who_installed_it() {
+        let mut ollama = PurposeView {
+            purpose: "model_server",
+            tool: "Ollama".to_owned(),
+            versions: BTreeMap::from([("ollama".to_owned(), "0.40.25".to_owned())]),
+            installed_by_evy: Some(true),
+        };
+        let version = "Ollama · ollama 0.40.25";
+        assert_eq!(tool_line(&ollama), format!("{version} · installed by EVY"));
+        ollama.installed_by_evy = Some(false);
+        let found = tool_line(&ollama);
+        assert_eq!(found, format!("{version} · found on this computer"));
+        ollama.installed_by_evy = None;
+        assert_eq!(tool_line(&ollama), version);
+    }
 }

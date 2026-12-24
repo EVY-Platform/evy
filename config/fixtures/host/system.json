@@ -1,0 +1,69 @@
+{
+  "official": "https://ollama.com",
+  "bind": "127.0.0.1:0",
+  "downloads": {
+    "macos": "/download/Ollama-darwin.zip",
+    "linux": "/install.sh"
+  },
+  "version": "0.40.25",
+  "context": "65536",
+  "mac_app": "Applications/Ollama.app/Contents/Resources/ollama",
+  "server_poll_ms": 10,
+  "server_settle_ms": 150,
+  "tools": {
+    "macos": {
+      "usr/bin/ditto": "mkdir -p \"$4/Ollama.app/Contents/Resources\" && cp \"$3\" \"$4/Ollama.app/Contents/Resources/ollama\"",
+      "usr/bin/codesign": "exit 0",
+      "bin/mv": "exec mv \"$@\"",
+      "bin/launchctl": "exit 0",
+      "usr/bin/open": "touch '{root}/up'"
+    },
+    "linux": {
+      "usr/bin/pkexec": "mkdir -p '{root}/usr/local/bin' && cp \"$1\" '{root}/usr/local/bin/ollama' && touch '{root}/up'"
+    }
+  },
+  "steps": {
+    "macos": [
+      "downloading",
+      "unpacking",
+      "checking its signature",
+      "moving it to Applications",
+      "setting its context size",
+      "opening it",
+      "waiting for it to start"
+    ],
+    "linux": [
+      "preparing",
+      "installing, once an administrator's password is entered",
+      "waiting for it to start"
+    ]
+  },
+  "signature": {
+    "required": "exists and certificate leaf[subject.OU] = \"3MU9H2V9Y9\"",
+    "refused": "echo 'Ollama.app: code object is not signed at all' >&2; exit 1",
+    "checked": "exec /usr/bin/codesign \"$@\"",
+    "unsigned": "mkdir -p \"$4/Ollama.app/Contents/MacOS\" && cp \"$3\" \"$4/Ollama.app/Contents/MacOS/Ollama\"",
+    "signed_by_another": "mkdir -p \"$4\" && cp /bin/ls \"$4/Ollama.app\""
+  },
+  "osascript": {
+    "asks": "shift 14; chmod u+w '{root}/Applications' && exec \"$@\"",
+    "closed": "echo '6:23: execution error: User cancelled. (-128)' >&2; exit 1",
+    "unavailable": "echo '6:23: execution error: No user interaction allowed. (-1713)' >&2; exit 1"
+  },
+  "pkexec": {
+    "closed": "echo 'Error executing command as another user: Request dismissed' >&2; exit 126",
+    "unavailable": "echo 'Error getting authority' >&2; exit 127",
+    "reads_input": "cat > '{root}/input'; touch '{root}/up'; mkdir -p '{root}/usr/local/bin'; touch '{root}/usr/local/bin/ollama'"
+  },
+  "script": {
+    "borrowed": ["sh", "mktemp", "rm", "mkdir", "cp", "cat"],
+    "tools": {
+      "zstd": "exit 0",
+      "curl": "for last; do :; done; [ \"$5\" = \"--output\" ] && [ \"$last\" = \"$INSTALLER\" ] && cp '{root}/installer' \"$6\"",
+      "systemctl": "exit 0",
+      "apt-get": "exit 0"
+    },
+    "installer": "echo \"installer $PATH\" >> '{root}/calls'; cat '{root}/settings/evy.conf' > '{root}/seen'",
+    "conf": "[Service]\nEnvironment=\"OLLAMA_CONTEXT_LENGTH=65536\"\n"
+  }
+}

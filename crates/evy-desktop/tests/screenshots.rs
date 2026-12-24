@@ -21,6 +21,7 @@ use evy_host::api::{
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
     PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
+use evy_host::deps::provider::Source;
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::HostRankSample;
@@ -387,6 +388,7 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     s.runtime.started_at_ms = Some(now - 14 * 60_000);
     s.model.managed = true;
     s.model.version = Some("0.40.21".into());
+    s.model.source = Some(Source::Found);
     s.model.loaded = true;
     s.model.runner = Some("mlx".into());
     s.model.context_length = Some(65_536);

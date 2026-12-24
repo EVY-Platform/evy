@@ -86,7 +86,6 @@ pub(crate) struct ModelResource {
     pub context: ContextResource,
     pub binary: OllamaBinaryResource,
     pub use_proxy: bool,
-    pub not_installed: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,8 +109,6 @@ pub(crate) struct ContextResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
     pub executable: String,
-    /// Directories searched after `EVY_OLLAMA` and `PATH`, in order.
-    pub install_dirs: Vec<PathBuf>,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,

@@ -1,0 +1,225 @@
+//! A folder that stands for a computer without Ollama, with stand-ins for the system commands an
+//! install runs and a local server in the place of the official site: `config/fixtures/host/system.json`.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse as _, Response};
+use evy_contracts::FILES;
+use evy_test_support::environment;
+
+use super::*;
+use crate::config::Settings;
+use crate::config::timing::millis;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Fixture {
+    official: String,
+    bind: String,
+    downloads: PerOs<String>,
+    pub(super) version: String,
+    pub(super) context: String,
+    pub(super) mac_app: String,
+    #[serde(rename = "server_poll_ms", deserialize_with = "millis")]
+    server_poll: Duration,
+    #[serde(rename = "server_settle_ms", deserialize_with = "millis")]
+    server_settle: Duration,
+    /// By path in the computer: what the stand-in does, after it notes its arguments.
+    tools: PerOs<BTreeMap<String, String>>,
+    pub(super) steps: PerOs<Vec<String>>,
+    /// What it has to be `required` of. For `codesign`: `refused`, or `checked` by the real one. For
+    /// `ditto`: what it unpacks then.
+    pub(super) signature: BTreeMap<String, String>,
+    pub(super) osascript: BTreeMap<String, String>,
+    pub(super) pkexec: BTreeMap<String, String>,
+    pub(super) script: Script,
+}
+
+/// The computer on which `evy-install-ollama` itself runs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Script {
+    /// Real programs it finds on its `PATH`.
+    pub(super) borrowed: Vec<String>,
+    pub(super) tools: BTreeMap<String, String>,
+    pub(super) installer: String,
+    pub(super) conf: String,
+}
+
+pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../config/fixtures/host/system.json"
+    ))
+    .unwrap()
+});
+
+const OLLAMA: &str = "ollama";
+
+/// What the official site serves here, and so what the installed program holds.
+pub(super) const PROGRAM: &str = "the program from the official site";
+
+#[derive(Default)]
+pub(super) struct Site {
+    /// The paths asked for, the version checks aside.
+    pub(super) asked: Mutex<Vec<String>>,
+    /// Serves no download any more.
+    pub(super) gone: AtomicBool,
+    /// Whether the installed server answers its next checks. Then it does once it was started.
+    pub(super) answers: Mutex<VecDeque<bool>>,
+    pub(super) silent_at: Mutex<Option<Instant>>,
+    up: PathBuf,
+}
+
+async fn answer(State(site): State<Arc<Site>>, uri: Uri) -> Response {
+    let path = uri.path().to_owned();
+    if path != evy_contracts::OLLAMA.paths.version {
+        site.asked.lock().unwrap().push(path.clone());
+        let known = Os::ALL.map(|os| FX.downloads.get(os).clone());
+        return if known.contains(&path) && !site.gone.load(Ordering::SeqCst) {
+            PROGRAM.into_response()
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        };
+    }
+    let next = site.answers.lock().unwrap().pop_front();
+    if next.unwrap_or_else(|| site.up.exists()) {
+        return axum::Json(serde_json::json!({ "version": FX.version })).into_response();
+    }
+    *site.silent_at.lock().unwrap() = Some(Instant::now());
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+pub(crate) struct Computer {
+    folder: tempfile::TempDir,
+    os: Os,
+    pub(super) site: Arc<Site>,
+    server: String,
+}
+
+impl Computer {
+    pub(crate) async fn new(os: Os) -> Computer {
+        let folder = tempfile::tempdir().unwrap();
+        let site = Arc::new(Site {
+            up: folder.path().join("up"),
+            ..Site::default()
+        });
+        let listener = tokio::net::TcpListener::bind(&FX.bind).await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(answer).with_state(site.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let computer = Computer {
+            folder,
+            os,
+            site,
+            server,
+        };
+        std::fs::create_dir(computer.path("Applications")).unwrap();
+        for (path, script) in FX.tools.get(os) {
+            computer.put_tool(path, script);
+        }
+        computer
+    }
+
+    pub(crate) fn path(&self, below: &str) -> PathBuf {
+        self.folder.path().join(below)
+    }
+
+    /// Exists once the installed server was started.
+    pub(crate) fn up(&self) -> PathBuf {
+        self.site.up.clone()
+    }
+
+    /// The program `path`, which notes its arguments and then runs `script`.
+    pub(super) fn put_tool(&self, path: &str, script: &str) {
+        let file = self.path(path);
+        let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+        let script = fill(
+            &format!("#!/bin/sh\necho \"{name} $*\" >> '{{root}}/calls'\n{script}\n"),
+            &[("root", path_text(self.folder.path()).unwrap())],
+        );
+        write_atomic_executable(&file, script.as_bytes()).unwrap();
+    }
+
+    pub(super) fn put_file(&self, path: &str) -> PathBuf {
+        let file = self.path(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        file
+    }
+
+    /// The commands that ran, in order, each with its arguments.
+    pub(super) fn calls(&self) -> Vec<String> {
+        match std::fs::read_to_string(self.path("calls")) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn restrict_applications(&self) {
+        let mode = std::fs::Permissions::from_mode(FILES.private_dir_mode & !0o222);
+        std::fs::set_permissions(self.path("Applications"), mode).unwrap();
+    }
+
+    /// The packaged spec, with this computer's server in the place of the official site.
+    fn spec() -> &'static str {
+        let (_, text) = crate::deps::SPECS[0];
+        text
+    }
+
+    pub(super) fn tool_with(
+        &self,
+        candidates: Vec<PathBuf>,
+        settings: InstallSettings,
+    ) -> SystemTool {
+        let text = Self::spec();
+        let official = format!("{}{}", FX.official, FX.downloads.get(self.os));
+        assert!(text.contains(&official), "{official} is not installed from");
+        let text = text.replace(&FX.official, &self.server);
+        assert!(
+            !text.contains("https://"),
+            "a test may not leave this machine"
+        );
+        let place = Place {
+            os: self.os,
+            root: Some(self.folder.path().to_owned()),
+            work: self.path("work"),
+            candidates,
+            values: [
+                ("server", self.server.as_str()),
+                ("context", &FX.context),
+                (
+                    "context_variable",
+                    Settings::defaults().model().context_variable(),
+                ),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .to_vec(),
+            settings,
+            host: HostEnvironment::from_vars([("PATH".into(), environment::search_path())]),
+        };
+        SystemTool::new(OLLAMA, SystemSpec::parse(&text).unwrap(), place)
+    }
+
+    /// Ollama on this computer, found nowhere but in the spec's own places.
+    pub(crate) fn tool(&self) -> SystemTool {
+        self.tool_with(Vec::new(), quick())
+    }
+}
+
+/// The packaged settings, with a server that settles soon.
+pub(super) fn quick() -> InstallSettings {
+    let settings = Settings::defaults_with(|o| {
+        o.timing.install.server_poll = FX.server_poll;
+        o.timing.install.server_settle = FX.server_settle;
+    });
+    *settings.unwrap().install()
+}

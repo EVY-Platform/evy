@@ -22,7 +22,10 @@ use crate::config::timing::millis;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
+mod installs;
 mod shutdown;
+
+use installs::manager;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -193,7 +196,7 @@ struct OtherModelPull {
 #[serde(deny_unknown_fields)]
 struct Serve {
     binary: String,
-    missing: [String; 3],
+    missing: String,
     spawned: String,
     spawned_tmp: String,
     /// Octal permission bits.
@@ -247,10 +250,9 @@ fn host_config_follows_the_settings() {
     assert_eq!(&c.origin, settings.model().ollama());
     assert_eq!(c.context_length, settings.model().ollama_context());
     assert_eq!(c.log_path, FX.log_path);
-    assert_eq!(c.binary_candidates, settings.model().binary_candidates());
 }
 
-/// `EVY_OLLAMA` comes first, then `PATH`, then the packaged locations.
+/// `EVY_OLLAMA` comes first, then `PATH`.
 #[test]
 fn binary_candidates_follow_the_environment() {
     let lookup = &FX.binary_lookup;
@@ -310,20 +312,6 @@ fn model_names_and_endpoints() {
             case.url
         );
     }
-}
-
-#[test]
-fn binary_lookup_takes_the_first_existing_file() {
-    let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().join(&FX.serve.binary);
-    std::fs::write(&real, "").unwrap();
-    let missing = tmp.path().join(&FX.serve.missing[0]);
-    // A directory named `ollama` is not a binary.
-    let directory = tmp.path().to_path_buf();
-    assert_eq!(
-        locate_binary(&[directory, missing, real.clone()]),
-        Some(real)
-    );
 }
 
 #[derive(Default)]
@@ -464,10 +452,6 @@ fn dead_addr() -> std::net::SocketAddr {
     l.local_addr().unwrap()
 }
 
-fn dead_endpoint() -> String {
-    endpoint_at(&FX.fake_ollama.endpoint, dead_addr())
-}
-
 fn pull_body(model: &str) -> Value {
     json!({"model": model, "stream": FX.fake_ollama.pull_request_stream})
 }
@@ -478,7 +462,6 @@ fn test_config(endpoint: &str, dir: &Path) -> OllamaConfig {
     let t = &FX.timing;
     OllamaConfig {
         origin: origin(endpoint),
-        binary_candidates: Vec::new(),
         timing: ModelTiming {
             poll_interval: t.poll_interval,
             start_timeout: t.start_timeout,
@@ -497,7 +480,6 @@ fn scaled_config(
     let settings = Settings::defaults_with(adjust).unwrap();
     OllamaConfig {
         origin: origin(endpoint),
-        binary_candidates: Vec::new(),
         ..OllamaConfig::for_host(&settings, &DataLayout::new(dir))
     }
 }
@@ -555,7 +537,7 @@ async fn detects_a_running_ollama_and_polls_ps() {
     let fake = Arc::new(fake_with_model());
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
     m.start(LogSink::discard());
 
     let f = &FX.fake_ollama;
@@ -598,9 +580,13 @@ async fn missing_model_is_pulled_with_progress_that_outlasts_the_idle_timeout() 
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(scaled_config(&endpoint, tmp.path(), |o| {
-        o.timing.model.pull_idle_timeout = scenario.idle_timeout;
-    }));
+    let m = manager(
+        scaled_config(&endpoint, tmp.path(), |o| {
+            o.timing.model.pull_idle_timeout = scenario.idle_timeout;
+        }),
+        tmp.path(),
+        Vec::new(),
+    );
     let states = record_states(&m);
     let (log, mut log_rx) = LogSink::channel();
     let started = Instant::now();
@@ -652,7 +638,7 @@ async fn a_failed_pull_is_reported() {
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
     let states = record_states(&m);
     let (log, mut log_rx) = LogSink::channel();
     m.start(log);
@@ -706,7 +692,7 @@ async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
         let config = test_config(&endpoint, tmp.path());
         let idle = FX.timing.pull_idle_timeout;
         assert_eq!(config.timing.pull_idle_timeout, idle);
-        let m = OllamaManager::new(config);
+        let m = manager(config, tmp.path(), Vec::new());
         let started = Instant::now();
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
@@ -729,22 +715,6 @@ async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
 }
 
 #[tokio::test]
-async fn unreachable_and_no_binary_is_not_installed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut config = test_config(&dead_endpoint(), tmp.path());
-    config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[1])];
-    let m = OllamaManager::new(config);
-    m.start(LogSink::discard());
-    let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-    assert_eq!(
-        s.state,
-        ModelState::Failed(defaults().model().not_installed().into())
-    );
-    assert!(!s.managed);
-    m.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
     let tmp = tempfile::tempdir().unwrap();
     let scenario = &FX.pulls.other_model;
@@ -761,7 +731,7 @@ async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
     let endpoint = serve(fake.clone()).await;
     let mut config = test_config(&endpoint, tmp.path());
     config.model = other.to_owned();
-    let m = OllamaManager::new(config);
+    let m = manager(config, tmp.path(), Vec::new());
     assert_eq!(m.status().borrow().model, other);
     assert_eq!(m.status().borrow().endpoint, endpoint);
     m.start(LogSink::discard());
@@ -778,10 +748,9 @@ async fn an_unreachable_external_origin_is_never_started() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
     let dead = endpoint_at(&FX.fake_ollama.external_endpoint, dead_addr());
-    let mut config = test_config(&dead, tmp.path());
+    let config = test_config(&dead, tmp.path());
     assert_eq!(config.origin.management(), OllamaManagement::External);
-    config.binary_candidates = vec![bin];
-    let m = OllamaManager::new(config);
+    let m = manager(config, tmp.path(), vec![bin]);
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     let ModelState::Failed(message) = s.state else {
@@ -807,7 +776,7 @@ async fn an_external_origin_without_the_model_is_never_pulled_into() {
     let tmp = tempfile::tempdir().unwrap();
     let mut config = test_config(&endpoint, tmp.path());
     config.origin = OllamaOrigin::external_for_tests(config.origin.url().clone());
-    let m = OllamaManager::new(config);
+    let m = manager(config, tmp.path(), Vec::new());
     m.start(LogSink::discard());
     let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
     let ModelState::Failed(message) = s.state else {
@@ -850,9 +819,12 @@ async fn spawns_a_detached_serve_with_the_context_length() {
     };
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(Arc::new(fake)).await;
-    let mut config = test_config(&endpoint, tmp.path());
-    config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[2]), bin];
-    let m = OllamaManager::new(config);
+    let config = test_config(&endpoint, tmp.path());
+    let m = manager(
+        config,
+        tmp.path(),
+        vec![tmp.path().join(&FX.serve.missing), bin],
+    );
     let states = record_states(&m);
     m.start(LogSink::discard());
 
@@ -893,9 +865,8 @@ async fn a_started_serve_stays_managed_across_failed_pulls_until_it_exits() {
     fake.tags.lock().unwrap().clear();
     let fake = Arc::new(fake);
     let endpoint = serve(fake.clone()).await;
-    let mut config = test_config(&endpoint, tmp.path());
-    config.binary_candidates = vec![bin];
-    let m = OllamaManager::new(config);
+    let config = test_config(&endpoint, tmp.path());
+    let m = manager(config, tmp.path(), vec![bin]);
     let (log, mut log_rx) = LogSink::channel();
     m.start(log);
 
@@ -942,9 +913,8 @@ async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
     };
     let endpoint = serve(Arc::new(fake)).await;
     let mut config = test_config(&endpoint, tmp.path());
-    config.binary_candidates = vec![bin];
     config.timing.start_timeout = FX.timing.short_start_timeout;
-    let m = OllamaManager::new(config);
+    let m = manager(config, tmp.path(), vec![bin]);
     m.start(LogSink::discard());
 
     // Only the failed pull: a serve too slow to start is `Failed` too, and not managed.
@@ -985,9 +955,8 @@ async fn losing_the_start_race_finds_the_winner() {
     let fake = Arc::new(fake_with_model());
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(fake.clone()).await;
-    let mut config = test_config(&endpoint, tmp.path());
-    config.binary_candidates = vec![bin];
-    let m = OllamaManager::new(config);
+    let config = test_config(&endpoint, tmp.path());
+    let m = manager(config, tmp.path(), vec![bin]);
     m.start(LogSink::discard());
 
     wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
@@ -1009,14 +978,13 @@ async fn a_serve_that_answers_late_is_found_by_polls_a_start_poll_apart() {
     let fake = Arc::new(fake_with_model());
     fake.up.store(false, Ordering::SeqCst);
     let endpoint = serve(fake.clone()).await;
-    let mut config = scaled_config(&endpoint, tmp.path(), |o| {
+    let config = scaled_config(&endpoint, tmp.path(), |o| {
         o.timing.model.start_poll = slow.start_poll;
         o.timing.model.start_timeout = slow.start_timeout;
     });
     assert_eq!(config.timing.start_poll, slow.start_poll);
     assert_eq!(config.timing.start_timeout, slow.start_timeout);
-    config.binary_candidates = vec![bin];
-    let m = OllamaManager::new(config);
+    let m = manager(config, tmp.path(), vec![bin]);
     m.start(LogSink::discard());
 
     serve_spawned(tmp.path()).await;
@@ -1043,7 +1011,7 @@ async fn ollama_going_away_leaves_ready_and_recovers() {
     *fake.ps.lock().unwrap() = loaded_ps(context);
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), Vec::new());
     m.start(LogSink::discard());
     wait_for(&m, "loaded", |s| s.loaded && s.state == ModelState::Ready).await;
 

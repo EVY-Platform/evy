@@ -1,21 +1,25 @@
 //! Local model manager: the shared Ollama service.
 //!
 //! Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it. A
-//! **local** Ollama (loopback, http) that is not running is started, and a missing model is pulled
-//! into it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into
-//! or follows a redirect away from it; an unreachable service or a missing model is reported.
+//! **local** Ollama (loopback, http) that is not running is started, and installed first when it is
+//! nowhere on this computer (`install.rs`). A missing model is pulled into it. Any other origin is
+//! **externally managed**: probed only. EVY never spawns, pulls into or follows a redirect away
+//! from it; an unreachable service or a missing model is reported.
 //!
 //! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
 //! (checked against Ollama 0.40.21).
 
+mod install;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
+use evy_contracts::os::Os;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
@@ -25,8 +29,14 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::config::{Component, DataLayout, ModelTiming, Settings};
+use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
+use crate::deps::provider::{Resolved, Source};
+use crate::deps::recipe::HostEnvironment;
+use crate::deps::system::{Place, SystemTool};
+use crate::deps::{self, Purpose};
 use crate::log::LogSink;
+use crate::store::Store;
+use install::{Installs, ServerTool};
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
@@ -42,16 +52,13 @@ pub trait ModelManager: Send + Sync {
     async fn shutdown(&self);
 }
 
-/// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server and clear
-/// `binary_candidates` so no real Ollama is ever spawned.
+/// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server.
 #[derive(Clone, Debug)]
 pub struct OllamaConfig {
     pub origin: OllamaOrigin,
     pub model: String,
     /// Sent to a spawned `ollama serve` (as [`OllamaConfig::context_variable`]).
     pub context_length: u64,
-    /// Tried in order when a local Ollama is not running; the first existing file wins.
-    pub binary_candidates: Vec<PathBuf>,
     /// stdout/stderr of a spawned `ollama serve`.
     pub log_path: PathBuf,
     /// `timing.pull_idle_timeout` is the HTTP client's read timeout: a pull that receives nothing
@@ -62,7 +69,6 @@ pub struct OllamaConfig {
     pub context_variable: String,
     pub host_variable: String,
     pub use_proxy: bool,
-    pub not_installed: String,
 }
 
 impl OllamaConfig {
@@ -72,38 +78,87 @@ impl OllamaConfig {
             origin: m.ollama().clone(),
             model: m.id().to_owned(),
             context_length: m.ollama_context(),
-            binary_candidates: m.binary_candidates().to_vec(),
             log_path: layout.ollama_log(),
             timing: m.timing(),
             serve_args: m.serve_args().to_vec(),
             context_variable: m.context_variable().to_owned(),
             host_variable: m.host_variable().to_owned(),
             use_proxy: m.use_proxy(),
-            not_installed: m.not_installed().to_owned(),
         }
     }
 
     pub fn endpoint(&self) -> String {
         self.origin.base()
     }
+
+    /// What `config/install/ollama.json` may name.
+    fn install_values(&self) -> Vec<(String, String)> {
+        vec![
+            ("server".to_owned(), self.endpoint()),
+            ("context".to_owned(), self.context_length.to_string()),
+            ("context_variable".to_owned(), self.context_variable.clone()),
+        ]
+    }
 }
 
-fn locate_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|p| p.is_file()).cloned()
+impl ServerTool {
+    /// The model server `config/dependencies.json` names, on the computer `config` is for.
+    fn for_host(
+        config: &HostConfig,
+        ollama: &OllamaConfig,
+        owner: &HostEnvironment,
+        store: Arc<Store>,
+    ) -> Result<ServerTool> {
+        let registry = deps::registry()?;
+        let name = (registry.chosen(Purpose::ModelServer)).context("no model server is chosen")?;
+        let spec = registry.system(name)?;
+        let messages = spec.messages.clone();
+        let settings = *config.settings.install();
+        let place = Place {
+            os: Os::current()?,
+            root: config.install_home.clone(),
+            work: config.layout().system_install_dir(name),
+            candidates: config.settings.model().binary_candidates().to_vec(),
+            values: ollama.install_values(),
+            settings,
+            host: owner.clone(),
+        };
+        Ok(ServerTool {
+            name: name.to_owned(),
+            provider: Arc::new(SystemTool::new(name, spec.clone(), place)),
+            store,
+            messages,
+            settings,
+        })
+    }
 }
 
 #[derive(Debug)]
 pub struct OllamaManager {
     config: OllamaConfig,
+    tool: ServerTool,
     tx: watch::Sender<ModelStatus>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl OllamaManager {
-    pub fn new(config: OllamaConfig) -> Self {
+    /// The manager of the host `config` is for, which installs programs for `owner` and remembers
+    /// them in `store`.
+    pub fn for_host(
+        config: &HostConfig,
+        owner: &HostEnvironment,
+        store: Arc<Store>,
+    ) -> Result<Self> {
+        let ollama = OllamaConfig::for_host(&config.settings, &config.layout());
+        let tool = ServerTool::for_host(config, &ollama, owner, store)?;
+        Ok(OllamaManager::new(ollama, tool))
+    }
+
+    fn new(config: OllamaConfig, tool: ServerTool) -> Self {
         let status = ModelStatus::new(&config.origin, config.model.clone());
         OllamaManager {
             config,
+            tool,
             tx: watch::Sender::new(status),
             task: Mutex::new(None),
         }
@@ -120,6 +175,7 @@ impl ModelManager for OllamaManager {
         }
         let worker = Worker {
             config: self.config.clone(),
+            installs: Installs::new(self.tool.clone()),
             tx: self.tx.clone(),
             log,
             http: http_client(&self.config),
@@ -183,6 +239,7 @@ fn http_client(config: &OllamaConfig) -> reqwest::Client {
 
 struct Worker {
     config: OllamaConfig,
+    installs: Installs,
     tx: watch::Sender<ModelStatus>,
     log: LogSink,
     http: reqwest::Client,
@@ -274,7 +331,7 @@ impl Worker {
         // anything below can fail.
         let managed = self.owns_ollama();
         self.update(|s| s.managed = managed);
-        match self.version().await {
+        let (version, source) = match self.version().await {
             Ok(version) => {
                 if first {
                     self.log.info(
@@ -282,60 +339,27 @@ impl Worker {
                         format!("Ollama {version} is running at {}", self.config.endpoint()),
                     );
                 }
-                let managed = self.owns_ollama();
-                self.update(|s| {
-                    s.version = Some(version);
-                    s.managed = managed;
-                });
+                let here = !self.external();
+                (version, here.then(|| self.installs.running()).transpose()?)
+            }
+            // Never start or reconfigure a service EVY does not manage.
+            Err(err) if self.external() => {
+                return Err(format!(
+                    "Ollama at {} is unavailable: {err:#}",
+                    self.config.endpoint()
+                ));
             }
             Err(err) => {
-                if self.external() {
-                    // Never start or reconfigure a service EVY does not manage.
-                    return Err(format!(
-                        "Ollama at {} is unavailable: {err:#}",
-                        self.config.endpoint()
-                    ));
-                }
-                let Some(binary) = locate_binary(&self.config.binary_candidates) else {
-                    return Err(self.config.not_installed.clone());
-                };
-                self.log.info(
-                    Component::Model,
-                    format!(
-                        "Ollama is not answering ({err:#}); starting {} serve",
-                        binary.display()
-                    ),
-                );
-                self.update(|s| s.state = ModelState::Starting);
-                let mut child = spawn_serve(&self.config, &binary)
-                    .map_err(|e| format!("Could not start Ollama: {e:#}"))?;
-                let version = self.wait_for_version(&mut child).await?;
-                // Ours only if our `serve` is still alive; a loser of a start race exits on bind.
-                let ours = matches!(child.try_wait(), Ok(None));
-                if ours {
-                    self.log.info(
-                        Component::Model,
-                        format!(
-                            "started Ollama {version} (pid {}, context {}, log {})",
-                            child.id().unwrap_or_default(),
-                            self.config.context_length,
-                            self.config.log_path.display()
-                        ),
-                    );
-                    self.child = Some(child);
-                } else {
-                    self.log.info(
-                        Component::Model,
-                        format!("using Ollama {version} started by someone else"),
-                    );
-                }
-                let managed = self.owns_ollama();
-                self.update(|s| {
-                    s.version = Some(version);
-                    s.managed = managed;
-                });
+                let (version, source) = self.bring_server(&err).await?;
+                (version, Some(source))
             }
-        }
+        };
+        let managed = self.owns_ollama();
+        self.update(|s| {
+            s.version = Some(version);
+            s.managed = managed;
+            s.source = source;
+        });
         self.ensure_model().await?;
         let runner = self.tag_runner.clone();
         self.update(|s| {
@@ -345,6 +369,63 @@ impl Worker {
             }
         });
         Ok(())
+    }
+
+    /// Starts the Ollama of this computer, installed first when there is none, and returns its version
+    /// and who installed it. `err` says why no server answers.
+    async fn bring_server(&mut self, err: &anyhow::Error) -> Result<(String, Source), String> {
+        let program = self.installs.program(&self.tx, &self.log).await?;
+        let version = match &program.version {
+            Some(version) => {
+                let endpoint = self.config.endpoint();
+                self.log.info(
+                    Component::Model,
+                    format!("installed Ollama {version}, which answers at {endpoint}"),
+                );
+                version.clone()
+            }
+            None => self.serve(&program.program, err).await?,
+        };
+        let source = self.installs.remember(Resolved {
+            version: Some(version.clone()),
+            ..program
+        })?;
+        Ok((version, source))
+    }
+
+    /// Starts `<binary> serve` and returns the version of the server that then answers.
+    async fn serve(&mut self, binary: &Path, err: &anyhow::Error) -> Result<String, String> {
+        self.log.info(
+            Component::Model,
+            format!(
+                "Ollama is not answering ({err:#}); starting {} serve",
+                binary.display()
+            ),
+        );
+        self.update(|s| s.state = ModelState::Starting);
+        let mut child = spawn_serve(&self.config, binary)
+            .map_err(|e| format!("Could not start Ollama: {e:#}"))?;
+        let version = self.wait_for_version(&mut child).await?;
+        // Ours only if our `serve` is still alive; a loser of a start race exits on bind.
+        let ours = matches!(child.try_wait(), Ok(None));
+        if ours {
+            self.log.info(
+                Component::Model,
+                format!(
+                    "started Ollama {version} (pid {}, context {}, log {})",
+                    child.id().unwrap_or_default(),
+                    self.config.context_length,
+                    self.config.log_path.display()
+                ),
+            );
+            self.child = Some(child);
+        } else {
+            self.log.info(
+                Component::Model,
+                format!("using Ollama {version} started by someone else"),
+            );
+        }
+        Ok(version)
     }
 
     async fn version(&self) -> Result<String> {

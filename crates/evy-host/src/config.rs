@@ -69,6 +69,11 @@ pub struct HostConfig {
     /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
+    /// The folder that stands for this computer when EVY looks for a program or installs one:
+    /// `/Applications`, `/usr` and the home are inside it, and so are the system's own commands.
+    /// `None` is the computer itself. A test gives a throwaway one, where nothing can be installed
+    /// but what the test puts there.
+    pub install_home: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -89,6 +94,7 @@ impl HostConfig {
             runtime_installs: None,
             browser,
             classifier_library: None,
+            install_home: None,
         }
     }
 
@@ -197,7 +203,6 @@ pub struct ModelSettings {
     context_variable: String,
     host_variable: String,
     use_proxy: bool,
-    not_installed: String,
 }
 
 impl ModelSettings {
@@ -242,7 +247,8 @@ impl ModelSettings {
         self.timing
     }
 
-    /// `EVY_OLLAMA`, every `PATH` entry, then the packaged install locations; first file wins.
+    /// `EVY_OLLAMA`, then every `PATH` entry. The first file wins, before the places
+    /// `config/install/ollama.json` lists.
     pub(crate) fn binary_candidates(&self) -> &[PathBuf] {
         &self.binary_candidates
     }
@@ -263,11 +269,6 @@ impl ModelSettings {
 
     pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
-    }
-
-    /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
-    pub(crate) fn not_installed(&self) -> &str {
-        &self.not_installed
     }
 }
 
@@ -336,11 +337,8 @@ impl Settings {
         let timing = operational.timing.model;
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
-        binary_candidates.extend(
-            (search_path.iter())
-                .chain(&MODEL.binary.install_dirs)
-                .map(|dir| dir.join(&MODEL.binary.executable)),
-        );
+        binary_candidates
+            .extend((search_path.iter()).map(|dir| dir.join(&MODEL.binary.executable)));
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
@@ -355,7 +353,6 @@ impl Settings {
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
-            not_installed: MODEL.not_installed.clone(),
         };
 
         let tools = tool_settings(&operational);

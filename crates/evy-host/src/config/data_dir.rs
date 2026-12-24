@@ -30,6 +30,7 @@ struct LayoutNames {
     permissions: &'static str,
     permissions_db: &'static str,
     hooks: &'static str,
+    system_installs: &'static str,
 }
 
 static LAYOUT: LayoutNames = LayoutNames {
@@ -48,6 +49,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     permissions: "permissions",
     permissions_db: "permissions.sqlite3",
     hooks: "hooks",
+    system_installs: "install",
 };
 
 /// The files and folders below the data folder. The runtimes' own files are named in
@@ -75,6 +77,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// permissions/permissions.sqlite3   grants, operation records and audit history
 /// hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
 /// classifier/                   the pinned `CatBoost` library
+/// install/<tool>/               downloads of an official installer while it runs (see `deps::system`)
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {
@@ -171,6 +174,11 @@ impl DataLayout {
     /// `hooks/`: EVY's Pi hook, written at every launch.
     pub fn hooks_dir(&self) -> PathBuf {
         self.root.join(LAYOUT.hooks)
+    }
+
+    /// `install/<tool>/`: exists while `tool`'s official installer runs.
+    pub(crate) fn system_install_dir(&self, tool: &str) -> PathBuf {
+        self.root.join(LAYOUT.system_installs).join(tool)
     }
 
     pub(crate) fn create_dirs(&self) -> Result<()> {

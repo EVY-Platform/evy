@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, WaitingPrompt};
 use evy_host::config::Settings;
+use evy_host::deps::recipe::HostEnvironment;
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::log::LogLevel;
-use evy_host::model::{OllamaConfig, OllamaManager};
+use evy_host::model::OllamaManager;
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
@@ -100,10 +101,10 @@ impl Host {
                 let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
                 let adapters =
                     HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
-                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
-                    &config.settings,
-                    &config.layout(),
-                )));
+                let busy = &config.settings.engine().store;
+                let store = Arc::new(Store::open(&config.layout().db(), busy).unwrap());
+                let owner = HostEnvironment::from_process();
+                let model = Arc::new(OllamaManager::for_host(&config, &owner, store).unwrap());
                 // The scripted model reads no message: whatever is sent during a task is about it.
                 let parts =
                     EngineParts::new(adapters, model, *sync).with_steer_script(Arc::new(|_, _| {

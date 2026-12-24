@@ -469,7 +469,10 @@ pub(crate) fn live_settings() -> Settings {
 /// A host whose browser tools attach to no browser: the owner's own is never a test's, and only
 /// `live_browser` names another, a throwaway one.
 fn isolated(name: &str, data_dir: &Path) -> HostConfig {
-    HostConfig::new(name, data_dir, idle_target(data_dir))
+    let mut config = HostConfig::new(name, data_dir, idle_target(data_dir));
+    // Nothing is installed on this computer: its installers' programs are not in this folder.
+    config.install_home = Some(data_dir.join(&LIVE.installs_dir));
+    config
 }
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),

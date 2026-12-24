@@ -4,22 +4,30 @@
 
 mod command;
 mod download;
+pub(crate) mod elevate;
 pub mod progress;
+pub mod provider;
 pub mod recipe;
+pub(crate) mod system;
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 
 use recipe::{Plan, TOOLCHAIN, platform};
+use system::SystemSpec;
 
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
 
 /// The spec files a tool may name.
-const SPECS: [(&str, &str); 3] = [
+const SPECS: [(&str, &str); 4] = [
+    (
+        "config/install/ollama.json",
+        include_str!("../../../../config/install/ollama.json"),
+    ),
     (
         "config/runtimes/pi/install.json",
         include_str!("../../../../config/runtimes/pi/install.json"),
@@ -38,6 +46,8 @@ evy_contracts::wire_enum! {
     /// Something EVY needs a tool for.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub enum Purpose {
+        /// The server that runs the model on this computer.
+        ModelServer => "model_server",
         /// One tool per [`RuntimeKind`], under its wire name. I choose which one runs, in the app.
         AgentRuntime => "agent_runtime",
         /// The server through which the runtimes drive my browser.
@@ -69,7 +79,7 @@ struct ToolEntry {
     label: String,
     /// The install folder's prefix, when it is not the tool's own name.
     folder: Option<String>,
-    provider: Provider,
+    provider: ProviderKind,
     /// One of [`SPECS`].
     spec: String,
 }
@@ -77,16 +87,25 @@ struct ToolEntry {
 /// Who installs a tool, and so what its spec holds.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Provider {
+enum ProviderKind {
     /// The pinned installer in EVY's data folder ([`recipe`]).
     Recipe,
+    /// The tool's official installer, in its official place ([`system`]).
+    System,
+}
+
+/// What a tool's spec says, read by its provider.
+#[derive(Debug)]
+enum Install {
+    Recipe(Box<Plan>),
+    System(Box<SystemSpec>),
 }
 
 #[derive(Debug)]
 struct Tool {
     label: String,
     spec: &'static str,
-    plan: Plan,
+    install: Install,
 }
 
 /// `config/dependencies.json` for this machine.
@@ -142,7 +161,14 @@ impl Registry {
                             .eq(&RuntimeKind::ALL.map(RuntimeKind::as_str)),
                     "{name} must list every runtime and use none, since the app chooses it"
                 ),
-                Purpose::BrowserTools => ensure!(chosen.is_some(), "{name} must use a tool"),
+                Purpose::BrowserTools => {
+                    let tool = chosen.as_ref();
+                    self.plan(tool.with_context(|| format!("{name} must use a tool"))?)?;
+                }
+                Purpose::ModelServer => {
+                    let tool = chosen.as_ref();
+                    self.system(tool.with_context(|| format!("{name} must use a tool"))?)?;
+                }
             }
         }
         Ok(())
@@ -158,9 +184,20 @@ impl Registry {
         Ok(&self.tool(tool)?.label)
     }
 
-    /// What installs `tool` on this machine.
+    /// What the `recipe` provider installs for `tool` on this machine.
     pub fn plan(&self, tool: &str) -> Result<&Plan> {
-        Ok(&self.tool(tool)?.plan)
+        match &self.tool(tool)?.install {
+            Install::Recipe(plan) => Ok(plan),
+            Install::System(_) => bail!("{tool} has no install recipe"),
+        }
+    }
+
+    /// How the `system` provider finds and installs `tool`.
+    pub(crate) fn system(&self, tool: &str) -> Result<&SystemSpec> {
+        match &self.tool(tool)?.install {
+            Install::System(spec) => Ok(spec),
+            Install::Recipe(_) => bail!("{tool} has no official installer"),
+        }
     }
 
     /// The text of `tool`'s spec file.
@@ -179,13 +216,20 @@ impl Tool {
             .find(|(path, _)| *path == entry.spec)
             .with_context(|| format!("{name}'s spec {} is not a packaged file", entry.spec))?;
         let folder = entry.folder.as_deref().unwrap_or(name);
-        let plan = match entry.provider {
-            Provider::Recipe => Plan::new(folder, &entry.label, spec, &TOOLCHAIN, platform)?,
+        let install = match entry.provider {
+            ProviderKind::Recipe => {
+                let plan = Plan::new(folder, &entry.label, spec, &TOOLCHAIN, platform)?;
+                Install::Recipe(Box::new(plan))
+            }
+            ProviderKind::System => {
+                let spec = SystemSpec::parse(spec).with_context(|| format!("{name}'s spec"))?;
+                Install::System(Box::new(spec))
+            }
         };
         Ok(Tool {
             label: entry.label,
             spec,
-            plan,
+            install,
         })
     }
 }
@@ -293,6 +337,21 @@ mod tests {
         // Listed, but EVY has no downloads for this machine.
         let error = Registry::new(DEPENDENCIES_JSON, "plan9-mips").unwrap_err();
         assert!(error.to_string().contains("plan9-mips"), "{error}");
+    }
+
+    #[test]
+    fn each_purpose_takes_a_tool_of_its_provider() {
+        let registry = registry().unwrap();
+        let server = registry.chosen(Purpose::ModelServer).unwrap();
+        registry.system(server).unwrap();
+        assert!(registry.plan(server).is_err());
+        assert!(registry.system("pi").is_err());
+        for (purpose, tool) in [("model_server", "pi"), ("browser_tools", "ollama")] {
+            let other = refused(|file| {
+                file["purposes"][purpose] = json!({ "use": tool, "options": [tool] });
+            });
+            assert!(other.contains(tool), "{other}");
+        }
     }
 
     #[test]

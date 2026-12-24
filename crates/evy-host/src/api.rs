@@ -20,6 +20,7 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::deps::provider::Source;
 use crate::deps::{self, Purpose};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
@@ -546,10 +547,25 @@ impl HostSnapshot {
         (Purpose::ALL.into_iter())
             .map(|purpose| {
                 let tool = (registry.chosen(purpose)).unwrap_or(self.selected_runtime.as_str());
+                let (versions, installed_by_evy) = match purpose {
+                    Purpose::ModelServer => {
+                        let version = self.model.version.iter();
+                        let source = self.model.source;
+                        (
+                            version.map(|v| (tool.to_owned(), v.clone())).collect(),
+                            source.map(|source| source == Source::InstalledByEvy),
+                        )
+                    }
+                    Purpose::AgentRuntime | Purpose::BrowserTools => {
+                        let versions = registry.plan(tool)?.versions()?;
+                        (versions, self.runtime.is_installed().then_some(true))
+                    }
+                };
                 Ok(PurposeView {
                     purpose: purpose.as_str(),
                     tool: registry.label(tool)?.to_owned(),
-                    pinned: registry.plan(tool)?.versions()?,
+                    versions,
+                    installed_by_evy,
                 })
             })
             .collect()
@@ -563,8 +579,11 @@ pub struct PurposeView {
     pub purpose: &'static str,
     /// e.g. `browser support`.
     pub tool: String,
-    /// The versions EVY installs, which says nothing of whether they are installed yet.
-    pub pinned: BTreeMap<String, String>,
+    /// The version of each part: what a server on this computer or elsewhere says of itself, or what
+    /// EVY's own recipe installs.
+    pub versions: BTreeMap<String, String>,
+    /// Whether EVY installed it or found it here. `None` while EVY has not seen it on this computer.
+    pub installed_by_evy: Option<bool>,
 }
 
 /// The current runtime (the selected one, or the switch target while a switch starts it).
@@ -589,6 +608,20 @@ pub struct RuntimeStatus {
 }
 
 impl RuntimeStatus {
+    /// Whether the runtime and the browser tools are installed for sure: a runtime starts only once
+    /// both are.
+    fn is_installed(&self) -> bool {
+        match self.state {
+            RuntimeState::Starting
+            | RuntimeState::Ready
+            | RuntimeState::Busy
+            | RuntimeState::Draining => true,
+            RuntimeState::Stopped
+            | RuntimeState::Preparing { .. }
+            | RuntimeState::Failed { .. } => false,
+        }
+    }
+
     pub fn new(kind: RuntimeKind) -> Self {
         RuntimeStatus {
             kind,
@@ -641,6 +674,8 @@ pub struct ModelStatus {
     pub runner: Option<String>,
     /// Served context length reported by `/api/ps`.
     pub context_length: Option<u64>,
+    /// Who installed the server on this machine, once EVY uses it.
+    pub source: Option<Source>,
     /// The origin is the Ollama on this machine that EVY manages. Only there does EVY read what
     /// I ask for in each message; my words never go anywhere else for that.
     pub local: bool,
@@ -658,6 +693,7 @@ impl ModelStatus {
             loaded: false,
             runner: None,
             context_length: None,
+            source: None,
         }
     }
 
@@ -684,6 +720,11 @@ impl Default for ModelStatus {
 pub enum ModelState {
     #[default]
     Checking,
+    /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
+    /// now, e.g. "downloading".
+    Installing {
+        step: String,
+    },
     /// Spawned `ollama serve`, waiting for `/api/version`.
     Starting,
     /// `POST /api/pull` in progress (`status` is Ollama's own status text).
@@ -693,7 +734,7 @@ pub enum ModelState {
         total: Option<u64>,
     },
     Ready,
-    /// e.g. "Ollama is not installed". The app still opens.
+    /// e.g. `Ollama at <address> is unavailable: …`. The app still opens.
     Failed(String),
 }
 
@@ -835,9 +876,28 @@ mod tests {
                 Purpose::ALL.map(Purpose::as_str)
             );
             for view in &purposes {
-                assert!(!view.pinned.is_empty(), "{view:?}");
+                let server = view.purpose == Purpose::ModelServer.as_str();
+                assert_eq!(view.versions.is_empty(), server, "{view:?}");
+                assert_eq!(view.installed_by_evy, None, "nothing has started");
                 let agent = view.purpose == Purpose::AgentRuntime.as_str();
                 assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_purpose_shows_who_installed_its_tool() {
+        let mut host = HostSnapshot::new("", "", "", RuntimeKind::Pi);
+        host.runtime.state = RuntimeState::Ready;
+        host.model.version = Some("0.40.25".to_owned());
+        for (source, by_evy) in [(Source::Found, false), (Source::InstalledByEvy, true)] {
+            host.model.source = Some(source);
+            for view in host.purposes().unwrap() {
+                let server = view.purpose == Purpose::ModelServer.as_str();
+                assert_eq!(view.installed_by_evy, Some(!server || by_evy), "{view:?}");
+                if server {
+                    assert_eq!(view.versions["ollama"], "0.40.25");
+                }
             }
         }
     }

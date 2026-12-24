@@ -230,6 +230,17 @@ pub struct InstallTiming {
     pub cleanup_timeout: Duration,
     #[serde(rename = "default_browser_timeout_ms", with = "ms")]
     pub default_browser_timeout: Duration,
+    #[serde(rename = "server_timeout_ms", with = "ms")]
+    pub server_timeout: Duration,
+    #[serde(rename = "server_poll_ms", with = "ms")]
+    pub server_poll: Duration,
+    #[serde(rename = "server_settle_ms", with = "ms")]
+    pub server_settle: Duration,
+    #[serde(rename = "retry_min_ms", with = "ms")]
+    pub retry_min: Duration,
+    #[serde(rename = "retry_max_ms", with = "ms")]
+    pub retry_max: Duration,
+    pub retry_multiplier: u32,
 }
 
 /// The durations of [`PiLifecycle`](super::operational::PiLifecycle).
@@ -316,6 +327,21 @@ impl Timing {
                 self.sync.backoff_min,
                 self.sync.backoff_max,
                 "sync.backoff_min_ms must not exceed sync.backoff_max_ms",
+            ),
+            (
+                self.install.server_poll,
+                self.install.server_settle,
+                "install.server_poll_ms must not exceed install.server_settle_ms",
+            ),
+            (
+                self.install.server_settle,
+                self.install.server_timeout,
+                "install.server_settle_ms must not exceed install.server_timeout_ms",
+            ),
+            (
+                self.install.retry_min,
+                self.install.retry_max,
+                "install.retry_min_ms must not exceed install.retry_max_ms",
             ),
             // A tick longer than the gap would read every tick as the host having been asleep.
             (

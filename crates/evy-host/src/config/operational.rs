@@ -180,6 +180,17 @@ pub struct InstallSettings {
     /// Detaching an app's disk image fails after this long.
     pub cleanup_timeout: Duration,
     pub default_browser_timeout: Duration,
+    /// How long an installed server gets to start and settle.
+    pub server_timeout: Duration,
+    pub server_poll: Duration,
+    /// How long it has to keep answering: an app that updates itself as it first opens answers,
+    /// stops and starts again.
+    pub server_settle: Duration,
+    /// The wait after a program's first failed install. Each later one is
+    /// [`Self::retry_multiplier`] times the last, up to [`Self::retry_max`].
+    pub retry_min: Duration,
+    pub retry_max: Duration,
+    pub retry_multiplier: u32,
     pub output_tail_lines: usize,
     pub max_app_bytes: u64,
 }
@@ -317,6 +328,12 @@ impl Operational {
                 check_timeout: t.install.check_timeout,
                 cleanup_timeout: t.install.cleanup_timeout,
                 default_browser_timeout: t.install.default_browser_timeout,
+                server_timeout: t.install.server_timeout,
+                server_poll: t.install.server_poll,
+                server_settle: t.install.server_settle,
+                retry_min: t.install.retry_min,
+                retry_max: t.install.retry_max,
+                retry_multiplier: t.install.retry_multiplier,
                 output_tail_lines: l.install.output_tail_lines,
                 max_app_bytes: l.install.max_app_bytes,
             },

@@ -35,6 +35,7 @@ use crate::api::{
 use crate::config::StoreSettings;
 
 mod log;
+mod programs;
 pub(crate) mod projection;
 mod schedules;
 mod waiting;

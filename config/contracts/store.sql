@@ -25,3 +25,8 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
 CREATE TABLE IF NOT EXISTS waiting_prompts (
     position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation_id TEXT NOT NULL,
     text TEXT NOT NULL, turn_id TEXT);
+
+-- The programs EVY uses that are not in its own folder, and who installed each. Never synced.
+CREATE TABLE IF NOT EXISTS installed_programs (
+    tool TEXT PRIMARY KEY, program TEXT NOT NULL, version TEXT,
+    source TEXT NOT NULL CHECK (source IN ('found', 'installed_by_evy')));

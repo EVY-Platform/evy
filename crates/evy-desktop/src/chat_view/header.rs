@@ -60,6 +60,7 @@ impl ChatView {
                         format!("Ready · {}", s.model.model)
                     }
                 }
+                ModelState::Installing { step } => format!("Installing Ollama · {step}"),
                 ModelState::Starting => "Starting the local model…".into(),
                 ModelState::Pulling {
                     completed: Some(done),

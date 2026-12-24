@@ -1,0 +1,93 @@
+{
+  "pass": ["HOME"],
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{root}/Applications/Ollama.app/Contents/Resources/ollama",
+        "{root}/opt/homebrew/bin/ollama",
+        "{root}/usr/local/bin/ollama"
+      ],
+      "steps": [
+        {
+          "name": "downloading",
+          "failure": "the download stopped",
+          "do": { "download": { "url": "https://ollama.com/download/Ollama-darwin.zip", "to": "{work}/Ollama-darwin.zip" } }
+        },
+        {
+          "name": "unpacking",
+          "failure": "the download could not be unpacked",
+          "do": { "run": { "command": ["{root}/usr/bin/ditto", "-x", "-k", "{work}/Ollama-darwin.zip", "{work}/unpacked"] } }
+        },
+        {
+          "name": "checking its signature",
+          "failure": "the download is not signed by Ollama's makers",
+          "do": {
+            "run": {
+              "command": [
+                "{root}/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
+                "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"3MU9H2V9Y9\"",
+                "{work}/unpacked/Ollama.app"
+              ]
+            }
+          }
+        },
+        {
+          "name": "moving it to Applications",
+          "failure": "it could not be moved to Applications",
+          "do": {
+            "run": {
+              "command": ["{root}/bin/mv", "{work}/unpacked/Ollama.app", "{root}/Applications/Ollama.app"],
+              "admin": { "unless_writable": "{root}/Applications" }
+            }
+          }
+        },
+        {
+          "name": "setting its context size",
+          "failure": "its context size could not be set",
+          "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{context_variable}", "{context}"] } }
+        },
+        {
+          "name": "opening it",
+          "failure": "it could not be opened",
+          "do": { "run": { "command": ["{root}/usr/bin/open", "-a", "{root}/Applications/Ollama.app", "--args", "hidden"] } }
+        }
+      ]
+    },
+    "linux": {
+      "lookup": ["{root}/usr/local/bin/ollama", "{root}/usr/bin/ollama"],
+      "steps": [
+        {
+          "name": "preparing",
+          "failure": "its installer could not be written",
+          "do": { "write": { "script": "config/install/evy-install-ollama.sh", "to": "{work}/evy-install-ollama" } }
+        },
+        {
+          "name": "installing, once an administrator's password is entered",
+          "failure": "its installer failed",
+          "do": {
+            "run": {
+              "command": [
+                "{work}/evy-install-ollama",
+                "https://ollama.com/install.sh",
+                "{root}/etc/systemd/system/ollama.service.d",
+                "{context_variable}={context}"
+              ],
+              "admin": "always"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "check": {
+    "name": "waiting for it to start",
+    "failure": "it did not start",
+    "url": "{server}/api/version",
+    "version": "version"
+  },
+  "messages": {
+    "failed": "Ollama could not be installed: {reason}. {next}",
+    "retried": "EVY will try again in {minutes}.",
+    "stopped": "EVY will ask again the next time it starts."
+  }
+}
