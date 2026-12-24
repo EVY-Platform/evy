@@ -71,9 +71,28 @@ async fn a_node_older_than_the_minimum_is_passed_over() {
     ] {
         let computer = Computer::new().await;
         computer.put("usr/local/bin/node", &format!("echo v{version}"));
+        computer.put("usr/local/bin/npm", "");
         let programs = computer.ensure("node").await.unwrap();
         assert_eq!(programs.get("node").unwrap().source, source, "{version}");
     }
+}
+
+/// Debian packages npm apart from Node.js.
+#[tokio::test]
+async fn a_node_without_npm_beside_it_is_passed_over() {
+    let computer = Computer::new().await;
+    computer.put("usr/local/bin/node", "echo v24.0.0");
+    let programs = computer.ensure("node").await.unwrap();
+    let node = programs.get("node").unwrap();
+    assert_eq!(node.source, Source::InstalledByEvy);
+    assert_eq!(node.program, computer.path(&FX.node_folder).join("node"));
+
+    computer.put("usr/local/bin/npm", "");
+    computer.remove(&format!("{}/npm", FX.node_folder));
+    let programs = computer.ensure("node").await.unwrap();
+    let node = programs.get("node").unwrap();
+    assert_eq!(node.source, Source::Found);
+    assert_eq!(node.program, computer.path("usr/local/bin/node"));
 }
 
 #[tokio::test]

@@ -25,6 +25,9 @@ pub(super) const SCRIPTS: [(&str, &str); 1] = [(
 pub(crate) struct SystemSpec {
     /// The name of its file, in every folder it is looked for.
     pub(super) program: String,
+    /// Files that have to be in its folder too. A copy without one of them is passed over.
+    #[serde(default)]
+    pub(super) beside: Vec<String>,
     /// The host's variables its commands and its check may read, besides those every install
     /// command gets.
     pub(super) pass: Vec<String>,

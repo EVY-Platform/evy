@@ -1,5 +1,6 @@
 {
   "program": "node",
+  "beside": ["npm"],
   "pass": [
     "HOME"
   ],

@@ -197,8 +197,10 @@ impl Computer {
         file
     }
 
-    /// A Node.js of `version` where its makers' archive would be linked.
+    /// A Node.js of `version`, with an npm that does nothing, where its makers' archive would be
+    /// linked.
     pub(super) fn put_node(&self, version: &str) -> PathBuf {
+        self.put(&format!("{}/npm", FX.node_folder), "");
         self.put(
             &format!("{}/node", FX.node_folder),
             &format!("echo v{version}"),

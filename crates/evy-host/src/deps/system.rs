@@ -225,6 +225,10 @@ impl SystemTool {
         env: &[(OsString, OsString)],
     ) -> Result<Option<String>> {
         ensure!(program.is_file(), "there is no such file");
+        for name in &self.spec.beside {
+            let there = program.with_file_name(name).is_file();
+            ensure!(there, "there is no {name} beside it");
+        }
         let version = match &self.spec.check.by {
             Evidence::Server { .. } => return Ok(None),
             Evidence::Command { args, prefix } => {
