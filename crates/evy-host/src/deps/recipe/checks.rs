@@ -6,7 +6,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{Installer, MinimumCheck, Plan, TOOLCHAIN, Values, command_output, lock, remove_path};
+use super::{Installer, MinimumCheck, Plan, TOOLCHAIN, Values, lock, remove_path};
+use crate::deps::command;
 
 impl Installer {
     /// Runs `plan`'s `install_checks` on the install in `dir`.
@@ -37,7 +38,7 @@ impl Installer {
             .iter()
             .map(|a| values.fill(a))
             .collect::<Result<Vec<_>>>()?;
-        let output = command_output(&argv, cwd, env, self.settings.check_timeout).await?;
+        let output = command::output(&argv, cwd, env, self.settings.check_timeout).await?;
         ensure!(
             output.status.success(),
             "{label}: checking {} failed ({})",

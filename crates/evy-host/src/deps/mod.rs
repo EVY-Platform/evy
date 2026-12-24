@@ -2,6 +2,8 @@
 //! purpose, and for each tool how it is installed; [`Registry`] is that file, checked. What a tool
 //! consists of is in its spec, which its provider reads.
 
+mod command;
+mod download;
 pub mod progress;
 pub mod recipe;
 

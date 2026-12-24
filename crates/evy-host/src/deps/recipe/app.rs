@@ -18,6 +18,7 @@ use rustix::io::Errno;
 use serde::Deserialize;
 
 use super::{Installer, TOOLCHAIN, lock, remove_path};
+use crate::deps::download;
 use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
 use crate::disk::path_text;
@@ -105,7 +106,7 @@ pub(crate) trait Machine: Clone + Send + Sync + 'static {
 impl Machine for Installer {
     async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()> {
         let limit = Some(self.settings.max_app_bytes);
-        self.fetch(name, url, file, limit).await.map(drop)
+        (download::fetch(&self.settings, name, url, file, limit).await).map(drop)
     }
 
     async fn run(&self, argv: &[String]) -> Result<()> {

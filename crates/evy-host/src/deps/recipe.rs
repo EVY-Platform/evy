@@ -11,28 +11,23 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::LazyLock;
-use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use data_encoding::HEXLOWER;
+use anyhow::{Context, Result, bail, ensure};
 use evy_contracts::load;
 use evy_contracts::os::Os;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
-use tokio::io::AsyncWriteExt as _;
 
 pub(crate) mod app;
 mod checks;
 
 use crate::config::{InstallSettings, Settings};
 use crate::deps::progress::ProgressSink;
+use crate::deps::{command, download};
 use crate::digest::sha256_hex;
 use crate::disk::{path_text, write_atomic};
-use crate::process_group::signal_group;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
 
@@ -854,7 +849,7 @@ impl Installer {
 
     /// Checked against the pinned SHA-256 before `tar` unpacks it; a mismatch stops the install.
     async fn download(&self, name: &str, url: &str, sha256: &str, file: &Path) -> Result<()> {
-        let actual = self.fetch(name, url, file, None).await?;
+        let actual = download::fetch(&self.settings, name, url, file, None).await?;
         if !actual.eq_ignore_ascii_case(sha256) {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -866,65 +861,6 @@ impl Installer {
             );
         }
         Ok(())
-    }
-
-    /// Returns the SHA-256 of what arrived.
-    async fn fetch(
-        &self,
-        name: &str,
-        url: &str,
-        file: &Path,
-        max_bytes: Option<u64>,
-    ) -> Result<String> {
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(self.settings.connect_timeout)
-            .read_timeout(self.settings.read_timeout)
-            .build()
-            .context("building the download client")?;
-        let fetch = async {
-            let mut response = client
-                .get(url)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .with_context(|| format!("downloading {name} from {url}"))?;
-            let mut out = tokio::fs::File::create(file)
-                .await
-                .with_context(|| format!("creating {}", file.display()))?;
-            let mut hasher = Sha256::new();
-            let mut left = max_bytes;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .with_context(|| format!("downloading {name} from {url}"))?
-            {
-                if let Some(left) = &mut left {
-                    *left = left
-                        .checked_sub(u64::try_from(chunk.len())?)
-                        .with_context(|| {
-                            format!("the download of {name} is larger than allowed")
-                        })?;
-                }
-                hasher.update(&chunk);
-                out.write_all(&chunk)
-                    .await
-                    .with_context(|| format!("writing {}", file.display()))?;
-            }
-            out.flush().await?;
-            anyhow::Ok(HEXLOWER.encode(&hasher.finalize()))
-        };
-        tokio::time::timeout(self.settings.step_timeout, fetch)
-            .await
-            .map_err(|_elapsed| {
-                anyhow!(
-                    "downloading {name} took longer than {:?}",
-                    self.settings.step_timeout
-                )
-            })?
     }
 
     async fn unpack(&self, file: &Path, into: &Path, strip: u32) -> Result<()> {
@@ -949,54 +885,11 @@ impl Installer {
         cwd: &Path,
     ) -> Result<std::process::Output> {
         let limit = self.settings.default_browser_timeout;
-        command_output(argv, cwd, self.host.vars(), limit).await
+        command::output(argv, cwd, self.host.vars(), limit).await
     }
 
     async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
-        let output = command_output(argv, cwd, env, self.settings.step_timeout).await?;
-        if !output.status.success() {
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            let lines: Vec<&str> = text.lines().collect();
-            let tail =
-                lines[lines.len().saturating_sub(self.settings.output_tail_lines)..].join("\n");
-            bail!("{} failed ({}):\n{tail}", argv.join(" "), output.status);
-        }
-        Ok(())
-    }
-}
-
-/// Runs `argv` with exactly `env` and returns its output. The command runs in its own process
-/// group, which is killed if it takes longer than `timeout`.
-async fn command_output(
-    argv: &[String],
-    cwd: &Path,
-    env: &[(OsString, OsString)],
-    timeout: Duration,
-) -> Result<std::process::Output> {
-    let (program, args) = argv.split_first().context("an empty command")?;
-    let mut command = tokio::process::Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    let child = command
-        .spawn()
-        .with_context(|| format!("starting {program}"))?;
-    let group = child.id();
-    if let Ok(output) = tokio::time::timeout(timeout, child.wait_with_output()).await {
-        output.with_context(|| format!("running {program}"))
-    } else {
-        if let Some(group) = group {
-            signal_group(group, rustix::process::Signal::KILL);
-        }
-        bail!("{} took longer than {timeout:?}", argv.join(" "))
+        command::run(&self.settings, argv, cwd, env).await
     }
 }
 
@@ -1061,7 +954,7 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
 
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
 /// writable first (npm and uv leave some).
-fn remove_path(path: &Path) -> Result<()> {
+pub(super) fn remove_path(path: &Path) -> Result<()> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
