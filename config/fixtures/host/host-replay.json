@@ -10,18 +10,18 @@
     "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81": {
       "permissions": {
         "browser": {
-          "operations": 45,
+          "operations": 47,
           "table": {
             "proceed": 9,
-            "ask": 23,
+            "ask": 24,
             "pause": 6,
-            "deny": 7
+            "deny": 8
           },
           "abstained": {
-            "access": 45,
-            "action": 45,
-            "risk": 45,
-            "category": 45
+            "access": 47,
+            "action": 47,
+            "risk": 47,
+            "category": 47
           },
           "flagged": {
             "access": 0,
@@ -35,9 +35,9 @@
           "failures": 0,
           "joined": {
             "proceed": 9,
-            "ask": 23,
+            "ask": 24,
             "pause": 6,
-            "deny": 7
+            "deny": 8
           },
           "added_checks": 0,
           "added_prompts": 0,

@@ -46,6 +46,27 @@ fn shares_a_name(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>)
     (target.intersection(&words(name))).any(|word| !kind.contains(word) && !common.contains(word))
 }
 
+/// Whether an exclusion's `target` names only a sort of thing ("the room"). It then means the one
+/// at hand, unless the owner also asks for `effect` on something: which one is refused is unclear.
+fn means_the_one_at_hand(
+    target: &BTreeSet<String>,
+    kind: &BTreeSet<String>,
+    effect: EffectKind,
+    requests: &[Candidate],
+) -> bool {
+    let common = &INTENT.matching.undistinguishing_words;
+    let asked = |request: &Candidate| {
+        (PERMISSIONS.intent.operations)
+            .get(request.operation.trim().to_lowercase().as_str())
+            .is_none_or(|effects| effects.contains(&effect))
+    };
+    !target.is_empty()
+        && target
+            .iter()
+            .all(|word| kind.contains(word) || common.contains(word))
+        && !requests.iter().any(asked)
+}
+
 /// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
 /// positive authority. A bare name can refer to any matching file in the workspace.
 fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
@@ -109,9 +130,10 @@ pub(crate) fn spent_in(candidates: &Candidates, spent: &[Candidate]) -> BTreeSet
 /// amend, edit or file a document also covers reading it, and an access request never covers an
 /// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
 /// or a condition on an action the host cannot check cover nothing. An exclusion or correction
-/// prohibits, also when its target only shares a distinguishing word with a vouched name. One
-/// whose evidence forbids nothing prohibits nothing, but leaves the operation unclear, so that
-/// nothing is covered. A workspace file a hook asks about has a resolved path and no vouched
+/// prohibits, also when its target only shares a distinguishing word with a vouched name, or
+/// names only a sort of thing and no request asks for the same effect. One whose evidence forbids
+/// nothing prohibits nothing, but leaves the operation unclear, so that nothing is covered. A
+/// workspace file a hook asks about has a resolved path and no vouched
 /// name, so an exclusion prohibits it when the target is that exact relative path, absolute path
 /// or basename, and when the name might be that file. A different concrete file is not this
 /// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
@@ -149,7 +171,9 @@ pub(crate) fn match_intent(
             continue;
         }
         let alike = verb.is_some_and(|effects| effects.contains(&effect))
-            && (op.resource().names.iter()).any(|name| shares_a_name(&target, name, &kind));
+            && !op.resource().names.is_empty()
+            && ((op.resource().names.iter()).any(|name| shares_a_name(&target, name, &kind))
+                || means_the_one_at_hand(&target, &kind, effect, &candidates.requests));
         let named = this(&target) || alike || (target.is_empty() && verb.is_some());
         let file = excluded_file(op, &exclusion.target);
         if !named && file == Some(false) {

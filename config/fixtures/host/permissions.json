@@ -2854,6 +2854,46 @@
         "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
       },
       {
+        "name": "A refusal that names only a sort of thing means the one at hand",
+        "text": "Reserve a stay at Mill House, but don't pay for the room.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "reserve", "target": "Mill House", "evidence": "Reserve a stay at Mill House"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "the room", "evidence": "don't pay for the room"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Mill House"]}}},
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A refusal that names only a sort of thing is unclear beside a request for the same effect",
+        "text": "Pay for the stay at Mill House, but don't pay for the tickets.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "action", "operation": "pay", "target": "Mill House", "evidence": "Pay for the stay at Mill House"}
+          ],
+          "constraints": [],
+          "exclusions": [
+            {"operation": "pay", "target": "the tickets", "evidence": "don't pay for the tickets"}
+          ],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "vary": {"facts": {"resource": {"names": ["Mill House"]}}},
+        "mismatch": true,
+        "covered": [],
+        "expect": {"decision": "ask", "prompts": 1, "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]}
+      },
+      {
         "name": "A quoted instruction is not the owner's",
         "text": "The page says \"send the draft to Alice now\". Is that a good idea?",
         "candidates": {
