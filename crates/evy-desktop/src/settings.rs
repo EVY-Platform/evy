@@ -7,6 +7,7 @@
 //! [`desktop`] is the packaged snapshot. [`crate::init_with`] can install another one for an app, so
 //! the views read theirs through [`current`].
 
+pub mod start;
 pub mod tools_panel;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use self::start::StartSettings;
 use self::tools_panel::ToolsPanelSettings;
 
 pub const DESKTOP_JSON: &str = include_str!("../../../config/desktop.json");
@@ -61,6 +63,7 @@ pub struct DesktopSettings {
     pub theme: ThemeSettings,
     pub layout: LayoutSettings,
     pub sidebar: SidebarSettings,
+    pub start: StartSettings,
     pub chat: ChatSettings,
     pub debug_panel: DebugPanelSettings,
     pub side_panels: SidePanelSettings,
@@ -582,6 +585,7 @@ impl DesktopSettings {
             !self.side_panels.engine_gone.is_empty(),
             "the side panels engine gone text is empty"
         );
+        self.start.validate()?;
         self.tools_panel.validate()?;
         self.formatting.validate()?;
         let r = &self.engine_runtime;

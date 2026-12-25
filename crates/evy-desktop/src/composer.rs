@@ -1,0 +1,131 @@
+//! The box where I type and the empty chat above it. The start view and the chat both draw them, so
+//! the window looks the same before and after EVY has started.
+
+use gpui::{
+    AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
+};
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::{
+    button::Button,
+    h_flex,
+    input::{Textarea, TextareaState},
+    v_flex,
+};
+
+use crate::chrome::WindowChrome as _;
+use crate::settings::DesktopSettings;
+
+pub(crate) fn content_max_width(settings: &DesktopSettings) -> Pixels {
+    px(settings.layout.content_max_width)
+}
+
+/// An empty box, with the focus.
+pub(crate) fn input<V: 'static>(
+    settings: &DesktopSettings,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<TextareaState> {
+    let lines = settings.chat.composer_lines;
+    let input = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(lines.min, lines.max)
+            .submit_on_enter(true)
+            .placeholder("Message EVY")
+    });
+    input.update(cx, |state, cx| state.focus(window, cx));
+    input
+}
+
+/// The box `input` with `hint` and the `controls` under it.
+pub(crate) fn frame<C: IntoIterator<Item = Button>>(
+    settings: &DesktopSettings,
+    input: &Entity<TextareaState>,
+    hint: SharedString,
+    hint_color: Hsla,
+    controls: C,
+) -> impl IntoElement + use<C> {
+    let t = &settings.theme;
+    h_flex()
+        .id("composer-pad")
+        .test_support()
+        .fit_on_double_click()
+        .w_full()
+        .flex_none()
+        .justify_center()
+        .px(t.spacing.xxxl)
+        .pb(t.spacing.xxl)
+        .pt(t.spacing.md)
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(content_max_width(settings))
+                .gap(t.spacing.md)
+                .child(
+                    v_flex()
+                        .id("composer")
+                        .test_support()
+                        .block_mouse_except_scroll()
+                        .w_full()
+                        .rounded(t.radii.large)
+                        .border(t.border_width)
+                        .border_color(t.palette.border_strong)
+                        .bg(t.palette.panel)
+                        .px(t.spacing.xs)
+                        .pt(t.spacing.xs)
+                        .pb(t.spacing.md)
+                        .child(
+                            Textarea::new(input)
+                                .appearance(false)
+                                .text_size(t.text.message)
+                                .aria_label("Message EVY"),
+                        )
+                        .child(
+                            h_flex()
+                                .pl(t.spacing.lg)
+                                .pr(t.spacing.xs)
+                                .gap(t.spacing.lg)
+                                .child(
+                                    div()
+                                        .id("composer-hint")
+                                        .test_support()
+                                        .aria_label(hint.clone())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(t.text.small)
+                                        .text_color(hint_color)
+                                        .child(hint),
+                                )
+                                .children(controls),
+                        ),
+                ),
+        )
+}
+
+pub(crate) fn empty_chat(settings: &DesktopSettings) -> impl IntoElement + use<> {
+    let t = &settings.theme;
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(t.spacing.md)
+        .child(
+            div()
+                .id("empty-title")
+                .test_support()
+                .block_mouse_except_scroll()
+                .text_size(settings.chat.empty_title_size)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.palette.foreground)
+                .child("Ask EVY anything."),
+        )
+        .child(
+            div()
+                .block_mouse_except_scroll()
+                .text_size(t.text.normal)
+                .text_color(t.palette.muted_foreground)
+                .child("Replies come from a model running on this computer."),
+        )
+}

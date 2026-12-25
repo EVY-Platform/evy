@@ -30,7 +30,8 @@ use gpui_kit::component::{
 };
 
 use super::question::{Answer, ApprovalPrompt, choice_id, offered, prepare};
-use super::{ChatView, EngineLink, content_max_width};
+use super::{ChatView, EngineLink};
+use crate::composer::content_max_width;
 use crate::format::countdown;
 use crate::settings::{DesktopSettings, ThemeSettings};
 

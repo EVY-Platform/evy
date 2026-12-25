@@ -320,6 +320,7 @@ impl Core {
         sync: SyncConfig,
         classifier: ClassifierSource,
         done: oneshot::Sender<()>,
+        ended: oneshot::Sender<()>,
     ) {
         self.startup(key, sync, classifier).await;
         let exit = loop {
@@ -350,6 +351,7 @@ impl Core {
         // Whoever waits for the end may open the stores next: these are closed by then.
         drop(self);
         channel::answer(done, ());
+        channel::answer(ended, ());
     }
 
     /// Starts sync, cleans up after both adapters, then prepares and starts the saved runtime.

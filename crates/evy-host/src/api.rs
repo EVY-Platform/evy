@@ -98,6 +98,13 @@ pub enum Command {
     Shutdown,
 }
 
+/// What the window asks of the task that starts EVY (`Engine::starter`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRequest {
+    /// The first try, and every one after a failure. Not taken while EVY opens or runs.
+    Start,
+}
+
 /// Why EVY did not start, or stopped while it ran: the part that failed, its file when it has one, and
 /// the error as it was raised.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

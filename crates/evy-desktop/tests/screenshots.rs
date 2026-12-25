@@ -16,11 +16,13 @@ use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMe
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
+use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ApprovalKind, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView,
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
-    PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
+    PromptRefusal, RuntimeState, ScheduleRank, StartFailure, StartPart, SwitchStatus, SwitchStep,
+    ToolStatus, ToolView,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
@@ -122,7 +124,8 @@ fn main() {
         std::process::exit(1);
     }
     let default = &FX.windows.default;
-    let scenes: [(&str, SceneFn, &WindowSize); 14] = [
+    let scenes: [(&str, SceneFn, &WindowSize); 15] = [
+        ("cannot-start", scene_cannot_start, default),
         ("empty", scene_empty, default),
         ("streaming", scene_streaming, default),
         ("queued", scene_queued, default),
@@ -181,6 +184,7 @@ struct Scene {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     app: Entity<AppView>,
+    results: mpsc::UnboundedSender<Result<EngineHandle, StartFailure>>,
     events: mpsc::UnboundedSender<Event>,
     snapshot: watch::Sender<HostSnapshot>,
     /// Seeds the fake history responder (only test support reads it).
@@ -188,6 +192,7 @@ struct Scene {
     history: FakeHistory,
     _commands: mpsc::UnboundedReceiver<Command>,
     _done: oneshot::Sender<()>,
+    _requests: mpsc::UnboundedReceiver<evy_host::api::StartRequest>,
     _dir: tempfile::TempDir,
 }
 
@@ -283,6 +288,13 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         done: done_rx,
     };
 
+    let (requests, asked) = mpsc::unbounded_channel();
+    let (results, starter_results) = mpsc::unbounded_channel();
+    let starter = StarterEnds {
+        requests,
+        results: starter_results,
+    };
+    results.send(Ok(handle)).expect("the window reads it");
     let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
@@ -295,22 +307,26 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
                 ..Default::default()
             },
             cx,
-            move |window, cx| cx.new(|cx| AppView::new(handle, window, cx)),
+            move |window, cx| cx.new(|cx| StartView::new(starter, window, cx)),
         )
     });
     cx.run_until_parked();
-    let (window, app) = ready(opening).context("opening the window")??;
+    let (window, start) = ready(opening).context("opening the window")??;
+    let app = cx.update(|cx| start.read(cx).app().cloned());
+    let app = app.context("the app did not open")?;
 
     let mut scene = Scene {
         cx,
         window,
         app,
+        results,
         events: events_tx,
         snapshot: snapshot_tx,
         store,
         history,
         _commands: commands_rx,
         _done: done_tx,
+        _requests: asked,
         _dir: dir,
     };
     build(&mut scene)?;
@@ -588,6 +604,23 @@ fn log_lines(scene: &Scene) {
     for (level, source, message) in lines {
         scene.send(Event::Log(LogLine::new(*level, *source, *message)));
     }
+}
+
+/// A store failed: the start screen takes the app's place, with the text of the box.
+fn scene_cannot_start(scene: &mut Scene) -> Result<()> {
+    let error = anyhow!("checking the store: database disk image is malformed");
+    let path = "/Users/me/Library/Application Support/EVY/permissions/permissions.sqlite3";
+    let failure = StartFailure::at(StartPart::PermissionStore, Path::new(path), &error);
+    let app = scene.app.clone();
+    scene.cx.update_window(scene.window, |_, window, cx| {
+        let chat = app.read(cx).chat().clone();
+        chat.update(cx, |chat, cx| {
+            chat.set_draft("Book the ferry for Friday", window, cx);
+        });
+    })?;
+    (scene.results.send(Err(failure))).context("the window is gone")?;
+    scene.cx.run_until_parked();
+    Ok(())
 }
 
 #[expect(

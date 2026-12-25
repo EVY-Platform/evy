@@ -27,6 +27,8 @@ mod reads;
 mod replies;
 #[path = "views/runtime.rs"]
 mod runtime;
+#[path = "views/start.rs"]
+mod start;
 #[path = "views/steering.rs"]
 mod steering;
 #[path = "views/tools_panel.rs"]

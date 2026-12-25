@@ -1,12 +1,12 @@
 //! EVY desktop app (GPUI). The views talk to the engine only through the channel ends of an
-//! [`EngineHandle`]; saved chats arrive as replies to history requests.
+//! [`EngineHandle`](evy_host::engine::EngineHandle); saved chats arrive as replies to history requests.
 //!
 //! Entry points for the binary:
 //!
 //! ```ignore
 //! gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
 //!     evy_desktop::init(cx);
-//!     evy_desktop::open_main_window(engine_handle, &name, fullscreen, cx).detach_and_log_err(cx);
+//!     evy_desktop::open_main_window(starter_ends, name, fullscreen, cx).detach_and_log_err(cx);
 //!     cx.activate(true);
 //! });
 //! ```
@@ -15,6 +15,7 @@ pub mod actions;
 pub mod app_view;
 pub mod chat_view;
 mod chrome;
+mod composer;
 pub mod debug_panel;
 pub mod format;
 mod gone;
@@ -22,11 +23,12 @@ mod history;
 mod panel;
 pub mod settings;
 pub mod sidebar;
+pub mod start_view;
 pub mod theme;
 pub mod tools_panel;
 
 use anyhow::Result;
-use evy_host::engine::EngineHandle;
+use evy_host::config::Settings;
 use gpui::{
     Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
     Pixels, Point, Task, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
@@ -35,8 +37,8 @@ use gpui::{
 use crate::actions::{
     FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen, ToggleToolsPanel,
 };
-use crate::app_view::AppView;
 use crate::settings::AppAction;
+use crate::start_view::{StartView, StarterEnds};
 
 /// Initialize gpui-kit, the theme, key bindings and the app menu from the packaged desktop
 /// settings. Call once, before opening windows.
@@ -137,14 +139,18 @@ pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
     }
 }
 
+/// Opens the window and asks for the first start. `name` places the window and titles it until the
+/// settings are resolved (`None`: the packaged name).
 pub fn open_main_window(
-    handle: EngineHandle,
-    name: &str,
+    starter: StarterEnds,
+    name: Option<&str>,
     fullscreen: bool,
     cx: &mut App,
-) -> Task<Result<(AnyWindowHandle, Entity<AppView>)>> {
+) -> Task<Result<(AnyWindowHandle, Entity<StartView>)>> {
+    let packaged = Settings::defaults();
+    let name = name.unwrap_or_else(|| packaged.host().name());
     let options = window_options(name, fullscreen, cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| AppView::new(handle, window, cx))
+        cx.new(|cx| StartView::new(starter, window, cx))
     })
 }

@@ -1,7 +1,13 @@
-//! Opening EVY: [`begin`] resolves the settings and takes the data folder, [`open`] opens what is in
+//! Opening EVY: [`begin`] checks the settings and takes the data folder, [`open`] opens what is in
 //! it and spawns the engine. Each says which part failed.
+//!
+//! [`Engine::starter`] does both in a task of its own, once for each [`StartRequest::Start`], so the
+//! window is there before anything is opened. The task keeps the data folder from the first
+//! attempt that takes it until the process ends. Everything else is opened again by each attempt.
 
+use std::any::Any;
 use std::fs::OpenOptions;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,7 +15,7 @@ use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::data_folder::{self, Folder};
 use super::history::HistoryWorker;
@@ -21,8 +27,9 @@ use super::scheduler::Scheduler;
 use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
-use super::{Core, Engine, EngineHandle, approval};
-use crate::api::{Commands, HostSnapshot, ModelStatus, StartFailure, StartPart};
+use super::{Core, Engine, EngineHandle, approval, panic_message};
+use crate::api::{Commands, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest};
+use crate::channel;
 use crate::config::{Component, HostConfig, InUse, host_id as host_id_of};
 use crate::deps;
 use crate::host_rank::{self, HostRankSample};
@@ -33,7 +40,39 @@ use crate::runtime::profiles;
 use crate::store::{Store, settings_keys};
 use crate::tools::ToolServer;
 
+/// The results of a starter, in order. The last one is the state of EVY.
+type StartResults<H = EngineHandle> = mpsc::UnboundedReceiver<Result<H, StartFailure>>;
+
 impl Engine {
+    /// Spawns the task that opens EVY when it is asked to, and returns before anything is read or
+    /// opened: also the settings, which `config` resolves for each attempt. Must be called inside a
+    /// tokio runtime.
+    pub fn starter(
+        config: impl Fn() -> Result<HostConfig> + Send + 'static,
+    ) -> (mpsc::UnboundedSender<StartRequest>, StartResults) {
+        spawn_starter(
+            config,
+            |config, tools, store| Ok((EngineParts::real(config, tools, store)?, ())),
+            |handle, ()| handle,
+        )
+    }
+
+    /// [`Self::starter`] with the parts `make_parts` gives each attempt, and with what a test
+    /// reads of each engine.
+    #[cfg(feature = "test-support")]
+    pub fn starter_with(
+        config: impl Fn() -> Result<HostConfig> + Send + 'static,
+        make_parts: impl Fn(&HostConfig) -> EngineParts + Send + 'static,
+    ) -> (
+        mpsc::UnboundedSender<StartRequest>,
+        StartResults<(EngineHandle, Observed)>,
+    ) {
+        let observe = move |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
+            Ok(observe(make_parts(config), tools, store))
+        };
+        spawn_starter(config, observe, |handle, observed| (handle, observed))
+    }
+
     /// Start with the real parts: `PiAdapter::new(&config)`,
     /// `HermesAdapter::new(&config)`, `OllamaManager::for_host(..)`,
     /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
@@ -103,11 +142,152 @@ fn observed(
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed), StartFailure> {
     start_inner(config, |config, tools, store| {
-        let mut parts = make_parts(config, tools, store)?;
-        let (projected, inputs) = mpsc::unbounded_channel();
-        parts.hooks.projected = Some(projected);
-        Ok((parts, Observed::of(store, tools, inputs)))
+        let parts = make_parts(config, tools, store)?;
+        Ok(observe(parts, tools, store))
     })
+}
+
+#[cfg(feature = "test-support")]
+fn observe(
+    mut parts: EngineParts,
+    tools: &ToolServer,
+    store: &Arc<Store>,
+) -> (EngineParts, Observed) {
+    let (projected, inputs) = mpsc::unbounded_channel();
+    parts.hooks.projected = Some(projected);
+    (parts, Observed::of(store, tools, inputs))
+}
+
+/// An engine that was started.
+struct Opened<T> {
+    handle: EngineHandle,
+    extra: T,
+    /// Resolves once the engine is gone and has let go of everything it held.
+    ended: oneshot::Receiver<()>,
+}
+
+/// One attempt, on a blocking thread. It keeps the data folder in its first argument.
+type Attempt<H> = Box<dyn FnMut(&mut Option<Arc<Folder>>) -> Attempted<H> + Send>;
+/// The attempt back, with the data folder if it is held, and what came of it.
+type Made<H> = (Attempt<H>, Option<Arc<Folder>>, Attempted<H>);
+type Attempted<H> = Result<(H, oneshot::Receiver<()>), StartFailure>;
+
+fn spawn_starter<T: 'static, H: Send + 'static>(
+    config: impl Fn() -> Result<HostConfig> + Send + 'static,
+    make_parts: impl Fn(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>
+    + Send
+    + 'static,
+    hand_over: impl Fn(EngineHandle, T) -> H + Send + 'static,
+) -> (mpsc::UnboundedSender<StartRequest>, StartResults<H>) {
+    let (requests_tx, requests) = mpsc::unbounded_channel();
+    let (results, results_rx) = mpsc::unbounded_channel();
+    let attempt: Attempt<H> = Box::new(move |folder| {
+        let config = config().map_err(failed(StartPart::Settings))?;
+        let (config, held) = begin(config, folder.clone())?;
+        *folder = Some(held.clone());
+        let opened = open(config, held, &make_parts)?;
+        Ok((hand_over(opened.handle, opened.extra), opened.ended))
+    });
+    let starter = Starter {
+        requests,
+        results,
+        step: Step::Idle(attempt),
+        folder: None,
+    };
+    tokio::spawn(starter.run());
+    (requests_tx, results_rx)
+}
+
+/// The task behind [`Engine::starter`].
+struct Starter<H> {
+    requests: mpsc::UnboundedReceiver<StartRequest>,
+    results: mpsc::UnboundedSender<Result<H, StartFailure>>,
+    step: Step<H>,
+    /// From the first attempt that takes it, until this task ends.
+    folder: Option<Arc<Folder>>,
+}
+
+enum Step<H> {
+    /// Nothing is open but the data folder.
+    Idle(Attempt<H>),
+    Opening(JoinHandle<Made<H>>),
+    Running(Attempt<H>, oneshot::Receiver<()>),
+    /// The attempt itself was lost.
+    Broken,
+}
+
+impl<H: Send + 'static> Starter<H> {
+    /// Ends when the window is gone and nothing it started runs any more.
+    async fn run(mut self) {
+        let mut window = true;
+        while window || matches!(self.step, Step::Opening(_) | Step::Running(..)) {
+            tokio::select! {
+                request = self.requests.recv(), if window => match request {
+                    Some(StartRequest::Start) => self.start(),
+                    None => window = false,
+                },
+                () = Self::moved(&mut self.step, &mut self.folder, &self.results) => {}
+            }
+        }
+    }
+
+    fn start(&mut self) {
+        self.step = match std::mem::replace(&mut self.step, Step::Broken) {
+            Step::Idle(mut attempt) => {
+                let mut folder = self.folder.clone();
+                Step::Opening(tokio::task::spawn_blocking(move || {
+                    let made = catch_unwind(AssertUnwindSafe(|| attempt(&mut folder)));
+                    let made = made.unwrap_or_else(|panic| Err(panicked(panic.as_ref())));
+                    (attempt, folder, made)
+                }))
+            }
+            busy => busy,
+        };
+    }
+
+    /// Waits for the attempt to end, or for the engine it started, and says what came of it.
+    async fn moved(
+        step: &mut Step<H>,
+        folder: &mut Option<Arc<Folder>>,
+        results: &mpsc::UnboundedSender<Result<H, StartFailure>>,
+    ) {
+        let failure = match step {
+            Step::Idle(_) | Step::Broken => std::future::pending().await,
+            Step::Opening(work) => match work.await {
+                Ok((attempt, held, Ok((handle, ended)))) => {
+                    (*step, *folder) = (Step::Running(attempt, ended), held);
+                    return channel::tell(results, Ok(handle));
+                }
+                Ok((attempt, held, Err(failure))) => {
+                    (*step, *folder) = (Step::Idle(attempt), held);
+                    failure
+                }
+                Err(e) => {
+                    *step = Step::Broken;
+                    StartFailure::new(StartPart::Host, &e.into())
+                }
+            },
+            Step::Running(_, ended) => {
+                let said = ended.await;
+                if let Step::Running(attempt, _) = std::mem::replace(step, Step::Broken) {
+                    *step = Step::Idle(attempt);
+                }
+                if said.is_ok() {
+                    return;
+                }
+                StartFailure::new(
+                    StartPart::Host,
+                    &anyhow!("the engine ended without saying why"),
+                )
+            }
+        };
+        channel::tell(results, Err(failure));
+    }
+}
+
+fn panicked(panic: &(dyn Any + Send)) -> StartFailure {
+    let error = anyhow!("starting EVY panicked: {}", panic_message(panic));
+    StartFailure::new(StartPart::Host, &error)
 }
 
 fn saved_runtime(store: &Store, db: &Path) -> Result<Option<RuntimeKind>, StartFailure> {
@@ -151,8 +331,9 @@ fn start_inner<T>(
     config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
 ) -> Result<(EngineHandle, T), StartFailure> {
-    let (config, folder) = begin(config)?;
-    open(config, folder, make_parts)
+    let (config, folder) = begin(config, None)?;
+    let opened = open(config, folder, make_parts)?;
+    Ok((opened.handle, opened.extra))
 }
 
 /// Turns an error about `part`, whose file is `path`, into the failure of the start.
@@ -164,13 +345,19 @@ fn failed(part: StartPart) -> impl Fn(anyhow::Error) -> StartFailure {
     move |error| StartFailure::new(part, &error)
 }
 
-/// Checks the settings, and creates and locks the data folder. An invalid configuration is refused
-/// before anything is created, bound or launched.
-fn begin(mut config: HostConfig) -> Result<(HostConfig, Arc<Folder>), StartFailure> {
+/// Checks the settings, and creates and locks the data folder unless it is `held` already. An invalid
+/// configuration is refused before anything is created, bound or launched.
+fn begin(
+    mut config: HostConfig,
+    held: Option<Arc<Folder>>,
+) -> Result<(HostConfig, Arc<Folder>), StartFailure> {
     config.validate().map_err(failed(StartPart::Settings))?;
     deps::registry().map_err(failed(StartPart::Settings))?;
     let layout = data_folder::create(&mut config)
         .map_err(|e| StartFailure::at(StartPart::DataFolder, &config.data_dir, &e))?;
+    if let Some(folder) = held {
+        return Ok((config, folder));
+    }
     let folder = Folder::take(&layout).map_err(|e| {
         let part = if e.is::<InUse>() {
             StartPart::InUse
@@ -188,7 +375,7 @@ fn open<T>(
     config: HostConfig,
     folder: Arc<Folder>,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
-) -> Result<(EngineHandle, T), StartFailure> {
+) -> Result<Opened<T>, StartFailure> {
     let host = failed(StartPart::Host);
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")
@@ -237,6 +424,7 @@ fn open<T>(
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
+    let (ended_tx, ended) = oneshot::channel();
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -245,6 +433,7 @@ fn open<T>(
         .map_err(failed_at(StartPart::DataFolder, &layout.host_log()))?;
     let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
+    let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
     let gate = parts.hooks.history_gate.clone();
@@ -252,7 +441,6 @@ fn open<T>(
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
     let first_check = config.settings.engine().tool_updates.first_check_after;
     let first_check = parts.clock.now() + first_check;
-    let known_updates = store.tool_updates().map_err(&chats)?;
     let mut tasks = JoinSet::new();
     let core = Core {
         host_rank: watch_rank(&config, &parts, &mut tasks),
@@ -304,7 +492,7 @@ fn open<T>(
         launched: None,
         history,
     };
-    rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx));
+    rt.spawn(core.run(secret_key, parts.sync, parts.classifier, done_tx, ended_tx));
 
     let handle = EngineHandle {
         commands: Commands::new(commands_tx),
@@ -313,7 +501,11 @@ fn open<T>(
         history: history_tx,
         done: done_rx,
     };
-    Ok((handle, extra))
+    Ok(Opened {
+        handle,
+        extra,
+        ended,
+    })
 }
 
 /// What the app shows before the engine's first step.
