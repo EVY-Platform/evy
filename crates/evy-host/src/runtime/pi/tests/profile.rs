@@ -98,7 +98,7 @@ async fn my_model_edit_survives_a_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
-    let provider = profiles::pi_provider().name;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
     edit(&a, &FX.layout.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);
@@ -146,7 +146,7 @@ fn a_model_change_in_evy_writes_only_the_model_values() {
     assert!(!path(&a, &l.models).exists(), "the next launch writes it");
 
     launch(&a).unwrap();
-    let provider = profiles::pi_provider().name;
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
     edit(&a, &l.models, |mine| {
         let provider = &mut mine["providers"][&provider];
         provider["baseUrl"] = json!(FX.mine.address);

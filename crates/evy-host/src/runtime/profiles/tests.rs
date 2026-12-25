@@ -100,10 +100,11 @@ fn both_profiles_name_their_provider_and_the_browser_alone() {
     let model = settings.model();
     let pi = plain_pi(model, None).unwrap();
     let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-    let provider = &models["providers"][&pi_provider().name];
-    assert_eq!(provider["api"], json!(pi_provider().api));
+    let provider = &models["providers"][&TEMPLATES.pi_provider];
+    let template = &TEMPLATES.pi_models["providers"][&TEMPLATES.pi_provider];
+    assert_eq!(provider["api"], template["api"]);
     let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
-    assert_eq!(pi_settings["defaultProvider"], json!(pi_provider().name));
+    assert_eq!(pi_settings["defaultProvider"], json!(TEMPLATES.pi_provider));
     assert_eq!(pi_settings["defaultTools"], json!([]));
     let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
     let browser = launch(&[]).browser.name;
@@ -126,7 +127,7 @@ fn overrides_reach_both_profiles() {
     let settings = settings(&want.env);
     let pi = plain_pi(settings.model(), None).unwrap();
     let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-    let provider = &models["providers"][&pi_provider().name];
+    let provider = &models["providers"][&TEMPLATES.pi_provider];
     assert_eq!(provider["baseUrl"], json!(want.base_url));
     assert_eq!(provider["models"][0]["id"], json!(want.model));
     assert_eq!(
@@ -154,7 +155,7 @@ fn model_names_with_punctuation_round_trip() {
         .unwrap();
         let pi = plain_pi(settings.model(), None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-        let entry = &models["providers"][&pi_provider().name]["models"][0];
+        let entry = &models["providers"][&TEMPLATES.pi_provider]["models"][0];
         assert_eq!(entry["id"], json!(id));
         // A custom model is never shown under the packaged model's label.
         assert_eq!(entry["name"], json!(id));
@@ -410,7 +411,8 @@ fn a_new_profile_names_the_model_of_the_settings() {
         let (models, own) = (pi_models(model), pi_settings(model));
         let pi = check_pi_profile((path, &models), (path, &own)).unwrap();
         assert_eq!(pi.binding, binding(RuntimeKind::Pi, model));
-        assert_eq!(pi.api, pi_provider().api);
+        let provider = &models["providers"][&TEMPLATES.pi_provider];
+        assert_eq!(json!(pi.api), provider["api"]);
         let config = hermes_config(model);
         let hermes = check_hermes_profile(path, &config, &settings.tools()).unwrap();
         assert_eq!(hermes, binding(RuntimeKind::Hermes, model));
@@ -475,7 +477,7 @@ fn both_profiles_request_the_shared_reasoning_effort() {
         assert_eq!(settings.model().reasoning_effort(), f.reasoning_effort);
         let pi = plain_pi(settings.model(), None).unwrap();
         let models: Value = serde_json::from_str(&pi.models_json).unwrap();
-        let entry = &models["providers"][&pi_provider().name]["models"][0];
+        let entry = &models["providers"][&TEMPLATES.pi_provider]["models"][0];
         assert_eq!(
             entry["samplingParams"]["reasoning_effort"],
             json!(f.reasoning_effort)

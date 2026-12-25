@@ -228,24 +228,6 @@ pub fn pi_budget() -> PiBudget {
     TEMPLATES.pi_budget
 }
 
-/// Pi's provider: the key in `models.json` and its `api`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PiProvider {
-    pub name: String,
-    pub api: String,
-}
-
-pub fn pi_provider() -> PiProvider {
-    let t = &*TEMPLATES;
-    PiProvider {
-        name: t.pi_provider.clone(),
-        api: t.pi_models["providers"][&t.pi_provider]["api"]
-            .as_str()
-            .expect("checked at load")
-            .to_owned(),
-    }
-}
-
 /// The setting that records which model a runtime's cached sessions are for.
 pub fn identity_key(kind: RuntimeKind) -> String {
     format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
