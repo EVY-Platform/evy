@@ -1,17 +1,18 @@
 //! Where the manager gets a program to start when no server answers at a local address, and what the
 //! host remembers of it.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
-use crate::api::{ModelState, ModelStatus};
+use crate::api::{ModelState, ModelStatus, StartFailure, StartPart};
+use crate::channel;
 use crate::config::Component;
 use crate::deps::installs::{InstallLock, Installs, Look};
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
-use crate::store::Store;
+use crate::store::{Store, database_failed};
 
 /// Shows each step of an install in `status`.
 pub(super) fn installing(status: &watch::Sender<ModelStatus>) -> ProgressSink {
@@ -30,6 +31,8 @@ pub(super) struct ServerTool {
     /// Held while the program is looked for and installed.
     pub(super) lock: InstallLock,
     pub(super) store: Arc<Store>,
+    /// Who is told when the database of `store` failed.
+    pub(super) failures: Arc<OnceLock<mpsc::UnboundedSender<StartFailure>>>,
 }
 
 impl ServerTool {
@@ -65,9 +68,18 @@ impl ServerTool {
         }
     }
 
-    /// Saves which program is used, and who installed it.
+    /// Saves which program is used, and who installed it. A failure of the database is the engine's,
+    /// which stops for it. The error is the `ModelState::Failed` text.
     pub(super) fn remember(&self, program: Resolved) -> Result<(), String> {
         let saved = self.store.remember_program(program);
-        saved.map(drop).map_err(|e| format!("{e:#}"))
+        saved.map(drop).map_err(|e| {
+            if database_failed(&e)
+                && let Some(failures) = self.failures.get()
+            {
+                let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), &e);
+                channel::tell(failures, failure);
+            }
+            format!("{e:#}")
+        })
     }
 }

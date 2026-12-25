@@ -718,6 +718,7 @@ async fn a_short_served_context_logs_a_warning_for_either_runtime() {
     #[async_trait]
     impl ModelManager for ShortContext {
         fn start(&self, _log: LogSink) {}
+        fn report_to(&self, _failures: mpsc::UnboundedSender<StartFailure>) {}
         fn status(&self) -> watch::Receiver<ModelStatus> {
             self.0.subscribe()
         }
@@ -757,6 +758,22 @@ async fn a_short_served_context_logs_a_warning_for_either_runtime() {
         );
         host.shutdown().await;
     }
+}
+
+/// The manager writes to the chat store beside the engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_that_fails_the_model_manager_stops_evy() {
+    let fixture = HostFixture::new();
+    let model = Arc::new(NoopModelManager::new());
+    let opts = Opts {
+        model: model.clone(),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let met = StartFailure::at(StartPart::ChatStore, &db, &anyhow::anyhow!("disk full"));
+    model.meet(met.clone());
+    assert_eq!(host.failure().await, met);
 }
 
 /// The model is not started for a runtime that refuses its settings, only for the one the owner
