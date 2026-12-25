@@ -172,7 +172,7 @@ impl Engine {
     #[cfg(feature = "test-support")]
     pub fn start_observed_as(
         config: HostConfig,
-        owner: &deps::recipe::HostEnvironment,
+        owner: &deps::environment::HostEnvironment,
     ) -> Result<(EngineHandle, Observed)> {
         observed(config, |config, tools, store| {
             EngineParts::for_owner(config, tools, store, owner)

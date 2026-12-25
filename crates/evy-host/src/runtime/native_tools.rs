@@ -20,7 +20,7 @@ use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::deps::recipe::HostEnvironment;
+use crate::deps::environment::HostEnvironment;
 use crate::disk::{write_atomic_executable, write_atomic_private};
 use crate::runtime::marks;
 
@@ -74,7 +74,7 @@ pub(crate) struct CommandRules {
     home: String,
     pub path: String,
     /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
-    /// that name never reach Pi (the toolchain's allow-list).
+    /// that name never reach Pi (the allow-list of `config/runtimes/environment.json`).
     pub pi_prefixes: Vec<String>,
     pi_setting: String,
     /// How EVY recognises what a command leaves running ([`marks::MarkPlace`]).

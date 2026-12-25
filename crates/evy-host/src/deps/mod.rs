@@ -2,27 +2,28 @@
 //! purpose, and for each tool how it is installed; [`Registry`] is that file, checked. What a tool
 //! consists of is in its spec, which its provider reads.
 
+pub(crate) mod app_install;
 pub(crate) mod command;
 mod download;
 pub(crate) mod elevate;
+pub mod environment;
 pub(crate) mod installs;
 pub mod progress;
 pub mod provider;
-pub mod recipe;
 pub(crate) mod system;
 pub mod toolset;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use evy_contracts::os::{Os, PerOs};
 use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 
 use crate::config::HostConfig;
 use crate::config::environment::names_a_program;
-use recipe::{HostEnvironment, Plan, TOOLCHAIN, platform};
+use environment::HostEnvironment;
 use system::{Place, SystemSpec, SystemTool};
 
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
@@ -96,25 +97,14 @@ struct Choice {
 struct ToolEntry {
     /// The name messages use.
     label: String,
-    provider: ProviderKind,
+    #[serde(rename = "provider")]
+    _provider: ProviderKind,
     /// One of [`SPECS`].
     spec: String,
-    /// The tools it runs with: they are there before it is looked for. For the `system` provider.
+    /// The tools it runs with: they are there before it is looked for.
     #[serde(default)]
     needs: Vec<String>,
-    /// The variable with which I name its program. For the `system` provider.
-    named_by: Option<String>,
-    /// For a tool of the `recipe` provider: how the `system` provider installs it.
-    official: Option<OfficialEntry>,
-}
-
-/// The `system` provider's side of a tool whose `provider` is still `recipe`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OfficialEntry {
-    spec: String,
-    #[serde(default)]
-    needs: Vec<String>,
+    /// The variable with which I name its program.
     named_by: Option<String>,
 }
 
@@ -122,35 +112,18 @@ struct OfficialEntry {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ProviderKind {
-    /// The pinned installer in EVY's data folder ([`recipe`]).
-    Recipe,
     /// The tool's official installer, in its official place ([`system`]).
     System,
-}
-
-/// What a tool's spec says, read by its provider.
-#[derive(Debug)]
-enum Install {
-    Recipe {
-        plan: Box<Plan>,
-        official: Option<Official>,
-    },
-    System(Official),
-}
-
-/// How the `system` provider finds and installs a tool.
-#[derive(Debug)]
-struct Official {
-    spec: Arc<SystemSpec>,
-    needs: Vec<String>,
-    named_by: Option<String>,
 }
 
 #[derive(Debug)]
 struct Tool {
     label: String,
-    spec: &'static str,
-    install: Install,
+    /// The text of its spec file.
+    text: &'static str,
+    spec: Arc<SystemSpec>,
+    needs: Vec<String>,
+    named_by: Option<String>,
 }
 
 /// `config/dependencies.json` for this machine.
@@ -162,9 +135,7 @@ pub struct Registry {
 }
 
 static REGISTRY: LazyLock<std::result::Result<Registry, String>> = LazyLock::new(|| {
-    platform()
-        .and_then(|platform| Registry::new(DEPENDENCIES_JSON, &platform))
-        .map_err(|e| format!("config/dependencies.json: {e:#}"))
+    Registry::new(DEPENDENCIES_JSON).map_err(|e| format!("config/dependencies.json: {e:#}"))
 });
 
 /// The packaged registry. The engine reads it before it starts anything, so a tool that is not
@@ -174,14 +145,14 @@ pub fn registry() -> Result<&'static Registry> {
 }
 
 impl Registry {
-    fn new(text: &str, platform: &str) -> Result<Registry> {
+    fn new(text: &str) -> Result<Registry> {
         let Dependencies {
             lock,
             purposes,
             tools,
         } = serde_json::from_str(text)?;
         let tools = (tools.into_iter())
-            .map(|(name, entry)| Ok((name.clone(), Tool::new(&name, entry, platform)?)))
+            .map(|(name, entry)| Ok((name.clone(), Tool::new(&name, entry)?)))
             .collect::<Result<_>>()?;
         let registry = Registry {
             lock,
@@ -193,10 +164,8 @@ impl Registry {
     }
 
     fn validate(&self) -> Result<()> {
-        for (name, tool) in &self.tools {
-            if tool.official().is_some() {
-                self.needed_first(name)?;
-            }
+        for name in self.tools.keys() {
+            self.needed_first(name)?;
         }
         for purpose in Purpose::ALL {
             let name = purpose.as_str();
@@ -221,8 +190,7 @@ impl Registry {
                     "{name} must list every runtime and use none, since the app chooses it"
                 ),
                 Purpose::ModelServer | Purpose::BrowserTools => {
-                    let tool = chosen.as_ref();
-                    self.system(tool.with_context(|| format!("{name} must use a tool"))?)?;
+                    ensure!(chosen.is_some(), "{name} must use a tool");
                 }
             }
         }
@@ -239,22 +207,6 @@ impl Registry {
         Ok(&self.tool(tool)?.label)
     }
 
-    /// What the `recipe` provider installs for `tool` on this machine.
-    pub fn plan(&self, tool: &str) -> Result<&Plan> {
-        match &self.tool(tool)?.install {
-            Install::Recipe { plan, .. } => Ok(plan),
-            Install::System(_) => bail!("{tool} has no install recipe"),
-        }
-    }
-
-    /// How the `system` provider finds and installs `tool`.
-    pub(crate) fn system(&self, tool: &str) -> Result<Arc<SystemSpec>> {
-        match &self.tool(tool)?.install {
-            Install::System(official) => Ok(official.spec.clone()),
-            Install::Recipe { .. } => bail!("{tool} has no official installer"),
-        }
-    }
-
     /// `tool` on the computer of the host `config` is for, as its official installer brings it.
     /// `values` are those its spec names besides the common ones.
     pub(crate) fn system_tool(
@@ -264,14 +216,9 @@ impl Registry {
         owner: &HostEnvironment,
         values: Vec<(String, String)>,
     ) -> Result<SystemTool> {
-        let Official { spec, named_by, .. } = self.official(tool)?;
+        let Tool { spec, named_by, .. } = self.tool(tool)?;
         let place = Place::for_host(config, owner, tool, named_by.as_deref(), values)?;
         Ok(SystemTool::new(tool, spec.clone(), place))
-    }
-
-    fn official(&self, tool: &str) -> Result<&Official> {
-        let official = self.tool(tool)?.official();
-        official.with_context(|| format!("{tool} has no official installer"))
     }
 
     fn lock(&self) -> Result<&str> {
@@ -292,7 +239,7 @@ impl Registry {
         order: &mut Vec<&'a str>,
     ) -> Result<()> {
         let listed = self.tools.get_key_value(tool);
-        let (name, _) = listed.with_context(|| format!("no tool is named {tool}"))?;
+        let (name, tool) = listed.with_context(|| format!("no tool is named {tool}"))?;
         ensure!(
             !needing.contains(&name.as_str()),
             "{name} needs itself, through {}",
@@ -302,7 +249,7 @@ impl Registry {
             return Ok(());
         }
         needing.push(name);
-        for need in &self.official(name)?.needs {
+        for need in &tool.needs {
             self.add_needed(need, needing, order)
                 .with_context(|| format!("what {name} needs"))?;
         }
@@ -313,7 +260,7 @@ impl Registry {
 
     /// The text of `tool`'s spec file.
     pub fn spec(&self, tool: &str) -> Result<&'static str> {
-        Ok(self.tool(tool)?.spec)
+        Ok(self.tool(tool)?.text)
     }
 
     fn tool(&self, name: &str) -> Result<&Tool> {
@@ -322,62 +269,19 @@ impl Registry {
 }
 
 impl Tool {
-    fn new(name: &str, entry: ToolEntry, platform: &str) -> Result<Tool> {
-        let spec = packaged(name, &entry.spec)?;
-        let install = match entry.provider {
-            ProviderKind::Recipe => {
-                ensure!(
-                    entry.needs.is_empty() && entry.named_by.is_none(),
-                    "{name} is installed by its recipe, which has no needs and no variable"
-                );
-                let plan = Plan::new(name, &entry.label, spec, &TOOLCHAIN, platform)?;
-                let official = (entry.official)
-                    .map(|entry| Official::new(name, entry))
-                    .transpose()?;
-                Install::Recipe {
-                    plan: Box::new(plan),
-                    official,
-                }
-            }
-            ProviderKind::System => {
-                ensure!(
-                    entry.official.is_none(),
-                    "{name} has its official installer already"
-                );
-                let entry = OfficialEntry {
-                    spec: entry.spec,
-                    needs: entry.needs,
-                    named_by: entry.named_by,
-                };
-                Install::System(Official::new(name, entry)?)
-            }
-        };
-        Ok(Tool {
-            label: entry.label,
-            spec,
-            install,
-        })
-    }
-
-    fn official(&self) -> Option<&Official> {
-        match &self.install {
-            Install::System(official) => Some(official),
-            Install::Recipe { official, .. } => official.as_ref(),
-        }
-    }
-}
-
-impl Official {
-    fn new(name: &str, entry: OfficialEntry) -> Result<Official> {
-        let spec = SystemSpec::load(packaged(name, &entry.spec)?);
+    fn new(name: &str, entry: ToolEntry) -> Result<Tool> {
+        let text = packaged(name, &entry.spec)?;
+        let spec = SystemSpec::load(text).with_context(|| format!("{name}'s spec"))?;
         if let Some(variable) = &entry.named_by {
             ensure!(
                 names_a_program(variable),
                 "{name} is named by {variable}, which names no program"
             );
         }
-        Ok(Official {
-            spec: Arc::new(spec.with_context(|| format!("{name}'s spec"))?),
+        Ok(Tool {
+            label: entry.label,
+            text,
+            spec: Arc::new(spec),
             needs: entry.needs,
             named_by: entry.named_by,
         })
@@ -404,7 +308,7 @@ mod tests {
     fn edited(edit: impl FnOnce(&mut Value)) -> Result<Registry> {
         let mut file = serde_json::from_str(DEPENDENCIES_JSON).unwrap();
         edit(&mut file);
-        Registry::new(&file.to_string(), &platform().unwrap())
+        Registry::new(&file.to_string())
     }
 
     /// Why the packaged file does not load after `edit`.
@@ -470,7 +374,7 @@ mod tests {
         // Listed, but no option of the purpose that uses it.
         let other = refused(|file| file["purposes"]["browser_tools"]["use"] = json!("pi"));
         assert!(other.contains("browser_tools"), "{other}");
-        let asked = registry().unwrap().plan("lynx").unwrap_err();
+        let asked = registry().unwrap().label("lynx").unwrap_err();
         assert!(asked.to_string().contains("lynx"), "{asked}");
     }
 
@@ -482,7 +386,7 @@ mod tests {
             let text = std::fs::read_to_string(root.join(&entry.spec)).unwrap();
             assert_eq!(registry().unwrap().spec(tool).unwrap(), text, "{tool}");
         }
-        let spec = "config/runtimes/lynx/install.json";
+        let spec = "config/install/lynx.json";
         let missing = refused(|file| file["tools"]["pi"]["spec"] = json!(spec));
         assert!(missing.contains(spec), "{missing}");
     }
@@ -502,7 +406,7 @@ mod tests {
             }
             let text = packaged(tool, &format!("config/install/{name}")).unwrap();
             SystemSpec::load(text).unwrap();
-            assert!(registry().unwrap().official(tool).is_ok(), "{tool}");
+            assert!(registry().unwrap().label(tool).is_ok(), "{tool}");
             loaded += 1;
         }
         assert_eq!(loaded, 6);
@@ -535,18 +439,6 @@ mod tests {
         ] {
             let error = refused(|file| *file.pointer_mut(at).unwrap() = json!(value));
             assert!(error.contains(says), "{at}: {error}");
-        }
-        let twice = json!({ "spec": "config/install/node.json" });
-        let error = refused(|file| file["tools"]["node"]["official"] = twice);
-        assert!(error.starts_with("node"), "{error}");
-    }
-
-    #[test]
-    fn every_tool_has_its_official_installer() {
-        let registry = registry().unwrap();
-        for tool in registry.tools.keys() {
-            registry.system(tool).unwrap();
-            assert!(registry.plan(tool).is_err(), "{tool}");
         }
     }
 }

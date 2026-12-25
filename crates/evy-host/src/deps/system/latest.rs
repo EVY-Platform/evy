@@ -11,9 +11,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::InstallSettings;
-use crate::deps::recipe::remove_path;
 use crate::deps::{command, download};
-use crate::disk::{blocking, path_text};
+use crate::disk::{blocking, path_text, remove_path};
 
 /// Its strings may also name `{version}`, the release's, and `{platform}`, this computer's.
 #[derive(Debug, Deserialize)]

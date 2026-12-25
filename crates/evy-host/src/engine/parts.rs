@@ -15,7 +15,7 @@ use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
 use crate::config::HostConfig;
-use crate::deps::recipe::HostEnvironment;
+use crate::deps::environment::HostEnvironment;
 use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaManager};
 use crate::runtime::RuntimeAdapter;

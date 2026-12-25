@@ -33,9 +33,9 @@ use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
+use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
-use crate::deps::recipe::{HostEnvironment, Installer};
 use crate::deps::toolset::Programs;
 use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::log::LogSink;
@@ -119,8 +119,6 @@ pub struct HermesAdapter {
     acp: AcpSettings,
     programs: ToolPrograms,
     features: FoundFeatures,
-    /// Installs the browser, not Hermes.
-    installer: Installer,
     tools: Option<ToolEndpoint>,
     native: NativeLaunch,
     timing: ToolSettings,
@@ -140,8 +138,7 @@ impl HermesAdapter {
         HermesAdapter {
             programs: ToolPrograms::new(HERMES, config, host.clone()),
             features: FoundFeatures::new(RuntimeKind::Hermes),
-            native: NativeLaunch::new(RuntimeKind::Hermes, config, host.clone()),
-            installer: Installer::new(layout.installs_dir(), &config.settings, host),
+            native: NativeLaunch::new(RuntimeKind::Hermes, config, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
@@ -197,7 +194,7 @@ impl HermesAdapter {
         })
     }
 
-    /// The environment of everything Hermes runs for EVY: the toolchain's allow-list plus that of
+    /// The environment of everything Hermes runs for EVY: the allow-list plus that of
     /// `config/runtimes/hermes/launch.json`. Nothing from the owner's own Hermes setup (`HERMES_*`,
     /// `PYTHONPATH`) reaches it, and the gateway never takes the per-user lock in
     /// `~/.local/state/hermes`.
@@ -582,7 +579,7 @@ impl RuntimeAdapter for HermesAdapter {
         let programs = self.programs.ensure(progress).await?;
         self.features.read(programs.get(HERMES)?)?;
         self.ensure_dependencies(&programs, progress).await?;
-        let groups = self.native.ensure(&self.installer, progress).await?;
+        let groups = self.native.ensure(progress).await?;
         progress.report("writing Hermes config…");
         self.write_files(&groups)
     }
@@ -606,7 +603,7 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await?;
         let programs = self.programs.for_start().await?;
         self.features.read(programs.get(HERMES)?)?;
-        let groups = self.native.for_start(&self.installer).await?;
+        let groups = self.native.for_start().await?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
         let launch = self.launch_from(&programs, &hook, &groups)?;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event, HostSnapshot, RuntimeState, WaitingPrompt};
 use evy_host::config::Settings;
-use evy_host::deps::recipe::HostEnvironment;
+use evy_host::deps::environment::HostEnvironment;
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::log::LogLevel;
 use evy_host::model::OllamaManager;

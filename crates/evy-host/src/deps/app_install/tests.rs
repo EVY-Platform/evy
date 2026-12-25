@@ -1,7 +1,8 @@
 //! The app install with a machine that records what it is asked and moves files instead of
 //! downloading, attaching, checking or copying anything.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -9,7 +10,35 @@ use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 use super::*;
+use crate::config::Settings;
 use crate::runtime::browser::macos_app;
+
+/// `config/fixtures/host/app_install.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    image: String,
+    too_large: String,
+    cleanup: Cleanup,
+}
+
+/// Scripts that write their process id to `{pid}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cleanup {
+    ends: String,
+    fails: String,
+    endless: String,
+    /// Longer than `endless` takes to write it, however busy the machine.
+    limit_ms: u64,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../config/fixtures/host/app_install.json"
+    ))
+    .unwrap()
+});
 
 const ORDER: [&str; 6] = [
     "download",
@@ -86,7 +115,7 @@ impl Fake {
 
     fn staging(&self) -> PathBuf {
         let mut id = sha256_hex(self.installs().to_str().unwrap().as_bytes());
-        id.truncate(TOOLCHAIN.layout.identity_chars);
+        id.truncate(macos_app().files.id_chars);
         let name = fill(&macos_app().files.staging, &[("id", &id)]);
         self.destination().with_file_name(name)
     }
@@ -152,7 +181,7 @@ impl Fake {
     }
 
     fn lock_is_free(&self) -> bool {
-        let lock = self.installs().join(&TOOLCHAIN.layout.lock);
+        let lock = self.installs().join(&macos_app().files.lock);
         std::fs::File::open(lock).unwrap().try_lock().is_ok()
     }
 
@@ -359,12 +388,60 @@ async fn an_app_at_the_destination_is_never_replaced() {
     fake.assert_nothing_left();
 }
 
+fn installer(folder: &Path, settings: InstallSettings) -> AppInstaller {
+    let host = HostEnvironment::from_vars([("PATH".into(), "/usr/bin:/bin".into())]);
+    AppInstaller::new(folder.to_owned(), settings, host)
+}
+
+#[tokio::test]
+async fn a_download_over_its_limit_fails() {
+    let image = FX.image.as_str();
+    let loopback = Settings::defaults().host().tool_bind().ip();
+    let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let site = axum::Router::new().fallback(move || async move { image });
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("image.dmg");
+    let mut settings = *Settings::defaults().install();
+    settings.max_app_bytes = u64::try_from(image.len()).unwrap();
+    let whole = installer(dir.path(), settings);
+    whole.download("Chrome", &url, &file).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), image);
+
+    settings.max_app_bytes -= 1;
+    let smaller = installer(dir.path(), settings);
+    let error = smaller.download("Chrome", &url, &file).await.unwrap_err();
+    assert!(error.to_string().contains(&FX.too_large), "{error:#}");
+}
+
+#[test]
+fn a_cleanup_command_is_waited_for_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let run = |settings: InstallSettings, script: &str| {
+        let script = fill(script, &[("pid", pid.to_str().unwrap())]);
+        installer(dir.path(), settings).run_now(&["/bin/sh", "-c", &script].map(str::to_owned))
+    };
+    let mut settings = *Settings::defaults().install();
+    run(settings, &FX.cleanup.ends).unwrap();
+    assert!(pid.is_file());
+    run(settings, &FX.cleanup.fails).unwrap_err();
+
+    settings.cleanup_timeout = Duration::from_millis(FX.cleanup.limit_ms);
+    run(settings, &FX.cleanup.endless).unwrap_err();
+    let group = evy_test_support::processes::read_pid_file(&pid);
+    let ended = waits::reached_blocking(TIMING.timeout(), || {
+        !crate::process_group::group_alive(group)
+    });
+    assert!(ended, "it still runs");
+}
+
 #[test]
 fn a_recipe_that_could_not_be_trusted_is_refused() {
-    let all: Value = serde_json::from_str(include_str!(
-        "../../../../../../config/runtimes/browser.json"
-    ))
-    .unwrap();
+    let all: Value =
+        serde_json::from_str(include_str!("../../../../../config/runtimes/browser.json")).unwrap();
     let recipe = &all["app_install"]["macos"]["app"];
     let load = |recipe: &Value| {
         serde_json::from_value::<AppRecipe>(recipe.clone())

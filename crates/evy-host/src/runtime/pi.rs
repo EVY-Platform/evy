@@ -22,9 +22,9 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
+use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
-use crate::deps::recipe::{HostEnvironment, Installer};
 use crate::deps::toolset::Programs;
 use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::fresh::now_ms;
@@ -86,8 +86,6 @@ pub struct PiAdapter {
     acp: AcpSettings,
     programs: ToolPrograms,
     features: FoundFeatures,
-    /// Installs the browser, not Pi.
-    installer: Installer,
     tools: Option<ToolEndpoint>,
     native: NativeLaunch,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
@@ -107,8 +105,7 @@ impl PiAdapter {
         PiAdapter {
             programs: ToolPrograms::new(PI_ACP, config, host.clone()),
             features: FoundFeatures::new(RuntimeKind::Pi),
-            native: NativeLaunch::new(RuntimeKind::Pi, config, host.clone()),
-            installer: Installer::new(layout.installs_dir(), &config.settings, host),
+            native: NativeLaunch::new(RuntimeKind::Pi, config, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
@@ -148,7 +145,7 @@ impl PiAdapter {
 
     /// pi-acp's command and environment; `launch` is `None` only to describe it.
     ///
-    /// The environment is the toolchain's allow-list plus that of
+    /// The environment is the allow-list plus that of
     /// `config/runtimes/pi/launch.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
     /// `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it. `HOME` is `<pi-home>`, where pi-acp keeps its
     /// session map (`$HOME/.pi/pi-acp/`). `NPM_CONFIG_OFFLINE` and `NODE_ENV` are for pi-acp only:
@@ -412,7 +409,7 @@ impl RuntimeAdapter for PiAdapter {
         self.features.forget();
         let programs = self.programs.ensure(progress).await?;
         self.features.read(programs.get(PI_ACP)?)?;
-        let groups = self.native.ensure(&self.installer, progress).await?;
+        let groups = self.native.ensure(progress).await?;
         progress.report("writing Pi settings…");
         self.write_config(&groups, None)
     }
@@ -435,7 +432,7 @@ impl RuntimeAdapter for PiAdapter {
         self.stop().await?;
         let programs = self.programs.for_start().await?;
         let features = self.features.read(programs.get(PI_ACP)?)?;
-        let groups = self.native.for_start(&self.installer).await?;
+        let groups = self.native.for_start().await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let launch = self.launch_from(&programs, &hook, &groups)?;
         log.info(

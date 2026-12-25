@@ -1,5 +1,5 @@
 //! Changes to files and folders whose failure has one meaning for every caller: writing a file all
-//! or nothing, making a folder's names durable, and removing a file that may be gone.
+//! or nothing, making a folder's names durable, removing what may be gone, and holding a lock file.
 
 use std::fs::File;
 use std::io::{ErrorKind, Write as _};
@@ -39,6 +39,61 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
+/// writable first (npm and uv leave some).
+pub(crate) fn remove_path(path: &Path) -> Result<()> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    if !meta.is_dir() {
+        return std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()));
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    make_writable(path);
+    std::fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+}
+
+#[cfg(unix)]
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Ok(meta) = dir.symlink_metadata()
+        && meta.is_dir()
+    {
+        let mode = meta.permissions().mode() | FILES.private_dir_mode;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the removal that follows reports a folder that stayed read-only"
+        )]
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                make_writable(&entry.path());
+            }
+        }
+    }
+}
+
+/// Holds the lock file `path` until dropped; waits for another holder.
+pub(crate) async fn lock(path: &Path) -> Result<File> {
+    let path = path.to_path_buf();
+    blocking("waiting for a lock", move || {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(file)
+    })
+    .await
 }
 
 pub(crate) fn path_text(path: &Path) -> Result<&str> {
@@ -140,6 +195,19 @@ mod tests {
         remove_if_present(&file).unwrap();
         let folder = remove_if_present(dir.path()).unwrap_err();
         assert!(folder.to_string().starts_with("removing "), "{folder:#}");
+    }
+
+    #[test]
+    fn a_read_only_folder_is_removed_with_what_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        let inner = folder.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("file"), "").unwrap();
+        std::fs::set_permissions(&inner, PermissionsExt::from_mode(0o500)).unwrap();
+        remove_path(&folder).unwrap();
+        assert!(!folder.exists());
+        remove_path(&folder).unwrap();
     }
 
     #[test]

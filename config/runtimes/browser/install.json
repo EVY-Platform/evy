@@ -1,6 +1,0 @@
-{
-  "inputs": {
-    "CHROME_SERVER_PACKAGE": "chrome-devtools-mcp",
-    "CHROME_SERVER_VERSION": "1.16.0"
-  }
-}

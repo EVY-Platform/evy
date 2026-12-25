@@ -155,23 +155,18 @@ async fn a_default_browser_the_os_does_not_name_in_time_is_unknown() {
     let case = fixture().probe;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_str().unwrap();
-    let installer =
-        |settings: &Settings| Installer::new(dir.path(), settings, HostEnvironment::from_process());
+    let owner = HostEnvironment::from_process();
     let probe = |script: &str| DefaultProbe {
         program: vec!["/bin/sh".into()],
         args: vec!["-c".to_owned(), script.to_owned()],
         reply: ProbeReply::Line,
     };
-    let packaged = installer(&Settings::defaults());
-    let answer = ask(&probe(&case.answers), home, &packaged).await;
+    let limit = Settings::defaults().install().default_browser_timeout;
+    let answer = ask(&probe(&case.answers), home, &owner, limit).await;
     assert_eq!(answer.as_deref(), Some(case.reply.as_str()));
-    assert_eq!(ask(&probe(&case.fails), home, &packaged).await, None);
-    let hurried = Settings::defaults_with(|operational| {
-        operational.timing.install.default_browser_timeout =
-            std::time::Duration::from_millis(case.limit_ms);
-    });
-    let hurried = installer(&hurried.unwrap());
-    assert_eq!(ask(&probe(&case.hangs), home, &hurried).await, None);
+    assert_eq!(ask(&probe(&case.fails), home, &owner, limit).await, None);
+    let limit = Duration::from_millis(case.limit_ms);
+    assert_eq!(ask(&probe(&case.hangs), home, &owner, limit).await, None);
 }
 
 #[test]
@@ -210,26 +205,25 @@ fn server_flags_render_per_browser_and_os() {
 }
 
 /// The browser tools of a host whose programs are in a home of its own, and that home.
-fn hosted(data: &Path) -> (NativeLaunch, Installer, PathBuf) {
+fn hosted(data: &Path) -> (NativeLaunch, PathBuf) {
     let mut config = HostConfig::new("browser", data, idle_target(data));
     let home = fake_home::home_of(data);
     config.install_home = Some(home.clone());
     let owner = HostEnvironment::from_vars([("PATH".into(), "/usr/bin:/bin".into())]);
-    let installer = Installer::new(data, &config.settings, owner.clone());
     let native = NativeLaunch::new(RuntimeKind::Hermes, &config, owner);
-    (native, installer, home)
+    (native, home)
 }
 
 #[tokio::test]
 async fn the_browser_server_found_is_run_with_the_node_found() {
     let dir = tempfile::tempdir().unwrap();
-    let (native, installer, home) = hosted(dir.path());
+    let (native, home) = hosted(dir.path());
     fake_home::put_browser_server(&home);
     // It answers with the Node.js that a `node` on its `PATH` is.
     let script = "#!/bin/sh\ncase $1 in --version) echo 1.17.0 ;; *) command -v node ;; esac\n";
     let server = fake_home::put(&home, &HOME.chrome_server, script);
     let progress = ProgressSink::discard();
-    let launch = native.ensure(&installer, &progress).await.unwrap().browser;
+    let launch = native.ensure(&progress).await.unwrap().browser;
     assert_eq!(Path::new(&launch.command), server);
     let ran = std::process::Command::new(&launch.command)
         .args(&launch.args)
@@ -249,16 +243,16 @@ async fn the_browser_server_found_is_run_with_the_node_found() {
 #[tokio::test]
 async fn a_missing_browser_server_is_installed_from_npm() {
     let dir = tempfile::tempdir().unwrap();
-    let (native, installer, home) = hosted(dir.path());
+    let (native, home) = hosted(dir.path());
     fake_home::put_node(&home);
     fake_home::put(&home, &HOME.npm, &HOME.installing_npm.join("\n"));
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
     // A start installs nothing.
-    native.for_start(&installer).await.unwrap_err();
+    native.for_start().await.unwrap_err();
     assert!(!home.join("npm-calls").exists());
 
     let (progress, mut steps) = ProgressSink::channel();
-    let launch = native.ensure(&installer, &progress).await.unwrap();
+    let launch = native.ensure(&progress).await.unwrap();
     let server = home.join(&HOME.chrome_server);
     assert_eq!(Path::new(&launch.browser.command), server);
     let node = home.join(&HOME.node);
@@ -281,7 +275,7 @@ async fn a_missing_browser_server_is_installed_from_npm() {
 #[tokio::test]
 async fn a_start_uses_the_browser_its_prepare_found_while_the_server_is_there() {
     let dir = tempfile::tempdir().unwrap();
-    let (native, installer, home) = hosted(dir.path());
+    let (native, home) = hosted(dir.path());
     fake_home::put_browser_server(&home);
     let BrowserTarget::Profile(choice) = &native.target else {
         panic!("a test names its own profile");
@@ -291,12 +285,12 @@ async fn a_start_uses_the_browser_its_prepare_found_while_the_server_is_there() 
     let programs = fake_home::programs(&home);
     *native.prepared() = Some(found.clone());
     for expected in [&found, choice] {
-        let launch = native.for_start(&installer).await.unwrap();
+        let launch = native.for_start().await.unwrap();
         assert_eq!(launch.groups, native.groups);
         let expected = native.launch(expected, &programs).unwrap();
         assert_eq!(launch.browser, expected.browser);
     }
     *native.prepared() = Some(found);
     std::fs::remove_file(home.join(&HOME.chrome_server)).unwrap();
-    assert!(native.for_start(&installer).await.is_err());
+    assert!(native.for_start().await.is_err());
 }

@@ -61,9 +61,6 @@ pub struct HostConfig {
     /// The resolved configuration snapshot (packaged defaults unless set with
     /// [`HostConfig::with_settings`]).
     pub settings: Arc<Settings>,
-    /// Where runtimes are installed, when not in the data folder's own `runtimes/installs/`.
-    /// Tests share one install between many temporary data folders.
-    pub runtime_installs: Option<PathBuf>,
     /// The browser the browser tools attach to. It has no default, so that nothing but the app
     /// itself reaches the owner's own.
     pub browser: BrowserTarget,
@@ -92,7 +89,6 @@ impl HostConfig {
             no_relay: false,
             sync_bind: None,
             settings: Arc::new(Settings::defaults()),
-            runtime_installs: None,
             browser,
             classifier_library: None,
             install_home: None,
@@ -106,10 +102,7 @@ impl HostConfig {
     }
 
     pub fn layout(&self) -> DataLayout {
-        DataLayout {
-            root: self.data_dir.clone(),
-            installs: self.runtime_installs.clone(),
-        }
+        DataLayout::new(&self.data_dir)
     }
 
     /// Checks made before the engine creates any state.

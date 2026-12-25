@@ -20,13 +20,15 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::elevate::{self, Refused};
+use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
 use super::progress::ProgressSink;
 use super::provider::{Provider, Resolved};
-use super::recipe::{HostEnvironment, remove_path};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
-use crate::disk::{blocking, path_text, remove_if_present, write_atomic, write_atomic_executable};
+use crate::disk::{
+    blocking, path_text, remove_if_present, remove_path, write_atomic, write_atomic_executable,
+};
 pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Evidence, Reinstall, Steps, packaged_script};
 

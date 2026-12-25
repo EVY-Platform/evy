@@ -1,6 +1,5 @@
 {
   "data_dir": "host",
-  "installs_dir": "runtime-installs",
   "home_dir": "runtime-home",
   "hermes_dependencies": {
     "of_a_host": "installs",

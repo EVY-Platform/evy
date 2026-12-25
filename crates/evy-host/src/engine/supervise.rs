@@ -32,6 +32,8 @@ use crate::config::{Component, EngineSettings};
 use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
+use crate::disk::{blocking, remove_path};
+use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime};
 use crate::store::{Store, settings_keys};
@@ -241,6 +243,7 @@ impl Core {
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
         let store = self.store.clone();
+        let pinned = self.config.layout().pinned_installs_dir();
         let work = async move {
             // Every start passes here, a rollback to a runtime that never ran included.
             if let Err(e) = target.check_settings() {
@@ -252,6 +255,7 @@ impl Core {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
+                remove_pinned_installs(pinned, &log).await;
                 channel::tell(&tx, TaskMsg::Prepared { op });
             }
             let result = target
@@ -693,6 +697,14 @@ pub(super) async fn prepare(
     match (prepared, saved) {
         (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),
         (prepared, saved) => prepared.and(saved),
+    }
+}
+
+/// Frees what the pinned copies in `folder` take: the runtimes run from the programs found. One that
+/// cannot be removed stops nothing, and the next start tries again.
+async fn remove_pinned_installs(folder: PathBuf, log: &LogSink) {
+    if let Err(e) = blocking("removing the pinned installs", move || remove_path(&folder)).await {
+        log.warn(Component::Engine, format!("{e:#}"));
     }
 }
 

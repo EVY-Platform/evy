@@ -14,7 +14,7 @@ use crate::{fill, load, placeholders, version};
 
 crate::wire_enum! {
     /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
-    /// `--runtime`, install folder prefix.
+    /// `--runtime`, tool in `config/dependencies.json`.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub enum RuntimeKind {
         Pi => "pi",

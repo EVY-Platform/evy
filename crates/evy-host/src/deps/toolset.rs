@@ -8,12 +8,13 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use evy_contracts::fill;
 
 use super::Registry;
+use super::environment::HostEnvironment;
 use super::installs::{FailedInstall, Installs, Look, MESSAGES};
 use super::progress::ProgressSink;
 use super::provider::Resolved;
-use super::recipe::{self, HostEnvironment};
 use super::system::home;
 use crate::config::HostConfig;
+use crate::disk::lock;
 
 /// A tool and what it needs. Kept between starts, since it remembers how long to wait after a failed
 /// install.
@@ -103,7 +104,7 @@ impl Toolset {
                 let label = registry.label(name)?.to_owned();
                 let provider = Arc::new(registry.system_tool(name, config, owner, Vec::new())?);
                 Ok(Member {
-                    needs: registry.official(name)?.needs.clone(),
+                    needs: registry.tool(name)?.needs.clone(),
                     installs: Installs::new(&label, provider, config.settings.install()),
                     label,
                 })
@@ -216,11 +217,11 @@ fn unrepaired(error: anyhow::Error) -> FailedInstall {
     }
 }
 
-async fn hold(lock: &Path) -> Result<std::fs::File> {
-    let folder = lock.parent().context("the lock is in no folder")?;
+async fn hold(file: &Path) -> Result<std::fs::File> {
+    let folder = file.parent().context("the lock is in no folder")?;
     (tokio::fs::create_dir_all(folder).await)
         .with_context(|| format!("creating {}", folder.display()))?;
-    recipe::lock(lock).await
+    lock(file).await
 }
 
 #[cfg(test)]

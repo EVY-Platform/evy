@@ -6,7 +6,7 @@ use super::support;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
-use evy_host::deps::recipe::HostEnvironment;
+use evy_host::deps::environment::HostEnvironment;
 use evy_host::engine::{Engine, EngineHandle, Observed};
 use evy_test_support::environment;
 use evy_test_support::processes::RuntimeGuard;

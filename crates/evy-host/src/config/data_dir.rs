@@ -22,8 +22,8 @@ struct LayoutNames {
     host_log: &'static str,
     ollama_log: &'static str,
     runtimes: &'static str,
-    /// Below `runtimes`: the runtime installs, one folder per runtime and identity.
-    installs: &'static str,
+    /// Below `runtimes`.
+    pinned_installs: &'static str,
     pi_home: &'static str,
     hermes_data: &'static str,
     workspace: &'static str,
@@ -42,7 +42,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     host_log: "host.log",
     ollama_log: "ollama.log",
     runtimes: "runtimes",
-    installs: "installs",
+    pinned_installs: "installs",
     pi_home: "home",
     hermes_data: "data",
     workspace: "workspace",
@@ -63,7 +63,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
 /// logs/hermes-gateway.log       output of the Hermes gateway
-/// runtimes/installs/<runtime>-<identity>/   a pinned runtime install (see `deps::recipe`)
+/// runtimes/installs/            pinned copies of the runtimes, removed: nothing runs them
 /// runtimes/pi/home/             pi-acp's HOME; Pi's settings and sessions are in agent/ below it
 /// runtimes/pi/workspace/        Pi's working folder and session cwd
 /// runtimes/pi/start-pi.sh       starts Pi for pi-acp with the owner's environment
@@ -78,27 +78,24 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
 /// classifier/                   the pinned `CatBoost` library
 /// install/<tool>/               downloads of an official installer while it runs (see `deps::system`)
+/// install/browser-app/          the disk image of a browser while EVY installs it
+/// install/install.lock          held meanwhile
 /// install/<tool>.condemned.json   a program of EVY's that its installer has to bring up to date
 /// runtimes/hermes/dependencies.version   the Hermes whose dependencies EVY installed in data/
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {
     pub(super) root: PathBuf,
-    pub(super) installs: Option<PathBuf>,
 }
 
 impl DataLayout {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        DataLayout {
-            root: root.into(),
-            installs: None,
-        }
+        DataLayout { root: root.into() }
     }
 
-    pub fn installs_dir(&self) -> PathBuf {
-        self.installs
-            .clone()
-            .unwrap_or_else(|| self.root.join(LAYOUT.runtimes).join(LAYOUT.installs))
+    /// `runtimes/installs/`: pinned copies of the runtimes. Nothing runs from it.
+    pub(crate) fn pinned_installs_dir(&self) -> PathBuf {
+        (self.root.join(LAYOUT.runtimes)).join(LAYOUT.pinned_installs)
     }
 
     pub(crate) fn lock_file(&self) -> PathBuf {
@@ -178,9 +175,14 @@ impl DataLayout {
         self.root.join(LAYOUT.hooks)
     }
 
+    /// `install/`: what an install keeps while it runs.
+    pub(crate) fn install_work_dir(&self) -> PathBuf {
+        self.root.join(LAYOUT.system_installs)
+    }
+
     /// `install/<tool>/`: exists while `tool`'s official installer runs.
     pub(crate) fn system_install_dir(&self, tool: &str) -> PathBuf {
-        self.root.join(LAYOUT.system_installs).join(tool)
+        self.install_work_dir().join(tool)
     }
 
     pub(crate) fn create_dirs(&self) -> Result<()> {

@@ -3,7 +3,7 @@
 //!
 //! - The image has no pinned hash, because its maker replaces it with every release: the app's
 //!   signature is what is checked, in the image and again on the copy.
-//! - The installs lock is held until the folders are gone, by an install that was dropped too.
+//! - The lock is held until the folders are gone, by an install that was dropped too.
 //! - What a killed install left (an attached image keeps its folder) is cleared each time a
 //!   runtime prepares, with the app installed or not.
 
@@ -17,11 +17,12 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 use serde::Deserialize;
 
-use super::{Installer, TOOLCHAIN, lock, remove_path};
-use crate::deps::download;
+use super::environment::HostEnvironment;
+use super::{command, download};
+use crate::config::InstallSettings;
 use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
-use crate::disk::{blocking, path_text};
+use crate::disk::{blocking, lock, path_text, remove_path};
 use crate::process_group::signal_group;
 
 #[derive(Debug, Deserialize)]
@@ -42,12 +43,16 @@ pub(crate) struct AppRecipe {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
-    /// In EVY's installs folder; the next two are inside it.
+    /// In the installer's folder: held while an install runs or is cleared.
+    lock: String,
+    /// In the installer's folder; the next two are inside it.
     work: String,
     image: String,
     mount: String,
     /// Beside the destination; `{id}` tells one data folder's from another's.
     staging: String,
+    /// Characters of `{id}`.
+    id_chars: usize,
 }
 
 /// Command lines. `{image}`, `{mount}`, `{app}` (in the image), `{staged}` (its copy) and
@@ -102,8 +107,17 @@ pub(crate) trait Machine: Clone + Send + Sync + 'static {
     fn run_now(&self, argv: &[String]) -> Result<()>;
 }
 
+/// Installs applications on this computer, for the owner alone.
+#[derive(Clone, Debug)]
+pub(crate) struct AppInstaller {
+    /// Holds the lock, and the downloads while an install runs.
+    folder: PathBuf,
+    settings: InstallSettings,
+    host: HostEnvironment,
+}
+
 #[async_trait]
-impl Machine for Installer {
+impl Machine for AppInstaller {
     async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()> {
         let limit = Some(self.settings.max_app_bytes);
         (download::fetch(&self.settings, name, url, file, limit).await).map(drop)
@@ -111,7 +125,7 @@ impl Machine for Installer {
 
     async fn run(&self, argv: &[String]) -> Result<()> {
         let env = self.host.child(&[], &[], &[])?;
-        Installer::run(self, argv, &self.installs, &env).await
+        command::run(&self.settings, argv, &self.folder, &env).await
     }
 
     fn run_now(&self, argv: &[String]) -> Result<()> {
@@ -161,14 +175,14 @@ struct Workspace<M: Machine> {
 impl<M: Machine> Workspace<M> {
     async fn open(
         machine: &M,
-        installs: &Path,
+        folder: &Path,
         recipe: &'static AppRecipe,
         destination: &Path,
     ) -> Result<Self> {
-        let work = installs.join(&recipe.files.work);
+        let work = folder.join(&recipe.files.work);
         let mount = work.join(&recipe.files.mount);
-        let mut id = sha256_hex(path_text(installs)?.as_bytes());
-        id.truncate(TOOLCHAIN.layout.identity_chars);
+        let mut id = sha256_hex(path_text(folder)?.as_bytes());
+        id.truncate(recipe.files.id_chars);
         let staging = (destination.parent().context("no destination")?)
             .join(fill(&recipe.files.staging, &[("id", &id)]));
         Ok(Workspace {
@@ -180,7 +194,7 @@ impl<M: Machine> Workspace<M> {
             work,
             mount,
             staging,
-            _lock: lock(&installs.join(&TOOLCHAIN.layout.lock)).await?,
+            _lock: lock(&folder.join(&recipe.files.lock)).await?,
         })
     }
 
@@ -286,7 +300,26 @@ impl AppRecipe {
     }
 }
 
-impl Installer {
+impl AppInstaller {
+    pub(crate) fn new(folder: PathBuf, settings: InstallSettings, host: HostEnvironment) -> Self {
+        AppInstaller {
+            folder,
+            settings,
+            host,
+        }
+    }
+
+    fn absolute(&self) -> Result<AppInstaller> {
+        std::fs::create_dir_all(&self.folder)
+            .with_context(|| format!("creating {}", self.folder.display()))?;
+        let folder = std::path::absolute(&self.folder)
+            .with_context(|| format!("resolving {}", self.folder.display()))?;
+        Ok(AppInstaller {
+            folder,
+            ..self.clone()
+        })
+    }
+
     pub(crate) async fn install_app(
         &self,
         recipe: &'static AppRecipe,
@@ -295,7 +328,7 @@ impl Installer {
         progress: &ProgressSink,
     ) -> Result<()> {
         let this = self.absolute()?;
-        install(&this, &this.installs, recipe, label, destination, progress)
+        install(&this, &this.folder, recipe, label, destination, progress)
             .await
             .with_context(|| format!("installing {label}"))
     }
@@ -306,7 +339,7 @@ impl Installer {
         destination: &Path,
     ) -> Result<()> {
         let this = self.absolute()?;
-        cleared(&this, &this.installs, recipe, destination)
+        cleared(&this, &this.folder, recipe, destination)
             .await
             .map(drop)
     }
@@ -316,24 +349,24 @@ const CLEARING: &str = "clearing the install's folders";
 
 async fn cleared<M: Machine>(
     machine: &M,
-    installs: &Path,
+    folder: &Path,
     recipe: &'static AppRecipe,
     destination: &Path,
 ) -> Result<Workspace<M>> {
-    let workspace = Workspace::open(machine, installs, recipe, destination).await?;
+    let workspace = Workspace::open(machine, folder, recipe, destination).await?;
     // Detaching blocks. When this is abandoned it runs on, and keeps the lock until it ends.
     blocking(CLEARING, move || workspace.clear().map(|()| workspace)).await
 }
 
 async fn install<M: Machine>(
     machine: &M,
-    installs: &Path,
+    folder: &Path,
     recipe: &'static AppRecipe,
     label: &str,
     destination: &Path,
     progress: &ProgressSink,
 ) -> Result<()> {
-    let workspace = cleared(machine, installs, recipe, destination).await?;
+    let workspace = cleared(machine, folder, recipe, destination).await?;
     // Another EVY can have installed it while this one waited.
     if recipe.at(destination)? {
         return Ok(());

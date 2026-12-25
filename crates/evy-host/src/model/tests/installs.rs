@@ -9,7 +9,7 @@ use crate::deps::installs::Look;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
-use crate::deps::system::{NamedProgram, Place, SystemTool};
+use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 
 fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
     let busy = &defaults().engine().store.clone();
@@ -38,7 +38,8 @@ pub(super) fn manager(config: OllamaConfig, dir: &Path, named: Option<PathBuf>) 
         settings: *defaults().install(),
         host: HostEnvironment::from_vars([]),
     };
-    let spec = deps::registry().unwrap().system("ollama").unwrap();
+    let spec = deps::registry().unwrap().spec("ollama").unwrap();
+    let spec = Arc::new(SystemSpec::load(spec).unwrap());
     let provider = Arc::new(SystemTool::new("ollama", spec, place));
     let tool = server_tool(provider, dir, defaults().install());
     OllamaManager::new(config, tool)

@@ -18,7 +18,6 @@ use super::*;
 use crate::config::timing::millis;
 use crate::config::{Environment, Settings};
 use crate::deps::DEPENDENCIES_JSON;
-use crate::deps::recipe::platform;
 use crate::deps::system::SystemSpec;
 use crate::digest::sha256_hex;
 use crate::disk::write_atomic_executable;
@@ -284,7 +283,7 @@ fn owner(path: &str) -> HostEnvironment {
 
 /// The packaged registry, whose official installs come from `server`.
 fn local_registry(server: &str) -> Registry {
-    let mut registry = Registry::new(DEPENDENCIES_JSON, &platform().unwrap()).unwrap();
+    let mut registry = Registry::new(DEPENDENCIES_JSON).unwrap();
     for (name, tool) in &mut registry.tools {
         if name == "ollama" {
             continue;
@@ -297,11 +296,7 @@ fn local_registry(server: &str) -> Registry {
             !text.contains("https://"),
             "a test may not leave this machine"
         );
-        let official = match &mut tool.install {
-            crate::deps::Install::System(official) => official,
-            crate::deps::Install::Recipe { official, .. } => official.as_mut().unwrap(),
-        };
-        official.spec = Arc::new(SystemSpec::parse(&text).unwrap());
+        tool.spec = Arc::new(SystemSpec::parse(&text).unwrap());
     }
     registry
 }

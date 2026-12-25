@@ -67,10 +67,12 @@
         "destination": "{home}/Applications/Google Chrome.app",
         "requirement": "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"EQHXZ8M8AV\" and identifier \"com.google.Chrome\"",
         "files": {
+          "lock": "install.lock",
           "work": "browser-app",
           "image": "image.dmg",
           "mount": "mount",
-          "staging": ".evy-chrome-{id}"
+          "staging": ".evy-chrome-{id}",
+          "id_chars": 16
         },
         "commands": {
           "attach": ["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", "{mount}", "{image}"],

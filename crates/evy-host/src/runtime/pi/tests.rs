@@ -483,7 +483,7 @@ async fn a_start_without_the_browser_server_runs_nothing() {
         .start(LogSink::discard(), HookEndpoint::fixture())
         .await
         .unwrap_err();
-    let missing = a.native.for_start(&a.installer).await.unwrap_err();
+    let missing = a.native.for_start().await.unwrap_err();
     assert_eq!(format!("{error:#}"), format!("{missing:#}"));
     assert!(a.group.lock().unwrap().is_none());
 }

@@ -191,6 +191,33 @@ async fn a_switch_to_a_copy_that_is_too_old_installs_it_again_once() {
     fixture.assert_intact();
 }
 
+/// `<data>/runtimes/installs/` held pinned copies of the runtimes, some folders of them read-only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_pinned_installs_are_removed_once_the_programs_pass() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = HostFixture::new();
+    let installs = fixture.dir.join("runtimes/installs");
+    let bin = installs.join("pi-0123456789abcdef/node/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("node"), "").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let beside = fixture.dir.join("runtimes/pi/home/kept");
+    std::fs::create_dir_all(&beside).unwrap();
+
+    fixture.fakes.pi.fail_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
+    host.wait_snap("failed to prepare", failed).await;
+    assert!(bin.join("node").is_file(), "the programs have not passed");
+
+    host.send(Command::RestartRuntime);
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert!(!installs.exists());
+    assert!(beside.is_dir());
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
 /// What each runtime can do is known once it was prepared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_snapshot_has_the_features_of_each_version_found() {

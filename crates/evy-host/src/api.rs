@@ -565,17 +565,12 @@ impl HostSnapshot {
                         let versions = version.map(|v| (tool.to_owned(), v.clone()));
                         (versions.collect(), self.model.source)
                     }
-                    _ if registry.system(tool).is_ok() => {
+                    Purpose::AgentRuntime | Purpose::BrowserTools => {
                         let program = self.programs.get(tool);
                         let version = program.and_then(|program| program.version.clone());
                         let versions = version.map(|version| (tool.to_owned(), version));
                         let source = program.map(|program| program.source);
                         (versions.into_iter().collect(), source)
-                    }
-                    Purpose::AgentRuntime | Purpose::BrowserTools => {
-                        let versions = registry.plan(tool)?.versions().clone();
-                        let installed = self.runtime.is_installed();
-                        (versions, installed.then_some(Source::InstalledByEvy))
                     }
                 };
                 Ok(PurposeView {
@@ -596,8 +591,8 @@ pub struct PurposeView {
     pub purpose: &'static str,
     /// e.g. `browser support`.
     pub tool: String,
-    /// The version of each part: what a server on this computer or elsewhere says of itself, what a
-    /// program found here shows, or what EVY's own recipe installs.
+    /// The version of each part: what a server on this computer or elsewhere says of itself, or
+    /// what a program found here shows.
     pub versions: BTreeMap<String, String>,
     /// Who installed it. `None` while EVY has not seen it on this computer.
     pub source: Option<Source>,
@@ -608,7 +603,7 @@ pub struct PurposeView {
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
     pub state: RuntimeState,
-    /// Program or install folder, launch command, session cwd and versions (from
+    /// Program, launch command, session cwd and versions (from
     /// `RuntimeAdapter::describe`).
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
@@ -625,20 +620,6 @@ pub struct RuntimeStatus {
 }
 
 impl RuntimeStatus {
-    /// Whether the runtime and the browser tools are installed for sure: a runtime starts only once
-    /// both are.
-    fn is_installed(&self) -> bool {
-        match self.state {
-            RuntimeState::Starting
-            | RuntimeState::Ready
-            | RuntimeState::Busy
-            | RuntimeState::Draining => true,
-            RuntimeState::Stopped
-            | RuntimeState::Preparing { .. }
-            | RuntimeState::Failed { .. } => false,
-        }
-    }
-
     pub fn new(kind: RuntimeKind) -> Self {
         RuntimeStatus {
             kind,

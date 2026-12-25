@@ -8,8 +8,8 @@ use anyhow::{Context as _, Result};
 
 use crate::config::{HostConfig, InstallSettings};
 use crate::deps;
+use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
-use crate::deps::recipe::HostEnvironment;
 use crate::deps::system::home;
 use crate::deps::toolset::{Programs, Toolset};
 

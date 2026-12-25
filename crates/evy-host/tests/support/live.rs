@@ -168,9 +168,6 @@ pub(crate) fn refuse_approval_log(line: &LogLine) {
 pub(crate) struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
-    /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
-    /// downloaded and built once, not once per test.
-    pub installs_dir: String,
     /// Below `target/tmp`: the folder that stands for this computer in those tests, where Pi, its
     /// Node.js, the browser server and Hermes are installed once.
     pub home_dir: String,
@@ -486,15 +483,13 @@ pub(crate) fn live_settings() -> Settings {
 fn isolated(name: &str, data_dir: &Path) -> HostConfig {
     let mut config = HostConfig::new(name, data_dir, idle_target(data_dir));
     // Nothing is installed on this computer: its installers' programs are not in this folder.
-    config.install_home = Some(data_dir.join(&LIVE.installs_dir));
+    config.install_home = Some(data_dir.join(&LIVE.home_dir));
     config
 }
 
-/// `config` with the runtime installs every live test shares (never the owner's data or home
-/// folder), and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
+/// `config` with the programs every live test shares (never the owner's home), and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
 fn shared_installs(mut config: HostConfig) -> HostConfig {
     let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    config.runtime_installs = Some(shared.join(&LIVE.installs_dir));
     config.install_home = Some(shared.join(&LIVE.home_dir));
     config.classifier_library = Some(evy_host::engine::fetched_library_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),

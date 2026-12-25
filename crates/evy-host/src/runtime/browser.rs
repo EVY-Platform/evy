@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use evy_contracts::os::Os;
@@ -22,11 +23,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::HostConfig;
+use crate::deps::app_install::{AppInstaller, AppRecipe};
+use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
-use crate::deps::recipe::app::AppRecipe;
-use crate::deps::recipe::{HostEnvironment, Installer};
 use crate::deps::toolset::Programs;
-use crate::deps::{self, Purpose};
+use crate::deps::{self, Purpose, command};
 use crate::disk::path_text;
 use crate::runtime::native_tools;
 use crate::runtime::programs::{NODE, ToolPrograms};
@@ -320,12 +321,19 @@ fn default_id(os: Os, reply: &str) -> Option<String> {
     }
 }
 
-async fn ask(probe: &DefaultProbe, home: &str, installer: &Installer) -> Option<String> {
+/// What the system says of the default browser. The command gets the owner's whole environment, not
+/// the allow-list.
+async fn ask(
+    probe: &DefaultProbe,
+    home: &str,
+    owner: &HostEnvironment,
+    limit: Duration,
+) -> Option<String> {
     let program = probe.program.iter().find(|p| p.is_file())?;
     let mut argv = vec![path_text(program).ok()?.to_owned()];
     let home_value = [(CATALOG.placeholders.home.as_str(), home)];
     argv.extend((probe.args.iter()).map(|a| evy_contracts::fill(a, &home_value)));
-    let output = (installer.default_browser(&argv, Path::new(home)).await).ok()?;
+    let output = (command::output(&argv, Path::new(home), owner.vars(), limit).await).ok()?;
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -333,11 +341,13 @@ fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
     native_tools::owner_home(host).context("the owner's home folder is not known")
 }
 
-async fn detect(installer: &Installer) -> Result<Option<BrowserChoice>> {
+/// The browser of the owner whose tools `programs` are.
+async fn detect(programs: &ToolPrograms) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
-    let home = owner_home(installer.host())?;
+    let home = owner_home(programs.owner())?;
     let home = path_text(&home)?;
-    let default = (ask(&CATALOG.default_browser[&os], home, installer).await)
+    let limit = programs.install_settings().default_browser_timeout;
+    let default = (ask(&CATALOG.default_browser[&os], home, programs.owner(), limit).await)
         .and_then(|reply| default_id(os, &reply));
     Ok(choose(os, home, default.as_deref(), Path::exists))
 }
@@ -370,16 +380,20 @@ impl AppInstall {
     }
 }
 
-async fn owners(installer: &Installer, progress: &ProgressSink) -> Result<BrowserChoice> {
+async fn owners(
+    programs: &ToolPrograms,
+    apps: &AppInstaller,
+    progress: &ProgressSink,
+) -> Result<BrowserChoice> {
     let os = Os::current()?;
-    let find = || detect(installer);
+    let find = || detect(programs);
     let Some(install) = CATALOG.app_install.get(&os) else {
         return find_or_install(os, find, None::<std::future::Ready<Result<()>>>).await;
     };
-    let destination = install.destination(installer.host())?;
-    installer.clear_app(&install.app, &destination).await?;
+    let destination = install.destination(programs.owner())?;
+    apps.clear_app(&install.app, &destination).await?;
     let label = &CATALOG.browsers[&install.browser].label;
-    let install = installer.install_app(&install.app, label, &destination, progress);
+    let install = apps.install_app(&install.app, label, &destination, progress);
     find_or_install(os, find, Some(install)).await
 }
 
@@ -473,6 +487,7 @@ pub(crate) struct NativeLaunch {
     pub(super) groups: Vec<ToolGroup>,
     target: BrowserTarget,
     server: ToolPrograms,
+    apps: AppInstaller,
     /// The browser the last `prepare` found, for the `start` that follows it, so a launch looks for
     /// it once.
     prepared: Mutex<Option<BrowserChoice>>,
@@ -487,6 +502,11 @@ impl NativeLaunch {
         NativeLaunch {
             groups: config.settings.native_tools(kind).to_vec(),
             target: config.browser.clone(),
+            apps: AppInstaller::new(
+                config.layout().install_work_dir(),
+                *config.settings.install(),
+                owner.clone(),
+            ),
             server: ToolPrograms::new(server_tool(), config, owner),
             prepared: Mutex::new(None),
         }
@@ -497,13 +517,9 @@ impl NativeLaunch {
         self.server.found()
     }
 
-    pub(crate) async fn ensure(
-        &self,
-        installer: &Installer,
-        progress: &ProgressSink,
-    ) -> Result<LaunchGroups> {
+    pub(crate) async fn ensure(&self, progress: &ProgressSink) -> Result<LaunchGroups> {
         let choice = match &self.target {
-            BrowserTarget::Owners => owners(installer, progress).await?,
+            BrowserTarget::Owners => owners(&self.server, &self.apps, progress).await?,
             BrowserTarget::Profile(choice) => choice.clone(),
         };
         let programs = self.server.ensure(progress).await?;
@@ -523,13 +539,13 @@ impl NativeLaunch {
 
     /// What a start launches. The browser the last `prepare` found serves one start: the next (a
     /// restart) looks for the browser again.
-    pub(crate) async fn for_start(&self, installer: &Installer) -> Result<LaunchGroups> {
+    pub(crate) async fn for_start(&self) -> Result<LaunchGroups> {
         let kept = self.prepared().take();
         let programs = self.server.for_start().await?;
         let choice = match (kept, &self.target) {
             (Some(choice), _) => choice,
             (None, BrowserTarget::Owners) => {
-                (detect(installer).await?).context(none_installed(Os::current()?))?
+                (detect(&self.server).await?).context(none_installed(Os::current()?))?
             }
             (None, BrowserTarget::Profile(choice)) => choice.clone(),
         };
