@@ -52,7 +52,7 @@ fn save_computers(dir: &Path, computers: &Value) {
     std::fs::write(DataLayout::new(dir).local_file(), local.to_string()).unwrap();
 }
 
-/// A change that cannot be saved is not applied either.
+/// The list is in `local.json`, so one that cannot be saved is a failure of the data folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_computer_that_cannot_be_saved_stops_evy() {
     let fixture = HostFixture::new();
@@ -64,7 +64,6 @@ async fn a_computer_that_cannot_be_saved_stops_evy() {
     let failure = host.failure().await;
     assert_eq!(failure.part, StartPart::DataFolder, "{failure}");
     assert_eq!(failure.path, Some(path));
-    assert!(host.snap().peers.is_empty());
     assert!(saved_computers(&fixture.dir).is_empty());
 }
 

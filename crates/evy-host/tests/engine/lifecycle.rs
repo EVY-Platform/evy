@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use evy_contracts::ACP;
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, Features};
-use evy_host::api::{ModelState, ModelStatus, StartRequest};
+use evy_host::api::{Draft, ModelState, ModelStatus, StartRequest};
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::native_tools;
@@ -695,8 +695,18 @@ async fn a_choice_given_at_launch_is_for_the_first_start() {
     window.ask(StartRequest::Start);
     let mut host = window.host_on(RuntimeKind::Pi).await;
     host.switch(RuntimeKind::Hermes).await;
-    host.shutdown().await;
+    // EVY stops by itself, as before every second start: the window is told once it can ask for one.
+    let unwritable = (DataLayout::new(&fixture.dir).local_file()).with_extension("json.tmp");
+    std::fs::create_dir(&unwritable).unwrap();
+    window.ask(StartRequest::SaveDraft(Draft {
+        conversation: None,
+        id: None,
+        text: FX.prompts.greeting.clone(),
+    }));
+    host.wait_done().await;
     drop(host);
+    assert_eq!(window.failure().await.part, StartPart::DataFolder);
+    std::fs::remove_dir(&unwritable).unwrap();
     window.ask(StartRequest::Start);
     let mut host = window.host_on(RuntimeKind::Hermes).await;
     host.shutdown().await;

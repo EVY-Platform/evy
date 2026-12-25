@@ -127,18 +127,18 @@ fn a_start_failure_shows_one_message_and_try_again(cx: &mut TestAppContext) {
     let (view, cx, mut starter) = open(cx);
     cx.simulate_input("Book the ferry");
     let texts = &desktop().start;
-    for part in [
-        StartPart::Settings,
-        StartPart::DataFolder,
-        StartPart::InUse,
-        StartPart::ChatStore,
-        StartPart::PermissionStore,
-        StartPart::Sync,
-        StartPart::Host,
+    let titles = &texts.titles;
+    for (part, title) in [
+        (StartPart::Settings, &titles.settings),
+        (StartPart::DataFolder, &titles.data_folder),
+        (StartPart::InUse, &titles.in_use),
+        (StartPart::ChatStore, &titles.chat_store),
+        (StartPart::PermissionStore, &titles.permission_store),
+        (StartPart::Sync, &titles.sync),
+        (StartPart::Host, &titles.host),
     ] {
         starter.fail(cx, failure(part));
-        let title = texts.titles.of(part);
-        assert_eq!(label(cx, "start-title").as_deref(), title);
+        assert_eq!(label(cx, "start-title").as_ref(), Some(title), "{part:?}");
         // The second line leads to what is wrong: the file, or the error when there is none.
         let shown = match part {
             StartPart::InUse => None,
@@ -173,11 +173,21 @@ fn a_start_failure_shows_one_message_and_try_again(cx: &mut TestAppContext) {
 fn each_store_has_its_own_start_fresh_button(cx: &mut TestAppContext) {
     let (_view, cx, mut starter) = open(cx);
     let texts = &desktop().start;
-    for (part, store) in [
-        (StartPart::ChatStore, StoreName::Chat),
-        (StartPart::PermissionStore, StoreName::Permissions),
+    let (titles, fresh) = (&texts.titles, &texts.fresh);
+    for (part, store, title, fresh) in [
+        (
+            StartPart::ChatStore,
+            StoreName::Chat,
+            &titles.chat_store,
+            &fresh.chat,
+        ),
+        (
+            StartPart::PermissionStore,
+            StoreName::Permissions,
+            &titles.permission_store,
+            &fresh.permissions,
+        ),
     ] {
-        let fresh = texts.fresh.of(store);
         starter.fail(cx, failure(part));
         assert_eq!(label(cx, "start-fresh").as_ref(), Some(&fresh.action));
         click(cx, "start-fresh");
@@ -186,7 +196,7 @@ fn each_store_has_its_own_start_fresh_button(cx: &mut TestAppContext) {
         let effect = fresh.effect.replace("{file}", "store");
         assert_eq!(label(cx, "start-detail"), Some(effect));
         click(cx, "start-fresh-cancel");
-        assert_eq!(label(cx, "start-title").as_deref(), texts.titles.of(part));
+        assert_eq!(label(cx, "start-title").as_ref(), Some(title));
         click(cx, "start-fresh");
         click(cx, "start-fresh-confirm");
         assert_eq!(starter.asked(), [StartRequest::StartFresh(store)]);
