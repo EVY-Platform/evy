@@ -59,6 +59,10 @@ pub(crate) struct Messages {
     pub(super) keeping: String,
     pub(super) going_back: String,
     not_updated: NotUpdated,
+    /// `{tool}` and the `{reason}`, for each of these.
+    pub(super) not_checked: String,
+    pub(super) not_installed: String,
+    pub(super) not_taken_away: String,
     /// `{program}`, which is there to be removed.
     pub(super) not_removed: String,
     pub(super) not_removable: String,

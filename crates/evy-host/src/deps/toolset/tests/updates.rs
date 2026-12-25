@@ -18,7 +18,7 @@ use crate::deps::provider::{
 const LAUNCHER: &str = ".local/bin/hermes";
 const CHECKOUT: &str = ".hermes/hermes-agent";
 
-fn quiet() -> UpdateProgress {
+pub(super) fn quiet() -> UpdateProgress {
     UpdateProgress {
         updating: ProgressSink::discard(),
         going_back: ProgressSink::discard(),
@@ -37,7 +37,7 @@ async fn update(computer: &Computer, tool: &str) -> Result<Resolved, FailedUpdat
 }
 
 /// `script`, with `value` as what it names `{name}`.
-fn with(script: &[String], name: &str, value: &str) -> String {
+pub(super) fn with(script: &[String], name: &str, value: &str) -> String {
     fill(&lines(script), &[(name, value)])
 }
 
@@ -52,7 +52,7 @@ fn kept(computer: &Computer, tool: &str) -> [bool; 3] {
 }
 
 /// Pi as its official installer leaves it, or as npm does.
-fn put_pi(computer: &Computer, version: &str) {
+pub(super) fn put_pi(computer: &Computer, version: &str) {
     let launcher = computer.put(".pi/agent/bin/pi", &FX.managed_pi);
     computer.put(".pi/agent/install/current-version", "");
     std::fs::write(computer.path(".pi/agent/install/current-version"), version).unwrap();

@@ -19,6 +19,9 @@
     "went_back": "{tool} could not be updated: {reason}. The earlier version is back.",
     "lost": "{tool} could not be updated: {reason}. The earlier version could not be put back: {lost}."
   },
+  "not_checked": "The latest version of {tool} could not be looked up: {reason}.",
+  "not_installed": "{tool} could not be installed: {reason}.",
+  "not_taken_away": "{tool} could not be removed: {reason}.",
   "not_removed": "EVY did not install {program}, so it does not remove it",
   "not_removable": "EVY cannot remove {program}",
   "waiting": "waiting for another EVY on this computer to finish installing",

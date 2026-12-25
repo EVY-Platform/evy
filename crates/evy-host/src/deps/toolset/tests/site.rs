@@ -19,6 +19,7 @@ use crate::config::timing::millis;
 use crate::config::{Environment, Settings};
 use crate::deps::DEPENDENCIES_JSON;
 use crate::deps::download::Transport;
+use crate::deps::manager::ToolManager;
 use crate::deps::system::{SystemSpec, SystemTool};
 use crate::digest::sha256_hex;
 use crate::disk::write_atomic_executable;
@@ -302,6 +303,12 @@ impl Computer {
         (self.registry)
             .system_tool(tool, &self.config, &self.owner(&path), Vec::new())
             .unwrap()
+    }
+
+    /// Every tool of this computer, whose model server is elsewhere.
+    pub(super) fn manager(&self) -> ToolManager {
+        let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
+        ToolManager::for_host(&self.registry, &self.config, &self.owner(&path), None).unwrap()
     }
 
     pub(super) fn toolset(&self, tool: &str) -> Toolset {

@@ -30,3 +30,7 @@ CREATE TABLE IF NOT EXISTS waiting_prompts (
 CREATE TABLE IF NOT EXISTS installed_programs (
     tool TEXT PRIMARY KEY, program TEXT NOT NULL, version TEXT,
     source TEXT NOT NULL CHECK (source IN ('found', 'installed_by_evy')));
+
+-- What EVY knows of the newer versions of each tool, and the last update that failed. Never synced.
+CREATE TABLE IF NOT EXISTS tool_updates (
+    tool TEXT PRIMARY KEY, latest TEXT, checked_at_ms INTEGER, failed_version TEXT, failure TEXT);

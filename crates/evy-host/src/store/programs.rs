@@ -42,6 +42,14 @@ impl Store {
         tx.commit().context("committing")?;
         Ok(now)
     }
+
+    /// EVY removed `tool`.
+    pub fn forget_program(&self, tool: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM installed_programs WHERE tool = ?1", [tool])
+            .with_context(|| format!("forgetting where {tool} was"))?;
+        Ok(())
+    }
 }
 
 fn program_in(conn: &rusqlite::Connection, tool: &str) -> Result<Option<Resolved>> {

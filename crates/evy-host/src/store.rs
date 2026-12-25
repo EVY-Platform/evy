@@ -38,6 +38,7 @@ mod log;
 mod programs;
 pub(crate) mod projection;
 mod schedules;
+mod tool_updates;
 mod waiting;
 
 use log::{append_conversation_if_absent, append_in, cursor_in, finish_in, insert_in};

@@ -7,7 +7,10 @@ pub(crate) mod command;
 mod download;
 pub(crate) mod elevate;
 pub mod environment;
+#[cfg(feature = "test-support")]
+pub mod fake;
 pub(crate) mod installs;
+pub mod manager;
 pub mod progress;
 pub mod provider;
 pub(crate) mod system;
@@ -203,6 +206,11 @@ impl Registry {
         self.purposes[&purpose].chosen.as_deref()
     }
 
+    /// The tools that can fill `purpose`.
+    fn options(&self, purpose: Purpose) -> &[String] {
+        &self.purposes[&purpose].options
+    }
+
     /// The name messages use for `tool`.
     pub fn label(&self, tool: &str) -> Result<&str> {
         Ok(&self.tool(tool)?.label)
@@ -237,6 +245,15 @@ impl Registry {
     fn needed_first(&self, tool: &str) -> Result<Vec<&str>> {
         let mut order = Vec::new();
         self.add_needed(tool, &mut Vec::new(), &mut order)?;
+        Ok(order)
+    }
+
+    /// Every tool after everything it needs.
+    fn all_needed_first(&self) -> Result<Vec<&str>> {
+        let mut order = Vec::new();
+        for tool in self.tools.keys() {
+            self.add_needed(tool, &mut Vec::new(), &mut order)?;
+        }
         Ok(order)
     }
 

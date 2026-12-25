@@ -63,7 +63,9 @@
     "pull_idle_timeout_ms": 120000,
     "start_poll_ms": 250,
     "poll_interval_ms": 5000,
-    "start_timeout_ms": 15000
+    "start_timeout_ms": 15000,
+    "stop_wait_ms": 5000,
+    "stop_poll_ms": 100
   },
   "install": {
     "connect_timeout_ms": 2000,
@@ -81,6 +83,10 @@
     "retry_min_ms": 60000,
     "retry_max_ms": 3600000,
     "retry_multiplier": 2
+  },
+  "tool_updates": {
+    "first_check_after_ms": 60000,
+    "check_every_ms": 21600000
   },
   "pi": {
     "stop_wait_ms": 5000,

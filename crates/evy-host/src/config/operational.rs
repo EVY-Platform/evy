@@ -15,6 +15,7 @@ use super::limits::{
     SchedulerLimits, SteerLimits,
 };
 pub use super::timing::Timing;
+use super::timing::ToolUpdateTiming;
 use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
 
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
@@ -69,6 +70,7 @@ pub struct EngineSettings {
     pub intent: IntentSettings,
     pub page_subject: PageSubjectSettings,
     pub steer: SteerSettings,
+    pub tool_updates: ToolUpdateTiming,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,6 +303,7 @@ impl Operational {
                     timeout: t.steer.timeout,
                     limits: l.steer,
                 },
+                tool_updates: t.tool_updates,
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,

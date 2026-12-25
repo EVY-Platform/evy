@@ -1,5 +1,6 @@
 //! The packaged tools, installed from a local server into a folder that stands for this computer.
 
+mod manager;
 mod newest;
 mod site;
 mod updates;

@@ -47,6 +47,7 @@ pub struct Timing {
     pub sync: SyncTiming,
     pub model: ModelTiming,
     pub install: InstallTiming,
+    pub tool_updates: ToolUpdateTiming,
     pub pi: PiTiming,
     pub hermes: HermesTiming,
 }
@@ -212,6 +213,22 @@ pub struct ModelTiming {
     /// How long to wait for `/api/version` after spawning `ollama serve`.
     #[serde(rename = "start_timeout_ms", with = "ms")]
     pub start_timeout: Duration,
+    /// How long a server gets to end after SIGTERM, before SIGKILL, when its program is updated.
+    #[serde(rename = "stop_wait_ms", with = "ms")]
+    pub stop_wait: Duration,
+    #[serde(rename = "stop_poll_ms", with = "ms")]
+    pub stop_poll: Duration,
+}
+
+/// When EVY looks for new versions of its tools by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolUpdateTiming {
+    /// How long after EVY started.
+    #[serde(rename = "first_check_after_ms", with = "ms")]
+    pub first_check_after: Duration,
+    #[serde(rename = "check_every_ms", with = "ms")]
+    pub check_every: Duration,
 }
 
 /// The durations of [`InstallSettings`](super::operational::InstallSettings).
@@ -323,6 +340,11 @@ impl Timing {
                 self.model.start_poll,
                 self.model.start_timeout,
                 "model.start_poll_ms must not exceed model.start_timeout_ms",
+            ),
+            (
+                self.model.stop_poll,
+                self.model.stop_wait,
+                "model.stop_poll_ms must not exceed model.stop_wait_ms",
             ),
             (
                 self.hermes.ready_retry,

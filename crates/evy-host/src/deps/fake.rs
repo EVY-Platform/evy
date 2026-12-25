@@ -1,0 +1,227 @@
+//! A tool for tests: what it does is set on it, and what was asked of it is counted.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use anyhow::{Result, anyhow, bail};
+use async_trait::async_trait;
+use evy_contracts::installs::Source;
+use tokio::sync::Notify;
+
+use super::elevate::Refused;
+use super::installs::InstallLock;
+use super::manager::ToolManager;
+use super::progress::ProgressSink;
+use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved, UpdateProgress, UpdateWay};
+use crate::config::Settings;
+
+/// How the updates of a [`FakeTool`] fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeFailure {
+    WentBack,
+    /// I close the password prompt.
+    Closed,
+}
+
+/// What a [`FakeTool`] calls when it is updated.
+type OnUpdate = Arc<dyn Fn() + Send + Sync>;
+
+struct State {
+    found: Option<Resolved>,
+    /// Only its running server says its version.
+    is_server: bool,
+    newest: Option<String>,
+    way: UpdateWay,
+    fails: Option<FakeFailure>,
+    held: Option<Arc<Notify>>,
+    on_update: Option<OnUpdate>,
+    newest_asked: usize,
+    updates: usize,
+}
+
+/// One tool of the [`ToolManager`] that [`FakeTool::manager`] makes.
+pub struct FakeTool {
+    name: String,
+    state: Mutex<State>,
+}
+
+impl fmt::Debug for FakeTool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeTool")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeTool {
+    /// One that is not installed, and of which nothing is published.
+    pub fn new(name: &str) -> Arc<FakeTool> {
+        Arc::new(FakeTool {
+            name: name.to_owned(),
+            state: Mutex::new(State {
+                found: None,
+                is_server: false,
+                newest: None,
+                way: UpdateWay::Official,
+                fails: None,
+                held: None,
+                on_update: None,
+                newest_asked: 0,
+                updates: 0,
+            }),
+        })
+    }
+
+    /// The manager of `tools`, whose hosts share the folder `dir`.
+    pub fn manager(dir: &Path, tools: &[Arc<FakeTool>]) -> Result<ToolManager> {
+        let settings = Settings::defaults();
+        let lock = InstallLock::new(dir.join("tools.lock"), settings.install());
+        ToolManager::new(super::registry()?, lock, |name| {
+            let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
+                return Ok(None);
+            };
+            let tool: Arc<dyn Provider> = tool.clone();
+            Ok(Some(tool))
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn at(&self, version: &str, source: Source) -> Resolved {
+        Resolved {
+            tool: self.name.clone(),
+            program: PathBuf::from("/fake").join(&self.name),
+            version: Some(version.to_owned()),
+            source,
+        }
+    }
+
+    /// `version` is there.
+    pub fn put(&self, version: &str, source: Source) {
+        self.state().found = Some(self.at(version, source));
+    }
+
+    /// The program does not say its version itself.
+    pub fn is_server(&self) {
+        self.state().is_server = true;
+    }
+
+    /// Its makers published `version`.
+    pub fn publish(&self, version: &str) {
+        self.state().newest = Some(version.to_owned());
+    }
+
+    pub fn updated_by(&self, way: UpdateWay) {
+        self.state().way = way;
+    }
+
+    /// Every update from now on fails this way (`None`: none does).
+    pub fn fail_updates(&self, how: Option<FakeFailure>) {
+        self.state().fails = how;
+    }
+
+    /// Every update waits until the returned gate is notified.
+    pub fn hold_updates(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().held = Some(gate.clone());
+        gate
+    }
+
+    /// Called as each update begins.
+    pub fn on_update(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.state().on_update = Some(Arc::new(f));
+    }
+
+    /// How often its latest version was asked for.
+    pub fn checks(&self) -> usize {
+        self.state().newest_asked
+    }
+
+    /// How often an update began.
+    pub fn updates(&self) -> usize {
+        self.state().updates
+    }
+
+    pub fn program(&self) -> Option<Resolved> {
+        self.state().found.clone()
+    }
+}
+
+#[async_trait]
+impl Provider for FakeTool {
+    async fn locate(&self, _needs: &[PathBuf]) -> Result<Option<Resolved>> {
+        let state = self.state();
+        Ok(state.found.clone().map(|found| Resolved {
+            version: found.version.filter(|_| !state.is_server),
+            ..found
+        }))
+    }
+
+    async fn newest(&self) -> Result<String> {
+        let mut state = self.state();
+        state.newest_asked += 1;
+        (state.newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
+    }
+
+    async fn install(&self, _needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
+        progress.report("installing it");
+        let newest = self.newest().await?;
+        self.put(&newest, Source::InstalledByEvy);
+        Ok(self.at(&newest, Source::InstalledByEvy))
+    }
+
+    fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
+        Ok(self.state().way.clone())
+    }
+
+    async fn update(
+        &self,
+        current: &Resolved,
+        _needs: &[PathBuf],
+        progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        let (on_update, held, fails) = {
+            let mut state = self.state();
+            state.updates += 1;
+            (state.on_update.clone(), state.held.clone(), state.fails)
+        };
+        progress.updating.report("replacing it");
+        if let Some(on_update) = on_update {
+            on_update();
+        }
+        if let Some(held) = held {
+            held.notified().await;
+        }
+        match fails {
+            Some(FakeFailure::WentBack) => {
+                progress.going_back.report("putting it back");
+                Err(FailedUpdate {
+                    error: anyhow!("it broke"),
+                    after: AfterFailure::WentBack,
+                })
+            }
+            Some(FakeFailure::Closed) => Err(FailedUpdate {
+                error: Refused::Closed.into(),
+                after: AfterFailure::Unchanged,
+            }),
+            None => {
+                let newest = self.state().newest.clone();
+                let newest = newest.or(current.version.clone()).unwrap_or_default();
+                self.put(&newest, current.source);
+                Ok(self.at(&newest, current.source))
+            }
+        }
+    }
+
+    async fn remove(&self, _program: &Resolved) -> Result<()> {
+        self.state().found = None;
+        Ok(())
+    }
+
+    async fn condemn(&self, _program: &Resolved) -> Result<()> {
+        bail!("nothing is condemned here")
+    }
+}
