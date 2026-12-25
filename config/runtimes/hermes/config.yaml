@@ -3,7 +3,8 @@
 # servers and toolsets, and its hook plugin (runtime/profiles.rs). A profile that exists keeps the
 # owner's edits, and a change here does not reach it: config/runtimes/profile-rules.json names what
 # EVY sets at every start.
-# No .env / API key needed: the custom provider sends "Bearer no-key-required".
+# No API key needed: the custom provider sends "Bearer no-key-required". The .env beside the profile
+# holds the address and token of EVY's tool server, which mcp_servers refers to.
 model:
   provider: custom
 agent:

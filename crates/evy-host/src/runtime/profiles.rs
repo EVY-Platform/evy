@@ -60,6 +60,7 @@ pub(crate) struct PiRules {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HermesRules {
     pub config: FileRules,
+    pub env: FileRules,
 }
 
 pub(crate) static PROFILE_RULES: LazyLock<ProfileRules> =
@@ -579,11 +580,12 @@ pub(crate) fn render_hermes(
             .as_array_mut()
             .expect("checked at load")
             .push(json!(name));
-        // The gateway multiplexes the profile, which cannot inherit a token from its launch
-        // environment: the file is written owner-only.
+        // The address and the token are other ones at every start of the host, so they are in the
+        // profile's `.env` ([`hermes_env`]) and this file stays the same.
+        let names = &native_tools::hermes().tools_env;
         config["mcp_servers"] = json!({name: {
-            "url": tools.url(),
-            "headers": {"Authorization": tools.authorization()},
+            "url": format!("${{{}}}", names.url),
+            "headers": {"Authorization": format!("${{{}}}", names.authorization)},
         }});
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
@@ -599,6 +601,21 @@ pub(crate) fn render_hermes(
         "tools": {"include": server.tools},
     });
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+/// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway
+/// serves the profile among others, so the profile inherits none of it from the launch.
+pub(crate) fn hermes_env(tools: Option<&ToolEndpoint>) -> String {
+    let names = &native_tools::hermes().tools_env;
+    tools.map_or_default(|tools| {
+        format!(
+            "{}={}\n{}={}\n",
+            names.url,
+            tools.url(),
+            names.authorization,
+            tools.authorization()
+        )
+    })
 }
 
 #[cfg(test)]

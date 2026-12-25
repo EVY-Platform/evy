@@ -701,6 +701,8 @@ pub struct HermesSessionContract {
 pub struct HermesLayout {
     pub profiles_dir: String,
     pub config: String,
+    /// The profile's own environment, which its config can refer to.
+    pub env: String,
     /// Import file extension (without the dot).
     pub import_extension: String,
 }

@@ -5,6 +5,8 @@
 //! the files of one agent. Neither knows Pi or Hermes: what EVY owns in each of their files is data
 //! (`config/runtimes/profile-rules.json`).
 
+mod env_lines;
+
 use std::fmt;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
@@ -54,6 +56,8 @@ pub(crate) enum Format {
     Yaml,
     /// One value: the whole text.
     Text,
+    /// Lines of `NAME=value`: a text of which EVY sets the lines whose names it owns.
+    Env,
 }
 
 /// The names of the keys that lead to a value, written `a.b.c`.
@@ -145,6 +149,12 @@ pub(crate) fn apply(mine: Option<&Value>, evys: &Value, rules: &FileRules) -> Va
     let Some(mine) = mine else {
         return evys.clone();
     };
+    if let (Format::Env, Some(mine), Some(evys)) = (rules.format, mine.as_str(), evys.as_str()) {
+        let owned: Vec<String> = (rules.managed.iter())
+            .map(|managed| managed.path.to_string())
+            .collect();
+        return env_lines::apply(mine, evys, &owned).into();
+    }
     let mut tree = mine.clone();
     // First, so that a managed value goes into the whole of a required parent; and again for what
     // a parent that was no mapping hid.
@@ -464,7 +474,7 @@ fn read(path: &Path) -> Result<Option<String>> {
 impl Format {
     fn parse(self, text: &str) -> Result<Value> {
         let tree: Value = match self {
-            Format::Text => return Ok(text.into()),
+            Format::Text | Format::Env => return Ok(text.into()),
             Format::Json => serde_json::from_str(text)?,
             // An error that quotes the file could show a credential in it.
             Format::Yaml => serde_saphyr::from_str_with_options(
@@ -478,7 +488,9 @@ impl Format {
 
     fn write(self, tree: &Value) -> Result<String> {
         Ok(match self {
-            Format::Text => tree.as_str().context("a text file holds text")?.to_owned(),
+            Format::Text | Format::Env => {
+                tree.as_str().context("a text file holds text")?.to_owned()
+            }
             Format::Json => serde_json::to_string_pretty(tree)?,
             Format::Yaml => serde_saphyr::to_string(tree)?,
         })

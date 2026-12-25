@@ -254,6 +254,12 @@ impl HermesAdapter {
         profile_dir(&self.layout.hermes_data()).join(&HERMES_SESSION.layout.config)
     }
 
+    /// The `.env` beside it.
+    fn env_path(&self) -> PathBuf {
+        self.config_path()
+            .with_file_name(&HERMES_SESSION.layout.env)
+    }
+
     fn workspace(&self) -> PathBuf {
         self.layout.hermes_workspace()
     }
@@ -298,19 +304,31 @@ impl HermesAdapter {
         native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
-        self.settle(&profiles::PROFILE_RULES.hermes.config, config)
+        let rules = &profiles::PROFILE_RULES.hermes;
+        let env = ProfileFile {
+            path: self.env_path(),
+            rules: &rules.env,
+            evys: profiles::hermes_env(self.tools.as_ref()),
+        };
+        self.settle(&rules.config, config, Some(env))
     }
 
-    /// Applies `rules` to `config.yaml`; `evys` is EVY's copy.
-    fn settle(&self, rules: &FileRules, evys: String) -> Result<ModelBinding> {
+    /// Applies `rules` to `config.yaml`, of which `evys` is EVY's copy, together with `env`.
+    fn settle(
+        &self,
+        rules: &FileRules,
+        evys: String,
+        env: Option<ProfileFile<'_>>,
+    ) -> Result<ModelBinding> {
         let path = self.config_path();
+        let config = ProfileFile {
+            path: path.clone(),
+            rules,
+            evys,
+        };
         let set = ProfileSet {
             agent: RuntimeKind::Hermes.display_name(),
-            files: vec![ProfileFile {
-                path: path.clone(),
-                rules,
-                evys,
-            }],
+            files: [config].into_iter().chain(env).collect(),
         };
         set.settle(|trees| profiles::check_hermes_profile(&path, &trees[0], &self.timing))
     }
@@ -603,7 +621,7 @@ impl RuntimeAdapter for HermesAdapter {
         if self.config_path().exists() {
             let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
             let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
-            self.settle(&rules, evys)?;
+            self.settle(&rules, evys, None)?;
         }
         Ok(())
     }

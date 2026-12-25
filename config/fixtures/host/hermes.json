@@ -5,6 +5,7 @@
   },
   "config_path": "/d/runtimes/hermes/data/profiles/evy/config.yaml",
   "profile_files": [
+    ".env",
     "config.yaml",
     "plugins"
   ],

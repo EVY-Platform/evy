@@ -168,6 +168,21 @@
           "launches": "all"
         }
       ]
+    },
+    "env": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "EVY_TOOLS_URL",
+          "launches": "some"
+        },
+        {
+          "path": "EVY_TOOLS_AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
     }
   }
 }

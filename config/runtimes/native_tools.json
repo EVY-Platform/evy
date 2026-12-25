@@ -62,7 +62,11 @@
   "hermes": {
     "approvals_mode": "manual",
     "home_mode": "real",
-    "allowlist_key": "command_allowlist"
+    "allowlist_key": "command_allowlist",
+    "tools_env": {
+      "url": "EVY_TOOLS_URL",
+      "authorization": "EVY_TOOLS_AUTH"
+    }
   },
   "hooks": {
     "pi": {

@@ -707,5 +707,89 @@
       },
       "a": 4
     }
+  },
+  {
+    "name": "the lines of an environment that are not EVY's",
+    "mine": "# mine\n\nKEY=\"a b\"\nMY_URL=1\nURLS=2\nURL",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "# mine\n\nKEY=\"a b\"\nMY_URL=1\nURLS=2\nURL\nURL=new\nAUTH=Bearer new\n"
+  },
+  {
+    "name": "EVY's lines of the last start, in their place",
+    "mine": "A=1\nURL=old\nB=2\nAUTH=Bearer old\nC=3",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "A=1\nURL=new\nB=2\nAUTH=Bearer new\nC=3"
+  },
+  {
+    "name": "a second line for a name of EVY's, which Hermes would read",
+    "mine": "URL=old\nexport URL=mine\n 'URL' = mine\nexport AUTH=mine",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "URL=new\nAUTH=Bearer new\n"
+  },
+  {
+    "name": "an environment with none of EVY's lines this launch",
+    "mine": "A=1\nURL=old\nAUTH=Bearer old\n",
+    "evys": "",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "A=1\n"
   }
 ]

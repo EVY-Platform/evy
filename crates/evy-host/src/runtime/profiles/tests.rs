@@ -19,6 +19,7 @@ struct ToolCase {
     pi: Value,
     hermes_acp: Value,
     hermes_mcp_servers: Value,
+    hermes_env: String,
 }
 
 /// Both profiles with the files and the browser group on.
@@ -191,6 +192,18 @@ fn writes_the_tool_server_into_both_profiles() {
     assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
     others(&mut hermes["mcp_servers"]);
     assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
+    assert_eq!(hermes_env(Some(&tools)), f.hermes_env);
+    assert_eq!(hermes_env(None), "");
+}
+
+/// The rules take out of an old `.env` exactly the lines a launch writes.
+#[test]
+fn the_rules_own_the_lines_of_hermes_environment() {
+    let rules = &PROFILE_RULES.hermes.env;
+    let last = hermes_env(Some(&ToolEndpoint::rotated_fixture()));
+    let evys = hermes_env(Some(&ToolEndpoint::fixture()));
+    assert_eq!(apply(Some(&json!(last)), &json!(evys), rules), evys);
+    assert_eq!(apply(Some(&json!(last)), &json!(""), rules), "");
 }
 
 #[test]

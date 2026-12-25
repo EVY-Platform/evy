@@ -177,6 +177,7 @@ pub(crate) struct Live {
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
+    pub time: AskedTime,
     pub held: HeldReply,
     /// What the scripted model says to anything else.
     pub other_answer: String,
@@ -221,6 +222,14 @@ impl HeldReply {
     pub(crate) fn whole(&self) -> String {
         format!("{}{}", self.start, self.rest)
     }
+}
+
+/// A prompt that the scripted model answers after one call of `tool`, a tool of EVY's own server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AskedTime {
+    pub prompt: String,
+    pub tool: String,
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).

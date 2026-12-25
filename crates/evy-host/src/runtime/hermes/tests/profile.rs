@@ -26,22 +26,50 @@ fn push(list: &mut Value, entry: &str) {
     list.as_array_mut().unwrap().push(json!(entry));
 }
 
+/// The host starts twice, each time with a tool server of its own.
 #[test]
-fn write_files_adds_the_tool_server_to_an_owner_only_config() {
+fn a_new_tool_server_changes_only_its_lines_of_the_environment() {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = ToolEndpoint::fixture();
     let a = adapter(tmp.path()).with_tools(endpoint.clone());
     launch(&a).unwrap();
-    assert_eq!(read(&a), rendered(&a, Some(&endpoint)));
-    let mode = a.config_path().metadata().unwrap().permissions().mode();
-    let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
-    assert_eq!(mode & 0o777, private);
+    let config = read(&a);
+    assert_eq!(config, rendered(&a, Some(&endpoint)));
+    assert!(!config.contains(&endpoint.authorization()));
+    let env = || std::fs::read_to_string(a.env_path()).unwrap();
+    assert_eq!(env(), profiles::hermes_env(Some(&endpoint)));
+
+    let mine = "# mine\nMINE=1\n";
+    std::fs::write(a.env_path(), format!("{mine}{}", env())).unwrap();
     let rotated = ToolEndpoint::rotated_fixture();
-    let a = adapter(tmp.path()).with_tools(rotated.clone());
+    let next = adapter(tmp.path()).with_tools(rotated.clone());
+    launch(&next).unwrap();
+    assert_eq!(read(&next), config);
+    let evys = profiles::hermes_env(Some(&rotated));
+    assert_eq!(env(), format!("{mine}{evys}"));
+
+    let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
+    for path in [a.config_path(), a.env_path()] {
+        let mode = path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, private, "{}", path.display());
+    }
+}
+
+/// A profile of an EVY that wrote the address and the token into `config.yaml` itself.
+#[test]
+fn a_token_in_the_config_gives_way_to_the_reference() {
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint = ToolEndpoint::fixture();
+    let a = adapter(tmp.path()).with_tools(endpoint.clone());
     launch(&a).unwrap();
-    let yaml = read(&a);
-    assert!(!yaml.contains(&endpoint.authorization()));
-    assert!(yaml.contains(&rotated.authorization()));
+    let evys = tree(&a);
+    let server = endpoint.server_name();
+    edit(&a, |mine| {
+        let headers = json!({"Authorization": endpoint.authorization()});
+        mine["mcp_servers"][server] = json!({"url": endpoint.url(), "headers": headers});
+    });
+    launch(&a).unwrap();
+    assert_eq!(tree(&a), evys);
 }
 
 #[test]

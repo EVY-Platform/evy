@@ -47,6 +47,12 @@ struct Fixture {
     hermes_gateway: String,
     /// Part of the command line of Hermes' disposable ACP process (`hermes -p evy acp`).
     hermes_acp: String,
+    /// Hermes' profile, relative to the data directory.
+    hermes_profile: String,
+    /// The status of a tool call that worked.
+    finished_call: String,
+    /// Lines of the owner's own in the profile's `.env`.
+    env_of_mine: String,
 }
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -110,14 +116,13 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
 }
 
 /// An engine on `runtime` (or on the one it last ran on) with no peers, once it is ready.
-async fn start_ready(dir: &Dir, model: &ModelFixture, runtime: Option<RuntimeKind>) -> Host {
-    let mut host = Host::start(
-        &LIVE.hosts.a,
-        dir,
-        runtime,
-        &model.settings,
-        Build::parts(SyncConfig::disabled()),
-    );
+async fn start_ready(
+    dir: &Dir,
+    model: &ModelFixture,
+    runtime: Option<RuntimeKind>,
+    build: Build,
+) -> Host {
+    let mut host = Host::start(&LIVE.hosts.a, dir, runtime, &model.settings, build);
     let kind = host.snapshot.borrow().selected_runtime;
     host.wait_ready(kind).await;
     host
@@ -135,11 +140,15 @@ struct Rig {
 
 impl Rig {
     async fn start(runtime: RuntimeKind) -> Rig {
+        Rig::start_as(runtime, Build::parts(SyncConfig::disabled())).await
+    }
+
+    async fn start_as(runtime: RuntimeKind, build: Build) -> Rig {
         let dir = Dir::new();
         let guard = RuntimeGuard::new([&dir.path]);
         let (script, hold) = Remembers::new();
         let model = ModelFixture::start(script).await;
-        let host = start_ready(&dir, &model, Some(runtime)).await;
+        let host = start_ready(&dir, &model, Some(runtime), build).await;
         Rig {
             host,
             model,
@@ -167,6 +176,26 @@ async fn recalls(host: &mut Host, conversation_id: &str, kind: RuntimeKind) -> R
         "slow turn (blocked session?): {reply:?}"
     );
     reply
+}
+
+/// Hermes calls a tool of EVY's own server in the chat, which works only with the address and the
+/// token of this start of the host. Returns the profile's `config.yaml` and `.env`.
+async fn calls_evys_tool(host: &mut Host, dir: &Dir, conversation_id: &str) -> [String; 2] {
+    let asked = host.prompt(Some(conversation_id), &LIVE.time.prompt).await;
+    asked.ok();
+    let turns = host.store.turns(conversation_id).unwrap();
+    let calls = &turns.last().unwrap().tool_activity;
+    let [call] = &calls[..] else {
+        panic!("expected one call: {calls:?}");
+    };
+    assert!(
+        (call.title.as_deref()).is_some_and(|title| title.ends_with(&LIVE.time.tool)),
+        "{call:?}"
+    );
+    assert_eq!(call.status.as_deref(), Some(&*FX.finished_call), "{call:?}");
+    eprintln!("[{}] {:?}: {:?}", host.name, call.title, call.output);
+    let profile = dir.path.join(&FX.hermes_profile);
+    ["config.yaml", ".env"].map(|name| std::fs::read_to_string(profile.join(name)).unwrap())
 }
 
 /// The turn that ended with `reply` was cut and not recorded: the chat still has `stored` turns.
@@ -262,6 +291,7 @@ async fn two_hosts_share_the_conversation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
+    // As the app starts it: only then do the runtimes have EVY's tool server.
     // Dropped in reverse: the host first, the data dir last.
     let Rig {
         dir,
@@ -269,25 +299,33 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
         hold,
         model,
         mut host,
-    } = Rig::start(RuntimeKind::Hermes).await;
+    } = Rig::start_as(RuntimeKind::Hermes, Build::App).await;
     let conv = planted(&mut host).await;
+    let [config, env] = calls_evys_tool(&mut host, &dir, &conv).await;
 
     let (_, start, began) = begin_held_reply(&mut host, Some(&conv), &hold).await;
     host.shutdown().await;
     let cut = host.finish(&conv, start, began).await;
-    assert_cut(&host, &conv, &cut, 1);
+    assert_cut(&host, &conv, &cut, 2);
     guard.assert_none_left().await;
     drop(host);
+    let env_path = dir.path.join(&FX.hermes_profile).join(".env");
+    std::fs::write(&env_path, format!("{}{env}", FX.env_of_mine)).unwrap();
 
     // The runtime it last ran on, from its own store.
-    let mut host = start_ready(&dir, &model, None).await;
+    let mut host = start_ready(&dir, &model, None, Build::App).await;
     assert_eq!(host.snapshot.borrow().runtime.kind, RuntimeKind::Hermes);
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     recalls(&mut host, &conv, RuntimeKind::Hermes).await;
-    assert_eq!(
-        host.runtimes(&conv),
-        [RuntimeKind::Hermes, RuntimeKind::Hermes]
-    );
+    // The tool server has another port and token, which `config.yaml` only refers to.
+    let [config_now, env_now] = calls_evys_tool(&mut host, &dir, &conv).await;
+    assert_eq!(config_now, config);
+    let evys = (env_now.strip_prefix(&FX.env_of_mine)).expect("my lines stay as they are");
+    assert_eq!(evys.lines().count(), env.lines().count());
+    for (now, before) in evys.lines().zip(env.lines()) {
+        assert_ne!(now, before, "the first start's line is still there");
+    }
+    assert_eq!(host.runtimes(&conv), [RuntimeKind::Hermes; 4]);
 
     host.shutdown().await;
     guard.assert_none_left().await;
