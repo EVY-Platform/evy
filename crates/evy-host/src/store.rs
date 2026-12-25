@@ -280,6 +280,10 @@ impl Store {
         })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Cancelled once the last user of this store let go of it and its files are closed.
     pub(crate) fn closed(&self) -> CancellationToken {
         self.closed.token().clone()

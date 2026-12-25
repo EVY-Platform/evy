@@ -568,7 +568,14 @@ fn open<T>(
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
     let gate = parts.hooks.history_gate.clone();
-    let history = HistoryWorker::start(store.clone(), &permissions, gate, history_rx, log.clone());
+    let history = HistoryWorker::start(
+        store.clone(),
+        &permissions,
+        gate,
+        history_rx,
+        failures_tx.clone(),
+        log.clone(),
+    );
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
     let first_check = config.settings.engine().tool_updates.first_check_after;
     let first_check = parts.clock.now() + first_check;
