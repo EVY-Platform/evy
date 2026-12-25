@@ -64,7 +64,7 @@ impl EngineParts {
 
     /// Answer what each web page is about from a script instead of a model, for tests: the
     /// page's address (without query or fragment) and title in, a subject word out (`None`: the
-    /// naming fails, so the page is not established).
+    /// naming fails).
     #[must_use]
     pub fn with_page_script(self, script: PageScript) -> Self {
         self.with_page_namer(Arc::new(ScriptedPages(script)))

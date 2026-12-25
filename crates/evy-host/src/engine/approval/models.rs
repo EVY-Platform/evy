@@ -126,7 +126,6 @@ impl Core {
                 Intent::Ready { text, candidates }
             }
             Err(failure @ Failure::OversizedRequest) => {
-                turn.approvals.intent = Intent::None;
                 return self.refuse_unchecked(Unmade::Request, failure.into());
             }
             Err(reason) => {
@@ -400,6 +399,13 @@ impl Core {
     /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. While
     /// the classifier starts the step waits; if it failed the step is refused.
     pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
+        // A step refused with the others is gone, and is not refused again.
+        let Some(entry) = turn.approvals.op(id) else {
+            return;
+        };
         let scorer = match &self.snap.classifier {
             ClassifierStatus::Starting => return,
             ClassifierStatus::Ready => self.approvals.classifier.clone(),
@@ -407,12 +413,6 @@ impl Core {
         };
         let Some(scorer) = scorer else {
             return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
-        };
-        let Some(turn) = self.turn.as_ref() else {
-            return;
-        };
-        let Some(entry) = turn.approvals.op(id) else {
-            return;
         };
         let generation = turn.generation;
         let inputs = entry.inputs.clone();

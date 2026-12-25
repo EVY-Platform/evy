@@ -52,8 +52,8 @@ use view::{Asked, check_view, native_view};
 
 #[derive(Default)]
 pub(super) enum Intent {
-    /// Nothing was extracted: a scheduled turn, a message too large, or extraction failed or ran
-    /// out of time. Ordinary policy decides every step.
+    /// Nothing was extracted: a scheduled turn, or extraction failed or ran out of time. Ordinary
+    /// policy decides every step.
     #[default]
     None,
     /// An interactive turn whose first native step has not arrived yet. Extraction starts with
@@ -417,9 +417,9 @@ impl Core {
         })
     }
 
-    /// A check that must be answered by `deadline`, which the route set as it arrived. It counts for its call whatever is answered,
-    /// and a file tool's file is looked at off the loop, within `tools.observe_wait`, before
-    /// the check is decided.
+    /// A check that must be answered by `deadline`, which the route set as it arrived. It counts
+    /// for its call whatever is answered, and a file tool's file is looked at off the loop, within
+    /// `tools.observe_wait`, before the check is decided.
     fn on_check(
         &mut self,
         stamp: Stamp,
