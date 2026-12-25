@@ -100,7 +100,7 @@ On acceptance send one task ID and conversation ID to the chosen host. Route str
 
 Pi is the default runtime for both [installation paths](#platform-specific-installation-checks). Pi has a small core, a TypeScript SDK and an RPC interface. EVY checks for Hermes when I first select it. Both runtimes use the MIT licence and can ship with GPL-3.0-only EVY.
 
-EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) already runs them this way. The current desktop build downloads pinned runtimes the first time each starts and checks every download against its pinned hash. It keeps their files, profiles and sessions in EVY's data folder, never in my own `~/.pi` or `~/.hermes`.
+EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) already runs them this way. The current desktop build uses the runtimes it finds on my computer and installs a missing one with its official installer, in the usual place. It keeps their profiles and sessions in EVY's data folder, never in my own `~/.pi` or `~/.hermes`.
 
 ### Platform-specific installation checks
 
@@ -414,7 +414,7 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 | Case | Behaviour to check |
 | --- | --- |
-| Browser tools | Phase 1 supports Chrome and Edge only. Browser support is required and installed before a runtime first starts. If neither browser is present, EVY installs Chrome on macOS from Google's signed image. On Linux the start fails and says to install one. Failed setup fails the runtime start, and the next start tries again. Test a restart during registration. Discard the old decision, reload the chat, verify the route and recheck the proposed call before a single dispatch. Both runtimes start the pinned [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with every tool including scripts. No extension, wrapper library or hosted browser. |
+| Browser tools | Phase 1 supports Chrome and Edge only. Browser support is required and installed before a runtime first starts. If neither browser is present, EVY installs Chrome on macOS from Google's signed image. On Linux the start fails and says to install one. Failed setup fails the runtime start, and the next start tries again. Test a restart during registration. Discard the old decision, reload the chat, verify the route and recheck the proposed call before a single dispatch. Both runtimes start the [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with every tool including scripts. No extension, wrapper library or hosted browser. |
 | My own browser | Attach to the browser I already use, signed in as me. Use a throwaway profile only in tests. |
 | First-time step | I turn on remote debugging once at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. The browser then asks me to allow the connection the first time the server attaches. On macOS, attaching worked with my real signed-in profiles in Chrome 159 and Edge 159: the server listed my open tabs, including signed-in ones, and left the browser open afterwards. Two bot-check pages, `bot.sannysoft.com` and a Cloudflare-protected page, did not react in either browser. Repeat on Linux. |
 | Safari | Not supported in Phase 1. Apple's `safaridriver --mcp` opens a separate session that sees none of my tabs or sign-ins and cannot attach to my Safari. The one server that drives my real Safari has a single maintainer. |
@@ -629,9 +629,9 @@ The GUI follows Linear's look exactly. Settings is aimed at technical users. Mos
 
 ### Steering on Hermes
 
-Hermes steering is off: `features.hermes.steering` is `false` in `config/contracts/runtimes.json`. A message sent during a Hermes task only queues, and the first one waiting in the chat of that task says that Hermes can't be corrected mid-task. The app derives that from the flag, so it goes once the flag is `true`. EVY steers Pi through the bridge's `_session/steering` method, and Hermes has no such method over ACP. [The upstream note](upstream/hermes-structured-steering.md) has the details.
+Hermes steering is off: `features.hermes.steering` is `null` in `config/contracts/runtimes.json`, which means that no release has it. A message sent during a Hermes task only queues, and the first one waiting in the chat of that task says that Hermes can't be corrected mid-task. The app derives that from the features of the version found, so it goes once that version has steering. EVY steers Pi through the bridge's `_session/steering` method, and Hermes has no such method over ACP. [The upstream note](upstream/hermes-structured-steering.md) has the details.
 
-Every runtime states every feature in `features`, and `session_load` must be `true`. At each start EVY checks that the agent has those features and speaks its ACP protocol version. A runtime that does not is reinstalled once, and then fails without another reinstall until it has run. A later feature is added as a `Feature` with a value for each runtime and the way an agent advertises it ([what a runtime can do](architecture.html#features)).
+The table `features` says from which version of a runtime's program each feature exists. Every runtime states every feature, and `session_load` must have a version. EVY works out what it can use from the version it finds and does not ask the agent. A later feature is added as a `Feature` with its first version for each runtime ([what a runtime can do](architecture.html#features)).
 
 Hermes does have structured steering elsewhere: `if_busy: steer` on `POST /v1/runs` and the gateway's `session.steer`. Neither is reachable over ACP.
 
@@ -643,9 +643,9 @@ Hermes does have structured steering elsewhere: `if_busy: steer` on `POST /v1/ru
 
 When hermes-agent#170980 lands:
 
-1. Check the two races below. They decide whether a steer near the end of a task can be lost, so leave the flag `false` until that is settled.
-2. Move the Hermes pin. EVY pins Hermes at a commit from 8 December 2026, before v1.0.8 and v1.1.0. The live test `hermes_does_not_advertise_steering_yet` fails once the pinned build has the method.
-3. Set `features.hermes.steering` to `true` and delete that test.
+1. Wait for the release that has it. The live test `the_newest_hermes_is_no_newer_than_the_feature_table` fails once the latest Hermes advertises steering.
+2. Check the two races below. They decide whether a steer near the end of a task can be lost, so the version to write down is the first one that has steering and both fixes.
+3. Set `features.hermes.steering` to that version. A computer with an older Hermes keeps queueing.
 4. Turn the live test `a_message_sent_during_a_hermes_task_only_queues` back into one of a steered task.
 
 ### Two Hermes races at the end of a task

@@ -96,7 +96,7 @@ defect. The fix reports the failed write, and the doc on `queue` names both case
 longer needed.
 **Checked by:** Clippy `allow_attributes`.
 **Fix:** remove the cause. If the lint is wrong for this one place, expect it on the smallest item
-and give the reason, as `model.rs` does:
+and give the reason, as `process_group.rs` does:
 
 ```rust
 #[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]

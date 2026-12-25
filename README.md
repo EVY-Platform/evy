@@ -32,7 +32,7 @@ sudo pacman -S cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon
 
 Both systems need an internet connection the first time EVY starts each runtime. EVY needs no Docker.
 
-EVY installs and starts Ollama, downloads the model for this computer and installs Pi and Hermes as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+EVY uses the Ollama, Pi and Hermes this computer has and installs the ones it lacks. It downloads the model for this computer. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
 
 ### How EVY installs Ollama
 
@@ -45,9 +45,33 @@ EVY never sees the password. If an install fails, the status line says why and w
 
 ### How EVY runs Pi and Hermes
 
-EVY runs Pi and Hermes as ordinary programs on this computer. The first time each one starts, EVY downloads the pinned versions: Node.js 24.24.0 for Pi, uv 0.13.5 and Python 3.14.9 for Hermes, and each runtime at a pinned release or commit. It checks every download against its SHA-256, builds the runtime in its own folder under `runtimes/installs/` in the data directory, and checks the versions before it uses it. A failed or interrupted install leaves nothing behind and starts again next time. The folder is named by the runtime and a digest of its pins and recipe, so each set of pins has its own install. The pins are in [`config/runtimes/toolchain.json`](config/runtimes/toolchain.json) and `config/runtimes/<runtime>/install.json`.
+EVY runs Pi and Hermes as ordinary programs on this computer. It looks for each program it needs, uses a copy it finds as it is and never updates it. What is missing, it installs with the official installer, at the latest release. No version is pinned.
 
-Each runtime keeps its profile, sessions and workspace in the data directory. EVY never reads or writes `~/.pi`, `~/.hermes`, `~/.npm` or `~/.local`. It starts each runtime with a short list of environment variables, such as `PATH`, the locale and proxy settings, so the API keys and tokens in your shell don't reach it. The runtimes reach EVY's tool server on `127.0.0.1` only.
+| Program | Where EVY looks, after your `PATH` | When it is missing |
+| --- | --- | --- |
+| Node.js, for Pi and browser support | `~/.local/share/pi-node/current/bin`, Homebrew, `/usr/local/bin`. It takes 22.19.0 or newer, with `npm` beside it | The newest long-term release from `nodejs.org`, checked against the sums published beside it, in `~/.local/share/pi-node` |
+| Pi | `~/.pi/agent/bin`, `~/.local/bin`, Homebrew, `/usr/local/bin` | `https://pi.dev/install.sh`, in `~/.pi/agent` with a link in `~/.local/bin` |
+| `pi-acp`, through which EVY speaks to Pi | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
+| Hermes | `~/.local/bin`, `~/.hermes/hermes-agent/.hermes/bin`, Homebrew, `/usr/local/bin` | `https://hermes-agent.nousresearch.com/install.sh`, in `~/.hermes` with its commands in `~/.local/bin`. It needs Git, takes about five minutes, downloads about 860 MB and uses about 3 GB |
+| `chrome-devtools-mcp`, for [the browser](#permissions) | `~/.local/bin`, Homebrew, `/usr/local/bin` | npm, in `~/.local` |
+
+To choose a copy yourself, set `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` to its path. EVY then uses that program and no other, and says so when it does not run. The installs are described in [`config/install/`](config/install/). If one fails, the status line says why and when EVY tries again.
+
+**Your own files.** Each runtime keeps its profile, sessions and workspace in EVY's data directory. The programs go to `~/.pi`, `~/.hermes` and `~/.local`, as their makers install them. EVY never reads or changes your own settings, sessions or profiles there, nor your npm settings. Hermes' installer runs as its makers ship it, with your home folder: it adds a line to your shell's files (such as `~/.zshrc`) that puts `~/.local/bin` on your `PATH`; it has [no option to leave that out](docs/upstream/hermes-installer-shell-files.md). EVY starts each runtime with a short list of environment variables, such as `PATH`, the locale and proxy settings, so the API keys and tokens in your shell don't reach it. The runtimes reach EVY's tool server on `127.0.0.1` only.
+
+**Hermes' dependencies.** Hermes keeps a set of dependencies for each profile folder, so EVY has Hermes install one in EVY's data directory before its first start, and again when the version of Hermes changes. It takes about 20 seconds and 500 MB.
+
+**What a version can do.** EVY knows from the version it finds which features it can use. The table is `features` in [`config/contracts/runtimes.json`](config/contracts/runtimes.json):
+
+| Feature | Pi, from `pi-acp` | Hermes, from |
+| --- | --- | --- |
+| Reopen a chat (required) | 0.0.9 | 0.9.0 |
+| Close a session EVY no longer needs | 0.0.36 | 1.0.8 |
+| Correct a task while it runs | 0.0.36 | No release yet |
+
+An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a session. One that cannot reopen a chat, such as a Hermes before 0.9.0, does not start, and the status line names the program, its version and the version EVY needs. EVY installs its own copy again once. It never replaces a copy you installed: update it, or remove it so that EVY can install one. The debug panel (⌘D) shows each version found and what EVY uses of it.
+
+**When a new release does not work.** EVY has no older version to go back to. The runtime does not start, and the status line says why. If the cause is not one both runtimes share, the other one still works. Install a version that works yourself, point `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` at it and restart EVY. Node.js and the browser server have no variable: put yours first on your `PATH`.
 
 To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
@@ -101,7 +125,7 @@ EVY's rules decide every step. Two helpers on this computer join them on every c
 
 - **Which browser.** Your default browser when it is Chrome or Edge and is installed. Otherwise the first of Chrome and Edge that is installed. If neither is installed, on a Mac EVY installs Chrome for you: it downloads Chrome from Google, checks Google's signature and puts it in the Applications folder of your home folder, without asking for an administrator password. It never replaces an app that is already there. If that fails, the runtime doesn't start, EVY says why and tries again the next time it starts. On Linux, Chrome's package needs administrator rights, so the runtime doesn't start and EVY asks you to install Chrome or Edge. Firefox and Safari don't work yet.
 - **First time.** The browser has to let EVY connect once. When a browser step fails because EVY can't reach it, EVY tells you the step in the chat's tool activity, once per reply: in Chrome, open `chrome://inspect/#remote-debugging` and turn on remote debugging; in Edge, the same at `edge://inspect/#remote-debugging`. Then ask EVY again.
-- **What EVY installs.** Besides Chrome when you have neither browser, EVY downloads, the first time a runtime starts, Google's `chrome-devtools-mcp` 1.16.0 with its own copy of Node.js (about 130 MB, in `runtimes/installs/`). It runs it unchanged, without the package's install scripts, with its usage statistics, performance lookups and update checks turned off. The model sees only the 17 of its tools that browse and act on pages, not its developer tools, and can't run its own scripts through it. The runtime starts it. Pi and Hermes stay the same installs. The runtime waits for this download once. If it fails, the runtime doesn't start, EVY says why and tries again the next time it starts.
+- **What EVY installs.** Besides Chrome when you have neither browser, EVY needs Google's `chrome-devtools-mcp`. It uses the copy this computer has, or [installs the latest from npm](#how-evy-runs-pi-and-hermes) without the package's install scripts. It runs it unchanged, with its usage statistics, performance lookups and update checks turned off. The model sees only the 17 of its tools that browse and act on pages, not its developer tools, and can't run its own scripts through it. The runtime starts it, and waits for this install once. If it fails, the runtime doesn't start, EVY says why and tries again the next time it starts.
 - **What EVY checks.** The runtime's hook asks EVY about every browser step, like a file or a command: EVY decides before the step runs and records it. It knows which page a step works on from the step itself and from the list of open tabs the browser reports. There is no list of sites: the first time a step uses a site, the model on your computer names what the page is about from its address and title, and nothing leaves your computer.
 - **When EVY asks.** On a bank, password or health page, EVY asks before reading it and before clicking or typing on it, every time, even when you asked for that page. On pages about taxes, email, messages, your calendar, contacts, documents, photos, school or an account, EVY asks once for that site and can remember your answer; if your request names the site, it doesn't ask. Other pages, like travel, shopping or news, go ahead without a question. A saved answer is for one site only. When nobody can answer, as in a scheduled task, the step waits for the question's time to run out and the task stops and says so.
 - **What EVY can't see.** If the model can't tell what a page is about, or isn't ready, the step goes ahead and EVY records that it couldn't tell. The model only sees the address and title, which the site chooses, so a misleading one can hide a bank or password page. In Phase 1 EVY can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. **Stop** ends a browser step.
@@ -139,7 +163,7 @@ cargo doc --workspace --no-deps --locked
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version [`scripts/versions.env`](scripts/versions.env) pins (`cargo install cargo-shear --locked --version <version>`). [`scripts/python-tests.sh`](scripts/python-tests.sh) takes the training environment's folder, type-checks the training scripts with `ty` (from `training/permissions/requirements-dev.lock`, see the [training README](training/permissions/README.md)) and runs their tests; it fails if Python discovers no tests or skips any. It then runs the Hermes hook's tests on the same Python. [`scripts/clippy.sh`](scripts/clippy.sh) runs Clippy on every target, the screenshots target included.
 
-**EVY Lint** also type-checks the Pi hook (`runtimes/pi/evy-hook.ts`) with `tsc --strict` against the Pi package pinned in [`config/runtimes/pi/install.json`](config/runtimes/pi/install.json) and the types of the Node EVY installs. [`scripts/pi-hook-check.sh`](scripts/pi-hook-check.sh) holds the compiler options, and [`scripts/versions.env`](scripts/versions.env) the TypeScript and `@types/node` pins. The script then runs the hook's tests on the `node` on your `PATH`, which must run TypeScript files as Node 24 does. To run it locally, pass it a scratch folder (`scripts/pi-hook-check.sh "$(mktemp -d)"`); it installs into that folder, never into `runtimes/pi`.
+**EVY Lint** also type-checks the Pi hook (`runtimes/pi/evy-hook.ts`) with `tsc --strict` against the latest Pi, which [`scripts/latest-runtimes.sh`](scripts/latest-runtimes.sh) looks up, and the types of Node.js. [`scripts/pi-hook-check.sh`](scripts/pi-hook-check.sh) holds the compiler options, and [`scripts/versions.env`](scripts/versions.env) the TypeScript and `@types/node` pins. The script then runs the hook's tests on the `node` on your `PATH`, which must run TypeScript files as Node 24 does. To run it locally, pass it a scratch folder (`scripts/pi-hook-check.sh "$(mktemp -d)"`); it installs into that folder, never into `runtimes/pi`.
 
 The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so both suites replay the example requests and answers in [`config/fixtures/hooks/wire.json`](config/fixtures/hooks/wire.json) against a stub server: an allow runs the step, a deny blocks it, an unreachable host or a malformed answer (one that tries to replace arguments included) blocks it, the report is sent and the hook's address and token are gone from the environment. A host test replays the same requests against the permission route, so the field names have one owner.
 
@@ -152,7 +176,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 - [`scripts/ignored-tests.sh`](scripts/ignored-tests.sh): every ignored test has a CI job. In both **EVY Rust** jobs.
 - [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted-1` repeats the live tests of that part. In **EVY Rust Linux** and the three **EVY Live** jobs, on pull requests.
 
-**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, the rules, the layers, the test gates, cargo-deny, the audit of the npm and Python pins, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs or the git hooks are not installed. `scripts/check.sh --changed` also checks what your branch changes: the coverage of its lines, with diff-cover, and its tests, run again and again. `scripts/check.sh --only <name>...` runs just the checks you name, with their output on the terminal, as the CI jobs do, and `scripts/check.sh --list` prints the names.
+**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, the rules, the layers, the test gates, cargo-deny, the audit of the npm and Python packages, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs or the git hooks are not installed. `scripts/check.sh --changed` also checks what your branch changes: the coverage of its lines, with diff-cover, and its tests, run again and again. `scripts/check.sh --only <name>...` runs just the checks you name, with their output on the terminal, as the CI jobs do, and `scripts/check.sh --list` prints the names.
 
 **The base branch.** `scripts/check.sh`, `scripts/rules.sh --all`, `scripts/stress-changed.sh` and the pre-push hook compare your branch with its base, as CI does with the pull request's. [`scripts/lib/base-branch.sh`](scripts/lib/base-branch.sh) finds it: the nearest branch of `origin` whose last commit is in yours and not yet in `dev`, else `dev`. If the branch below yours got commits you have not merged, merge them, or name the base with `EVY_BASE=origin/<branch>`.
 
@@ -215,11 +239,12 @@ advisory only with an `ignore` entry whose reason says why it cannot affect EVY.
 cargo deny --locked check
 ```
 
-The same runs, and `scripts/check.sh`, audit the packages EVY pins outside `Cargo.lock`:
-[`scripts/audit-pins.sh`](scripts/audit-pins.sh) runs `npm audit` on Pi, pi-acp and the browser
-server, and `pip-audit` on Hermes and the two training locks. pi-acp and Hermes are installed from
-GitHub source archives, so it downloads their lock files at the pinned commits; if it cannot, it
-fails. Any known vulnerability fails, unless
+The same runs, and `scripts/check.sh`, audit the npm and Python packages outside `Cargo.lock`:
+[`scripts/audit-pins.sh`](scripts/audit-pins.sh) runs `npm audit` on what the latest Pi, pi-acp and
+browser server install, and `pip-audit` on what the latest Hermes installs and on the two training
+locks. [`scripts/latest-runtimes.sh`](scripts/latest-runtimes.sh) looks the releases up; if it cannot,
+the audit fails. No pin can be moved to answer a finding in one of the runtimes: it waits for their
+next release. Any known vulnerability fails, unless
 [`scripts/advisory-exceptions.json`](scripts/advisory-exceptions.json) lists it with its date and
 the reason EVY can live with it (one entry can list several advisories that share a reason). A listed
 advisory that no longer matches a finding fails too. To run it alone:
@@ -243,12 +268,18 @@ raise it by hand in a follow-up pull request. A Biome hook update also needs the
 update brings it along in `Cargo.lock` (see `Cargo.toml`). Everything else stays manual: the
 hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
 `.txt` requirement files), recompiled as the
-[training README](training/permissions/README.md) shows; the tool versions in `scripts/versions.env`; and the pins in `config/runtimes/*/install.json`,
-`config/runtimes/toolchain.json` and `config/contracts/permission-classifier.json`.
+[training README](training/permissions/README.md) shows; the tool versions in `scripts/versions.env`; and the pins in
+`config/contracts/permission-classifier.json`. Pi, Hermes, Node.js and the browser server have no pin.
 
 The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.
 
-The live tests drive the installed Pi and Hermes. Run each live suite serially. The first run downloads and builds Pi, Hermes and the browser server once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory.
+The live tests drive the real Pi and Hermes. Run each live suite serially. They never use the programs or the home folder of your computer: `target/tmp/runtime-home/` stands for both, and the installers see it as `HOME`. The first run installs Pi, Hermes and the browser server there with their official installers (about 5 minutes and 4 GB). Every live test then shares them and uses its own temporary data directory. They stay at the release they were installed at: delete the folder to install the latest.
+
+`live_install` checks that install: both runtimes start on what the official installers left, and a second start installs nothing.
+
+```sh
+scripts/check.sh --only live-install
+```
 
 Only `live_model` needs a real model, and it never runs in CI: run it on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. It needs Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`), and fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
@@ -266,11 +297,17 @@ scripts/check.sh --only live-scripted-1 live-scripted-2 live-scripted-3
 `live_tools`, `live_approvals`, `live_engine` and `live_browser`, in three parts beside each other (the
 `live-scripted-1` to `-3` profiles of [`.config/nextest.toml`](.config/nextest.toml)), on every push to `dev` and on every pull
 request that changes `crates/` (but not only `crates/evy-desktop/`), `runtimes/`, `config/`, `Cargo.toml`,
-`Cargo.lock`, `.config/nextest.toml`, `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests they
-pass without running them. **EVY Live (scripted model)** is the one check for all three. The runs share one
-set of runtime installs per set of pins, kept as a workflow artifact
-([why](.github/actions/runtime-installs/action.yml)). `live_browser` uses the
+`Cargo.lock`, `.config/nextest.toml`, `rust-toolchain.toml`, `scripts/check.sh`, `scripts/fetch-classifier.sh`,
+`scripts/latest-runtimes.sh` or `.github/`. On other pull requests they
+pass without running them. **EVY Live (scripted model)** is the one check for all three. `live_browser` uses the
 Chrome the runner image ships.
+
+**EVY Live install** runs before them. It looks up the latest releases and prints them in the run's
+summary. If an earlier run installed those releases, the three parts restore that install, which is kept
+for seven days as a workflow artifact ([why](.github/actions/runtime-installs/action.yml)). Otherwise the
+job runs `live_install` in an empty home and saves the result. So a new release of Pi, pi-acp,
+Hermes or the browser server can turn these checks, **EVY Lint** or the audit red with no change of ours:
+compare the versions in the summary with those of the last green run.
 
 **Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
 
