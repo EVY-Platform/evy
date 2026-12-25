@@ -277,6 +277,7 @@ pub(crate) struct Core {
     log: LogSink,
 
     commands: mpsc::UnboundedReceiver<Command>,
+    failures_tx: mpsc::UnboundedSender<StartFailure>,
     failures: mpsc::UnboundedReceiver<StartFailure>,
     tasks_tx: mpsc::UnboundedSender<TaskMsg>,
     tasks_rx: mpsc::UnboundedReceiver<TaskMsg>,
@@ -433,6 +434,7 @@ impl Core {
         let sync = SyncService::start(key, self.store.clone(), sync, self.log.clone())
             .await
             .map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
+        sync.report_to(self.failures_tx.clone());
         (self.peers.allow_all(&sync)).map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
         let addrs = sync.bound_addrs();
         let mut peers = (self.hooks.sync_status.clone()).unwrap_or_else(|| sync.peers());

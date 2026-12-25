@@ -79,6 +79,21 @@ pub(crate) fn database_failed(error: &anyhow::Error) -> bool {
         .any(<dyn std::error::Error>::is::<rusqlite::Error>)
 }
 
+/// Whether the database took a record of another computer for a wrong one, such as a second one with
+/// its id: that is no failure of the store.
+pub(crate) fn record_refused(error: &anyhow::Error) -> bool {
+    let mut causes = error
+        .chain()
+        .filter_map(<dyn std::error::Error>::downcast_ref);
+    causes.any(|cause: &rusqlite::Error| {
+        cause.sqlite_error().is_some_and(|e| {
+            e.code == ErrorCode::ConstraintViolation
+                // A trigger is not a rule about records.
+                && e.extended_code.get() != rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        })
+    })
+}
+
 /// The native session a runtime holds for a conversation (local only, never synced).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSession {

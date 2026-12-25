@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -27,17 +27,18 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus};
+use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus, StartFailure, StartPart};
+use crate::channel;
 use crate::config::timing::Backoff;
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::fresh::now_ms;
 use crate::host_rank::HostRank;
 use crate::log::LogSink;
-use crate::store::{InsertOutcome, Store};
+use crate::store::{InsertOutcome, Store, database_failed, record_refused};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -139,6 +140,7 @@ impl SyncService {
             status,
             scheduler,
             settings: config.settings.clone(),
+            failures: OnceLock::new(),
         });
 
         let router = shared.net.as_ref().map(|net| {
@@ -161,6 +163,11 @@ impl SyncService {
             None => service.shared.log.info(Component::Sync, "sync is off"),
         }
         Ok(service)
+    }
+
+    /// `failures` is told when the store fails in a session from now on.
+    pub(crate) fn report_to(&self, failures: mpsc::UnboundedSender<StartFailure>) {
+        self.shared.failures.get_or_init(|| failures);
     }
 
     /// This host's ID (hex public key).
@@ -328,6 +335,7 @@ struct Shared {
     status: watch::Sender<Vec<PeerStatus>>,
     scheduler: watch::Sender<Option<SchedulerOffer>>,
     settings: SyncSettings,
+    failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
 }
 
 #[derive(Default)]
@@ -447,15 +455,24 @@ impl Shared {
             .map(|p| (p.epoch, p.cancel.clone()))
     }
 
-    /// Store work runs on the blocking pool (SQLite with `synchronous=FULL`).
+    /// Store work runs on the blocking pool (SQLite with `synchronous=FULL`). When the store itself
+    /// fails, the engine is told: it stops.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || f(&store))
-            .await
-            .context("store task failed")?
+        let done = tokio::task::spawn_blocking(move || f(&store)).await;
+        let panicked = done.is_err();
+        let result = done.context("store task failed").flatten();
+        if let Err(e) = &result
+            && (panicked || (database_failed(e) && !record_refused(e)))
+            && let Some(failures) = self.failures.get()
+        {
+            let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), e);
+            channel::tell(failures, failure);
+        }
+        result
     }
 
     /// Runs only on the host with the lower ID.

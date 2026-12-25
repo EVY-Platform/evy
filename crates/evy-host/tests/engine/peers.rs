@@ -344,6 +344,44 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_intact(&dir_b);
 }
 
+/// B sends a turn that A cannot store. A does not ask for it again and again: it stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_that_cannot_be_stored_stops_evy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, _, _, dir_a, _) = synced_pair(tmp.path(), None, None).await;
+    let db = DataLayout::new(dir_a.canonicalize().unwrap()).db();
+    let fault = WriteFault::on(&db, "turns", &[Write::Insert]);
+    b.plant().await;
+    let failure = a.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(db));
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    drop(fault);
+    b.shutdown().await;
+}
+
+/// B sends a record whose id A has already: that ends the session, and A's store works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_that_is_refused_does_not_stop_evy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, _, _, dir_a, dir_b) = synced_pair(tmp.path(), None, None).await;
+    let taken = "taken";
+    let db = rusqlite::Connection::open(DataLayout::new(&dir_a).db()).unwrap();
+    db.execute(
+        "INSERT INTO records(id, origin, seq, kind, body) VALUES (?1, 'elsewhere', 1, 'turn', '{}')",
+        [taken],
+    )
+    .unwrap();
+    let body = json!({"id": taken, "title": taken, "created_at_ms": 1});
+    (b.store
+        .append_local(&key_id(&dir_b), RecordKind::Conversation, taken, body))
+    .unwrap();
+    a.wait_logged(&format!("storing record {taken}")).await;
+    a.plant().await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// Starts the host in `dir` with a new chat history, without sync, and stops it after `work`.
 async fn start_fresh_offline(dir: &Path, fakes: &Fakes, work: impl AsyncFnOnce(&mut Host)) {
     let mut window = Window::offline(dir, fakes);

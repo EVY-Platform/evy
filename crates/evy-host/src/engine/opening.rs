@@ -594,6 +594,7 @@ fn open<T>(
         folder,
         log,
         commands,
+        failures_tx: failures_tx.clone(),
         failures,
         tasks_tx,
         tasks_rx,
