@@ -67,6 +67,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// runtimes/pi/home/             pi-acp's HOME; Pi's settings and sessions are in agent/ below it
 /// runtimes/pi/workspace/        Pi's working folder and session cwd
 /// runtimes/pi/start-pi.sh       starts Pi for pi-acp with the owner's environment
+/// runtimes/pi/node-for-pi/      the Node.js Pi's own launcher finds: it runs the one EVY checked
 /// runtimes/pi/process.json      the running pi-acp process, for cleanup after a crash
 /// runtimes/<runtime>/commands.mark   marks the processes a launch's commands start, to end them
 /// runtimes/hermes/data/         HERMES_HOME (profile at profiles/evy/)

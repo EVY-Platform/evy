@@ -58,6 +58,10 @@ struct PiLaunch {
     env: BTreeMap<String, String>,
     /// In `runtimes/pi/`: EVY's launcher, written at every launch.
     launcher: String,
+    /// In `runtimes/pi/`: the data folder in which Pi's own launcher looks for a Node.js.
+    data_home: String,
+    /// Below it: where that is.
+    node: String,
     /// Below the agent's `sessions/`: imported sessions.
     import_dir: String,
     /// In `runtimes/pi/`: the running pi-acp, for cleanup after a crash.
@@ -131,7 +135,10 @@ impl PiAdapter {
         let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
         let command_prefix = super::commands::prefix(&owner_path, &mark);
         self.write_config(groups, Some(&command_prefix))?;
-        native_tools::write_pi_launcher(&self.launcher_path())?;
+        native_tools::write_pi_launcher(
+            &self.launcher_path(),
+            &self.data_home().join(&LAUNCH.node),
+        )?;
         Ok(Launch {
             spec: self.spec(programs, &owner_path, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
@@ -160,6 +167,7 @@ impl PiAdapter {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let launcher = self.launcher_path();
+        let data_home = self.data_home();
         let owner_home = (self.file_home()).context("the owner's home folder is not known")?;
         let values = [
             ("pi_acp", path_text(&programs.get(PI_ACP)?.program)?),
@@ -168,6 +176,7 @@ impl PiAdapter {
             ("home", path_text(&home)?),
             ("agent", path_text(&agent)?),
             ("launcher", path_text(&launcher)?),
+            ("data_home", path_text(&data_home)?),
             ("owner_home", path_text(&owner_home)?),
             ("owner_path", owner_path),
         ];
@@ -207,6 +216,12 @@ impl PiAdapter {
         self.layout
             .runtime_dir(RuntimeKind::Pi)
             .join(&LAUNCH.launcher)
+    }
+
+    fn data_home(&self) -> PathBuf {
+        self.layout
+            .runtime_dir(RuntimeKind::Pi)
+            .join(&LAUNCH.data_home)
     }
 
     fn command_marks(&self) -> MarkPlace {

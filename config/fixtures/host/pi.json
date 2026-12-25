@@ -72,6 +72,7 @@
     "fake_program": "#!/bin/sh\nsleep 600 > /dev/null 2>&1 &\nread -r line\ncp ../process.json recorded\nexit 1\n",
     "bare_program": "#!/bin/sh\nread -r line\nid=${line#*\\\"id\\\":}\nid=${id%%[,\\}]*}\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"pi-acp\",\"version\":\"0\"},\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"close\":{}}}}}\\n' \"$id\"\nread -r line\n",
     "node_teller": "#!/bin/sh\ncommand -v node\n",
+    "managed_launcher": "#!/bin/sh\npi_node_bin=${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin\nif [ -x \"$pi_node_bin/node\" ]; then\n  PATH=$pi_node_bin:$PATH\n  export PATH\nfi\nexec node \"$@\"\n",
     "bash": "#!/bin/sh\nexec /bin/bash \"$@\"\n",
     "home": "runtimes/pi/home",
     "agent": "runtimes/pi/home/agent",

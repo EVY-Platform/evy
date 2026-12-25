@@ -9,6 +9,7 @@ use super::*;
 use crate::acp::{Unfit, UnfitInstall};
 use crate::disk::block_atomic_write;
 use crate::process_group::group_alive;
+use crate::runtime::ProgramsChanged;
 use crate::runtime::browser::idle_target;
 use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
@@ -49,6 +50,8 @@ struct LaunchCase {
     bare_program: String,
     /// In place of pi-acp or Pi: says which Node.js a `node` on its `PATH` is.
     node_teller: String,
+    /// In place of Pi: what matters of the launcher its installer writes.
+    managed_launcher: String,
     /// In place of Pi: bash, so Pi's arguments are bash's.
     bash: String,
     home: String,
@@ -261,6 +264,35 @@ fn pi_and_its_adapter_get_the_node_found() {
         let node = String::from_utf8(ran.stdout).unwrap();
         assert_eq!(Path::new(node.trim()), home.join(&HOME.node));
     }
+}
+
+/// Pi's own launcher prefers the Node.js its installer once put in the owner's home. That one is not
+/// what EVY found and checked, and nothing Pi runs may see how EVY keeps it out.
+#[test]
+fn pis_own_launcher_runs_it_on_the_node_found_and_not_on_an_older_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("owner/.local/share/pi-node/current/bin");
+    fake_home::put(&old, "node", "#!/bin/sh\necho the old one\n");
+    let path = environment::search_path();
+    let host = HostEnvironment::from_vars([
+        ("HOME".into(), tmp.path().join("owner").into_os_string()),
+        ("PATH".into(), path.clone()),
+    ]);
+    let a = PiAdapter::for_owner(&config_in(tmp.path()), host);
+    let home = a.programs.home();
+    fake_home::put(home, &HOME.pi, &FX.launch.managed_launcher);
+    let node = fake_home::put(home, &HOME.node, &FX.launch.bash);
+    let launch = launched(&a, &fake_home::programs(home));
+    let ran = run_as_pi(&launch, &["-c", "echo \"$PATH\"; printenv"], None);
+    assert!(ran.status.success(), "{ran:?}");
+    let ran = String::from_utf8(ran.stdout).unwrap();
+    let node = node.parent().unwrap().display();
+    let path = format!("{node}:{}", path.to_str().unwrap());
+    assert_eq!(ran.lines().next(), Some(path.as_str()));
+    assert!(
+        !ran.contains("XDG_DATA_HOME") && !ran.contains("EVY_PI"),
+        "{ran}"
+    );
 }
 
 /// Its npm fails, so an install would too.
@@ -553,6 +585,29 @@ async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {
     a.condemn_install().await.unwrap();
     assert!(!there(&HOME.pi_acp));
     assert!(there(&HOME.pi) && there(&HOME.node));
+}
+
+/// A restart prepares nothing, and the owner may have replaced the adapter meanwhile.
+#[tokio::test]
+async fn a_restart_on_another_program_than_was_prepared_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    for _ in 0..2 {
+        a.programs.for_start().await.unwrap();
+    }
+    fake_home::put_pi_acp_version(a.programs.home(), "0.0.8");
+    let changed = a.programs.for_start().await.unwrap_err();
+    assert!(changed.is::<ProgramsChanged>(), "{changed:#}");
+
+    // One that is gone is installed again, by preparing.
+    std::fs::remove_file(a.programs.home().join(&HOME.pi_acp)).unwrap();
+    let gone = a.programs.for_start().await.unwrap_err();
+    assert!(gone.is::<ProgramsChanged>(), "{gone:#}");
+    assert!(
+        format!("{gone:#}").contains("not installed yet"),
+        "{gone:#}"
+    );
 }
 
 #[tokio::test]

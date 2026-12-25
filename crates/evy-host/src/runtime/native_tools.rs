@@ -27,6 +27,7 @@ use crate::runtime::marks;
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
 /// Starts Pi for pi-acp with the owner's environment.
 const PI_LAUNCHER: &str = include_str!("../../../../runtimes/pi/start-pi.sh");
+const PI_NODE: &str = include_str!("../../../../runtimes/pi/node-for-pi.sh");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
 const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
@@ -264,9 +265,11 @@ pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`.
-pub(crate) fn write_pi_launcher(path: &Path) -> Result<()> {
-    write_atomic_executable(path, PI_LAUNCHER.as_bytes())
+/// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`, and to `node` what Pi's own
+/// launcher then runs as Node.js.
+pub(crate) fn write_pi_launcher(path: &Path, node: &Path) -> Result<()> {
+    write_atomic_executable(node, PI_NODE.as_bytes())
+        .and_then(|()| write_atomic_executable(path, PI_LAUNCHER.as_bytes()))
         .with_context(|| format!("writing EVY's Pi launcher to {}", path.display()))
 }
 
