@@ -153,12 +153,12 @@ impl Toolset {
         Ok(programs)
     }
 
-    /// Removes the tool's `program`, so that the next [`Toolset::ensure`] installs it again. Only for
-    /// one that EVY installed: what the tool needs stays.
-    pub async fn condemn(&self, program: &Path) -> Result<()> {
+    /// Has the next [`Toolset::ensure`] install the tool's `program` again. Only for one that EVY
+    /// installed: what the tool needs stays.
+    pub async fn condemn(&self, program: &Resolved) -> Result<()> {
         let tool = self.members.last().context("a toolset has its tool")?;
         let _held = hold(&self.lock).await?;
-        tool.installs.remove(program).await
+        tool.installs.condemn(program).await
     }
 }
 

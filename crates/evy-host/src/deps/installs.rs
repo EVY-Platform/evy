@@ -1,7 +1,7 @@
 //! Looks for a tool and installs it, around any [`Provider`]. After a failed install no other is tried
 //! for a wait that grows with each, or until EVY starts again when I closed the password prompt.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -142,9 +142,9 @@ impl Installs {
         }
     }
 
-    /// Removes `program`, which EVY installed ([`Provider::remove`]).
-    pub(crate) async fn remove(&self, program: &Path) -> anyhow::Result<()> {
-        self.provider.remove(program).await
+    /// Has `program`, which EVY installed, installed again ([`Provider::condemn`]).
+    pub(crate) async fn condemn(&self, program: &Resolved) -> anyhow::Result<()> {
+        self.provider.condemn(program).await
     }
 
     fn release(&mut self) {
@@ -208,8 +208,8 @@ mod tests {
             bail!("it broke")
         }
 
-        async fn remove(&self, _program: &Path) -> Result<()> {
-            bail!("nothing is removed here")
+        async fn condemn(&self, _program: &Resolved) -> Result<()> {
+            bail!("nothing is condemned here")
         }
     }
 

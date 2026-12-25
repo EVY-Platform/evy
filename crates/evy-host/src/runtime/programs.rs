@@ -6,10 +6,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result};
 
-use crate::config::HostConfig;
+use crate::config::{HostConfig, InstallSettings};
 use crate::deps;
 use crate::deps::progress::ProgressSink;
 use crate::deps::recipe::HostEnvironment;
+use crate::deps::system::home;
 use crate::deps::toolset::{Programs, Toolset};
 
 /// Node.js, on which Pi, its adapter and the browser server run.
@@ -82,12 +83,22 @@ impl ToolPrograms {
         Ok(self.keep(self.made(&mut toolset)?.locate().await?))
     }
 
-    /// Removes the tool's own program, which EVY installed, so that the next [`Self::ensure`]
-    /// installs it again.
+    /// Has the next [`Self::ensure`] install the tool's own program again, which EVY installed.
     pub(super) async fn condemn(&self) -> Result<()> {
-        let program = (self.program()).with_context(|| format!("{} was not found", self.tool))?;
+        let found = self.found();
         let mut toolset = self.toolset.lock().await;
-        self.made(&mut toolset)?.condemn(&program).await
+        self.made(&mut toolset)?
+            .condemn(found.get(self.tool)?)
+            .await
+    }
+
+    /// The home of the computer the programs are on: the folder that stands for it, else the owner's.
+    pub(super) fn computer_home(&self) -> Result<String> {
+        home(self.config.install_home.as_deref(), &self.owner)
+    }
+
+    pub(super) fn install_settings(&self) -> &InstallSettings {
+        self.config.settings.install()
     }
 
     fn made<'a>(&self, toolset: &'a mut Option<Toolset>) -> Result<&'a mut Toolset> {

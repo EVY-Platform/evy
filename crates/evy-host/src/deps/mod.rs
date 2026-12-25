@@ -2,7 +2,7 @@
 //! purpose, and for each tool how it is installed; [`Registry`] is that file, checked. What a tool
 //! consists of is in its spec, which its provider reads.
 
-mod command;
+pub(crate) mod command;
 mod download;
 pub(crate) mod elevate;
 pub(crate) mod installs;
@@ -28,7 +28,7 @@ use system::{Place, SystemSpec, SystemTool};
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
 
 /// The spec files a tool may name.
-const SPECS: [(&str, &str); 7] = [
+const SPECS: [(&str, &str); 6] = [
     (
         "config/install/ollama.json",
         include_str!("../../../../config/install/ollama.json"),
@@ -56,10 +56,6 @@ const SPECS: [(&str, &str); 7] = [
     (
         "config/install/chrome-devtools-mcp.json",
         include_str!("../../../../config/install/chrome-devtools-mcp.json"),
-    ),
-    (
-        "config/runtimes/hermes/install.json",
-        include_str!("../../../../config/runtimes/hermes/install.json"),
     ),
 ];
 
@@ -489,9 +485,6 @@ mod tests {
         let spec = "config/runtimes/lynx/install.json";
         let missing = refused(|file| file["tools"]["pi"]["spec"] = json!(spec));
         assert!(missing.contains(spec), "{missing}");
-        // Listed, but EVY has no downloads for this machine.
-        let error = Registry::new(DEPENDENCIES_JSON, "plan9-mips").unwrap_err();
-        assert!(error.to_string().contains("plan9-mips"), "{error}");
     }
 
     /// Both platforms' steps, besides what the types ask for.
@@ -537,40 +530,23 @@ mod tests {
         for (at, value, says) in [
             ("/tools/pi/needs/0", "lynx", "lynx"),
             ("/tools/pi/needs/0", "pi-acp", "needs itself"),
-            ("/tools/hermes/official/named_by", "EVY_MODEL", "EVY_MODEL"),
+            ("/tools/hermes/named_by", "EVY_MODEL", "EVY_MODEL"),
             ("/tools/pi-acp/named_by", "EVY_LYNX", "EVY_LYNX"),
         ] {
             let error = refused(|file| *file.pointer_mut(at).unwrap() = json!(value));
             assert!(error.contains(says), "{at}: {error}");
         }
-        for (tool, field, value) in [
-            ("hermes", "needs", json!(["node"])),
-            ("hermes", "named_by", json!("EVY_HERMES")),
-            (
-                "node",
-                "official",
-                json!({ "spec": "config/install/node.json" }),
-            ),
-        ] {
-            let error = refused(|file| file["tools"][tool][field] = value);
-            assert!(error.starts_with(tool), "{tool} {field}: {error}");
-        }
+        let twice = json!({ "spec": "config/install/node.json" });
+        let error = refused(|file| file["tools"]["node"]["official"] = twice);
+        assert!(error.starts_with("node"), "{error}");
     }
 
     #[test]
-    fn each_purpose_takes_a_tool_of_its_provider() {
+    fn every_tool_has_its_official_installer() {
         let registry = registry().unwrap();
-        for purpose in [Purpose::ModelServer, Purpose::BrowserTools] {
-            let tool = registry.chosen(purpose).unwrap();
+        for tool in registry.tools.keys() {
             registry.system(tool).unwrap();
-            assert!(registry.plan(tool).is_err());
-        }
-        assert!(registry.system("hermes").is_err());
-        for (purpose, tool) in [("model_server", "hermes"), ("browser_tools", "hermes")] {
-            let other = refused(|file| {
-                file["purposes"][purpose] = json!({ "use": tool, "options": [tool] });
-            });
-            assert!(other.contains(tool), "{other}");
+            assert!(registry.plan(tool).is_err(), "{tool}");
         }
     }
 }

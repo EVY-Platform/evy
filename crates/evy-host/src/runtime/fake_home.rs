@@ -1,10 +1,11 @@
-//! A folder that stands for this computer, with small scripts in the place of Node.js, Pi, pi-acp and
-//! the browser server: `config/fixtures/host/fake_home.json`.
+//! A folder that stands for this computer, with small scripts in the place of Node.js, Pi, pi-acp,
+//! the browser server and Hermes: `config/fixtures/host/fake_home.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use serde::Deserialize;
 
@@ -23,6 +24,17 @@ pub(super) struct FakeHome {
     /// The `package.json` pi-acp's version is read from.
     pi_acp_package: String,
     pub(super) chrome_server: String,
+    pub(super) hermes: String,
+    pub(super) hermes_source: String,
+    pub(super) hermes_python: String,
+    /// Answers what EVY asks Hermes, then goes on with `{rest}`. In a `HERMES_HOME` it runs only once
+    /// `{pm}`, its `pm`, left dependencies there.
+    hermes_command: Vec<String>,
+    /// The `{pm}` that does.
+    pub(super) hermes_commits: String,
+    /// In `HERMES_HOME`: what its `pm` was called with.
+    pub(super) hermes_calls: String,
+    pub(super) hermes_install: String,
     /// By tool.
     pub(super) versions: BTreeMap<String, String>,
     /// An npm that installs the browser server.
@@ -80,6 +92,22 @@ pub(super) fn put_pi(home: &Path, adapter: &str) {
     .unwrap();
 }
 
+/// A Hermes of `version` whose `pm` runs `pm`, and which runs `rest` as everything else.
+pub(super) fn put_hermes(home: &Path, version: &str, pm: &str, rest: &str) {
+    let below = |place: &str| home.join(place).display().to_string();
+    let command = fill(
+        &HOME.hermes_command.join("\n"),
+        &[
+            ("version", version),
+            ("source", &below(&HOME.hermes_source)),
+            ("python", &below(&HOME.hermes_python)),
+            ("pm", pm),
+            ("rest", rest),
+        ],
+    );
+    put(home, &HOME.hermes, &command);
+}
+
 /// Every program as it would be found in `home`, which nothing checks.
 pub(super) fn programs(home: &Path) -> Programs {
     let places = [
@@ -87,6 +115,7 @@ pub(super) fn programs(home: &Path) -> Programs {
         ("pi", &HOME.pi),
         ("pi-acp", &HOME.pi_acp),
         ("chrome-devtools-mcp", &HOME.chrome_server),
+        ("hermes", &HOME.hermes),
     ];
     places
         .into_iter()

@@ -84,9 +84,14 @@
     "slow_script": "sleep 10"
   },
   "description": {
-    "installs": "runtimes/installs",
     "workspace": "runtimes/hermes/workspace",
-    "command_tail": "hermes gateway run"
+    "command_tail": "gateway run"
+  },
+  "prepare": {
+    "updated_version": "1.2.0",
+    "failing_pm": "echo 'no space left' >&2; exit 3",
+    "said": "no space left",
+    "failure": "Hermes' dependencies could not be installed in EVY's folder"
   },
   "launch": {
     "host_env": {
@@ -96,7 +101,7 @@
       "NODE_OPTIONS": "--inspect",
       "LANG": "C"
     },
-    "kept_home": "HOME",
+    "computer_home": "HOME",
     "absent": [
       "PYTHONPATH",
       "NODE_OPTIONS"
@@ -109,8 +114,6 @@
       "PYTHONUNBUFFERED": "1",
       "PYTHONDONTWRITEBYTECODE": "1"
     },
-    "bin": "{install}/hermes/.venv/bin",
-    "source": "{install}/hermes",
     "gateway_args": [
       "gateway",
       "run"
@@ -128,15 +131,13 @@
     ]
   },
   "fake_bin": {
-    "shell": "#!/bin/sh\n",
     "gateway": "if [ \"$1\" = gateway ]; then trap 'exit 1' TERM; while :; do sleep 0.05; done; fi\n",
     "probe": "while :; do sleep 0.05; done\n",
     "attach": "if [ \"$4\" = attach ]; then echo '{ticket}'; {ready} && exit 0; exit 5; fi\n",
     "acp_started": "[ -s acps ]",
     "never": "false",
     "acp": "echo started >> acps\nwhile IFS= read -r line; do\n  id=${line#*\\\"id\\\":}; id=${id%%[,\\}]*}\n  printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"sessions\":[]}}\\n' \"$id\"\ndone\n",
-    "ticket": "single-use-ticket",
-    "mode": "755"
+    "ticket": "single-use-ticket"
   },
   "readiness": {
     "poll_ms": 50,

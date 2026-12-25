@@ -11,7 +11,7 @@ use crate::config::InstallSettings;
 use crate::process_group::{new_session, signal_group};
 
 /// Runs `argv` to its end within the time of one install step. Its failure ends with its last lines.
-pub(super) async fn run(
+pub(crate) async fn run(
     settings: &InstallSettings,
     argv: &[String],
     cwd: &Path,
@@ -21,7 +21,7 @@ pub(super) async fn run(
     succeeded(settings, argv, &ended)
 }
 
-pub(super) fn succeeded(settings: &InstallSettings, argv: &[String], ended: &Output) -> Result<()> {
+pub(crate) fn succeeded(settings: &InstallSettings, argv: &[String], ended: &Output) -> Result<()> {
     if !ended.status.success() {
         let text = said(ended);
         let lines: Vec<&str> = text.lines().collect();
@@ -31,7 +31,7 @@ pub(super) fn succeeded(settings: &InstallSettings, argv: &[String], ended: &Out
     Ok(())
 }
 
-pub(super) fn said(ended: &Output) -> String {
+pub(crate) fn said(ended: &Output) -> String {
     let mut text = String::from_utf8_lossy(&ended.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&ended.stderr));
     text
@@ -40,7 +40,7 @@ pub(super) fn said(ended: &Output) -> String {
 /// Runs `argv` with exactly `env` and returns its output. The command runs in its own session,
 /// so it cannot ask on a terminal, and its whole process group is killed if it takes longer than
 /// `timeout`.
-pub(super) async fn output(
+pub(crate) async fn output(
     argv: &[String],
     cwd: &Path,
     env: &[(OsString, OsString)],

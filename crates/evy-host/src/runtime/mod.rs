@@ -115,14 +115,13 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
     /// The program EVY speaks ACP with, wherever it is on this computer (empty until it was looked
-    /// for), or the install folder in the data folder, e.g. `…/runtimes/installs/hermes-1a2b3c4d5e6f7a8b`:
-    /// other pins have another one.
+    /// for).
     pub install: String,
     /// The command a start runs (empty for the fake adapter, and while `install` is).
     pub command: String,
     /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
     pub session_cwd: String,
-    /// The version of each part, found or pinned, e.g. `{"pi": "1.11.0", "pi-acp": "0.0.36"}`.
+    /// The version of each part found, e.g. `{"pi": "1.11.0", "pi-acp": "0.0.36"}`.
     pub versions: BTreeMap<String, String>,
 }
 
@@ -230,15 +229,6 @@ mod tests {
         ))
         .unwrap()
     });
-
-    /// `template` with `{install}` filled in.
-    pub(crate) fn in_install(
-        template: &str,
-        installed: &crate::deps::recipe::Installed,
-    ) -> PathBuf {
-        let dir = installed.dir().to_str().unwrap();
-        PathBuf::from(fill(template, &[("install", dir)]))
-    }
 
     /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
     pub(crate) struct KillsGroup(pub u32);

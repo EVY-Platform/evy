@@ -401,10 +401,11 @@ async fn a_condemned_program_is_installed_again_and_what_it_needs_stays() {
     let missing = tools.locate().await.unwrap_err().to_string();
     assert_eq!(missing, "Node.js is not installed yet");
     let first = tools.ensure(&progress).await.unwrap();
-    let adapter = first.get("pi-acp").unwrap().program.clone();
+    let installed = first.get("pi-acp").unwrap();
+    let adapter = installed.program.clone();
     assert_eq!(tools.locate().await.unwrap().all().len(), 3);
 
-    tools.condemn(&adapter).await.unwrap();
+    tools.condemn(installed).await.unwrap();
     let missing = tools.locate().await.unwrap_err().to_string();
     assert_eq!(missing, "Pi's ACP adapter is not installed yet");
     let again = tools.ensure(&progress).await.unwrap();
@@ -415,10 +416,42 @@ async fn a_condemned_program_is_installed_again_and_what_it_needs_stays() {
 
     // EVY installs nothing in the place of a program I name.
     computer.set("EVY_PI_ACP", &adapter);
-    let named = computer.toolset("pi-acp").condemn(&adapter).await;
+    let named = computer.toolset("pi-acp").condemn(installed).await;
     let error = named.unwrap_err().to_string();
     assert!(error.contains("EVY_PI_ACP"), "{error}");
     assert!(adapter.exists());
+}
+
+/// The owner's own profile is in the folder of Hermes, which its installer updates where it is.
+#[tokio::test]
+async fn a_condemned_hermes_stays_until_its_installer_updates_it() {
+    let computer = Computer::new().await;
+    let progress = ProgressSink::discard();
+    let mut tools = computer.toolset("hermes");
+    let first = tools.ensure(&progress).await.unwrap();
+    let hermes = first.get("hermes").unwrap();
+    let profile = computer.put(".hermes/config", "");
+    tools.condemn(hermes).await.unwrap();
+    assert!(hermes.program.exists());
+    // A host that ended before the install goes on with it.
+    for tools in [&mut tools, &mut computer.toolset("hermes")] {
+        let missing = tools.locate().await.unwrap_err().to_string();
+        assert!(missing.ends_with("is not installed yet"), "{missing}");
+    }
+    let again = tools.ensure(&progress).await.unwrap();
+    let again = again.get("hermes").unwrap();
+    assert_eq!(again.source, Source::InstalledByEvy);
+    assert_eq!(again.program, hermes.program);
+    assert_eq!(computer.calls().len(), 2);
+    assert!(profile.exists());
+    tools.locate().await.unwrap();
+
+    // One the owner updated meanwhile is another program.
+    tools.condemn(again).await.unwrap();
+    computer.put(".local/bin/hermes", "echo 'Hermes Agent v1.2.0'");
+    let theirs = tools.ensure(&progress).await.unwrap();
+    assert_eq!(theirs.get("hermes").unwrap().source, Source::Found);
+    assert_eq!(computer.calls().len(), 2);
 }
 
 #[tokio::test]

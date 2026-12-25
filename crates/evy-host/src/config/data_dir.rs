@@ -78,6 +78,8 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// hooks/evy-hook.ts             EVY's Pi hook, written at every launch and named in Pi's settings
 /// classifier/                   the pinned `CatBoost` library
 /// install/<tool>/               downloads of an official installer while it runs (see `deps::system`)
+/// install/<tool>.condemned.json   a program of EVY's that its installer has to bring up to date
+/// runtimes/hermes/dependencies.version   the Hermes whose dependencies EVY installed in data/
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {

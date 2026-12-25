@@ -1,7 +1,7 @@
-//! Hermes adapter: Hermes installed in EVY's data folder (see [`deps::recipe`]), a long-lived `hermes
-//! gateway run` child plus a disposable `hermes -p evy acp` process per ACP connection, all in one
-//! process group. Paths and versions come from `config/runtimes/hermes/install.json`, timings from
-//! `config/timing.json`.
+//! Hermes adapter: the Hermes found on this computer, or installed there (see `programs.rs`), as a
+//! long-lived `hermes gateway run` child plus a disposable `hermes -p evy acp` process per ACP
+//! connection, all in one process group. Its commands come from
+//! `config/runtimes/hermes/launch.json`, timings from `config/timing.json`.
 //!
 //! The gateway (not `hermes acp`) owns `state.db` and runs turns, so closing the ACP process's
 //! stdin does **not** cancel a turn. Never write `state.db` directly, and never hard-kill mid-turn
@@ -12,9 +12,11 @@
 //! Its hooks fire in the gateway, which runs the tools; each `hermes acp` process imports the
 //! plugin too and gets the same environment.
 
+mod cli;
 mod import;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
@@ -23,7 +25,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_contracts::{HERMES_SESSION, fill};
+use evy_contracts::{HERMES_SESSION, embedded, fill};
 use serde::Deserialize;
 use tokio::time::Instant;
 
@@ -31,40 +33,40 @@ use crate::acp::{AcpConnection, AgentInfo};
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
-use crate::deps;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
-use crate::deps::recipe::{HostEnvironment, Installed, Installer, Plan, launch_section};
+use crate::deps::recipe::{HostEnvironment, Installer};
+use crate::deps::toolset::Programs;
 use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
+use crate::runtime::programs::ToolPrograms;
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
     valid_session_id,
 };
+use cli::{Cli, Dependencies, ImportSources};
 
-/// The `launch` section of `config/runtimes/hermes/install.json`. Templates may name the
-/// install's values, `{data}` (`HERMES_HOME`) and `{locks}` (the gateway's lock folder).
+const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/hermes/launch.json");
+
+/// Hermes, by its name in `config/dependencies.json`.
+const HERMES: &str = "hermes";
+
+/// `config/runtimes/hermes/launch.json`. Its templates name the program found, `{hermes}`, `{home}`
+/// (the home of the computer it is on, where it may put its launchers), `{data}` (`HERMES_HOME`) and
+/// `{locks}` (the gateway's lock folder).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HermesLaunch {
-    /// The virtualenv's executables.
-    bin: String,
-    /// Hermes' command, in `bin`.
-    executable: String,
-    /// The virtualenv's Python, in `bin` (runs the import script).
-    python: String,
-    /// The Hermes source tree (`PYTHONPATH` of the import script).
-    source: String,
-    /// In front of the search path.
-    path: Vec<String>,
-    /// Host variables Hermes also keeps.
-    pass: Vec<String>,
+    program: String,
     env: BTreeMap<String, String>,
     gateway: Vec<String>,
+    /// What the running gateway's command line still names once Hermes' launcher has replaced itself
+    /// with its Python, which it does with the program found.
+    marker: String,
     /// Exits 0 only when the running gateway takes a client for `{profile}`; starts nothing. It
     /// prints a single-use ticket on stdout, a credential.
     attach: Vec<String>,
@@ -78,18 +80,12 @@ struct HermesLaunch {
     log: String,
     /// In `runtimes/hermes/`: the running gateway, for cleanup after a crash.
     record: String,
+    dependencies: Dependencies,
+    import: ImportSources,
 }
 
-static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
-    deps::registry()
-        .and_then(|registry| registry.spec(RuntimeKind::Hermes.as_str()))
-        .and_then(launch_section)
-        .expect("packaged Hermes launch section is valid")
-});
-
-fn plan() -> Result<&'static Plan> {
-    deps::registry()?.plan(RuntimeKind::Hermes.as_str())
-}
+static LAUNCH: LazyLock<HermesLaunch> =
+    LazyLock::new(|| embedded("config/runtimes/hermes/launch.json", LAUNCH_JSON));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HermesLaunchSpecs {
@@ -121,6 +117,8 @@ pub struct HermesAdapter {
     model: ModelSettings,
     lifecycle: HermesLifecycle,
     acp: AcpSettings,
+    programs: ToolPrograms,
+    /// Installs the browser, not Hermes.
     installer: Installer,
     tools: Option<ToolEndpoint>,
     native: NativeLaunch,
@@ -139,6 +137,7 @@ impl HermesAdapter {
     pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
         HermesAdapter {
+            programs: ToolPrograms::new(HERMES, config, host.clone()),
             native: NativeLaunch::new(RuntimeKind::Hermes, config, host.clone()),
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
@@ -157,13 +156,9 @@ impl HermesAdapter {
         self
     }
 
-    fn installed(&self) -> Result<Installed> {
-        self.installer.locate(plan()?)
-    }
-
     fn launch_from(
         &self,
-        installed: &Installed,
+        programs: &Programs,
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
@@ -171,7 +166,7 @@ impl HermesAdapter {
             .context("preparing EVY's command mark")?;
         self.write_files(groups)?;
         Ok(Launch {
-            specs: self.specs(installed, Some((hook, &mark)))?,
+            specs: self.specs(programs, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
         })
     }
@@ -179,15 +174,16 @@ impl HermesAdapter {
     /// `launch` is `None` only to describe them.
     fn specs(
         &self,
-        installed: &Installed,
+        programs: &Programs,
         launch: Option<(&HookEndpoint, &CommandMark)>,
     ) -> Result<HermesLaunchSpecs> {
-        let hermes = hermes_program(installed)?;
-        let mut env = self.environment(installed)?;
+        let hermes = path_text(&programs.get(HERMES)?.program)?;
+        let program = PathBuf::from(fill(&LAUNCH.program, &[("hermes", hermes)]));
+        let mut env = self.environment()?;
         env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
         env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         let spec = |args: Vec<String>| LaunchSpec {
-            program: hermes.clone(),
+            program: program.clone(),
             args,
             cwd: self.workspace(),
             env: env.clone(),
@@ -199,24 +195,53 @@ impl HermesAdapter {
         })
     }
 
-    /// The children's environment: the toolchain's allow-list, the real `HOME` and the launch
-    /// section of the recipe. Nothing from the owner's own Hermes setup (`~/.hermes`, `HERMES_*`,
+    /// The environment of everything Hermes runs for EVY: the toolchain's allow-list plus that of
+    /// `config/runtimes/hermes/launch.json`. Nothing from the owner's own Hermes setup (`HERMES_*`,
     /// `PYTHONPATH`) reaches it, and the gateway never takes the per-user lock in
     /// `~/.local/state/hermes`.
-    fn environment(
-        &self,
-        installed: &Installed,
-    ) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    fn environment(&self) -> Result<Vec<(OsString, OsString)>> {
         let data = self.layout.hermes_data();
         let locks = self.locks_dir();
-        let extra = [("data", path_text(&data)?), ("locks", path_text(&locks)?)];
-        installed.environment(
-            self.installer.host(),
-            &LAUNCH.pass,
-            &LAUNCH.path,
-            &LAUNCH.env,
-            &extra,
-        )
+        let home = self.programs.computer_home()?;
+        let values = [
+            ("home", home.as_str()),
+            ("data", path_text(&data)?),
+            ("locks", path_text(&locks)?),
+        ];
+        let set: Vec<(String, String)> = (LAUNCH.env.iter())
+            .map(|(name, value)| (name.clone(), fill(value, &values)))
+            .collect();
+        self.programs.owner().child(&[], &[], &set)
+    }
+
+    /// The Hermes of `programs`, for the commands that end by themselves.
+    fn cli<'a>(&'a self, programs: &'a Programs) -> Result<Cli<'a>> {
+        Ok(Cli {
+            program: &programs.get(HERMES)?.program,
+            cwd: self.workspace(),
+            env: self.environment()?,
+            settings: self.programs.install_settings(),
+        })
+    }
+
+    /// A start has only the ready timeout, in which nothing can be downloaded.
+    async fn ensure_dependencies(
+        &self,
+        programs: &Programs,
+        progress: &ProgressSink,
+    ) -> Result<()> {
+        self.create_folders()?;
+        let version = programs.get(HERMES)?.version.as_deref();
+        let dependencies = &LAUNCH.dependencies;
+        let record = (self.layout.runtime_dir(RuntimeKind::Hermes)).join(&dependencies.record);
+        self.cli(programs)?
+            .ensure_dependencies(
+                dependencies,
+                version.context("the Hermes found has no version")?,
+                &record,
+                progress,
+            )
+            .await
     }
 
     /// `<hermes-data>/profiles/evy/config.yaml`.
@@ -247,6 +272,13 @@ impl HermesAdapter {
             .clone()
     }
 
+    fn create_folders(&self) -> Result<()> {
+        for dir in [self.workspace(), self.locks_dir()] {
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
     /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
     /// Overwrites both every time, so EVY's copy and settings always win. The groups are
     /// `launch`'s.
@@ -255,9 +287,7 @@ impl HermesAdapter {
     /// enabled groups. Hermes skips a plugin that fails to import, so such a plugin never attaches
     /// a session.
     fn write_files(&self, launch: &LaunchGroups) -> Result<()> {
-        for dir in [self.workspace(), self.locks_dir()] {
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
+        self.create_folders()?;
         native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
@@ -444,10 +474,6 @@ impl HermesAdapter {
     }
 }
 
-fn hermes_program(installed: &Installed) -> Result<PathBuf> {
-    Ok(installed.path(&LAUNCH.bin, &[])?.join(&LAUNCH.executable))
-}
-
 /// `args` with the profile EVY manages.
 fn for_profile(args: &[String]) -> Vec<String> {
     (args.iter())
@@ -532,37 +558,37 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let plan = plan().ok();
-        let dir = plan.map(|plan| plan.dir(self.installer.installs()));
-        // What the next start runs, from the install as it would be (nothing is checked or written).
-        let command = plan
-            .zip(dir.as_ref())
-            .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
-            .and_then(|installed| self.specs(&installed, None).ok());
+        let found = self.programs.found();
+        // What the next start runs, from what was found (nothing is looked for or written).
+        let command = (self.specs(&found, None)).map_or_default(|specs| specs.gateway.describe());
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            install: dir.map_or_default(|d| d.display().to_string()),
-            command: command.map_or_default(|specs| specs.gateway.describe()),
+            install: (self.programs.program())
+                .map_or_default(|program| program.display().to_string()),
+            command,
             session_cwd: self.workspace().display().to_string(),
-            versions: plan.map_or_default(|plan| plan.versions().clone()),
+            versions: (found.all().iter())
+                .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
+                .collect(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Hermes install…");
-        self.installer.ensure(plan()?, progress).await?;
+        let programs = self.programs.ensure(progress).await?;
+        self.ensure_dependencies(&programs, progress).await?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
         self.write_files(&groups)
     }
 
     fn programs(&self) -> Vec<Resolved> {
-        self.native.programs().all().to_vec()
+        let (own, browser) = (self.programs.found(), self.native.programs());
+        own.all().iter().chain(browser.all()).cloned().collect()
     }
 
     async fn condemn_install(&self) -> Result<()> {
-        let plan = plan()?;
-        self.installer.condemn(plan).await
+        self.programs.condemn().await
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -573,12 +599,11 @@ impl RuntimeAdapter for HermesAdapter {
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
-        // Verified before anything runs from it.
-        let installed = self.installed()?;
+        let programs = self.programs.for_start().await?;
         let groups = self.native.for_start(&self.installer).await?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.
-        let launch = self.launch_from(&installed, &hook, &groups)?;
+        let launch = self.launch_from(&programs, &hook, &groups)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;
         let group = gateway.group;
@@ -587,7 +612,7 @@ impl RuntimeAdapter for HermesAdapter {
             kind: RuntimeKind::Hermes,
             name: "the Hermes gateway",
             group,
-            install: installed.dir(),
+            marker: &LAUNCH.marker,
             record: &self.record_path(),
             log: &log,
         };
@@ -605,10 +630,10 @@ impl RuntimeAdapter for HermesAdapter {
         })
     }
 
-    /// Hands the turns to the import script (`import`), run with the install's Python. Importing an
+    /// Hands the turns to the import script (`import`), run with Hermes' own Python. Importing an
     /// existing session id again fails with `revision_conflict`. Titles stay in EVY.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        self.import_with(&self.installed()?, session_id, turns)
+        self.import_with(&self.programs.for_start().await?, session_id, turns)
             .await
     }
 
@@ -630,11 +655,11 @@ impl RuntimeAdapter for HermesAdapter {
 }
 
 impl HermesAdapter {
-    /// `import_history` from a given install. The staging file (a full copy of the chat) is
+    /// `import_history` with the Hermes of `programs`. The staging file (a full copy of the chat) is
     /// removed when this returns or is dropped, e.g. when quitting aborts a slow import.
     async fn import_with(
         &self,
-        installed: &Installed,
+        programs: &Programs,
         session_id: &str,
         turns: &[HistoryTurn],
     ) -> Result<()> {
@@ -644,7 +669,7 @@ impl HermesAdapter {
         );
         let file = self.import_file(session_id);
         let staged = import::stage(&file, session_id, path_text(&self.workspace())?, turns)?;
-        let launch = self.import_launch(installed, &file)?;
+        let launch = self.import_launch(programs, &file).await?;
         let ran = import::run(&launch, session_id, self.lifecycle.import_timeout).await;
         match (ran, staged.remove()) {
             (Err(failed), Err(left)) => Err(failed.context(format!("{left:#}"))),
@@ -654,26 +679,25 @@ impl HermesAdapter {
 
     /// `<python> - <import file>` with the profile's `HERMES_HOME` and the Hermes source on
     /// `PYTHONPATH`; the script comes on stdin.
-    fn import_launch(&self, installed: &Installed, file: &Path) -> Result<LaunchSpec> {
-        let bin = installed.path(&LAUNCH.bin, &[])?;
-        let mut env = self.environment(installed)?;
+    async fn import_launch(&self, programs: &Programs, file: &Path) -> Result<LaunchSpec> {
+        let cli = self.cli(programs)?;
+        let (python, source) = (cli.import_sources(&LAUNCH.import).await)
+            .context("asking Hermes what an import runs on")?;
+        let Cli { cwd, mut env, .. } = cli;
         let env_names = &HERMES_SESSION.environment;
         env.retain(|(k, _)| *k != *env_names.home && *k != *env_names.python_path);
         env.push((
             env_names.home.clone().into(),
             profile_dir(&self.layout.hermes_data()).into(),
         ));
-        env.push((
-            env_names.python_path.clone().into(),
-            installed.path(&LAUNCH.source, &[])?.into(),
-        ));
+        env.push((env_names.python_path.clone().into(), source.into()));
         Ok(LaunchSpec {
-            program: bin.join(&LAUNCH.python),
+            program: python,
             args: vec![
                 HERMES_SESSION.stdin_script.clone(),
                 file.display().to_string(),
             ],
-            cwd: self.workspace(),
+            cwd,
             env,
         })
     }

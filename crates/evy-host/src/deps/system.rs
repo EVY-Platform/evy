@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -24,10 +25,10 @@ use super::provider::{Provider, Resolved};
 use super::recipe::{HostEnvironment, remove_path};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
-use crate::disk::{blocking, path_text, remove_if_present, write_atomic_executable};
+use crate::disk::{blocking, path_text, remove_if_present, write_atomic, write_atomic_executable};
 use crate::text::{version_at_least, version_parts};
 pub(crate) use spec::SystemSpec;
-use spec::{Action, Admin, Evidence, Steps, packaged_script};
+use spec::{Action, Admin, Evidence, Reinstall, Steps, packaged_script};
 
 /// A program I name with an `EVY_*` variable.
 #[derive(Clone, Debug)]
@@ -98,7 +99,7 @@ impl Place {
 }
 
 /// `{home}`: the folder that stands for this computer, else the owner's home.
-pub(super) fn home(root: Option<&Path>, host: &HostEnvironment) -> Result<String> {
+pub(crate) fn home(root: Option<&Path>, host: &HostEnvironment) -> Result<String> {
     match root {
         Some(root) => Ok(path_text(root)?.to_owned()),
         None => host.get("HOME").context("HOME is not set"),
@@ -110,6 +111,24 @@ pub(crate) struct SystemTool {
     tool: String,
     spec: Arc<SystemSpec>,
     place: Place,
+}
+
+/// A program that stays where it is and is installed again. Another version in its place is another
+/// program: the owner may have updated it.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Condemned {
+    program: PathBuf,
+    version: Option<String>,
+}
+
+impl Condemned {
+    fn of(program: &Resolved) -> Condemned {
+        Condemned {
+            program: program.program.clone(),
+            version: program.version.clone(),
+        }
+    }
 }
 
 /// What a look at every place gave.
@@ -278,6 +297,23 @@ impl SystemTool {
         Ok(version.to_owned())
     }
 
+    /// Beside the folder of the running install: what is condemned and still in its place, so that a
+    /// host that ends before the install does goes on with it when it starts again.
+    fn condemned_path(&self) -> PathBuf {
+        self.place.work.with_extension("condemned.json")
+    }
+
+    fn is_condemned(&self, program: &Resolved) -> Result<bool> {
+        let path = self.condemned_path();
+        if !path.exists() {
+            return Ok(false);
+        }
+        let reading = || format!("reading {}", path.display());
+        let text = std::fs::read_to_string(&path).with_context(reading)?;
+        let condemned: Condemned = serde_json::from_str(&text).with_context(reading)?;
+        Ok(condemned == Condemned::of(program))
+    }
+
     async fn run_steps(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         let env = self.environment(needs)?;
         for step in &self.steps().steps {
@@ -415,7 +451,11 @@ fn package_version(program: &Path, path: &str) -> Result<String> {
 #[async_trait]
 impl Provider for SystemTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
-        Ok(self.search(needs).await?.found)
+        let found = self.search(needs).await?.found;
+        match &found {
+            Some(program) if self.is_condemned(program)? => Ok(None),
+            _ => Ok(found),
+        }
     }
 
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
@@ -436,15 +476,29 @@ impl Provider for SystemTool {
         let cleared = blocking("clearing the install's folder", move || remove_path(&work)).await;
         let installed = installed?;
         cleared?;
+        remove_if_present(&self.condemned_path())?;
         Ok(installed)
     }
 
-    async fn remove(&self, program: &Path) -> Result<()> {
+    async fn condemn(&self, program: &Resolved) -> Result<()> {
         if let Some(named) = &self.place.named {
             bail!(named.unusable());
         }
-        let program = program.to_owned();
-        blocking("removing a program", move || remove_if_present(&program)).await
+        match self.spec.reinstall {
+            Reinstall::Removes => {
+                let program = program.program.clone();
+                blocking("removing a program", move || remove_if_present(&program)).await
+            }
+            Reinstall::InPlace => {
+                let condemned = serde_json::to_vec(&Condemned::of(program))
+                    .context("encoding a condemned program")?;
+                let path = self.condemned_path();
+                blocking("condemning a program", move || {
+                    write_atomic(&path, &condemned)
+                })
+                .await
+            }
+        }
     }
 }
 

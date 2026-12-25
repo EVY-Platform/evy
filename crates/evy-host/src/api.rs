@@ -886,9 +886,7 @@ mod tests {
             );
             for view in &purposes {
                 let agent = view.purpose == Purpose::AgentRuntime.as_str();
-                // Only a pinned version is known before EVY looked.
-                let pinned = agent && selected == RuntimeKind::Hermes;
-                assert_eq!(view.versions.is_empty(), !pinned, "{view:?}");
+                assert!(view.versions.is_empty(), "nothing was looked for: {view:?}");
                 assert_eq!(view.source, None, "nothing has started");
                 assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
             }
@@ -926,10 +924,6 @@ mod tests {
                 expected.map(|(k, v)| (k.to_owned(), v.to_owned()))
             );
         }
-        host.selected_runtime = RuntimeKind::Hermes;
-        host.runtime.state = RuntimeState::Ready;
-        let purposes = host.purposes().unwrap();
-        assert_eq!(purposes[1].source, Some(Source::InstalledByEvy));
     }
 
     #[test]

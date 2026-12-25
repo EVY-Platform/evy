@@ -447,7 +447,7 @@ impl RuntimeAdapter for PiAdapter {
             kind: RuntimeKind::Pi,
             name: "pi-acp",
             group,
-            install: &programs.get(PI_ACP)?.program,
+            marker: path_text(&programs.get(PI_ACP)?.program)?,
             record: &self.record_path(),
             log: &log,
         };

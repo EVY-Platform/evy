@@ -27,9 +27,9 @@
     },
     "hermes": {
       "label": "Hermes",
-      "provider": "recipe",
-      "spec": "config/runtimes/hermes/install.json",
-      "official": { "spec": "config/install/hermes.json", "named_by": "EVY_HERMES" }
+      "provider": "system",
+      "spec": "config/install/hermes.json",
+      "named_by": "EVY_HERMES"
     },
     "chrome-devtools-mcp": {
       "label": "browser support",

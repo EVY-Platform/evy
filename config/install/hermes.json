@@ -89,6 +89,7 @@
       ]
     }
   },
+  "reinstall": "in_place",
   "check": {
     "name": "checking it",
     "failure": "it does not run",

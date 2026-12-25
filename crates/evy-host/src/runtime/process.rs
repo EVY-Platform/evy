@@ -16,7 +16,7 @@ use rustix::process::{Signal, getpgid};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::disk::{path_text, remove_if_present, write_atomic};
+use crate::disk::{remove_if_present, write_atomic};
 use crate::log::LogSink;
 use crate::process_group::{group_alive, raw_pid, signal_group};
 
@@ -89,8 +89,8 @@ async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
 }
 
 /// What identifies a running process beyond its pid: when it started, and a text its command
-/// line contains (the program or the install folder it runs from). The text survives the `exec` a launcher
-/// script makes; the start time does not change with it.
+/// line contains. The text survives the `exec` a launcher script makes; the start time does not
+/// change with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProcessRecord {
@@ -214,8 +214,8 @@ pub(crate) struct StartedGroup<'a> {
     /// What runs in it, for the log and errors.
     pub name: &'a str,
     pub group: u32,
-    /// The program or the install folder it runs from, which its command line names.
-    pub install: &'a Path,
+    /// A text its command line names for as long as it runs.
+    pub marker: &'a str,
     /// Where it is recorded.
     pub record: &'a Path,
     pub log: &'a LogSink,
@@ -235,8 +235,7 @@ impl StartedGroup<'_> {
         self.log
             .info(component, format!("started {name} (process {group})"));
         let ready = async move {
-            path_text(self.install)
-                .and_then(|marker| ProcessRecord::new(group, marker))
+            ProcessRecord::new(group, self.marker)
                 .and_then(|record| record.write(self.record))
                 .with_context(|| format!("recording {name}"))?;
             steps.await

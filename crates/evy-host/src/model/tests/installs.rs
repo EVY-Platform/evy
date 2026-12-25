@@ -79,8 +79,8 @@ impl Provider for NoProgram {
         Err((self.error)())
     }
 
-    async fn remove(&self, _program: &Path) -> Result<()> {
-        bail!("nothing is removed here")
+    async fn condemn(&self, _program: &Resolved) -> Result<()> {
+        bail!("nothing is condemned here")
     }
 }
 
@@ -245,8 +245,8 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
             bail!("it did not start")
         }
 
-        async fn remove(&self, _program: &Path) -> Result<()> {
-            bail!("nothing is removed here")
+        async fn condemn(&self, _program: &Resolved) -> Result<()> {
+            bail!("nothing is condemned here")
         }
     }
 

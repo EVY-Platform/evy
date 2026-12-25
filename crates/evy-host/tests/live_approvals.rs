@@ -7,8 +7,8 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
-//! The tests that are not ignored need no install: they check the pins and one scenario. The
-//! browser tests are `live_browser`.
+//! The tests that are not ignored need no install: they check one scenario. The browser
+//! tests are `live_browser`.
 //!
 //! Scenarios and expected payloads live in `config/fixtures/host/live_approvals.json`.
 
@@ -17,7 +17,6 @@
 use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
-use evy_host::deps;
 use evy_host::engine::PermissionRecords;
 use evy_host::runtime::native_tools;
 use evy_test_support::environment;
@@ -829,11 +828,4 @@ fn the_read_then_edits_scenario_names_its_files_and_marker_apart() {
     let questions = [&WORDING.native_edit, &WORDING.native_read];
     assert_ne!(questions[0], questions[1]);
     assert!(questions.iter().all(|question| !question.is_empty()));
-}
-
-#[test]
-fn probe_pins_match_the_install_recipes() {
-    let hermes = RuntimeKind::Hermes.as_str();
-    let pinned = deps::registry().unwrap().plan(hermes).unwrap().versions();
-    assert_eq!(&FX.pins[hermes], pinned);
 }

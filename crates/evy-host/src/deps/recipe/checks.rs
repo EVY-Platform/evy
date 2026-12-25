@@ -1,12 +1,11 @@
-//! What makes an install one EVY starts from: the checks run on it, and marking one that turned out
-//! not to be for a rebuild.
+//! What makes an install one EVY starts from: the checks run on it.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 
-use super::{Installer, MinimumCheck, Plan, TOOLCHAIN, Values, lock, remove_path};
+use super::{Installer, MinimumCheck, Plan, Values};
 use crate::deps::command;
 use crate::text::version_at_least;
 
@@ -54,14 +53,5 @@ impl Installer {
             check.what
         );
         Ok(())
-    }
-
-    /// Marks the install of `plan` for a rebuild: without its marker the next
-    /// [`Installer::ensure`] builds it again.
-    pub(crate) async fn condemn(&self, plan: &Plan) -> Result<()> {
-        let this = self.absolute()?;
-        let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        remove_path(&plan.dir(&this.installs).join(&TOOLCHAIN.layout.marker))
-            .with_context(|| format!("marking {}'s install for a rebuild", plan.label))
     }
 }

@@ -16,7 +16,6 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail, ensure};
 use evy_contracts::load;
 use evy_contracts::os::Os;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,12 +31,6 @@ use crate::disk::{blocking, write_atomic};
 use values::Values;
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
-
-/// The `launch` section of an install recipe (the same on every platform).
-pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
-    let recipe: Value = serde_json::from_str(recipe).context("the install recipe")?;
-    serde_json::from_value(recipe["launch"].clone()).context("the install recipe's launch section")
-}
 
 pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
     load(
@@ -428,60 +421,6 @@ pub struct Installed {
     values: Values,
 }
 
-impl Installed {
-    /// `plan` as it would be installed in `dir`, unchecked: for showing paths, and for tests that
-    /// need no real install. Never launch from it.
-    pub(crate) fn unchecked(plan: &Plan, dir: &Path) -> Option<Installed> {
-        let values = plan.values(dir).ok()?;
-        Some(Installed {
-            dir: dir.to_path_buf(),
-            values,
-        })
-    }
-
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Fills a launch template: the install's values, then `extra` (`{home}`, `{data}`, ...).
-    /// Fails if a placeholder is left.
-    pub(crate) fn fill(&self, template: &str, extra: &[(&str, &str)]) -> Result<String> {
-        let text = self.values.fill(template)?;
-        let text = evy_contracts::fill(&text, extra);
-        for (name, _) in extra {
-            ensure!(
-                !text.contains(&format!("{{{name}}}")),
-                "{text:?} still names {{{name}}}"
-            );
-        }
-        Ok(text)
-    }
-
-    pub(crate) fn path(&self, template: &str, extra: &[(&str, &str)]) -> Result<PathBuf> {
-        self.fill(template, extra).map(PathBuf::from)
-    }
-
-    /// A launch's environment ([`HostEnvironment::child`]): the host's allow-listed variables
-    /// plus `pass`, the `path` templates in front of the search path, then the `set` templates,
-    /// each filled as [`fill`](Self::fill) does.
-    pub(crate) fn environment(
-        &self,
-        host: &HostEnvironment,
-        pass: &[String],
-        path: &[String],
-        set: &BTreeMap<String, String>,
-        extra: &[(&str, &str)],
-    ) -> Result<Vec<(OsString, OsString)>> {
-        let path: Vec<PathBuf> = (path.iter())
-            .map(|t| self.path(t, extra))
-            .collect::<Result<_>>()?;
-        let set: Vec<(String, String)> = (set.iter())
-            .map(|(name, value)| Ok((name.clone(), self.fill(value, extra)?)))
-            .collect::<Result<_>>()?;
-        host.child(pass, &path, &set)
-    }
-}
-
 /// The host's whole environment. [`HostEnvironment::child`] passes on only what the toolchain's
 /// allow-list or the recipe names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -574,52 +513,6 @@ impl Installer {
 
     pub(crate) fn host(&self) -> &HostEnvironment {
         &self.host
-    }
-
-    pub(crate) fn installs(&self) -> &Path {
-        &self.installs
-    }
-
-    /// Writes what `plan`'s marker and checks look for in its folder, so that [`Installer::locate`]
-    /// accepts it with nothing installed (tests of what runs from an install).
-    #[cfg(test)]
-    pub(crate) fn seed(&self, plan: &Plan) -> Installed {
-        let dir = plan.dir(&self.installs);
-        let values = plan.values(&dir).unwrap();
-        for check in &plan.recipe.checks {
-            let (path, text) = match check {
-                Check::Json {
-                    json,
-                    field,
-                    equals,
-                } => (
-                    values.fill(json).unwrap(),
-                    serde_json::json!({ field.clone(): values.fill(equals).unwrap() }).to_string(),
-                ),
-                Check::Text { text, equals } => {
-                    (values.fill(text).unwrap(), values.fill(equals).unwrap())
-                }
-                Check::File { file } => (values.fill(file).unwrap(), String::new()),
-                Check::Program { program } => (values.fill(program).unwrap(), String::new()),
-            };
-            write_atomic(Path::new(&path), text.as_bytes()).unwrap();
-            if matches!(check, Check::Program { .. }) {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = evy_contracts::FILES.private_dir_mode;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            }
-        }
-        let marker = Marker {
-            identity: plan.identity.clone(),
-            root: dir.clone(),
-            versions: plan.recipe.versions(&values).unwrap(),
-        };
-        write_atomic(
-            &dir.join(&TOOLCHAIN.layout.marker),
-            &serde_json::to_vec(&marker).unwrap(),
-        )
-        .unwrap();
-        self.locate(plan).unwrap()
     }
 
     /// The verified install of `plan`, before a launch. Fails, saying why, if it is missing,

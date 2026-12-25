@@ -14,13 +14,11 @@ use data_encoding::HEXLOWER;
 use sha2::{Digest as _, Sha256};
 
 use evy_contracts::fill;
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 use super::*;
-use crate::deps;
 use crate::text::version_at_least;
 
 #[derive(Deserialize)]
@@ -42,7 +40,6 @@ struct Fixture {
     changed_commit: String,
     changed_version: String,
     versions: Vec<VersionCase>,
-    packaged: Packaged,
     cleanup: Cleanup,
 }
 
@@ -97,19 +94,6 @@ struct VersionCase {
     found: String,
     minimum: String,
     ok: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Packaged {
-    hermes: PackagedCase,
-    unknown_platform: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackagedCase {
-    versions: BTreeMap<String, String>,
 }
 
 static F: LazyLock<Fixture> = LazyLock::new(|| {
@@ -237,7 +221,7 @@ fn set_env(recipe: &mut Value, name: &str, value: &str) {
 }
 
 fn root_fill(text: &str, installed: &Installed) -> String {
-    fill(text, &[("root", installed.dir().to_str().unwrap())])
+    fill(text, &[("root", installed.dir.to_str().unwrap())])
 }
 
 #[tokio::test]
@@ -255,10 +239,10 @@ async fn an_install_is_built_verified_and_reused() {
     );
     let (progress, mut steps) = ProgressSink::channel();
     let installed = installer.ensure(&plan, &progress).await.unwrap();
-    assert_eq!(installed.dir(), plan.dir(installs.path()));
+    assert_eq!(installed.dir, plan.dir(installs.path()));
     assert_eq!(*plan.versions(), F.expected.versions);
     assert!(steps.try_recv().is_ok(), "progress is reported");
-    let dir = installed.dir();
+    let dir = &installed.dir;
     let kept: Vec<String> = std::fs::read_dir(dir.join("extra"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -281,13 +265,14 @@ async fn an_install_is_built_verified_and_reused() {
         .ensure(&plan, &ProgressSink::discard())
         .await
         .unwrap();
-    assert_eq!(again.dir(), dir);
+    assert_eq!(&again.dir, dir);
     assert_eq!(server.served(), F.expected.downloads);
     assert_eq!(
         installer
             .locate(&plan)
             .unwrap()
-            .fill("{TOOL}", &[])
+            .values
+            .fill("{TOOL}")
             .unwrap(),
         root_fill("{root}/tool", &installed)
     );
@@ -303,7 +288,7 @@ async fn install_commands_get_only_the_allowed_environment() {
         .ensure(&plan, &ProgressSink::discard())
         .await
         .unwrap();
-    let dump = std::fs::read_to_string(installed.dir().join("out")).unwrap();
+    let dump = std::fs::read_to_string(installed.dir.join("out")).unwrap();
     let vars: BTreeMap<&str, &str> = dump.lines().filter_map(|l| l.split_once('=')).collect();
     for name in &F.environment.present {
         assert!(vars.contains_key(name.as_str()), "{name} is passed");
@@ -394,7 +379,7 @@ async fn an_install_that_no_longer_runs_is_rebuilt() {
     let plan = server.plan(|_| {});
     let progress = ProgressSink::discard();
     let installed = installer.ensure(&plan, &progress).await.unwrap();
-    let tool = installed.dir().join("tool/bin/tool");
+    let tool = installed.dir.join("tool/bin/tool");
     let whole = std::fs::read(&tool).unwrap();
     std::fs::write(&tool, "").unwrap();
     let mode = u32::from_str_radix(&F.executable_mode, 8).unwrap();
@@ -445,21 +430,6 @@ async fn an_interrupted_or_failed_install_is_rebuilt() {
 }
 
 #[tokio::test]
-async fn a_condemned_install_is_rebuilt_by_the_next_ensure() {
-    let server = server().await;
-    let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path());
-    let plan = server.plan(|_| {});
-    let progress = ProgressSink::discard();
-    installer.ensure(&plan, &progress).await.unwrap();
-
-    installer.condemn(&plan).await.unwrap();
-    installer.locate(&plan).unwrap_err();
-    installer.ensure(&plan, &progress).await.unwrap();
-    assert_eq!(server.served(), 2 * F.expected.downloads);
-}
-
-#[tokio::test]
 async fn a_new_identity_installs_beside_the_others() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
@@ -469,7 +439,7 @@ async fn a_new_identity_installs_beside_the_others() {
         .ensure(&first, &ProgressSink::discard())
         .await
         .unwrap();
-    std::fs::write(sibling.dir().join(&F.stray), "").unwrap();
+    std::fs::write(sibling.dir.join(&F.stray), "").unwrap();
     let second = server.plan(|recipe| {
         recipe["inputs"]["VERSION"] = Value::String(F.changed_version.clone());
     });
@@ -488,7 +458,7 @@ async fn a_new_identity_installs_beside_the_others() {
         .await
         .unwrap();
     assert_eq!(server.served(), served, "the first install is reused");
-    assert!(sibling.dir().join(&F.stray).exists());
+    assert!(sibling.dir.join(&F.stray).exists());
 }
 
 #[tokio::test]
@@ -503,7 +473,7 @@ async fn a_changed_install_is_refused_before_activation() {
         .ensure(&plan, &ProgressSink::discard())
         .await
         .unwrap();
-    let dir = installed.dir().to_path_buf();
+    let dir = installed.dir.clone();
 
     std::fs::write(dir.join("COMMIT"), &F.changed_commit).unwrap();
     let error = installer.locate(&plan).unwrap_err().to_string();
@@ -586,7 +556,7 @@ async fn two_hosts_installing_at_once_build_once() {
         first.ensure(&plan, &progress),
         second.ensure(&plan, &progress)
     );
-    assert_eq!(a.unwrap().dir(), b.unwrap().dir());
+    assert_eq!(a.unwrap().dir, b.unwrap().dir);
     assert_eq!(server.served(), F.expected.downloads);
 }
 
@@ -600,66 +570,5 @@ fn versions_compare_part_by_part() {
             case.found,
             case.minimum
         );
-    }
-}
-
-#[test]
-fn the_packaged_recipes_resolve_on_every_listed_platform() {
-    let cases = [(RuntimeKind::Hermes, &F.packaged.hermes)];
-    let root = tempfile::tempdir().unwrap();
-    for (kind, case) in cases {
-        let text = deps::registry().unwrap().spec(kind.as_str()).unwrap();
-        let mut identities = Vec::new();
-        for platform in TOOLCHAIN.platforms.keys() {
-            let plan = Plan::new(
-                kind.as_str(),
-                kind.display_name(),
-                text,
-                &TOOLCHAIN,
-                platform,
-            )
-            .unwrap();
-            let values = plan.values(root.path()).unwrap();
-            assert_eq!(plan.recipe.versions(&values).unwrap(), case.versions);
-            for step in &plan.recipe.steps {
-                if let Step::Unpack { unpack, .. } = step {
-                    values.fill(&plan.archives[unpack].0).unwrap();
-                }
-            }
-            identities.push(plan.identity().to_owned());
-        }
-        identities.dedup();
-        assert_eq!(identities.len(), TOOLCHAIN.platforms.len(), "{kind:?}");
-        let error = Plan::new(
-            kind.as_str(),
-            kind.display_name(),
-            text,
-            &TOOLCHAIN,
-            &F.packaged.unknown_platform,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains(message("unsupported")));
-    }
-}
-
-#[test]
-fn every_packaged_step_has_a_short_name() {
-    let root = tempfile::tempdir().unwrap();
-    let platform = TOOLCHAIN.platforms.keys().next().unwrap();
-    for kind in [RuntimeKind::Hermes] {
-        let name = kind.as_str();
-        let plan = Plan::new(
-            name,
-            kind.display_name(),
-            deps::registry().unwrap().spec(name).unwrap(),
-            &TOOLCHAIN,
-            platform,
-        );
-        let plan = plan.unwrap();
-        let values = plan.values(root.path()).unwrap();
-        for step in &plan.recipe.steps {
-            let name = step.name(&values).unwrap();
-            assert!((1..=2).contains(&name.split(' ').count()), "{name}");
-        }
     }
 }

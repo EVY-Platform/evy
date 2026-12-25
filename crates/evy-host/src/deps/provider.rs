@@ -1,7 +1,7 @@
 //! What a tool is once it is on this computer, and who brings it there.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -33,7 +33,8 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// is what to tell me, and its chain what to log.
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;
 
-    /// Removes the tool's `program`, which EVY installed, so that it can be installed again. The error
-    /// says that I named that program, since EVY then installs none.
-    async fn remove(&self, program: &Path) -> Result<()>;
+    /// Makes [`Provider::locate`] miss the tool's `program`, which EVY installed and cannot use, until
+    /// [`Provider::install`] installed it again. The error says that I named that program, since EVY
+    /// then installs none.
+    async fn condemn(&self, program: &Resolved) -> Result<()>;
 }

@@ -9,12 +9,6 @@
       "result": 0
     }
   },
-  "pins": {
-    "hermes": {
-      "hermes": "1.0.0",
-      "commit": "2e0157dd"
-    }
-  },
   "answers": {
     "fallback": "Approvals probe",
     "unavailable": "That tool is not available."

@@ -38,6 +38,20 @@ pub(crate) struct SystemSpec {
     pub(super) minimum: Option<String>,
     pub(super) systems: PerOs<Steps>,
     pub(super) check: Check,
+    /// What makes room for EVY's own copy to be installed again.
+    #[serde(default)]
+    pub(super) reinstall: Reinstall,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Reinstall {
+    /// The program is removed first.
+    #[default]
+    Removes,
+    /// Nothing: the installer brings the copy that is there up to date, and what is beside it may be
+    /// the owner's.
+    InPlace,
 }
 
 #[derive(Debug, Deserialize)]
