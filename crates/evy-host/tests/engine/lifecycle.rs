@@ -630,7 +630,7 @@ async fn an_invalid_agent_choice_asks_me_to_pick() {
         let refused = Host::try_start(&fixture.dir, &fixture.fakes, Opts::default()).err();
         let refused = refused.unwrap_or_else(|| panic!("started on {wrong:?}"));
         assert_eq!(refused.part, StartPart::AgentChoice, "{refused}");
-        assert!(refused.error.contains(&format!("{wrong:?}")), "{refused}");
+        assert_eq!(refused.cause, Some(StartCause::UnknownAgent(wrong)));
     }
 
     let mut window = Window::offline(&fixture.dir, &fixture.fakes);

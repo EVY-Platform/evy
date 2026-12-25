@@ -160,6 +160,18 @@ pub struct HostSettings {
     tool_bind: SocketAddr,
 }
 
+/// Nothing says where EVY's data goes.
+#[derive(Debug)]
+pub(crate) struct NoHomeFolder;
+
+impl std::fmt::Display for NoHomeFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no home folder, and neither EVY_DATA_DIR nor --data-dir names a data folder")
+    }
+}
+
+impl std::error::Error for NoHomeFolder {}
+
 impl HostSettings {
     /// The host name when `--name` is not given.
     pub fn name(&self) -> &str {
@@ -170,10 +182,7 @@ impl HostSettings {
     /// `$HOME` plus the path for this operating system. Fails when none of them is set: only
     /// `--data-dir` names a folder then.
     pub fn data_dir(&self) -> Result<&Path> {
-        (self.data_dir.as_deref()).context(
-            "This account has no home folder, so there is no place for EVY's data. Set \
-             EVY_DATA_DIR or use --data-dir to name a folder.",
-        )
+        (self.data_dir.as_deref()).ok_or_else(|| NoHomeFolder.into())
     }
 
     /// The runtime used when neither `--runtime` nor a saved selection says otherwise.

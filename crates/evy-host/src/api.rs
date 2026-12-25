@@ -162,7 +162,18 @@ impl Draft {
 pub struct StartFailure {
     pub part: StartPart,
     pub path: Option<PathBuf>,
+    /// What the app says it with, when the part alone does not tell.
+    pub cause: Option<StartCause>,
     pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartCause {
+    /// The saved agent choice is this, which names no agent.
+    UnknownAgent(String),
+    /// There is no home folder to keep EVY's data in, and no other folder was named.
+    NoHomeFolder,
 }
 
 impl StartFailure {
@@ -171,6 +182,7 @@ impl StartFailure {
         StartFailure {
             part,
             path: None,
+            cause: None,
             error: format!("{error:#}"),
         }
     }
@@ -180,6 +192,14 @@ impl StartFailure {
         StartFailure {
             path: Some(path.to_owned()),
             ..StartFailure::new(part, error)
+        }
+    }
+
+    #[must_use]
+    pub fn because(self, cause: StartCause) -> StartFailure {
+        StartFailure {
+            cause: Some(cause),
+            ..self
         }
     }
 }

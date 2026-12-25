@@ -31,10 +31,11 @@ use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
 use super::{Core, Engine, EngineHandle, approval, panic_message};
 use crate::api::{
-    Commands, Draft, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest, StoreName,
+    Commands, Draft, HostSnapshot, ModelStatus, StartCause, StartFailure, StartPart, StartRequest,
+    StoreName,
 };
 use crate::channel;
-use crate::config::{Component, HostConfig, InUse, host_id as host_id_of};
+use crate::config::{Component, HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
 use crate::deps;
 use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
@@ -249,7 +250,7 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
     // What was given at launch is for the first EVY that runs. I may choose another there.
     let mut started = false;
     let attempt: Attempt<H> = Box::new(move |kept, before| {
-        let mut config = config().map_err(failed(StartPart::Settings))?;
+        let mut config = config().map_err(|e| unresolved(&e))?;
         config.runtime = match before {
             Before::Choose(kind) => Some(kind),
             _ => config.runtime.filter(|_| !started),
@@ -403,6 +404,16 @@ impl<H: Send + 'static> Starter<H> {
     }
 }
 
+/// The settings of a start did not resolve.
+fn unresolved(error: &anyhow::Error) -> StartFailure {
+    let failure = StartFailure::new(StartPart::Settings, error);
+    if error.is::<NoHomeFolder>() {
+        failure.because(StartCause::NoHomeFolder)
+    } else {
+        failure
+    }
+}
+
 fn panicked(panic: &(dyn Any + Send)) -> StartFailure {
     let error = anyhow!("starting EVY panicked: {}", panic_message(panic));
     StartFailure::new(StartPart::Host, &error)
@@ -423,11 +434,9 @@ fn choose_runtime(
         (None, None) => config.settings.host().default_runtime(),
         (None, Some(word)) => {
             return RuntimeKind::from_word(word).ok_or_else(|| {
-                let [one, other] = RuntimeKind::ALL;
-                let error = anyhow!(
-                    "The saved agent choice is {word:?}, which is neither {one} nor {other}."
-                );
+                let error = anyhow!("the saved runtime selection is {word:?}");
                 StartFailure::new(StartPart::AgentChoice, &error)
+                    .because(StartCause::UnknownAgent(word.clone()))
             });
         }
     };

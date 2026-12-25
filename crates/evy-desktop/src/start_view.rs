@@ -10,7 +10,7 @@
 
 use evy_contracts::fill;
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{Draft, StartFailure, StartPart, StartRequest, StoreName};
+use evy_host::api::{Draft, StartCause, StartFailure, StartPart, StartRequest, StoreName};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -387,14 +387,16 @@ impl StartView {
             let path = failure.path.as_ref()?.display().to_string();
             Some(fill(template, &[("path", &path)]))
         };
+        if failure.cause == Some(StartCause::NoHomeFolder) {
+            return Some(texts.no_home.clone());
+        }
         match failure.part {
-            StartPart::InUse => None,
+            // Their titles say it all.
+            StartPart::InUse | StartPart::AgentChoice => None,
             StartPart::DataFolder => at(&texts.folder),
             StartPart::ChatStore | StartPart::PermissionStore => at(&texts.file),
             // They have no file, so the error is what says where to look.
-            StartPart::Settings | StartPart::AgentChoice | StartPart::Sync | StartPart::Host => {
-                Some(failure.error.clone())
-            }
+            StartPart::Settings | StartPart::Sync | StartPart::Host => Some(failure.error.clone()),
         }
     }
 
@@ -439,12 +441,7 @@ impl StartView {
             };
             buttons.push(Self::button("start-copy", label, cx, Self::copy_details));
         }
-        // Without a title of its own, the error says it all.
-        let (title, detail) = match texts.titles.of(failure.part) {
-            Some(title) => (title, self.detail(failure)),
-            None => (failure.error.as_str(), None),
-        };
-        self.render_card(title.to_owned(), detail, buttons)
+        self.render_card(texts.titles.of(failure), self.detail(failure), buttons)
     }
 
     /// Asks once more before the files of `store` are moved aside.

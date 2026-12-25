@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
-use evy_contracts::placeholders;
-use evy_host::api::{StartPart, StoreName};
+use evy_contracts::{fill, placeholders};
+use evy_host::api::{StartCause, StartFailure, StartPart, StoreName};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -25,6 +25,8 @@ pub struct StartSettings {
     pub file: String,
     /// `{path}`, for the data folder and what is in it.
     pub folder: String,
+    /// What to do without a home folder.
+    pub no_home: String,
     pub actions: StartActions,
     pub fresh: FreshStarts,
 }
@@ -56,8 +58,7 @@ pub struct FreshStart {
     pub effect: String,
 }
 
-/// The first line of the start screen, by the part that failed. The error of a wrong agent choice is a
-/// sentence for me already.
+/// The first line of the start screen, by the part that failed.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartTitles {
@@ -66,6 +67,8 @@ pub struct StartTitles {
     pub in_use: String,
     pub chat_store: String,
     pub permission_store: String,
+    /// `{saved}`: the choice that names no agent.
+    pub agent_choice: String,
     pub sync: String,
     pub host: String,
 }
@@ -83,17 +86,24 @@ pub struct StartActions {
 }
 
 impl StartTitles {
-    pub fn of(&self, part: StartPart) -> Option<&str> {
-        Some(match part {
+    pub fn of(&self, failure: &StartFailure) -> String {
+        let title = match failure.part {
             StartPart::Settings => &self.settings,
             StartPart::DataFolder => &self.data_folder,
             StartPart::InUse => &self.in_use,
             StartPart::ChatStore => &self.chat_store,
             StartPart::PermissionStore => &self.permission_store,
-            StartPart::AgentChoice => return None,
+            StartPart::AgentChoice => {
+                let saved = match &failure.cause {
+                    Some(StartCause::UnknownAgent(saved)) => saved,
+                    _ => &failure.error,
+                };
+                return fill(&self.agent_choice, &[("saved", saved)]);
+            }
             StartPart::Sync => &self.sync,
             StartPart::Host => &self.host,
-        })
+        };
+        title.clone()
     }
 }
 
@@ -115,6 +125,7 @@ impl StartSettings {
             ("permission store title", &titles.permission_store),
             ("sync title", &titles.sync),
             ("host title", &titles.host),
+            ("no home folder", &self.no_home),
             ("action try again", &actions.try_again),
             ("action copy", &actions.copy),
             ("action copied", &actions.copied),
@@ -128,6 +139,7 @@ impl StartSettings {
         }
         for (what, template, name) in [
             ("action choose", &actions.choose, "agent"),
+            ("agent choice title", &titles.agent_choice, "saved"),
             ("file", &self.file, "path"),
             ("folder", &self.folder, "path"),
             ("new chat history effect", &fresh.chat.effect, "file"),

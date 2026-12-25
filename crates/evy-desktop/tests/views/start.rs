@@ -8,8 +8,8 @@ use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::desktop;
 use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::api::{
-    Command, Draft, Event, PromptRefusal, StartFailure, StartPart, StartRequest, StoreName,
-    WaitingPrompt,
+    Command, Draft, Event, PromptRefusal, StartCause, StartFailure, StartPart, StartRequest,
+    StoreName, WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -213,8 +213,9 @@ fn an_invalid_agent_choice_offers_pi_and_hermes(cx: &mut TestAppContext) {
         ("start-use-pi", RuntimeKind::Pi),
         ("start-use-hermes", RuntimeKind::Hermes),
     ] {
-        let error = anyhow::anyhow!(said);
-        starter.fail(cx, StartFailure::new(StartPart::AgentChoice, &error));
+        let failure = StartFailure::new(StartPart::AgentChoice, &anyhow::anyhow!(ERROR));
+        let cause = StartCause::UnknownAgent("pie".to_owned());
+        starter.fail(cx, failure.because(cause));
         assert_eq!(label(cx, "start-title").as_deref(), Some(said));
         assert!(!has(cx, "start-detail"));
         assert!(!has(cx, "start-try-again"), "it would fail again");
@@ -223,6 +224,20 @@ fn an_invalid_agent_choice_offers_pi_and_hermes(cx: &mut TestAppContext) {
         click(cx, id);
         assert_eq!(starter.asked(), [StartRequest::ChooseAgent(kind)]);
     }
+}
+
+/// The raw error is for the details: I read what to do.
+#[gpui::test]
+fn no_home_folder_says_how_to_name_one(cx: &mut TestAppContext) {
+    let (_view, cx, starter) = open(cx);
+    let failure = StartFailure::new(StartPart::Settings, &anyhow::anyhow!(ERROR));
+    starter.fail(cx, failure.because(StartCause::NoHomeFolder));
+    let texts = &desktop().start;
+    assert_eq!(
+        label(cx, "start-title").as_ref(),
+        Some(&texts.titles.settings)
+    );
+    assert_eq!(label(cx, "start-detail").as_ref(), Some(&texts.no_home));
 }
 
 #[gpui::test]

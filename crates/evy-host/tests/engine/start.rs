@@ -221,7 +221,24 @@ async fn settings_that_do_not_resolve_create_nothing() {
     let failure = window.failure().await;
     assert_eq!(failure.part, StartPart::Settings);
     assert_eq!(failure.error, "no such setting");
+    assert_eq!(failure.cause, None);
     assert!(!fixture.dir.exists());
+}
+
+/// The app words this one, so it is told apart from settings that are wrong.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_home_folder_is_a_cause_of_its_own() {
+    let fixture = HostFixture::new();
+    let mut window = Window::with_config(&fixture.fakes, || {
+        let nothing_set = evy_host::config::Environment::from_pairs([("LANG", "C")]);
+        let settings = evy_host::config::Settings::resolve(&nothing_set)?;
+        let dir = settings.host().data_dir()?.to_owned();
+        Ok(HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir)))
+    });
+    window.ask(StartRequest::Start);
+    let failure = window.failure().await;
+    assert_eq!(failure.part, StartPart::Settings);
+    assert_eq!(failure.cause, Some(StartCause::NoHomeFolder), "{failure}");
 }
 
 /// The numbers the app shows are read from the chat store after each change.

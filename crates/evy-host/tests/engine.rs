@@ -26,8 +26,8 @@ use evy_contracts::{Denial, MCP, RPC, fill};
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, StartFailure, StartPart,
-    WaitingPrompt,
+    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, StartCause, StartFailure,
+    StartPart, WaitingPrompt,
 };
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;

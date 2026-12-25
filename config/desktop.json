@@ -121,10 +121,12 @@
       "in_use": "Another EVY is already using this data folder.",
       "chat_store": "EVY cannot open my chat history.",
       "permission_store": "EVY cannot open my saved permissions.",
+      "agent_choice": "The saved agent choice is \"{saved}\", which is neither Pi nor Hermes.",
       "sync": "EVY cannot share conversations with my other computers.",
       "host": "EVY cannot start."
     },
     "file": "The file is {path}.",
+    "no_home": "This account has no home folder, so there is no place for EVY's data. Set EVY_DATA_DIR or use --data-dir to name a folder.",
     "folder": "{path} cannot be used. Nothing I type can be saved until this is fixed.",
     "actions": {
       "try_again": "Try again",
