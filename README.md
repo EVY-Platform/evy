@@ -177,25 +177,43 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 
 The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so both suites replay the example requests and answers in [`config/fixtures/hooks/wire.json`](config/fixtures/hooks/wire.json) against a stub server: an allow runs the step, a deny blocks it, an unreachable host or a malformed answer (one that tries to replace arguments included) blocks it, the report is sent and the hook's address and token are gone from the environment. A host test replays the same requests against the permission route, so the field names have one owner.
 
-**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, the rules (below) on the staged files, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi hook and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included, and the check of the layers and the rules on every file (below). `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks and the rules (other jobs run those) and gitleaks, then type-checks and tests the Pi hook.
+**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, the rules (below) on the staged files, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi hook and gitleaks on the staged changes. Each push checks the layers and the rules on every file, and runs the slow checks (below). `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except `cargo fmt` and the rules (other jobs run those) and gitleaks, then type-checks and tests the Pi hook.
+
+**The slow checks.** What is too slow for CI runs on your computer: [`scripts/pre-push.sh`](scripts/pre-push.sh), the last pre-push hook, runs each of these when your branch changes something it covers, and stops the push when one fails:
+
+- Clippy, then the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
+- The live tests on the scripted model (below), and the repeats of the changed ones: after a change to `config/`, `runtimes/`, `.github/` or `crates/` (but not only `crates/evy-desktop/`). They take about 20 minutes.
+- The cost of the classifier, after a change to what the classifier is made of.
+
+[`scripts/lib/affected.sh`](scripts/lib/affected.sh) has the exact paths, for this script and for the jobs in CI. A check that passed is not run again on the same files, so run `scripts/pre-push.sh` before you push: the push then has nothing left to run, and its connection to GitHub does not wait for the checks. `scripts/pre-push.sh --print` shows what it would run.
 
 **The rules.** [`docs/rules.md`](docs/rules.md) holds the repository's rules, how each is checked and when a change needs the owner's `rules-change` label; [`AGENTS.md`](AGENTS.md) lists them in one line each for coding agents. [`scripts/rules.sh`](scripts/rules.sh) checks the ones Clippy cannot see, without a build: `--staged` for what is staged, `--all` for every file and the comparison with the base branch, `--files <paths>` for a few. [`scripts/rules-test.sh`](scripts/rules-test.sh) tests that script. [`scripts/layers.sh`](scripts/layers.sh) checks L1 to L4 against [`scripts/layers.json`](scripts/layers.json), and [`scripts/layers-test.sh`](scripts/layers-test.sh) tests it. **EVY Rules** runs all four, with the test of the test gates (below), and **EVY Rules change** runs [`scripts/rules-change.sh`](scripts/rules-change.sh). In Claude Code, the hooks in [`.claude/hooks/`](.claude/hooks/) run the rules on each file the agent edits, and the rules and `cargo fmt --check` before it stops.
 
 **The test gates.** Two scripts check the tests themselves ([T2](docs/rules.md#t2) and [T6](docs/rules.md#t6) say how), and [`scripts/test-gates-test.sh`](scripts/test-gates-test.sh) tests them.
 
-- [`scripts/ignored-tests.sh`](scripts/ignored-tests.sh): every ignored test has a CI job. In both **EVY Rust** jobs.
-- [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted-1` repeats the live tests of that part. In **EVY Rust Linux** and the three **EVY Live** jobs, on pull requests.
+- [`scripts/ignored-tests.sh`](scripts/ignored-tests.sh): a CI job or the pre-push hook runs every ignored test.
+- [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted-1` repeats the live tests of that part.
+
+`scripts/check.sh --changed` and the pre-push hook run both; only the hook repeats live tests, except those of `live_install`, which **EVY Live install** runs and repeats.
 
 **Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, the rules, the layers, the test gates, cargo-deny, the audit of the npm and Python packages, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs or the git hooks are not installed. `scripts/check.sh --changed` also checks what your branch changes: the coverage of its lines, with diff-cover, and its tests, run again and again. `scripts/check.sh --only <name>...` runs just the checks you name, with their output on the terminal, as the CI jobs do, and `scripts/check.sh --list` prints the names.
 
 **The base branch.** `scripts/check.sh`, `scripts/rules.sh --all`, `scripts/stress-changed.sh` and the pre-push hook compare your branch with its base, as CI does with the pull request's. [`scripts/lib/base-branch.sh`](scripts/lib/base-branch.sh) finds it: the nearest branch of `origin` whose last commit is in yours and not yet in `dev`, else `dev`. If the branch below yours got commits you have not merged, merge them, or name the base with `EVY_BASE=origin/<branch>`.
 
-**EVY Formatting**, **EVY Lint**, **EVY Rules**, **EVY Rules change** and **EVY Permission tests** run on Ubuntu. **EVY Permission
-tests** type-checks the training scripts with ty, then runs them; CI fails if Python
-discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
-fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live 1/3** to **3/3** run the live tests that need no Ollama on Ubuntu, and the ones that need a model run only locally (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
-on macOS. This command generates the PNGs locally.
+**The jobs in CI.** They run beside each other, on Ubuntu unless they say macOS:
+
+- **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run.
+- **EVY Changes** finds what the pull request affects, with `scripts/lib/affected.sh`. The jobs below are skipped when nothing they cover changed; a push to `dev` runs them all.
+- **EVY Permission tests** type-checks the training scripts with ty, then runs them; it fails if Python discovers no tests or skips any.
+- **EVY Clippy Linux** and **EVY Clippy macOS**.
+- **EVY Rust checks** checks the app as shipped, runs cargo-shear and builds the docs with rustdoc warnings as errors.
+- **EVY Tests host** and **EVY Tests desktop**, each on Linux and macOS, run the tests with Nextest. The desktop's also run the doctests and render the screenshots, using Mesa on Ubuntu and Metal on macOS.
+- **EVY Live install** runs the official installers, unless an earlier run did for the same releases.
+- **EVY Live smoke** then runs three live tests that need no Ollama (see the live tests below).
+- **EVY CI** passes when every job of `ci.yml` passed or was skipped. It is the one a pull request has to require of them.
+
+Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin.
+This command generates the screenshots locally.
 
 ```sh
 cargo test --locked -p evy-desktop --test screenshots
@@ -203,25 +221,25 @@ cargo test --locked -p evy-desktop --test screenshots
 
 The command writes eleven scenes in `target/screenshots/`, five of them approval scenes.
 
-**Coverage.** On **EVY Rust Linux** the tests and the screenshots run instrumented by
-[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two steps gate the job:
+**Coverage.** In `scripts/check.sh` and the pre-push hook, the tests and the screenshots run instrumented by
+[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two checks read the result:
 
 - **Coverage floor**: line coverage of the workspace must stay at or above `COVERAGE_FLOOR`
   in [`scripts/versions.env`](scripts/versions.env), set to the measured share rounded down, minus one.
   Raise it as coverage grows.
-- **Coverage of changed lines**: on a pull request,
+- **Coverage of changed lines**, with `--changed` and in the hook:
   [diff-cover](https://github.com/Bachmann1234/diff_cover) requires that a share of the
-  measured lines it adds or changes run in a test (`CHANGED_LINES_FLOOR` in the same file). A pull request that changes no measured
+  measured lines it adds or changes run in a test (`CHANGED_LINES_FLOOR` in the same file). A branch that changes no measured
   line passes.
 
-Both write their report to the job summary. Coverage leaves out `tests/` folders, the
+Coverage leaves out `tests/` folders, the
 `test-support` crate, `src/bin/` and the desktop's `main.rs`: the `COVERAGE_IGNORE` pattern in
 `scripts/versions.env`. Adding a path to that pattern, in a reviewed pull request, is the only way around the
 gates. To see coverage locally, install cargo-llvm-cov at the version `scripts/versions.env`
 pins (`cargo install cargo-llvm-cov --locked --version <version>`) and
 `rustup component add llvm-tools`, then run the command below. It builds in
 `target/llvm-cov-target/`, apart from your regular build, and writes
-`target/llvm-cov/html/index.html`. CI also counts the screenshots test, so its total is a
+`target/llvm-cov/html/index.html`. The checks also count the screenshots test, so their total is a
 little higher.
 
 ```sh
@@ -303,20 +321,18 @@ The other suites use a scripted model and need no Ollama; quit yours first, as s
 scripts/check.sh --only live-scripted-1 live-scripted-2 live-scripted-3
 ```
 
-**Live tests in CI.** **EVY Live 1/3** to **3/3** in [`ci.yml`](.github/workflows/ci.yml) run
-`live_tools`, `live_approvals`, `live_engine` and `live_browser`, in three parts beside each other (the
-`live-scripted-1` to `-3` profiles of [`.config/nextest.toml`](.config/nextest.toml)), on every push to `dev` and on every pull
-request that changes `crates/` (but not only `crates/evy-desktop/`), `runtimes/`, `config/`, `Cargo.toml`,
-`Cargo.lock`, `.config/nextest.toml`, `rust-toolchain.toml`, `scripts/check.sh`, `scripts/fetch-classifier.sh`,
-`scripts/latest-runtimes.sh` or `.github/`. On other pull requests they
-pass without running them. **EVY Live (scripted model)** is the one check for all three. `live_browser` uses the
-Chrome the runner image ships.
+**When the live tests run.** The pre-push hook runs `live_tools`, `live_approvals`, `live_engine` and
+`live_browser` in three parts (the `live-scripted-1` to `-3` profiles of
+[`.config/nextest.toml`](.config/nextest.toml)), when your branch changes something they cover. For the same
+changes, two jobs of [`ci.yml`](.github/workflows/ci.yml) run one after the other: **EVY Live install**, then
+**EVY Live smoke**, which runs three of those tests on what the first installed (the `live-smoke` profile): the
+owner's decisions on Pi and on Hermes, and the browser on Pi, in the Chrome the runner image ships.
 
-**EVY Live install** runs before them. It looks up the latest releases and prints them in the run's
-summary. If an earlier run installed those releases, the three parts restore that install, which is kept
+**EVY Live install** looks up the latest releases and prints them in the run's
+summary. If an earlier run installed those releases, **EVY Live smoke** restores that install, which is kept
 for seven days as a workflow artifact ([why](.github/actions/runtime-installs/action.yml)). Otherwise the
-job runs `live_install` in an empty home and saves the result. So a new release of Pi, pi-acp,
-Hermes or the browser server can turn these checks, **EVY Lint** or the audit red with no change of ours:
+job runs `live_install` in an empty home, repeats its tests if the pull request changes them, and saves the
+result. So a new release of Pi, pi-acp, Hermes or the browser server can turn these checks, **EVY Lint** or the audit red with no change of ours:
 compare the versions in the summary with those of the last green run.
 
 **Model benchmarks.** `model_benchmark` measures the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`) through the host's own code. It is a tool, not a test, and needs Ollama with that model. Run it after a change to a prompt or to the model.
@@ -334,7 +350,7 @@ cargo run --locked -p evy-host --example model_benchmark -- pages --split final
 cargo run --locked -p evy-host --example model_benchmark -- steer
 ```
 
-The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; **EVY Classifier cost** runs it, on macOS. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:
+The host replay puts every operation in `config/fixtures/host/permissions.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default, as it needs a release build; the pre-push hook runs it. The first run after a download can go over the budget for the start, because macOS scans the library when it is first loaded:
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay

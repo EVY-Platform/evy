@@ -23,7 +23,8 @@
 #
 # B2, "check.sh and CI run the same checks", compares the names `scripts/check.sh --list` prints, one
 # a line, with those the workflows run as `scripts/check.sh --only <name>`. scripts/lib/ci-checks.awk
-# says how it reads a workflow, and ONE_SIDED below names the exceptions.
+# says how it reads a workflow. ONE_SIDED below names the exceptions and where each does run, which
+# may be the pre-push hook: `scripts/pre-push.sh --list` prints its checks.
 #
 # To add a rule: a rule about single lines is a function in scripts/lib/rules.awk; any other is a
 # function here that prints `file\034line\034id\034what`, called at the end. Give its entry in
@@ -40,14 +41,20 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/lib/common.sh"
 # S2. docs/rules.md states it too; scripts/rules-test.sh compares them.
 MAX_FILE_LINES=1000
-# B2. The checks only one side runs, one a line: `<name>|check.sh|<why CI does not>`, or
-# `<name>|CI|<why check.sh --list leaves it out>`. An entry that is not true fails.
-ONE_SIDED="live-install|CI|it installs the real Pi, Hermes and browser server where they are missing, which takes minutes and gigabytes
-live-scripted-1|CI|it runs the real Pi and Hermes, and the three parts take 16 to 20 minutes together
-live-scripted-2|CI|it runs the real Pi and Hermes, as live-scripted-1 does
-live-scripted-3|CI|it runs the real Pi and Hermes, as live-scripted-1 does
-live-stress|CI|it needs the runtimes its part of live-scripted installed
-classifier-cost|CI|it measures time, which the checks beside it in check.sh would disturb"
+# B2. The checks that check.sh and CI do not both run, one a line: `<name>|<where>|<why not in the
+# others>`, where <where> is every place that runs it: CI, check.sh (its --list), pre-push, or one of the
+# first two and pre-push, as `check.sh+pre-push`. An entry that is not true fails.
+ONE_SIDED="coverage|check.sh+pre-push|it needs an instrumented build of every test, which is too slow for CI
+diff-cover|check.sh+pre-push|it reads the instrumented tests, as coverage does
+ignored-tests|check.sh+pre-push|it needs every test binary, and no CI job builds them all
+stress|check.sh+pre-push|it repeats tests for up to five minutes, which is too slow for CI
+live-install|CI|it installs the real Pi, Hermes and browser server where they are missing, which takes minutes and gigabytes
+live-smoke|CI|the pre-push hook runs its tests as part of live-scripted-1 to -3
+live-scripted-1|pre-push|it runs the real Pi and Hermes, and the three parts take 16 to 20 minutes together
+live-scripted-2|pre-push|it runs the real Pi and Hermes, as live-scripted-1 does
+live-scripted-3|pre-push|it runs the real Pi and Hermes, as live-scripted-1 does
+live-stress|CI+pre-push|it repeats what live-install or a part of live-scripted has just run, on the runtimes that left
+classifier-cost|pre-push|it takes a release build, and measures time, which the checks beside it in check.sh would disturb"
 
 # Generated data and lock files.
 SKIP='^(Cargo\.lock|config/classifier/bundle/.*|training/permissions/split_manifest\.json|.*\.(lock|jsonl|csv|cbm|sha256))$'
@@ -154,7 +161,7 @@ check_fixtures() {
 
 # B2; the header says how.
 check_same_checks() {
-    if [ "$mode" != all ] && ! grep -qE '^(scripts/(check|rules)\.sh|scripts/lib/ci-checks\.awk|\.github/workflows/)' "$TMP/files"; then
+    if [ "$mode" != all ] && ! grep -qE '^(scripts/(check|rules|pre-push)\.sh|scripts/lib/ci-checks\.awk|\.github/workflows/)' "$TMP/files"; then
         return 0
     fi
     # check.sh may source any script, and B2 compares these files whichever of them is staged.
@@ -165,6 +172,10 @@ check_same_checks() {
         echo "scripts/check.sh${SEP}1${SEP}B2${SEP}--list does not print the checks ($(sed -n 1p "$TMP/list-error"))"
         return 0
     fi
+    if ! bash "$SRC/scripts/pre-push.sh" --list </dev/null >"$TMP/pushed" 2>"$TMP/list-error"; then
+        echo "scripts/pre-push.sh${SEP}1${SEP}B2${SEP}--list does not print the checks ($(sed -n 1p "$TMP/list-error"))"
+        return 0
+    fi
     known '.github/workflows/*.yml' '.github/workflows/*.yaml' >"$TMP/workflows"
     : >"$TMP/in-ci"
     if [ -s "$TMP/workflows" ]; then
@@ -173,31 +184,42 @@ check_same_checks() {
     echo "$ONE_SIDED" >"$TMP/one-sided"
     awk -F "$SEP" -v SEP="$SEP" '
         function report(file, line, what) { print file SEP line SEP "B2" SEP what }
+        # Whether an entry says that <place> does not run the check.
+        function excused(name, place) { return (name in only) && !index("+" only[name] "+", "+" place "+") }
+        function places(name,    list) {
+            if (name in is_listed) list = list "+check.sh"
+            if (name in in_ci) list = list "+CI"
+            if (name in is_pushed) list = list "+pre-push"
+            return list == "" ? "nowhere" : substr(list, 2)
+        }
         FILENAME == ARGV[1] && /^[a-z][a-z0-9-]*$/ { is_listed[$0] = 1; next }
         FILENAME == ARGV[1] { report("scripts/check.sh", 1, "--list prints \"" $0 "\", which is not a name"); next }
         FILENAME == ARGV[2] {
             if ($0 == "") next
             n = split($0, part, "|")
-            if (n < 3 || part[2] !~ /^(CI|check\.sh)$/ || length(part[3]) < 10) report("scripts/rules.sh", 1, "\"" $0 "\" in ONE_SIDED has no side or no reason")
+            if (n < 3 || part[2] !~ /^((CI|check\.sh)(\+pre-push)?|pre-push)$/ || length(part[3]) < 10) report("scripts/rules.sh", 1, "\"" $0 "\" in ONE_SIDED does not say where it runs, or has no reason")
             only[part[1]] = part[2]
             next
         }
+        FILENAME == ARGV[3] { is_pushed[$0] = 1; next }
         $3 == "" { report($1, $2, "this command runs scripts/check.sh in a way B2 does not read"); next }
         {
             in_ci[$3] = 1
-            if (!($3 in is_listed) && !(($3 in only) && only[$3] == "CI")) report($1, $2, "check.sh --list has no check called \"" $3 "\"")
+            if (!($3 in is_listed) && !excused($3, "check.sh")) report($1, $2, "check.sh --list has no check called \"" $3 "\"")
         }
         END {
             for (name in is_listed) {
                 any = 1
-                if (!(name in in_ci) && !((name in only) && only[name] == "check.sh")) report("scripts/check.sh", 1, "no CI step runs the check \"" name "\"")
+                if (!(name in in_ci) && !excused(name, "CI")) report("scripts/check.sh", 1, "no CI step runs the check \"" name "\"")
             }
             if (!any) report("scripts/check.sh", 1, "--list prints no check")
+            for (name in is_pushed)
+                if (!(name in is_listed) && !excused(name, "check.sh")) report("scripts/pre-push.sh", 1, "check.sh --list has no check called \"" name "\"")
             for (name in only)
-                if (only[name] == "CI" ? (name in is_listed) || !(name in in_ci) : !(name in is_listed) || (name in in_ci))
-                    report("scripts/rules.sh", 1, "\"" name "\" is in ONE_SIDED, but it is not only in " only[name])
+                if (only[name] != places(name))
+                    report("scripts/rules.sh", 1, "ONE_SIDED says that \"" name "\" runs in " only[name] ", but it runs in " places(name))
         }
-    ' "$TMP/listed" "$TMP/one-sided" "$TMP/in-ci"
+    ' "$TMP/listed" "$TMP/one-sided" "$TMP/pushed" "$TMP/in-ci"
 }
 
 # The paths given to --files, relative to the root. Those outside it or ignored by git are not the

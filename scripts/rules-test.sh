@@ -19,6 +19,7 @@ template() {
     one_sided ""
     cp "$ROOT/docs/rules.md" docs/
     checks lint
+    pushes
     cat >.github/workflows/ci.yml <<'END'
 jobs:
   lint:
@@ -47,6 +48,12 @@ one_sided() {
 checks() {
     printf '#!/usr/bin/env bash\n[ "$*" = --list ] || exit 9\n' >scripts/check.sh
     printf 'echo %s\n' "$@" >>scripts/check.sh
+}
+
+# pushes [<name...>]: a pre-push.sh with these checks.
+pushes() {
+    printf '#!/usr/bin/env bash\n[ "$*" = --list ] || exit 9\n' >scripts/pre-push.sh
+    [ $# = 0 ] || printf 'echo %s\n' "$@" >>scripts/pre-push.sh
 }
 
 template
@@ -490,6 +497,31 @@ sed 's/--only lint/--only lint runner/' "$CI" >"$TMP/ci.yml"
 cp "$TMP/ci.yml" "$CI"
 one_sided "runner|CI|it needs the runner"
 expect "B2 a check only CI runs" "" --all
+
+# The pre-push hook is a third place.
+fresh_repo
+pushes lint
+expect "B2 a check all three run" "" --all
+pushes slow
+expect "B2 a check only the hook runs" "scripts/pre-push.sh:1 B2" --files scripts/pre-push.sh
+one_sided "slow|pre-push|it takes twenty minutes"
+expect "B2 a check only the hook runs, with a reason" "" --all
+pushes
+expect "B2 a check the hook lost" "scripts/rules.sh:1 B2" --all
+grep -q '"slow" runs in pre-push, but it runs in nowhere' "$TMP/out" || flunk "B2 does not say where the check runs"
+checks lint slow
+one_sided "slow|check.sh+pre-push|it takes twenty minutes"
+expect "B2 a check the hook lost and check.sh has" "scripts/rules.sh:1 B2" --all
+pushes slow
+expect "B2 a check check.sh and the hook run" "" --all
+one_sided "slow|check.sh|it takes twenty minutes"
+expect "B2 an exception that leaves the hook out" "scripts/rules.sh:1 B2" --all
+one_sided "slow|check.sh+CI|it takes twenty minutes"
+expect "B2 an exception that is none" "scripts/check.sh:1 B2
+scripts/rules.sh:1 B2
+scripts/rules.sh:1 B2" --all
+echo 'exit 1' >scripts/pre-push.sh
+expect "B2 pre-push.sh --list fails" "scripts/pre-push.sh:1 B2" --all
 
 # W3 and S2, which compare with the base and only with --all.
 base_here() {

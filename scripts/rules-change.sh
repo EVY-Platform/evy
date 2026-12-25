@@ -144,7 +144,7 @@ cat <<END
 This pull request changes the rules or their checks:
 
 $touched
-Only the owner applies the \`rules-change\` label that lets it through. If the change is not meant,
+The \`rules-change\` label lets it through, and the owner decides on it. If the change is not meant,
 revert it and fix the code the check points at. See docs/rules.md.
 END
 exit 1

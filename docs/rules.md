@@ -21,9 +21,9 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 - The same label lets a needed increase of W3 or S2 through: the `EVY Rules` job then prints each one
   as allowed and passes, and every other rule still fails. `scripts/check.sh` and local runs always
   fail on an increase.
-- Only the owner applies that label, in GitHub. This is a written rule: GitHub lets anyone with
-  triage rights apply it, an agent that uses the owner's `gh` login included, and nothing checks who
-  did.
+- The owner decides on that label, and applies it or tells an agent to. An agent never applies it on
+  its own judgement. This is a written rule: GitHub lets anyone with triage rights apply it, an agent
+  that uses the owner's `gh` login included, and nothing checks who did.
 
 ## Comments
 
@@ -253,20 +253,21 @@ runtimes"]` in `tests/live_approvals.rs`.
 
 ### T2
 
-**Every ignored test is run by a named CI job, except the ones listed with a reason.**
+**Every ignored test is run by a named CI job or the pre-push hook, except the ones listed with a reason.**
 
 **Why:** a test that only runs by hand stops being run, and then stops being true.
-**Checked by:** `scripts/ignored-tests.sh`. A job selects its ignored tests with a profile of
-`.config/nextest.toml`, and the script asks nextest which tests that is. A test no job selects must
-be in `scripts/manual-tests.json`, with what it needs that no hosted runner has. An entry fails when
-its test is gone or a job runs it. Both Rust legs run the script, as each compiles its own platform's
-tests. The limit: it proves that a command in a workflow selects the test, not that the step runs. An
-`if: false` or a `continue-on-error` passes it; `.github/` needs the owner's label, so that part is
-review.
-**Fix:** remove what keeps the test out of CI, then add it to the profile of a job that has what it
-needs.
-**Not:** an entry in the list for a test a runner could run.
-**Example:** `live_browser` needed browser paths for Linux; with those, an `EVY Live` job runs it. What is not a test, such as a generator, is a cargo example.
+**Checked by:** `scripts/ignored-tests.sh`, in `scripts/check.sh` and by the pre-push hook. A job or the
+hook selects its ignored tests with a profile of `.config/nextest.toml`, and the script asks nextest
+which tests that is. A test neither selects must be in `scripts/manual-tests.json`, with what it needs
+that no hosted runner and not every developer's computer has. An entry fails when its test is gone or
+something runs it. The limits: it sees the tests of the platform it runs on, and it proves that a
+command in a workflow or in `scripts/pre-push.sh` selects the test, not that it runs. An `if: false` or
+a `continue-on-error` passes it, and so does a hook that is taken out of `.pre-commit-config.yaml`;
+those files need the owner's label, so that part is review.
+**Fix:** remove what keeps the test from running unattended, then add it to the profile of a job or of
+the hook.
+**Not:** an entry in the list for a test that a runner or the hook could run.
+**Example:** `live_browser` needed browser paths for Linux; with those, `EVY Live smoke` runs one of its tests. What is not a test, such as a generator, is a cargo example.
 
 ### T3
 
@@ -281,7 +282,7 @@ none returns an `Option` or a `bool`, and a change to it needs the owner's label
 the build and passes. The limits: a test that looks for a file or a port and returns early is not
 seen, nor is one that asks the settings the host resolved.
 **Fix:** let the test fail when its part is missing: ask `crates/test-support/src/environment.rs` for
-it, and use `#[ignore]` with a reason and a CI job if not every machine has it.
+it, and use `#[ignore]` with a reason, and a CI job or the pre-push hook, if not every machine has it.
 **Not:** an early `return`, with or without a printed line, or the same read behind a helper elsewhere.
 **Example:** the classifier's tests ask for their parts, and the failure says which script fetches
 them:
@@ -322,8 +323,8 @@ fails.
 **A new or changed test is not flaky.**
 
 **Why:** a test that fails at random teaches everyone to rerun, and can hide a real race.
-**Checked by:** `scripts/stress-changed.sh`, on pull requests, in `EVY Rust Linux` and the `EVY Live`
-jobs. It runs the tests in the files and modules the branch changes 20 times, and those that share a
+**Checked by:** `scripts/stress-changed.sh`, by the pre-push hook and by `scripts/check.sh --changed`; the
+hook repeats the live tests too, and `EVY Live install` those of `live_install`. It runs the tests in the files and modules the branch changes 20 times, and those that share a
 changed support file as well. When they are too many it runs them fewer times, or for live tests not
 again, and says so; the script's header has the limits. A changed test file that selects no test fails. It does not repeat the tests of code that
 changed without them.
@@ -504,12 +505,14 @@ it with whatever only it used.
 **Why:** a check in only one of them is found too late or not at all.
 **Checked by:** `scripts/rules.sh`. The names `scripts/check.sh --list` prints have to be the ones the
 workflows run with `scripts/check.sh --only <name>`. `ONE_SIDED` in `scripts/rules.sh` names the
-exceptions, each with its reason. The limits: a step that `if: false` skips passes, and a step that
+exceptions, each with where it does run and why not in the others: a check too slow for CI runs in the
+pre-push hook, whose names `scripts/pre-push.sh --list` prints. An entry fails when the check runs
+anywhere else than it says. The limits: a step that `if: false` skips passes, and a step that
 runs a command of its own is not seen; `.github/` needs the owner's label, so both are review.
 **Fix:** make it a check of `scripts/check.sh`, and run it in CI with `scripts/check.sh --only <name>` as
 the whole command.
-**Not:** the check's command written out in the workflow, or an entry in `ONE_SIDED` for a check that can
-run on both sides.
+**Not:** the check's command written out in the workflow, or an entry in `ONE_SIDED` for a check that is
+fast enough for CI.
 **Example:**
 
 ```yaml

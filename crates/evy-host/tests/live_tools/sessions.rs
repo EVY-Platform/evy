@@ -222,7 +222,7 @@ fn history() -> Vec<HistoryTurn> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Pi; run by the pre-push hook"]
 async fn pi_answers_from_imported_and_new_sessions_until_they_are_discarded() {
     let h = Harness::new(PiAdapter::new).await;
     let conn = h.start().await;
@@ -254,7 +254,7 @@ async fn pi_answers_from_imported_and_new_sessions_until_they_are_discarded() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Hermes; run by the pre-push hook"]
 async fn hermes_answers_from_imported_and_new_sessions_and_after_a_restart() {
     let h = Harness::new(HermesAdapter::new).await;
     let conn = h.start().await;
@@ -280,7 +280,7 @@ async fn hermes_answers_from_imported_and_new_sessions_and_after_a_restart() {
 
 /// A long history (300 turns of ~1 KB each) imports and loads: more than a command line holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Hermes; run by the pre-push hook"]
 async fn hermes_imports_a_long_history() {
     let long = &FX.long_history;
     let filler = long.filler.repeat(long.filler_repeat); // ~500 bytes per side
@@ -341,13 +341,13 @@ async fn a_stopped_reply_then_a_new_import<A: RuntimeAdapter>(adapter: fn(&HostC
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Pi; run by the pre-push hook"]
 async fn pi_a_stopped_reply_then_a_new_import() {
     a_stopped_reply_then_a_new_import(PiAdapter::new).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Hermes; run by the pre-push hook"]
 async fn hermes_a_stopped_reply_then_a_new_import() {
     a_stopped_reply_then_a_new_import(HermesAdapter::new).await;
 }

@@ -5,8 +5,8 @@ name: Dependencies
 # daily and by hand: a newly published advisory must not turn an unrelated pull request red.
 on:
   pull_request:
-    # Same list as ci.yml, so retargeted and ready-for-review pull requests get a result.
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    # Same list as ci.yml: what is checked is the commits, so only new ones start a run.
+    types: [opened, synchronize, reopened]
   push:
     branches: [dev]
   schedule:

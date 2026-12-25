@@ -35,7 +35,7 @@ async fn next(stream: &mut PromptStream) -> Option<Next> {
 /// The turn takes the message and goes on: what the model said stays, the model gets the
 /// correction in the same turn, and no text of the agent's bridge appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Pi; run by the pre-push hook"]
 async fn pi_a_reply_is_steered() {
     let h = Harness::new(PiAdapter::new).await;
     let conn = h.start().await;
@@ -75,7 +75,7 @@ async fn pi_a_reply_is_steered() {
 /// EVY uses what the table gives a version and never asks the agent, so a feature that a release
 /// brings stays off until the table has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs the runtimes; run by the pre-push hook"]
 async fn the_newest_hermes_is_no_newer_than_the_feature_table() {
     in_the_table(Harness::new(PiAdapter::new).await).await;
     in_the_table(Harness::new(HermesAdapter::new).await).await;

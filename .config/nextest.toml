@@ -1,16 +1,27 @@
-# Which ignored tests a CI job runs. The job's check in scripts/check.sh names a profile, and
-# scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that no job runs, so a
-# filter stands here and nowhere else.
+# Which ignored tests a CI job or the pre-push hook runs. Its check in scripts/check.sh names a
+# profile, and scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that neither
+# runs, so a filter stands here and nowhere else.
 
-# EVY Live install: the official installers, before the parts below, which find what it left. One at a
-# time, as both tests install into the same folder.
+# EVY Live install, in CI: the official installers, before EVY Live smoke, which finds what they left.
+# One at a time, as both tests install into the same folder.
 [profile.live-install]
 default-filter = 'package(evy-host) & binary(live_install)'
 test-threads = 1
 fail-fast = false
 
-# EVY Live 1/3 to 3/3: the scripted-model live tests in three parts of about six minutes each on the
-# runner, where Hermes's approval tests alone take that long. The third filter leaves out what the
+# EVY Live smoke, in CI: a decision of the owner on each runtime, and the browser.
+[profile.live-smoke]
+default-filter = '''
+package(evy-host) & (
+    (binary(live_approvals) & test(/^(pi|hermes)_decisions_are_followed$/))
+    | (binary(live_browser) & test(=pi_browser_steps_follow_page_subjects))
+)
+'''
+test-threads = 1
+fail-fast = false
+
+# The pre-push hook: the scripted-model live tests in three parts of about six minutes each, where
+# Hermes's approval tests alone take that long. The third filter leaves out what the
 # first selects, so a new test of live_approvals is in one part whatever its name. The tests share one
 # set of runtime installs and check that nothing goes to Ollama's default port: one at a time.
 [profile.live-scripted-1]
@@ -28,6 +39,6 @@ default-filter = 'package(evy-host) & (binary(live_tools) | (binary(live_approva
 test-threads = 1
 fail-fast = false
 
-# EVY Classifier cost, in a release build: the budgets are for one.
+# The pre-push hook, in a release build: the budgets are for one.
 [profile.classifier-cost]
 default-filter = 'package(evy-host) & kind(lib) & test(=engine::classifier::replay::classifier_cost)'

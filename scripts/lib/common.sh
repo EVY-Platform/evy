@@ -1,5 +1,5 @@
 # Shared by the scripts of the rules, which source it: rules.sh, layers.sh, rules-change.sh,
-# ignored-tests.sh, stress-changed.sh and lib/git-hooks.sh. Sourcing it runs nothing.
+# ignored-tests.sh, stress-changed.sh, pre-push.sh, lib/affected.sh and lib/git-hooks.sh. Sourcing it runs nothing.
 # shellcheck shell=bash
 
 # What a test file is under crates/: T6 repeats those that change. The inline test modules are found

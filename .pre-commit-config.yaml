@@ -1,6 +1,6 @@
-# Hooks run on commit unless they name a stage; Clippy, the layers and the rules on every file run on
-# push. CI (EVY Lint) runs the commit hooks on every file, without the two cargo hooks, `rules` (EVY
-# Rules) and gitleaks; EVY Rules checks the layers and every file too.
+# Hooks run on commit unless they name a stage; the layers, the rules on every file and the slow checks
+# run on push. CI (EVY Lint) runs the commit hooks on every file, without `cargo-fmt` (EVY Formatting),
+# `rules` (EVY Rules) and gitleaks; EVY Rules checks the layers and every file too.
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
 repos:
@@ -27,17 +27,18 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
-      - id: cargo-clippy
-        name: cargo clippy
-        entry: scripts/clippy.sh
-        language: system
-        types: [rust]
-        pass_filenames: false
-        stages: [pre-push]
       # It reads every source file each time, because an import can break a layer from either end.
       - id: layers
         name: layers (docs/rules.md)
         entry: scripts/layers.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      # Last, as it can take half an hour. It finds out itself which checks the branch affects.
+      - id: slow-checks
+        name: slow checks (scripts/pre-push.sh)
+        entry: scripts/pre-push.sh
         language: system
         pass_filenames: false
         always_run: true

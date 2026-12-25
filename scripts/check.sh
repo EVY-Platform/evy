@@ -20,8 +20,9 @@
 # as the environment says; with `coverage` or `diff-cover` among the names they build instrumented.
 # --allow-increase goes to scripts/rules.sh.
 #
-# --list prints the names, those that only --changed runs included. The checks only CI runs, which
-# --only takes too, are left out: ONE_SIDED in scripts/rules.sh has the reasons.
+# --list prints the names, those that only --changed runs included. The checks only CI or the pre-push
+# hook (scripts/pre-push.sh) runs, which --only takes too, are left out: ONE_SIDED in scripts/rules.sh
+# has the reasons.
 #
 # Tools on PATH are used as installed: CI installs the versions scripts/versions.env names.
 # A missing tool, a failed download or git hooks that are not installed (`prek install`) are errors:
@@ -42,7 +43,8 @@ VENV=$ROOT/training/permissions/artifacts/venv
 #   python    share the training environment
 #   build     share Cargo's own target directory
 #   coverage  share target/llvm-cov-target, where the tests build instrumented
-#   ci        only CI runs them
+#   ci        only CI and --only run them
+#   push      only the pre-push hook and --only run them, but CI repeats the tests of live-install too
 # A need is a command on PATH, or one of these:
 #   @changed     it runs only with --changed
 #   @base        it compares with the base branch
@@ -65,18 +67,20 @@ doctests         build     cargo
 shear            build     cargo-shear
 shipped          build     cargo
 docs             build     cargo
-tests            coverage  cargo-nextest @classifier
+tests-host       coverage  cargo-nextest @classifier
+tests-desktop    coverage  cargo-nextest
 ignored-tests    coverage  cargo-nextest jq
 screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
 diff-cover       coverage  cargo-llvm-cov @profiles @base @changed
 stress           coverage  cargo-nextest jq @classifier @base @changed
 live-install     ci        cargo-nextest @classifier
-live-scripted-1  ci        cargo-nextest @classifier
-live-scripted-2  ci        cargo-nextest @classifier
-live-scripted-3  ci        cargo-nextest @classifier
-live-stress      ci        cargo-nextest jq @classifier @base
-classifier-cost  ci        cargo-nextest @classifier
+live-smoke       ci        cargo-nextest @classifier
+live-scripted-1  push      cargo-nextest @classifier
+live-scripted-2  push      cargo-nextest @classifier
+live-scripted-3  push      cargo-nextest @classifier
+live-stress      push      cargo-nextest jq @classifier @base
+classifier-cost  push      cargo-nextest @classifier
 "
 
 check_fmt() {
@@ -128,24 +132,24 @@ check_shear() { cargo shear --locked; }
 check_shipped() { scripts/shipped-check.sh; }
 check_docs() { cargo doc --workspace --no-deps --locked; }
 
-check_tests() { cargo nextest run --workspace --locked --no-fail-fast; }
-# After the tests, as it reads the binaries they built.
+# Every crate of the workspace is in one of the two, which CI runs in jobs of their own: the host's
+# tests do not wait for GPUI to build.
+check_tests_host() { cargo nextest run --locked --no-fail-fast -p evy-host -p evy-contracts -p evy-test-support; }
+check_tests_desktop() { cargo nextest run --locked --no-fail-fast -p evy-desktop; }
 check_ignored_tests() { scripts/ignored-tests.sh; }
-check_screenshots() { cargo test --workspace --locked --test screenshots; }
+# By package, as tests-desktop: Cargo then uses the crates that check built.
+check_screenshots() { cargo test --locked -p evy-desktop --test screenshots; }
 
-# Prints Markdown, for the job's summary, and writes the report even when the floor fails.
+# Writes the report even when the floor fails.
 check_coverage() {
     local status=0
-    echo "### Line coverage (floor $COVERAGE_FLOOR%)"
-    echo '```'
     cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
         --ignore-filename-regex "$COVERAGE_IGNORE" || status=$?
-    echo '```'
     cargo llvm-cov report --html --output-dir target/llvm-cov --ignore-filename-regex "$COVERAGE_IGNORE" >&2
     return "$status"
 }
 
-# Its paths are absolute; diff-cover maps them to the repository's. Prints Markdown too.
+# The paths in lcov.info are absolute; diff-cover maps them to the repository's.
 check_diff_cover() {
     local status=0
     cargo llvm-cov report --lcov --output-path "$OUT/lcov.info" --ignore-filename-regex "$COVERAGE_IGNORE"
@@ -159,12 +163,13 @@ check_stress() { scripts/stress-changed.sh; }
 # The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
 # reads the command.
 check_live_install() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-install; }
+check_live_smoke() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-smoke; }
 check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
 check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }
 check_live_scripted_3() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-3; }
 check_classifier_cost() { cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost; }
 
-# EVY_LIVE_PROFILE: the profile of the part the job has just run.
+# EVY_LIVE_PROFILE: the profile of the part that has just run.
 check_live_stress() { scripts/stress-changed.sh --profile "${EVY_LIVE_PROFILE:?the nextest profile whose tests to repeat}"; }
 
 # execute <name>: the check, in a shell of its own. `set -e` applies inside it, so do not call this
@@ -205,7 +210,7 @@ has() {
     grep -qwF -- "$1" <<<"$rows"
 }
 
-# From here on, cargo builds the workspace instrumented. CI sets this up for the whole job. The
+# From here on, cargo builds the workspace instrumented, unless the environment is set up for it. The
 # setting is not CARGO_TARGET_DIR, as the tests would look for the classifier library there.
 instrument() {
     local settings
@@ -213,7 +218,7 @@ instrument() {
     export CARGO_BUILD_TARGET_DIR=$ROOT/target/llvm-cov-target
     settings=$(cargo llvm-cov show-env --sh)
     eval "$settings"
-    if grep -qx tests <<<"$(names)"; then cargo llvm-cov clean --workspace; fi
+    if grep -qE '^tests-(host|desktop)$' <<<"$(names)"; then cargo llvm-cov clean --workspace; fi
 }
 
 in_order() {
@@ -245,7 +250,7 @@ done
 
 # rows: the lines of the table this run is about.
 if [ "$list" = 1 ]; then
-    rows=$(awk 'NF && $2 != "ci"' <<<"$CHECKS")
+    rows=$(awk 'NF && $2 !~ /^(ci|push)$/' <<<"$CHECKS")
     names
     exit 0
 elif [ "${#only[@]}" -gt 0 ]; then
@@ -255,7 +260,7 @@ elif [ "${#only[@]}" -gt 0 ]; then
     done
 else
     [ -z "$allow_increase" ] || usage
-    rows=$(awk -v changed="$changed" 'NF && $2 != "ci" && (changed || !/ @changed( |$)/)' <<<"$CHECKS")
+    rows=$(awk -v changed="$changed" 'NF && $2 !~ /^(ci|push)$/ && (changed || !/ @changed( |$)/)' <<<"$CHECKS")
 fi
 
 tools=$(awk '{ for (i = 3; i <= NF; i++) if ($i !~ /^@/) print $i }' <<<"$rows" | sort -u)
