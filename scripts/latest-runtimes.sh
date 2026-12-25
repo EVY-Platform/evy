@@ -67,12 +67,27 @@ npm_package() {
         "$LATEST_ROOT/config/install/$1.json"
 }
 
-# PI_RELEASES has a folder for each release.
+# within <value> <prefix> <suffix>: what is between them, or fails when the value is not of that form.
+within() {
+    local part=${1#"$2"}
+    part=${part%"$3"}
+    if [ -z "$part" ] || [ "$2$part$3" != "$1" ]; then
+        echo "'$1' is not '$2...$3'" >&2
+        return 1
+    fi
+    echo "$part"
+}
+
+# PI_RELEASES has a folder for each release. PI_PACKAGE is npm's name of Pi, whose folder EVY knows.
 latest_pi() {
-    PI_RELEASES=$(published pi url) || return 1
-    PI_RELEASES=${PI_RELEASES%/latest}
+    local url folder
+    url=$(published pi url) && PI_RELEASES=$(within "$url" "" /latest) || return 1
+    folder=$(jq -er '[.. | .inside? | arrays | .[] | select(contains("/node_modules/"))] | unique
+        | if length == 1 then .[0] else error("not one npm folder") end' \
+        "$LATEST_ROOT/config/install/pi.json") || return 1
+    PI_PACKAGE=${folder#*/node_modules/}
     PI_VERSION=$(latest_json pi) || return 1
-    export PI_RELEASES PI_VERSION
+    export PI_RELEASES PI_PACKAGE PI_VERSION
 }
 
 latest_pi_acp() {
@@ -112,8 +127,7 @@ latest_hermes() {
     page=$(fetch "$url" /dev/null) || return 1
     version=$(matching Hermes "$VERSION_PATTERN" "${page#"$prefix"}") || return 1
     HERMES_TAG=v$version
-    HERMES_REPOSITORY=${url#https://github.com/}
-    HERMES_REPOSITORY=${HERMES_REPOSITORY%/releases/latest}
+    HERMES_REPOSITORY=$(within "$url" https://github.com/ /releases/latest) || return 1
     # An annotated tag has a second line, `<tag>^{}`, for the commit it is on.
     refs=$(git ls-remote "https://github.com/$HERMES_REPOSITORY" \
         "refs/tags/$HERMES_TAG" "refs/tags/$HERMES_TAG^{}") || return 1

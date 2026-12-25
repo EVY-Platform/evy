@@ -9,7 +9,6 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 [ $# -eq 1 ] || { echo "usage: $0 <scratch folder>" >&2; exit 1; }
 work=$1
-PI_PACKAGE=@earendil-works/pi-coding-agent
 
 # shellcheck source=scripts/versions.env
 . "$ROOT/scripts/versions.env"

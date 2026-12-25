@@ -7,9 +7,9 @@
 use evy_host::api::{ConversationSummary, HistoryRequest, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
-    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
@@ -19,7 +19,7 @@ use crate::actions::ToggleToolsPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::{first_message_title, relative_time};
 use crate::history::{self, Requests};
-use crate::settings::{AppAction, current};
+use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
@@ -279,15 +279,8 @@ impl Sidebar {
     fn render_tools_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let settings = current(cx);
         let t = &settings.theme;
-        h_flex()
-            .id("toggle-tools")
-            .test_support()
-            .mx(t.spacing.md)
+        action_row("toggle-tools", t)
             .mt(t.spacing.xs)
-            .px(t.spacing.md)
-            .h(t.control.height)
-            .gap(t.spacing.md)
-            .rounded(t.radii.medium)
             .text_size(t.text.normal)
             .text_color(t.palette.secondary_foreground)
             .when(self.tools_open, |el| {
@@ -296,17 +289,36 @@ impl Sidebar {
             .when(!self.tools_open, |el| {
                 el.hover(|s| s.bg(t.palette.elevated))
             })
-            .cursor_pointer()
-            .block_mouse_except_scroll()
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleToolsPanel), cx))
             .child(div().flex_1().child(settings.tools_panel.title.as_str()))
-            .child(
-                div()
-                    .text_size(t.text.small)
-                    .text_color(t.palette.subtle_foreground)
-                    .children(settings.shortcut_hint(AppAction::ToggleToolsPanel)),
-            )
+            .child(shortcut(AppAction::ToggleToolsPanel, settings))
     }
+}
+
+/// The frame of a row of the sidebar that does something.
+fn action_row(
+    id: &'static str,
+    t: &ThemeSettings,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
+    h_flex()
+        .id(id)
+        .test_support()
+        .mx(t.spacing.md)
+        .px(t.spacing.md)
+        .h(t.control.height)
+        .gap(t.spacing.md)
+        .rounded(t.radii.medium)
+        .cursor_pointer()
+        .block_mouse_except_scroll()
+}
+
+/// The keys for `action`, at the end of its row.
+fn shortcut(action: AppAction, settings: &DesktopSettings) -> Div {
+    let t = &settings.theme;
+    div()
+        .text_size(t.text.small)
+        .text_color(t.palette.subtle_foreground)
+        .children(settings.shortcut_hint(action))
 }
 
 impl Render for Sidebar {
@@ -314,20 +326,11 @@ impl Render for Sidebar {
         let now = now_ms();
         let settings = current(cx);
         let t = &settings.theme;
-        let new_chat = h_flex()
-            .id("new-chat")
-            .test_support()
-            .mx(t.spacing.md)
-            .px(t.spacing.md)
-            .h(t.control.height)
-            .gap(t.spacing.md)
-            .rounded(t.radii.medium)
+        let new_chat = action_row("new-chat", t)
             .border(t.border_width)
             .border_color(t.palette.border_strong)
             .bg(t.palette.elevated)
             .hover(|s| s.bg(t.palette.selected))
-            .cursor_pointer()
-            .block_mouse_except_scroll()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)))
             .child(
                 div()
@@ -342,12 +345,7 @@ impl Render for Sidebar {
                     .font_weight(FontWeight::MEDIUM)
                     .child("New chat"),
             )
-            .child(
-                div()
-                    .text_size(t.text.small)
-                    .text_color(t.palette.subtle_foreground)
-                    .children(settings.shortcut_hint(AppAction::NewChat)),
-            );
+            .child(shortcut(AppAction::NewChat, settings));
 
         let unsaved = self.unsaved_chats().map(|chat| {
             let when = chat.state.label().to_owned();
