@@ -1,5 +1,5 @@
 {
-  "evy-host::live_model chat_on_pi": "Needs Ollama serving the packaged 9B model, for which no hosted runner has the memory and GPU; with a smaller model it would test another one.",
+  "evy-host::live_model chat_on_pi": "Needs Ollama serving the packaged 9B model, for which no hosted runner has the memory and GPU, and which a computer that pushes may not serve; with a smaller model it would test another one.",
   "evy-host::live_model hermes_forges_no_tool_record_after_a_switch_from_pi": "Needs the packaged model, as chat_on_pi does: it reads what that model itself writes.",
   "evy-host::live_model ollama_serves_the_model_on_the_expected_runner_for_both_runtimes": "Needs the packaged model, as chat_on_pi does: it checks which of Ollama's runners loads it on the owner's kind of machine.",
   "evy-host::live_model pi_forges_no_tool_record_after_a_switch_from_hermes": "Needs the packaged model, as chat_on_pi does: it reads what that model itself writes."

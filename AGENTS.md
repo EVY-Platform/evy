@@ -30,7 +30,7 @@ failure. (r) means no check exists: nothing will catch you.
 - [F2](docs/rules.md#f2) Changed code does not say "fallback", "falls back", "degraded", "best effort", "for now" or "carry on without".
 - [F3](docs/rules.md#f3) (r) A failed required part stops the host; it is never logged and passed over.
 - [T1](docs/rules.md#t1) `#[ignore]` gives a reason.
-- [T2](docs/rules.md#t2) Every ignored test is run by a named CI job, except the ones listed with a reason.
+- [T2](docs/rules.md#t2) Every ignored test is run by a named CI job or the pre-push hook, except the ones listed with a reason.
 - [T3](docs/rules.md#t3) A test does not read the environment to decide whether to run.
 - [T4](docs/rules.md#t4) Every fixture is read by a test, and none is a copy of another tracked file.
 - [T5](docs/rules.md#t5) (r) A new or changed test fails when the code it covers is broken.
@@ -52,8 +52,10 @@ failure. (r) means no check exists: nothing will catch you.
 ## Commands
 
 - `scripts/rules.sh --staged`: the structural rules on staged files. `--all` checks the repo. No build.
-- `scripts/check.sh --only fmt clippy tests`: the checks to run while you work, in half a minute. `--list` names the others.
-- `scripts/check.sh --changed`: every check CI runs that can run here, and coverage of changed lines.
+- `scripts/check.sh --only fmt clippy tests-host tests-desktop`: the checks to run while you work, in half a minute. `--list` names the others.
+- `scripts/check.sh --changed`: every check CI runs that can run here, coverage of changed lines and repeats of changed tests.
+- `scripts/pre-push.sh`: the slow checks of what the branch changes, live tests included. The pre-push hook runs it; run
+  it by hand first, as it can take half an hour and does not repeat what passed.
 
 ## Lint to fix
 

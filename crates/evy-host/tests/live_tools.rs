@@ -124,7 +124,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs the runtimes; run by the pre-push hook"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let script = Arc::new(ScheduleScript::default());
     let model = ModelFixture::start(script.clone()).await;
@@ -229,7 +229,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
 /// window of 32,768 tokens or less (let it through by removing it from the fixture's isolated
 /// targets).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Pi; run by the pre-push hook"]
 async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
     let b = &FX.long_prompt;
     let script = Arc::new(RecordingScript::default());
