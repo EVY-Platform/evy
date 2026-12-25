@@ -469,6 +469,25 @@ async fn what_is_known_of_the_tools_that_cannot_be_saved_stops_evy() {
     }
 }
 
+/// A path the store cannot hold is a failure of that tool. The chat store works, so EVY goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_whose_place_cannot_be_saved_is_shown_as_failed() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let computer = Computer::new();
+    let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/fake/\xff/hermes"));
+    computer.hermes().move_to(odd.clone());
+    let mut host = computer.start().await;
+    let failure = host.failed("hermes").await.failure.unwrap();
+    assert!(failure.contains("not valid UTF-8"), "{failure}");
+    host.wait_logged("saving where hermes is: ").await;
+    let saved = |tool| host.store.installed_program(tool).unwrap();
+    assert_eq!(saved("node"), computer.tool("node").program());
+    assert_eq!(saved("hermes"), None);
+    host.plant().await;
+    host.shutdown().await;
+    assert_eq!(host.observed.failure().await, None);
+}
+
 /// Whether or not the preparation succeeded: it may install one program before another fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_the_preparation_of_a_switch_installs_is_shown() {

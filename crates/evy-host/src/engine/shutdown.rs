@@ -8,6 +8,7 @@ use super::supervise::Runtime;
 use super::{Core, Exit};
 use crate::api::{Event, PromptRefusal, StartFailure, StoreName};
 use crate::config::Component;
+use crate::store::database_failed;
 
 impl Core {
     /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
@@ -39,6 +40,16 @@ impl Core {
             StoreName::Permissions => layout.permissions_db(),
         };
         self.end(Exit::Failed(StartFailure::at(name.part(), &path, error)));
+    }
+
+    /// The chat store returned `error`. When its database failed, EVY stops. Any other error is about
+    /// what it was asked to do, and the store works: it is logged for `component`.
+    pub(super) fn chat_store_said(&self, component: Component, error: &anyhow::Error) {
+        if database_failed(error) {
+            self.store_failed(StoreName::Chat, error);
+        } else {
+            self.log.error(component, format!("{error:#}"));
+        }
     }
 
     /// [`Self::store_failed`] for the permission store, which failed while `doing` something.

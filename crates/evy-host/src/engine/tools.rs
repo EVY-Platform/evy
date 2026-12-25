@@ -16,7 +16,7 @@ use evy_contracts::installs::{ToolAction, UpdateState};
 
 use super::tools_state::{Answer, Change, Job, Running, ToolMsg, Uses};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
-use crate::api::{ModelState, StoreName};
+use crate::api::ModelState;
 use crate::channel;
 use crate::config::Component;
 use crate::deps::installs::MESSAGES;
@@ -320,30 +320,32 @@ impl Core {
                 }
             }
         }
-        self.save_tools(|core| core.store.save_tool_updates(&checked));
+        self.tools_saved(self.store.save_tool_updates(&checked));
     }
 
-    /// Saves where the tools are, and shows it. A server that was found keeps the version it said.
+    /// Saves where the tools are, and shows it. A server that was found keeps the version it said. One
+    /// whose place cannot be saved has failed.
     fn found_tools(&mut self, mut looked: Vec<Looked>) {
-        let found = looked.iter().filter_map(|looked| looked.program.clone());
-        let found = found.collect();
-        if let Some(saved) = self.save_tools(|core| core.store.remember_programs(found)) {
-            let programs = looked
-                .iter_mut()
-                .filter_map(|looked| looked.program.as_mut());
-            for (program, saved) in programs.zip(saved) {
-                *program = saved;
+        for looked in &mut looked {
+            let Some(found) = looked.program.clone() else {
+                continue;
+            };
+            let saved = self.store.remember_program(found);
+            match saved.with_context(|| format!("saving where {} is", looked.tool)) {
+                Ok(saved) => looked.program = Some(saved),
+                Err(e) => {
+                    self.chat_store_said(Component::Engine, &e);
+                    looked.failure = Some(format!("{e:#}"));
+                }
             }
         }
         self.tools.found(looked);
     }
 
-    /// What `save` returned. A failure stops EVY.
-    fn save_tools<T>(&self, save: impl FnOnce(&Core) -> Result<T>) -> Option<T> {
-        let saved = save(self).context("saving what is known of the tools");
-        saved
-            .inspect_err(|e| self.store_failed(StoreName::Chat, e))
-            .ok()
+    fn tools_saved(&self, saved: Result<()>) {
+        if let Err(e) = saved.context("saving what is known of the tools") {
+            self.chat_store_said(Component::Engine, &e);
+        }
     }
 
     /// The change in hand ended: what was stopped for it starts again.
@@ -358,7 +360,7 @@ impl Core {
         let latest = self.tools.entry(tool).known.latest.clone();
         if action == ToolAction::Remove && result.is_ok() {
             let name = self.tools.all()[tool].name.clone();
-            self.save_tools(|core| core.store.forget_program(&name));
+            self.tools_saved(self.store.forget_program(&name));
         }
         self.found_tools(now);
         let entry = self.tools.entry_mut(tool);
@@ -388,7 +390,7 @@ impl Core {
         }
         if action == ToolAction::Update {
             let known = entry.known.clone();
-            self.save_tools(|core| core.store.save_tool_updates(&[known]));
+            self.tools_saved(self.store.save_tool_updates(&[known]));
         }
         if running.stops_model {
             self.model.resume();
