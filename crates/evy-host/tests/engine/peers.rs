@@ -1,5 +1,8 @@
 //! Peers: saved, set at launch, and sharing turns between two hosts.
 
+use evy_host::api::{StartRequest, StoreName};
+
+use super::start::Window;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -286,6 +289,83 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_intact(&dir_b);
 }
 
+/// Starts the host in `dir` with a new chat history, without sync, and stops it after `work`.
+async fn start_fresh_offline(dir: &Path, fakes: &Fakes, work: impl AsyncFnOnce(&mut Host)) {
+    let mut window = Window::offline(dir, fakes);
+    window.ask(StartRequest::StartFresh(StoreName::Chat));
+    let mut host = window.host().await;
+    work(&mut host).await;
+    host.shutdown().await;
+    drop((host, window));
+    lock_released(dir, "the starter's lock").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_chat_history_gives_this_computer_a_new_id() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let before = host.snap().host_id;
+    host.shutdown().await;
+    drop(host);
+    let key = std::fs::read(fixture.dir.join("secret.key")).unwrap();
+
+    let mut after = String::new();
+    start_fresh_offline(&fixture.dir, &fixture.fakes, async |host| {
+        after = host.snap().host_id;
+    })
+    .await;
+    assert_ne!(after, before);
+    assert_eq!(key_id(&fixture.dir), after);
+    let moved = (std::fs::read_dir(&fixture.dir).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_str().unwrap().contains("secret.key.broken-"));
+    assert_eq!(std::fs::read(moved.unwrap()).unwrap(), key);
+}
+
+/// What this computer writes after its chat history was lost reaches a computer that holds its old
+/// records, and the old conversations come back from there, once it is added under its new id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conversations_come_back_once_the_new_id_is_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, fakes_a, _, dir_a, dir_b) = synced_pair(tmp.path(), None, None).await;
+    let old_chat = a.plant().await;
+    let has = |host: &Host, chat: &str| host.store.turns(chat).unwrap().len() == 1;
+    wait_until("B has A's turn", || has(&b, &old_chat)).await;
+    let old_id = a.snap().host_id;
+    a.shutdown().await;
+    b.shutdown().await;
+    drop((a, b));
+
+    let (mut new_chat, mut schedule) = (String::new(), String::new());
+    start_fresh_offline(&dir_a, &fakes_a, async |host| {
+        assert!(host.store.conversations().unwrap().is_empty());
+        new_chat = host.plant().await;
+        let now = now_ms();
+        let due = now + FX.history.scheduled_due_in_ms;
+        schedule = schedule_for(host, Frequency::Once, now, due).conversation_id;
+    })
+    .await;
+    let new_id = key_id(&dir_a);
+
+    // The pair allow each other by the ids they have now.
+    let (x, y, _, _, dir_x, _) = synced_pair(tmp.path(), None, None).await;
+    let (mut a, mut b) = if dir_x == dir_a { (x, y) } else { (y, x) };
+    assert_eq!(a.snap().host_id, new_id);
+    wait_until("B has all that A wrote since", || {
+        let cursor = |host: &Host| host.store.cursors().unwrap().get(&new_id).copied();
+        cursor(&b) == cursor(&a) && cursor(&b).is_some()
+    })
+    .await;
+    assert!(has(&b, &new_chat));
+    assert!(b.store.conversation(&schedule).unwrap().is_some());
+    wait_until("A has its old chat again", || has(&a, &old_chat)).await;
+    assert_eq!(a.store.turn_rows(&old_chat).unwrap()[0].origin, old_id);
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
+}
+
 fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
     let text = std::fs::read_to_string(DataLayout::new(dir).sync_addr()).expect("sync.addr");
     let addrs: Vec<SocketAddr> = text.lines().map(|l| l.parse().unwrap()).collect();
@@ -313,6 +393,7 @@ pub(super) async fn synced_pair(
         &dir_a,
         &fakes_a,
         Opts {
+            runtime: Some(RuntimeKind::Pi),
             peers: vec![id_b.clone()],
             hooks: EngineHooks {
                 host_rank: rank_a,

@@ -103,6 +103,9 @@ pub enum Command {
 pub enum StartRequest {
     /// The first try, and every one after a failure. Not taken while EVY opens or runs.
     Start,
+    /// [`Self::Start`], after the files of this store were moved aside, so that a new one is created. A
+    /// new chat history also makes this computer a new one to my others.
+    StartFresh(StoreName),
     /// Taken at any time. An empty text removes the draft.
     SaveDraft(Draft),
 }
@@ -121,6 +124,15 @@ impl StoreName {
             StoreName::Chat => StartPart::ChatStore,
             StoreName::Permissions => StartPart::PermissionStore,
         }
+    }
+}
+
+impl StartPart {
+    /// The store it is, if it is one.
+    pub fn store(self) -> Option<StoreName> {
+        [StoreName::Chat, StoreName::Permissions]
+            .into_iter()
+            .find(|store| store.part() == self)
     }
 }
 

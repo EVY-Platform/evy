@@ -35,7 +35,7 @@ use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::deps::manager::ToolManager;
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
-    Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
+    Clock, ClockHand, Engine, EngineHandle, EngineHooks, EngineParts, Observed, PermissionRecords,
 };
 use evy_host::fresh::{new_id, now_ms};
 use evy_host::host_rank::HostRank;
@@ -619,8 +619,12 @@ impl Host {
         parts.tools = opts.tools;
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
-        let (handle, observed) = Engine::start_with_observed(config, parts)?;
-        Ok(Host {
+        let started = Engine::start_with_observed(config, parts)?;
+        Ok(Host::of(started, hand))
+    }
+
+    fn of((handle, observed): (EngineHandle, Observed), clock: ClockHand) -> Host {
+        Host {
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -630,9 +634,9 @@ impl Host {
             history: Some(handle.history),
             store: observed.store.clone(),
             observed,
-            clock: hand,
+            clock,
             done: Some(handle.done),
-        })
+        }
     }
 
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {

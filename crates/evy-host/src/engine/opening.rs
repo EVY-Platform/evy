@@ -207,8 +207,14 @@ impl Kept {
     }
 }
 
+/// What I asked to be done before the stores open.
+enum Before {
+    Nothing,
+    MoveAside(StoreName),
+}
+
 /// One attempt, made on a blocking thread.
-type Attempt<H> = Box<dyn FnMut(&Kept) -> Attempted<H> + Send>;
+type Attempt<H> = Box<dyn FnMut(&Kept, Before) -> Attempted<H> + Send>;
 /// The attempt back, and what came of it.
 type Made<H> = (Attempt<H>, Attempted<H>);
 type Attempted<H> = Result<(H, oneshot::Receiver<()>), StartFailure>;
@@ -223,11 +229,15 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let (results, results_rx) = mpsc::unbounded_channel();
     let (saved, drafts) = watch::channel(Vec::new());
-    let attempt: Attempt<H> = Box::new(move |kept| {
+    let attempt: Attempt<H> = Box::new(move |kept, before| {
         let config = config().map_err(failed(StartPart::Settings))?;
         let (config, folder) = begin(config, kept.folder())?;
         kept.keep(folder.clone());
         kept.save(None)?;
+        match before {
+            Before::Nothing => {}
+            Before::MoveAside(store) => folder.start_fresh(&config.layout(), store)?,
+        }
         let opened = open(config, folder, &make_parts)?;
         Ok((hand_over(opened.handle, opened.extra), opened.ended))
     });
@@ -270,7 +280,8 @@ impl<H: Send + 'static> Starter<H> {
         while window || matches!(self.step, Step::Opening(_) | Step::Running(..)) {
             tokio::select! {
                 request = self.requests.recv(), if window => match request {
-                    Some(StartRequest::Start) => self.start(),
+                    Some(StartRequest::Start) => self.start(Before::Nothing),
+                    Some(StartRequest::StartFresh(store)) => self.start(Before::MoveAside(store)),
                     Some(StartRequest::SaveDraft(draft)) => self.save(draft).await,
                     None => window = false,
                 },
@@ -283,12 +294,12 @@ impl<H: Send + 'static> Starter<H> {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&mut self, before: Before) {
         self.step = match std::mem::replace(&mut self.step, Step::Broken) {
             Step::Idle(mut attempt) => {
                 let kept = self.kept.clone();
                 Step::Opening(tokio::task::spawn_blocking(move || {
-                    let made = catch_unwind(AssertUnwindSafe(|| attempt(&kept)));
+                    let made = catch_unwind(AssertUnwindSafe(|| attempt(&kept, before)));
                     let made = made.unwrap_or_else(|panic| Err(panicked(panic.as_ref())));
                     (attempt, made)
                 }))

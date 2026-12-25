@@ -1,13 +1,15 @@
 //! The data folder as the engine starts: created, named by its real path and locked.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 
+use super::grants::store_files;
 use super::local_file::LocalFile;
 use crate::api::{StartFailure, StartPart, StoreName};
 use crate::config::{Component, DataLayout, HostConfig, HostLock};
-use crate::fresh::now_ms;
+use crate::disk::sync_paths;
+use crate::fresh::{file_time, now_ms};
 use crate::log::LogSink;
 use crate::store::holds_tables;
 
@@ -50,6 +52,34 @@ impl Folder {
         Ok(store)
     }
 
+    /// Moves the files of the store `name` aside and forgets it, so that [`Self::open_store`] creates
+    /// it. EVY never opens or deletes what was moved.
+    ///
+    /// The number of a record is the next one of this computer's id. An empty history would give out
+    /// numbers that my other computers already hold, so this computer gets a new id with it.
+    pub(super) fn start_fresh(
+        &self,
+        layout: &DataLayout,
+        name: StoreName,
+    ) -> Result<(), StartFailure> {
+        let (path, key) = match name {
+            StoreName::Chat => (layout.db(), Some(layout.secret_key())),
+            StoreName::Permissions => (layout.permissions_db(), None),
+        };
+        let mark = format!(".broken-{}", file_time());
+        let mut moves: Vec<_> = (key.into_iter())
+            .map(|key| (key.clone(), marked(&key, &mark)))
+            .collect();
+        moves.extend(
+            store_files(&path)
+                .into_iter()
+                .zip(store_files(&marked(&path, &mark))),
+        );
+        move_aside(&moves).map_err(|e| StartFailure::at(name.part(), &path, &e))?;
+        (self.local.forget_set_up(name))
+            .map_err(|e| StartFailure::at(StartPart::DataFolder, self.local.path(), &e))
+    }
+
     /// Says which stops of mine are still in force.
     pub(super) fn log_holds(&self, log: &LogSink) {
         for hold in self.local.holds() {
@@ -57,6 +87,30 @@ impl Folder {
             log.info(Component::Engine, text);
         }
     }
+}
+
+fn marked(path: &Path, mark: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(mark);
+    PathBuf::from(name)
+}
+
+/// Renames each file that is there, unless its new name is taken.
+fn move_aside(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (_, to) in moves {
+        let taken = to.try_exists().context("looking for an earlier file")?;
+        ensure!(!taken, "{} is already there", to.display());
+    }
+    for (from, to) in moves {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("moving {} aside", from.display()));
+            }
+            _ => {}
+        }
+    }
+    let folders: Vec<PathBuf> = moves.iter().map(|(_, to)| to.clone()).collect();
+    sync_paths(&folders)
 }
 
 /// Creates the data folder and its folders, and names it in `config` by its real path from then

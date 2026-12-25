@@ -130,7 +130,20 @@
     "actions": {
       "try_again": "Try again",
       "copy": "Copy the details",
-      "copied": "Copied"
+      "copied": "Copied",
+      "cancel": "Cancel"
+    },
+    "fresh": {
+      "chat": {
+        "action": "Start with a new chat history",
+        "question": "Start with a new chat history?",
+        "effect": "This computer becomes a new one to my others: add it again on each of them, and the conversations they hold come back. Messages that were waiting and tasks that were paused are gone. The file {file} is kept: its new name ends in .broken- and the time."
+      },
+      "permissions": {
+        "action": "Start with no saved permissions",
+        "question": "Start with no saved permissions?",
+        "effect": "EVY will ask me about everything again. The file {file} is kept: its new name ends in .broken- and the time."
+      }
     }
   },
   "chat": {

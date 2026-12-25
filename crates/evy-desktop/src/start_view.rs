@@ -8,7 +8,7 @@
 //! It also keeps my drafts ([`Drafts`]): it saves the box when I stop typing, when a message comes
 //! back and when I quit, and fills it with what the last run left.
 
-use evy_host::api::{Draft, StartFailure, StartPart, StartRequest};
+use evy_host::api::{Draft, StartFailure, StartPart, StartRequest, StoreName};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -68,6 +68,8 @@ pub struct StartView {
     quitting: Option<Task<()>>,
     /// The details of the failure on screen are on the clipboard.
     copied: bool,
+    /// The start screen asks whether to start without this store.
+    confirming: Option<StoreName>,
     focus_handle: FocusHandle,
     _pumps: [Task<()>; 2],
     _subscriptions: Vec<Subscription>,
@@ -96,6 +98,7 @@ impl StartView {
             saving: None,
             quitting: None,
             copied: false,
+            confirming: None,
             focus_handle: cx.focus_handle(),
             _pumps: [
                 Self::pump_results(results, window, cx),
@@ -230,6 +233,7 @@ impl StartView {
             Err(failure) => self.show_failure(failure, window, cx),
         }
         self.copied = false;
+        self.confirming = None;
         cx.notify();
     }
 
@@ -353,9 +357,15 @@ impl StartView {
         }
     }
 
-    fn try_again(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, request: StartRequest, cx: &mut Context<Self>) {
         self.shown = Shown::Opening;
-        self.ask(StartRequest::Start);
+        self.confirming = None;
+        self.ask(request);
+        cx.notify();
+    }
+
+    fn confirm(&mut self, store: Option<StoreName>, cx: &mut Context<Self>) {
+        self.confirming = store;
         cx.notify();
     }
 
@@ -386,34 +396,88 @@ impl StartView {
         }
     }
 
+    /// What stopped the start, and what I can do about it.
     fn render_failure(
         &self,
         failure: &StartFailure,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let t = &self.settings.theme;
         let texts = &self.settings.start;
-        let title: SharedString = texts.titles.of(failure.part).to_owned().into();
-        let try_again = Button::new("start-try-again")
-            .small()
-            .primary()
-            .label(texts.actions.try_again.clone())
-            .on_click(cx.listener(|this, _, _, cx| this.try_again(cx)));
-        let copy = (failure.part != StartPart::InUse).then(|| {
+        let actions = &texts.actions;
+        let mut buttons = vec![
+            Self::button("start-try-again", &actions.try_again, cx, |this, cx| {
+                this.start(StartRequest::Start, cx);
+            })
+            .primary(),
+        ];
+        if let Some(store) = failure.part.store() {
+            let label = &texts.fresh.of(store).action;
+            buttons.push(Self::button("start-fresh", label, cx, move |this, cx| {
+                this.confirm(Some(store), cx);
+            }));
+        }
+        // Another EVY is no fault to report.
+        if failure.part != StartPart::InUse {
             let label = if self.copied {
-                &texts.actions.copied
+                &actions.copied
             } else {
-                &texts.actions.copy
+                &actions.copy
             };
-            Button::new("start-copy")
-                .small()
-                .label(label.clone())
-                .on_click(cx.listener(|this, _, _, cx| this.copy_details(cx)))
-        });
-        let line = |id: &'static str, text: SharedString| {
-            div()
-                .id(id)
-                .test_support()
+            buttons.push(Self::button("start-copy", label, cx, Self::copy_details));
+        }
+        let title = texts.titles.of(failure.part).to_owned();
+        self.render_card(title, self.detail(failure), buttons)
+    }
+
+    /// Asks once more before the files of `store` are moved aside.
+    fn render_question(
+        &self,
+        store: StoreName,
+        failure: &StartFailure,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let texts = &self.settings.start;
+        let fresh = texts.fresh.of(store);
+        let file = (failure.path.as_ref()).and_then(|path| path.file_name());
+        let file = file.map_or_default(|name| name.to_string_lossy());
+        let effect = evy_contracts::fill(&fresh.effect, &[("file", &file)]);
+        let buttons = vec![
+            Self::button("start-fresh-confirm", &fresh.action, cx, move |this, cx| {
+                this.start(StartRequest::StartFresh(store), cx);
+            })
+            .danger(),
+            Self::button(
+                "start-fresh-cancel",
+                &texts.actions.cancel,
+                cx,
+                |this, cx| {
+                    this.confirm(None, cx);
+                },
+            ),
+        ];
+        self.render_card(fresh.question.clone(), Some(effect), buttons)
+    }
+
+    fn button(
+        id: &'static str,
+        label: &str,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Button {
+        (Button::new(id).small().label(label.to_owned()))
+            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+    }
+
+    fn render_card(
+        &self,
+        title: String,
+        detail: Option<String>,
+        buttons: Vec<Button>,
+    ) -> impl IntoElement + use<> {
+        let t = &self.settings.theme;
+        let line = |id: &'static str, text: String| {
+            let text = SharedString::from(text);
+            (div().id(id).test_support())
                 .aria_label(text.clone())
                 .child(text)
         };
@@ -434,20 +498,14 @@ impl StartView {
                         .text_size(t.text.message)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .when_some(self.detail(failure), |el, detail| {
+                .when_some(detail, |el, detail| {
                     el.child(
-                        line("start-detail", detail.into())
+                        line("start-detail", detail)
                             .text_size(t.text.normal)
                             .text_color(t.palette.secondary_foreground),
                     )
                 })
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(t.spacing.md)
-                        .child(try_again)
-                        .children(copy),
-                ),
+                .child(h_flex().flex_wrap().gap(t.spacing.md).children(buttons)),
         )
     }
 
@@ -462,7 +520,10 @@ impl StartView {
                 } else {
                     &texts.not_started
                 },
-                self.render_failure(failure, cx).into_any_element(),
+                match self.confirming {
+                    Some(store) => (self.render_question(store, failure, cx)).into_any_element(),
+                    None => self.render_failure(failure, cx).into_any_element(),
+                },
             ),
             Shown::Opening | Shown::App { .. } => (
                 &texts.opening,

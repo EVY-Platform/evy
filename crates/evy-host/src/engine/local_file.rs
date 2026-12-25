@@ -106,6 +106,10 @@ impl LocalFile {
         self.change(|content| *content.stores.get_mut(store) = Some(made))
     }
 
+    pub(super) fn forget_set_up(&self, store: StoreName) -> Result<()> {
+        self.change(|content| *content.stores.get_mut(store) = None)
+    }
+
     pub(super) fn drafts(&self) -> Vec<Draft> {
         self.lock().drafts.clone()
     }

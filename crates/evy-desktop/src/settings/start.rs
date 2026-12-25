@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use evy_contracts::placeholders;
-use evy_host::api::StartPart;
+use evy_host::api::{StartPart, StoreName};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -26,6 +26,34 @@ pub struct StartSettings {
     /// `{path}`, for the data folder and what is in it.
     pub folder: String,
     pub actions: StartActions,
+    pub fresh: FreshStarts,
+}
+
+/// Starting without a store that does not open.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreshStarts {
+    pub chat: FreshStart,
+    pub permissions: FreshStart,
+}
+
+impl FreshStarts {
+    pub fn of(&self, store: StoreName) -> &FreshStart {
+        match store {
+            StoreName::Chat => &self.chat,
+            StoreName::Permissions => &self.permissions,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreshStart {
+    /// The button, which asks first, and the one that does it.
+    pub action: String,
+    pub question: String,
+    /// `{file}`: the name of the file that is moved aside.
+    pub effect: String,
 }
 
 /// The first line of the start screen, by the part that failed.
@@ -49,6 +77,7 @@ pub struct StartActions {
     pub copy: String,
     /// The same button, once it copied.
     pub copied: String,
+    pub cancel: String,
 }
 
 impl StartTitles {
@@ -72,7 +101,7 @@ impl StartSettings {
             !self.save_draft_after.is_zero(),
             "the start save draft delay must be positive"
         );
-        let (titles, actions) = (&self.titles, &self.actions);
+        let (titles, actions, fresh) = (&self.titles, &self.actions, &self.fresh);
         for (what, text) in [
             ("opening", &self.opening),
             ("not started", &self.not_started),
@@ -88,11 +117,21 @@ impl StartSettings {
             ("action try again", &actions.try_again),
             ("action copy", &actions.copy),
             ("action copied", &actions.copied),
+            ("action cancel", &actions.cancel),
+            ("new chat history action", &fresh.chat.action),
+            ("new chat history question", &fresh.chat.question),
+            ("no permissions action", &fresh.permissions.action),
+            ("no permissions question", &fresh.permissions.question),
         ] {
             ensure!(!text.is_empty(), "the start {what} text is empty");
         }
-        for (what, template) in [("file", &self.file), ("folder", &self.folder)] {
-            placeholders(template, &["path"]).with_context(|| format!("the start {what} text"))?;
+        for (what, template, name) in [
+            ("file", &self.file, "path"),
+            ("folder", &self.folder, "path"),
+            ("new chat history effect", &fresh.chat.effect, "file"),
+            ("no permissions effect", &fresh.permissions.effect, "file"),
+        ] {
+            placeholders(template, &[name]).with_context(|| format!("the start {what} text"))?;
         }
         Ok(())
     }

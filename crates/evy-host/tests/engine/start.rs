@@ -1,12 +1,11 @@
 //! What stops EVY from starting, what it says, and the task that starts it for the window.
 
-use evy_host::api::{Draft, StartPart, StartRequest};
-use evy_host::engine::EngineHandle;
+use evy_host::api::{Draft, StartPart, StartRequest, StoreName};
 
 use super::*;
 
 /// The window's ends of a starter whose parts are fakes.
-struct Window {
+pub(super) struct Window {
     requests: mpsc::UnboundedSender<StartRequest>,
     results: mpsc::UnboundedReceiver<Result<(EngineHandle, Observed), StartFailure>>,
     drafts: watch::Receiver<Vec<Draft>>,
@@ -14,20 +13,25 @@ struct Window {
 
 impl Window {
     fn open(fixture: &HostFixture) -> Window {
-        let dir = fixture.dir.clone();
-        Self::with_config(fixture, move || {
+        Self::offline(&fixture.dir, &fixture.fakes)
+    }
+
+    pub(super) fn offline(dir: &Path, fakes: &Fakes) -> Window {
+        let dir = dir.to_owned();
+        Self::with_config(fakes, move || {
             Ok(HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir)))
         })
     }
 
     fn with_config(
-        fixture: &HostFixture,
+        fakes: &Fakes,
         config: impl Fn() -> anyhow::Result<HostConfig> + Send + 'static,
     ) -> Window {
-        let fakes = fixture.fakes.clone();
+        let fakes = fakes.clone();
         let (requests, results, drafts) = Engine::starter_with(config, move |_| {
             let model = Arc::new(NoopModelManager::new());
             EngineParts::new(fakes.adapters(), model, SyncConfig::disabled())
+                .with_page_script(scripted_pages().0)
         });
         Window {
             requests,
@@ -36,7 +40,15 @@ impl Window {
         }
     }
 
-    fn ask(&self, request: StartRequest) {
+    /// The host of the next result, once it is ready. Its clock is the system's.
+    pub(super) async fn host(&mut self) -> Host {
+        let started = self.result().await.expect("EVY starts");
+        let mut host = Host::of(started, Clock::manual().1);
+        host.wait_ready(RuntimeKind::Pi).await;
+        host
+    }
+
+    pub(super) fn ask(&self, request: StartRequest) {
         self.requests.send(request).expect("the starter is gone");
     }
 
@@ -77,7 +89,7 @@ async fn the_starter_returns_before_anything_is_opened() {
     let (go, held) = std::sync::mpsc::channel::<()>();
     let (reached, mut reads) = mpsc::unbounded_channel();
     let dir = fixture.dir.clone();
-    let mut window = Window::with_config(&fixture, move || {
+    let mut window = Window::with_config(&fixture.fakes, move || {
         reached.send(())?;
         held.recv()?;
         Ok(HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir)))
@@ -96,7 +108,7 @@ async fn the_starter_returns_before_anything_is_opened() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_that_do_not_resolve_create_nothing() {
     let fixture = HostFixture::new();
-    let mut window = Window::with_config(&fixture, || anyhow::bail!("no such setting"));
+    let mut window = Window::with_config(&fixture.fakes, || anyhow::bail!("no such setting"));
     window.ask(StartRequest::Start);
     let failure = window.failure().await;
     assert_eq!(failure.part, StartPart::Settings);
@@ -484,4 +496,135 @@ async fn a_permission_store_with_another_schema_is_refused() {
     assert_eq!(refused.part, StartPart::PermissionStore);
     assert!(refused.error.contains("schema"), "{refused}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// Every file of `folder` whose name starts with `name`, by its name, with what it holds.
+fn files_of(folder: &Path, name: &str) -> BTreeMap<String, Vec<u8>> {
+    (std::fs::read_dir(folder).unwrap())
+        .map(|entry| entry.unwrap())
+        .map(|entry| (entry.file_name().into_string().unwrap(), entry.path()))
+        .filter(|(file, _)| file.starts_with(name))
+        .map(|(file, path)| (file, std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// The store and SQLite's files beside it get the new name, byte for byte, and only that store is
+/// made again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starting_fresh_moves_the_files_aside_and_creates_the_store() {
+    for (store, part) in [
+        (StoreName::Chat, StartPart::ChatStore),
+        (StoreName::Permissions, StartPart::PermissionStore),
+    ] {
+        let fixture = HostFixture::new();
+        let chat = set_up(&fixture).await;
+        let path = store_file(&fixture, part);
+        std::fs::write(&path, WIRE.to_string()).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let folder = path.parent().unwrap();
+        for side in ["-wal", "-shm", "-journal"] {
+            std::fs::write(folder.join(format!("{name}{side}")), side).unwrap();
+        }
+        let before = files_of(folder, name);
+        assert_eq!(before.len(), 4);
+
+        let mut window = Window::open(&fixture);
+        window.ask(StartRequest::Start);
+        assert_eq!(window.failure().await.part, part);
+        let left = files_of(folder, name);
+        assert_eq!(left[name], before[name], "a failed start changes nothing");
+        window.ask(StartRequest::StartFresh(store));
+        let mut host = window.host().await;
+        let turns = host.turn_ids(&chat).len();
+        host.shutdown().await;
+        drop(host);
+
+        let moved = files_of(folder, &format!("{name}.broken-"));
+        let stamp = moved.keys().next().expect("a moved file").clone();
+        let expected: BTreeMap<String, Vec<u8>> = (left.into_iter())
+            .map(|(file, bytes)| (file.replacen(name, &stamp, 1), bytes))
+            .collect();
+        assert_eq!(moved, expected);
+        let kept = [turns, usize::try_from(grants(&fixture)).unwrap()];
+        let new = match store {
+            StoreName::Chat => [0, 1],
+            StoreName::Permissions => [1, 0],
+        };
+        assert_eq!(kept, new, "turns and permissions after {store:?}");
+        fixture.assert_intact();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_new_permission_store_carries_its_creation_time() {
+    let fixture = HostFixture::new();
+    set_up(&fixture).await;
+    let [chat, first] = STORES.map(|part| recorded(&fixture, part).unwrap());
+    let before = now_ms();
+    let mut window = Window::open(&fixture);
+    window.ask(StartRequest::StartFresh(StoreName::Permissions));
+    let mut host = window.host().await;
+    host.shutdown().await;
+    let made = recorded(&fixture, StartPart::PermissionStore).unwrap();
+    assert!(first < before);
+    assert!((before..=now_ms()).contains(&made));
+    assert_eq!(recorded(&fixture, StartPart::ChatStore), Some(chat));
+}
+
+/// A permission I saved is gone with the store: the same step asks me again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_no_saved_permissions_evy_asks_again() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let form = call("mail_send");
+    let waiting = hook.ask("first", form);
+    let access = host.questions(1).await;
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    host.answer(&action, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(hook.report(&reply).await.is_some());
+    host.wait_snap("saved grants", |s| s.grants.len() == 2)
+        .await;
+    host.stop(&chat).await;
+    host.shutdown().await;
+    drop(host);
+
+    let mut window = Window::open(&fixture);
+    window.ask(StartRequest::StartFresh(StoreName::Permissions));
+    let mut host = window.host().await;
+    assert!(host.snap().grants.is_empty());
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let waiting = hook.ask("again", form);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    host.stop(&chat).await;
+    host.shutdown().await;
+}
+
+/// My stops and drafts are in `local.json`, which a new chat history leaves alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_chat_history_keeps_a_stop() {
+    let fixture = HostFixture::new();
+    set_up(&fixture).await;
+    let mut local = local_file(&fixture);
+    local["holds"] = json!([{"tool": "ollama", "why": "stopped"}]);
+    let kept = draft(None, None, &FX.prompts.greeting);
+    local["drafts"] = json!([kept]);
+    let path = DataLayout::new(&fixture.dir).local_file();
+    std::fs::write(path, local.to_string()).unwrap();
+
+    let mut window = Window::open(&fixture);
+    window.ask(StartRequest::StartFresh(StoreName::Chat));
+    let started = window.result().await.expect("EVY starts");
+    let mut host = Host::of(started, Clock::manual().1);
+    host.wait_logged("ollama stays stopped").await;
+    let logged = |event: &&Event| matches!(event, Event::Log(_));
+    assert_eq!(host.seen.iter().filter(logged).count(), 2);
+    host.shutdown().await;
+    assert_eq!(local_file(&fixture)["holds"], local["holds"]);
+    window.saved(&[kept]).await;
 }

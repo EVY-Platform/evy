@@ -7,7 +7,8 @@ use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::desktop;
 use evy_desktop::start_view::{StartView, StarterEnds};
 use evy_host::api::{
-    Command, Draft, Event, PromptRefusal, StartFailure, StartPart, StartRequest, WaitingPrompt,
+    Command, Draft, Event, PromptRefusal, StartFailure, StartPart, StartRequest, StoreName,
+    WaitingPrompt,
 };
 use evy_host::engine::EngineHandle;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -164,6 +165,36 @@ fn a_start_failure_shows_one_message_and_try_again(cx: &mut TestAppContext) {
         assert!(!has(cx, "start-failure"), "a new try is under way");
         assert_eq!(typed(&view, cx), "Book the ferry");
     }
+}
+
+/// Each store that does not open offers to start without it, asks once more, and says what I lose.
+#[gpui::test]
+fn each_store_has_its_own_start_fresh_button(cx: &mut TestAppContext) {
+    let (_view, cx, mut starter) = open(cx);
+    let texts = &desktop().start;
+    for (part, store) in [
+        (StartPart::ChatStore, StoreName::Chat),
+        (StartPart::PermissionStore, StoreName::Permissions),
+    ] {
+        let fresh = texts.fresh.of(store);
+        starter.fail(cx, failure(part));
+        assert_eq!(label(cx, "start-fresh").as_ref(), Some(&fresh.action));
+        click(cx, "start-fresh");
+        assert!(starter.asked().is_empty(), "it asks first");
+        assert_eq!(label(cx, "start-title").as_ref(), Some(&fresh.question));
+        let effect = fresh.effect.replace("{file}", "store");
+        assert_eq!(label(cx, "start-detail"), Some(effect));
+        click(cx, "start-fresh-cancel");
+        assert_eq!(
+            label(cx, "start-title").as_deref(),
+            Some(texts.titles.of(part))
+        );
+        click(cx, "start-fresh");
+        click(cx, "start-fresh-confirm");
+        assert_eq!(starter.asked(), [StartRequest::StartFresh(store)]);
+    }
+    starter.fail(cx, failure(StartPart::DataFolder));
+    assert!(!has(cx, "start-fresh"), "I must not lose the folder");
 }
 
 #[gpui::test]
