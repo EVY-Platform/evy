@@ -1,5 +1,7 @@
-//! Every text of the window while EVY has not started: the `start` section of `config/desktop.json`.
+//! The window while EVY has not started, and the drafts it saves: the `start` section of `config/desktop.json`.
 //! Templates name their placeholders in braces.
+
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use evy_contracts::placeholders;
@@ -9,10 +11,15 @@ use serde::Deserialize;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartSettings {
+    /// How long I have not typed when what is in the box is saved.
+    #[serde(rename = "save_draft_after_ms", deserialize_with = "super::millis")]
+    pub save_draft_after: Duration,
     /// Why I cannot send while EVY opens.
     pub opening: String,
     /// Why I cannot send while the start screen is up.
     pub not_started: String,
+    /// The same, when drafts cannot be saved either.
+    pub not_saved: String,
     pub titles: StartTitles,
     /// `{path}`, for a part that is a file.
     pub file: String,
@@ -61,10 +68,15 @@ impl StartTitles {
 
 impl StartSettings {
     pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.save_draft_after.is_zero(),
+            "the start save draft delay must be positive"
+        );
         let (titles, actions) = (&self.titles, &self.actions);
         for (what, text) in [
             ("opening", &self.opening),
             ("not started", &self.not_started),
+            ("not saved", &self.not_saved),
             ("settings title", &titles.settings),
             ("data folder title", &titles.data_folder),
             ("in use title", &titles.in_use),

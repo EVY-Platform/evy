@@ -4,8 +4,11 @@
 //! It talks to the starter through its channels ([`evy_host::engine::Engine::starter`]) and asks for
 //! the first try as it is built. The last result stands: a failure while EVY runs takes the
 //! [`AppView`] away again.
+//!
+//! It also keeps my drafts ([`Drafts`]): it saves the box when I stop typing, when a message comes
+//! back and when I quit, and fills it with what the last run left.
 
-use evy_host::api::{StartFailure, StartPart, StartRequest};
+use evy_host::api::{Draft, StartFailure, StartPart, StartRequest};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -20,26 +23,33 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::actions::{FitScreen, Quit, ToggleFullscreen};
 use crate::app_view::{AppView, ShutdownState};
+use crate::chat_view::{ChatEvent, ChatView};
 use crate::chrome::WindowChrome as _;
-use crate::settings::{DesktopSettings, current};
-use crate::{composer, window_title};
+use crate::drafts::{self, Drafts};
+use crate::settings::{DesktopSettings, current, desktop};
+use crate::{composer, gone, window_title};
 
 /// The window's ends of the starter's channels.
 #[derive(Debug)]
 pub struct StarterEnds {
     pub requests: mpsc::UnboundedSender<StartRequest>,
     pub results: mpsc::UnboundedReceiver<Result<EngineHandle, StartFailure>>,
+    pub drafts: watch::Receiver<Vec<Draft>>,
 }
 
 #[derive(Debug)]
 enum Shown {
     Opening,
     Failed(StartFailure),
-    App(Entity<AppView>),
+    App {
+        app: Entity<AppView>,
+        /// What its chat tells about my drafts.
+        _chat: Subscription,
+    },
 }
 
 #[derive(Debug)]
@@ -49,31 +59,50 @@ pub struct StartView {
     shown: Shown,
     /// The box while there is no [`AppView`], which has its own.
     composer: Entity<TextareaState>,
+    /// The chat the box belongs to, while there is no [`AppView`] (`None`: a new one).
+    chat: Option<String>,
+    drafts: Drafts,
+    /// Saves the box once I stopped typing.
+    saving: Option<Task<()>>,
+    /// I quit, and the drafts are being saved.
+    quitting: Option<Task<()>>,
     /// The details of the failure on screen are on the clipboard.
     copied: bool,
     focus_handle: FocusHandle,
-    _results: Task<()>,
+    _pumps: [Task<()>; 2],
     _subscriptions: Vec<Subscription>,
 }
 
 impl StartView {
     pub fn new(ends: StarterEnds, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let StarterEnds { requests, results } = ends;
+        let StarterEnds {
+            requests,
+            results,
+            drafts,
+        } = ends;
         let settings = current(cx);
         let composer = composer::input(settings, window, cx);
-        let subscriptions = vec![cx.subscribe(&composer, |_, _, event: &InputEvent, cx| {
+        let subscriptions = vec![cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.save_soon(cx);
                 cx.notify();
             }
         })];
         let view = StartView {
             settings,
-            requests,
             shown: Shown::Opening,
             composer,
+            chat: None,
+            saving: None,
+            quitting: None,
             copied: false,
             focus_handle: cx.focus_handle(),
-            _results: Self::pump_results(results, window, cx),
+            _pumps: [
+                Self::pump_results(results, window, cx),
+                Self::fill_box(drafts.clone(), window, cx),
+            ],
+            drafts: Drafts::new(requests.clone(), drafts),
+            requests,
             _subscriptions: subscriptions,
         };
         view.close_with_the_window(window, cx);
@@ -111,6 +140,80 @@ impl StartView {
         })
     }
 
+    /// Fills the box as soon as the drafts of the last run can be read.
+    fn fill_box(
+        mut drafts: watch::Receiver<Vec<Draft>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            if drafts.changed().await.is_err() {
+                return;
+            }
+            let read =
+                cx.update(|window, cx| this.update(cx, |view, cx| view.read_drafts(window, cx)));
+            if !matches!(read, Ok(Ok(()))) {
+                eprintln!("evy: the window closed before the drafts were read");
+            }
+        })
+    }
+
+    /// Puts the drafts of the last run in the box, before what I typed meanwhile.
+    fn read_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((chat, left)) = self.drafts.read() else {
+            return;
+        };
+        self.chat = chat;
+        self.put_in_box(&left, window, cx);
+        self.drafts.take_sent();
+        self.save_box(cx);
+    }
+
+    /// Puts `text` in the start view's box, before what is there.
+    fn put_in_box(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.composer.read(cx).value();
+        composer::set_text(&self.composer, drafts::join([text, &typed]), window, cx);
+    }
+
+    fn save_soon(&mut self, cx: &Context<Self>) {
+        let stopped = (cx.background_executor()).timer(self.settings.start.save_draft_after);
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            stopped.await;
+            gone::update(&this, cx, |view, cx| view.save_box(cx));
+        }));
+    }
+
+    /// Saves the box that is on screen.
+    fn save_box(&mut self, cx: &Context<Self>) {
+        self.saving = None;
+        let (chat, input) = match self.app() {
+            Some(app) => {
+                let chat = app.read(cx).chat().read(cx);
+                let open = chat.open_conversation().map(str::to_owned);
+                (open, chat.composer().clone())
+            }
+            None => (self.chat.clone(), self.composer.clone()),
+        };
+        let text = input.read(cx).value();
+        self.drafts.save_box(chat, &drafts::join([&*text]));
+    }
+
+    fn on_chat(&mut self, event: &ChatEvent, cx: &Context<Self>) {
+        match event {
+            ChatEvent::BoxChanged | ChatEvent::OpenChanged(_) => self.save_soon(cx),
+            // The message is a draft of its own before its text leaves the one of the box.
+            ChatEvent::Sent(prompt) => {
+                self.drafts.sent(prompt);
+                self.save_box(cx);
+            }
+            // The box may have the message back.
+            ChatEvent::Answered(id) => {
+                self.save_box(cx);
+                self.drafts.answered(id);
+            }
+        }
+    }
+
     fn show(
         &mut self,
         result: Result<EngineHandle, StartFailure>,
@@ -120,6 +223,8 @@ impl StartView {
         if self.closing(cx) {
             return;
         }
+        // The folder was opened before the result, whichever of the two is heard first.
+        self.read_drafts(window, cx);
         match result {
             Ok(handle) => self.show_app(handle, window, cx),
             Err(failure) => self.show_failure(failure, window, cx),
@@ -142,27 +247,40 @@ impl StartView {
         let app = cx.new(|cx| AppView::new(handle, window, cx));
         let typed = self.composer.read(cx).value();
         let chat = app.read(cx).chat().clone();
-        chat.update(cx, |chat, cx| chat.set_draft(&typed, window, cx));
-        self.shown = Shown::App(app);
+        chat.update(cx, |chat, cx| {
+            chat.open(self.chat.take(), window, cx);
+            chat.set_draft(&typed, window, cx);
+        });
+        let events = cx.subscribe(&chat, |this, _: Entity<ChatView>, event, cx| {
+            this.on_chat(event, cx);
+        });
+        self.shown = Shown::App { app, _chat: events };
         self.close_with_the_window(window, cx);
     }
 
     fn show_failure(&mut self, failure: StartFailure, window: &mut Window, cx: &mut Context<Self>) {
         eprintln!("evy: {:?}: {failure}", failure.part);
-        if let Shown::App(app) = &self.shown {
-            let typed = app.read(cx).chat().read(cx).composer().read(cx).value();
-            self.composer.update(cx, |state, cx| {
-                state.set_value(typed, window, cx);
-                state.focus(window, cx);
-            });
+        if let Shown::App { app, .. } = &self.shown {
+            let chat = app.read(cx).chat().read(cx);
+            self.chat = chat.open_conversation().map(str::to_owned);
+            let typed = chat.composer().read(cx).value();
+            // Nobody answers for a message on its way any more.
+            let text = drafts::join([&*self.drafts.take_sent(), &typed]);
+            composer::set_text(&self.composer, text, window, cx);
+            (self.composer).update(cx, |state, cx| state.focus(window, cx));
         }
+        let saves = !unsaved(&failure);
         self.shown = Shown::Failed(failure);
+        self.save_box(cx);
+        if self.quitting.is_some() && !saves {
+            self.finish_quit(cx);
+        }
     }
 
     /// The app, once EVY has started.
     pub fn app(&self) -> Option<&Entity<AppView>> {
         match &self.shown {
-            Shown::App(app) => Some(app),
+            Shown::App { app, .. } => Some(app),
             Shown::Opening | Shown::Failed(_) => None,
         }
     }
@@ -176,21 +294,59 @@ impl StartView {
         (self.app()).is_some_and(|app| app.read(cx).shutdown_state() != ShutdownState::Running)
     }
 
-    /// Closing the window quits, and is refused while EVY has something to finish first.
+    /// Closing the window quits, and is refused while there is something to finish first.
     fn close_with_the_window(&self, window: &Window, cx: &Context<Self>) {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |this, cx| {
                 this.begin_shutdown(cx);
-                (this.app())
-                    .is_none_or(|app| app.read(cx).shutdown_state() == ShutdownState::Finished)
+                match this.app() {
+                    Some(app) => app.read(cx).shutdown_state() == ShutdownState::Finished,
+                    None => this.quitting.is_none(),
+                }
             })
             .unwrap_or(true)
         });
     }
 
-    /// Stops EVY and quits, or quits at once when it has not started. Safe to call repeatedly.
+    /// Saves the drafts, stops EVY if it has started and quits. Safe to call repeatedly.
     pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) {
+        if self.quitting.is_some() {
+            return;
+        }
+        self.save_box(cx);
+        if self.nothing_to_save(cx) {
+            return self.finish_quit(cx);
+        }
+        let mut saved = self.drafts.saved.clone();
+        let cap = cx.background_executor().timer(desktop().shutdown.cap);
+        self.quitting = Some(cx.spawn(async move |this, cx| {
+            let all = async {
+                while saved.changed().await.is_ok() {
+                    let done = this.read_with(cx, Self::nothing_to_save);
+                    if done.unwrap_or(true) {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                () = all => {}
+                () = cap => {}
+            }
+            gone::update(&this, cx, Self::finish_quit);
+        }));
+    }
+
+    /// Whether every draft is saved, or none can be.
+    fn nothing_to_save(&self, cx: &gpui::App) -> bool {
+        if matches!(&self.shown, Shown::Failed(failure) if unsaved(failure)) {
+            return true;
+        }
+        (self.drafts.all_saved()).unwrap_or_else(|| self.composer.read(cx).value().is_empty())
+    }
+
+    fn finish_quit(&mut self, cx: &mut Context<Self>) {
         match self.app().cloned() {
             Some(app) => app.update(cx, AppView::begin_shutdown),
             None => cx.quit(),
@@ -301,10 +457,14 @@ impl StartView {
         let texts = &self.settings.start;
         let (hint, body) = match &self.shown {
             Shown::Failed(failure) => (
-                &texts.not_started,
+                if unsaved(failure) {
+                    &texts.not_saved
+                } else {
+                    &texts.not_started
+                },
                 self.render_failure(failure, cx).into_any_element(),
             ),
-            Shown::Opening | Shown::App(_) => (
+            Shown::Opening | Shown::App { .. } => (
                 &texts.opening,
                 composer::empty_chat(self.settings).into_any_element(),
             ),
@@ -344,6 +504,14 @@ impl StartView {
     }
 }
 
+/// Whether EVY has no data folder of its own after `failure`, so that it cannot save my drafts.
+fn unsaved(failure: &StartFailure) -> bool {
+    matches!(
+        failure.part,
+        StartPart::Settings | StartPart::DataFolder | StartPart::InUse
+    )
+}
+
 /// What **Copy the details** copies.
 fn details(failure: &StartFailure) -> String {
     let part = format!("{:?}", failure.part);
@@ -360,8 +528,16 @@ impl Focusable for StartView {
 impl Render for StartView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.settings.theme.palette;
-        if let Shown::App(app) = &self.shown {
-            return app.clone().into_any_element();
+        if let Shown::App { app, .. } = &self.shown {
+            // Before the app sees it: the drafts are saved first.
+            return div()
+                .size_full()
+                .capture_action(cx.listener(|this, _: &Quit, _, cx| {
+                    this.begin_shutdown(cx);
+                    cx.stop_propagation();
+                }))
+                .child(app.clone())
+                .into_any_element();
         }
         div()
             .id("start")

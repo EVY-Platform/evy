@@ -129,6 +129,8 @@ impl AppView {
                     let id = id.clone();
                     this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
                 }
+                // The window's root keeps the drafts.
+                ChatEvent::BoxChanged | ChatEvent::Sent(_) | ChatEvent::Answered(_) => {}
             }),
         ];
 

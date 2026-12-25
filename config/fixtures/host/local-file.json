@@ -1,0 +1,10 @@
+{
+  "file": {
+    "drafts": [
+      { "conversation": null, "id": null, "text": "Book the ferry" },
+      { "conversation": "c-41", "id": "m-7", "text": "and a cabin" }
+    ],
+    "holds": [{ "tool": "ollama", "why": "stopped" }]
+  },
+  "wrong": ["", "{", "[]", "{\"drafts\": []}", "{\"drafts\": \"none\", \"holds\": []}"]
+}

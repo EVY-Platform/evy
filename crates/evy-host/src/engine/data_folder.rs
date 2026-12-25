@@ -2,18 +2,31 @@
 
 use anyhow::{Context as _, Result};
 
-use crate::config::{DataLayout, HostConfig, HostLock};
+use super::local_file::LocalFile;
+use crate::config::{Component, DataLayout, HostConfig, HostLock};
+use crate::log::LogSink;
 
 /// The data folder while this process uses it. No other EVY opens it before every share is gone.
 pub(super) struct Folder {
+    pub(super) local: LocalFile,
     _lock: HostLock,
 }
 
 impl Folder {
     pub(super) fn take(layout: &DataLayout) -> Result<Folder> {
+        let lock = layout.lock()?;
         Ok(Folder {
-            _lock: layout.lock()?,
+            local: LocalFile::open(&layout.local_file())?,
+            _lock: lock,
         })
+    }
+
+    /// Says which stops of mine are still in force.
+    pub(super) fn log_holds(&self, log: &LogSink) {
+        for hold in self.local.holds() {
+            let text = format!("{} stays stopped: {}", hold.tool, hold.why);
+            log.info(Component::Engine, text);
+        }
     }
 }
 

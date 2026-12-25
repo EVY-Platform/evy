@@ -22,6 +22,7 @@ mod history;
 mod hooks;
 pub(crate) mod intent;
 mod launched;
+mod local_file;
 mod local_model;
 mod opening;
 pub(crate) mod operations;
@@ -366,6 +367,10 @@ impl Core {
                 self.selected
             ),
         );
+
+        if let Some(folder) = &self.folder {
+            folder.log_holds(&self.log);
+        }
 
         match SyncService::start(key, self.store.clone(), sync, self.log.clone()).await {
             Ok(sync) => {

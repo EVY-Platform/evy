@@ -103,6 +103,26 @@ pub enum Command {
 pub enum StartRequest {
     /// The first try, and every one after a failure. Not taken while EVY opens or runs.
     Start,
+    /// Taken at any time. An empty text removes the draft.
+    SaveDraft(Draft),
+}
+
+/// Something I wrote that EVY has not taken. It is kept in the data folder, outside the stores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    /// `None`: a new chat.
+    pub conversation: Option<String>,
+    /// `None`: the text in the box. Else the id of a message I sent, until EVY takes it.
+    pub id: Option<String>,
+    pub text: String,
+}
+
+impl Draft {
+    /// Whether both are the same place for a text, so that the later one replaces the other.
+    pub fn same_place(&self, other: &Draft) -> bool {
+        self.conversation == other.conversation && self.id == other.id
+    }
 }
 
 /// Why EVY did not start, or stopped while it ran: the part that failed, its file when it has one, and

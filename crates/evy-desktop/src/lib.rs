@@ -17,6 +17,7 @@ pub mod chat_view;
 mod chrome;
 mod composer;
 pub mod debug_panel;
+mod drafts;
 pub mod format;
 mod gone;
 mod history;

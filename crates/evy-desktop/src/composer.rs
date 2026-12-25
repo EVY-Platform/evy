@@ -38,6 +38,20 @@ pub(crate) fn input<V: 'static>(
     input
 }
 
+/// Puts `text` in the box `input`, with the cursor behind it, so that I can type on.
+pub(crate) fn set_text<V: 'static>(
+    input: &Entity<TextareaState>,
+    text: String,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    input.update(cx, |state, cx| {
+        let end = text.len();
+        state.set_value(text, window, cx);
+        state.set_selected_range(end..end, cx);
+    });
+}
+
 /// The box `input` with `hint` and the `controls` under it.
 pub(crate) fn frame<C: IntoIterator<Item = Button>>(
     settings: &DesktopSettings,

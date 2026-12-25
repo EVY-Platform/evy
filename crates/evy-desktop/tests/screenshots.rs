@@ -293,6 +293,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     let starter = StarterEnds {
         requests,
         results: starter_results,
+        drafts: watch::channel(Vec::new()).1,
     };
     results.send(Ok(handle)).expect("the window reads it");
     let opening = cx.update(|cx| {

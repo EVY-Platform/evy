@@ -111,8 +111,10 @@
     "new_chat_icon_size": 15
   },
   "start": {
+    "save_draft_after_ms": 400,
     "opening": "EVY is starting. You can send once it's done.",
     "not_started": "You can send once EVY has started.",
+    "not_saved": "You can send once EVY has started. Until then this text is not saved.",
     "titles": {
       "settings": "EVY cannot use its settings.",
       "data_folder": "EVY cannot use its data folder.",

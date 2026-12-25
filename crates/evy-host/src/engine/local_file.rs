@@ -1,0 +1,154 @@
+//! `local.json`: what EVY keeps on this computer outside its stores, so that it can be read before
+//! they open and outlives them. It is written whole, all or nothing, under the data folder's lock.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::api::Draft;
+use crate::disk::write_atomic_private;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    drafts: Vec<Draft>,
+    holds: Vec<Hold>,
+}
+
+/// A stop of mine that is still in force: EVY does not start this tool by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Hold {
+    pub(super) tool: String,
+    pub(super) why: String,
+}
+
+#[derive(Debug)]
+pub(super) struct LocalFile {
+    path: PathBuf,
+    /// As the file has it.
+    content: Mutex<Content>,
+}
+
+impl LocalFile {
+    /// Reads the file at `path`. A missing one is new, and is written with the first change.
+    pub(super) fn open(path: &Path) -> Result<LocalFile> {
+        let content = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(LocalFile {
+            path: path.to_owned(),
+            content: Mutex::new(content),
+        })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Content> {
+        self.content.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes `change` and writes the file. What could not be written has not changed.
+    fn change(&self, change: impl FnOnce(&mut Content)) -> Result<()> {
+        let mut content = self.lock();
+        let mut next = content.clone();
+        change(&mut next);
+        if next == *content {
+            return Ok(());
+        }
+        write_atomic_private(&self.path, &serde_json::to_vec_pretty(&next)?)?;
+        *content = next;
+        Ok(())
+    }
+
+    pub(super) fn drafts(&self) -> Vec<Draft> {
+        self.lock().drafts.clone()
+    }
+
+    /// Each of `drafts` replaces the one in its place. One without a text only removes it.
+    pub(super) fn save_drafts(&self, drafts: &[Draft]) -> Result<()> {
+        self.change(|content| {
+            for draft in drafts {
+                let place = (content.drafts.iter()).position(|saved| saved.same_place(draft));
+                match (place, draft.text.is_empty()) {
+                    (Some(at), true) => drop(content.drafts.remove(at)),
+                    (Some(at), false) => content.drafts[at] = draft.clone(),
+                    (None, true) => {}
+                    (None, false) => content.drafts.push(draft.clone()),
+                }
+            }
+        })
+    }
+
+    pub(super) fn holds(&self) -> Vec<Hold> {
+        self.lock().holds.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/local-file.json"
+        ))
+        .unwrap()
+    }
+
+    fn draft(text: &str) -> Draft {
+        Draft {
+            conversation: None,
+            id: None,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn it_reads_and_writes_the_documented_shape() {
+        let written = fixture()["file"].clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("local.json");
+        std::fs::write(&path, written.to_string()).unwrap();
+        let file = LocalFile::open(&path).unwrap();
+        assert_eq!(file.holds()[0].tool, written["holds"][0]["tool"]);
+        file.save_drafts(&[draft("other"), draft("")]).unwrap();
+
+        let mut left = written;
+        left["drafts"].as_array_mut().unwrap().remove(0);
+        let read: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(read, left);
+    }
+
+    #[test]
+    fn another_shape_is_refused_and_left_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("local.json");
+        for wrong in fixture()["wrong"].as_array().unwrap() {
+            let text = wrong.as_str().unwrap();
+            std::fs::write(&path, text).unwrap();
+            let error = LocalFile::open(&path).unwrap_err();
+            assert!(format!("{error:#}").contains("local.json"), "{error:#}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_written_is_not_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("local.json");
+        let file = LocalFile::open(&path).unwrap();
+        file.save_drafts(&[draft("kept")]).unwrap();
+        crate::disk::block_atomic_write(&path);
+        assert!(file.save_drafts(&[draft("lost")]).is_err());
+        assert_eq!(file.drafts(), [draft("kept")]);
+    }
+}

@@ -9,7 +9,7 @@ use std::any::Any;
 use std::fs::OpenOptions;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::runtime_names::RuntimeKind;
@@ -28,7 +28,9 @@ use super::supervise::Runtime;
 use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
 use super::{Core, Engine, EngineHandle, approval, panic_message};
-use crate::api::{Commands, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest};
+use crate::api::{
+    Commands, Draft, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest,
+};
 use crate::channel;
 use crate::config::{Component, HostConfig, InUse, host_id as host_id_of};
 use crate::deps;
@@ -40,8 +42,13 @@ use crate::runtime::profiles;
 use crate::store::{Store, settings_keys};
 use crate::tools::ToolServer;
 
-/// The results of a starter, in order. The last one is the state of EVY.
-type StartResults<H = EngineHandle> = mpsc::UnboundedReceiver<Result<H, StartFailure>>;
+/// The window's ends of a starter: its requests, their results in order, of which the last one is the
+/// state of EVY, and the drafts in the data folder.
+type StarterEnds<H> = (
+    mpsc::UnboundedSender<StartRequest>,
+    mpsc::UnboundedReceiver<Result<H, StartFailure>>,
+    watch::Receiver<Vec<Draft>>,
+);
 
 impl Engine {
     /// Spawns the task that opens EVY when it is asked to, and returns before anything is read or
@@ -49,7 +56,7 @@ impl Engine {
     /// tokio runtime.
     pub fn starter(
         config: impl Fn() -> Result<HostConfig> + Send + 'static,
-    ) -> (mpsc::UnboundedSender<StartRequest>, StartResults) {
+    ) -> StarterEnds<EngineHandle> {
         spawn_starter(
             config,
             |config, tools, store| Ok((EngineParts::real(config, tools, store)?, ())),
@@ -63,10 +70,7 @@ impl Engine {
     pub fn starter_with(
         config: impl Fn() -> Result<HostConfig> + Send + 'static,
         make_parts: impl Fn(&HostConfig) -> EngineParts + Send + 'static,
-    ) -> (
-        mpsc::UnboundedSender<StartRequest>,
-        StartResults<(EngineHandle, Observed)>,
-    ) {
+    ) -> StarterEnds<(EngineHandle, Observed)> {
         let observe = move |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
             Ok(observe(make_parts(config), tools, store))
         };
@@ -166,10 +170,46 @@ struct Opened<T> {
     ended: oneshot::Receiver<()>,
 }
 
-/// One attempt, on a blocking thread. It keeps the data folder in its first argument.
-type Attempt<H> = Box<dyn FnMut(&mut Option<Arc<Folder>>) -> Attempted<H> + Send>;
-/// The attempt back, with the data folder if it is held, and what came of it.
-type Made<H> = (Attempt<H>, Option<Arc<Folder>>, Attempted<H>);
+/// What the starter keeps between attempts.
+struct Kept {
+    /// From the first attempt that takes it, until the starter ends.
+    folder: Mutex<Option<Arc<Folder>>>,
+    /// Drafts that are not in the local file, because there is none yet or it cannot be written.
+    unsaved: Mutex<Vec<Draft>>,
+    /// The drafts in the local file.
+    saved: watch::Sender<Vec<Draft>>,
+}
+
+impl Kept {
+    fn folder(&self) -> Option<Arc<Folder>> {
+        (self.folder.lock().unwrap_or_else(PoisonError::into_inner)).clone()
+    }
+
+    fn keep(&self, folder: Arc<Folder>) {
+        *(self.folder.lock().unwrap_or_else(PoisonError::into_inner)) = Some(folder);
+    }
+
+    /// Saves `draft`, if any, with those that could not be saved before, and shows what is saved.
+    /// Without a data folder they all wait here for one.
+    fn save(&self, draft: Option<Draft>) -> Result<(), StartFailure> {
+        // Held over the write: a later draft for the same place must be written later.
+        let mut unsaved = (self.unsaved.lock()).unwrap_or_else(PoisonError::into_inner);
+        unsaved.extend(draft);
+        let Some(folder) = self.folder() else {
+            return Ok(());
+        };
+        let local = &folder.local;
+        (local.save_drafts(&unsaved)).map_err(failed_at(StartPart::DataFolder, local.path()))?;
+        unsaved.clear();
+        self.saved.send_replace(local.drafts());
+        Ok(())
+    }
+}
+
+/// One attempt, made on a blocking thread.
+type Attempt<H> = Box<dyn FnMut(&Kept) -> Attempted<H> + Send>;
+/// The attempt back, and what came of it.
+type Made<H> = (Attempt<H>, Attempted<H>);
 type Attempted<H> = Result<(H, oneshot::Receiver<()>), StartFailure>;
 
 fn spawn_starter<T: 'static, H: Send + 'static>(
@@ -178,24 +218,31 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
     + Send
     + 'static,
     hand_over: impl Fn(EngineHandle, T) -> H + Send + 'static,
-) -> (mpsc::UnboundedSender<StartRequest>, StartResults<H>) {
+) -> StarterEnds<H> {
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let (results, results_rx) = mpsc::unbounded_channel();
-    let attempt: Attempt<H> = Box::new(move |folder| {
+    let (saved, drafts) = watch::channel(Vec::new());
+    let attempt: Attempt<H> = Box::new(move |kept| {
         let config = config().map_err(failed(StartPart::Settings))?;
-        let (config, held) = begin(config, folder.clone())?;
-        *folder = Some(held.clone());
-        let opened = open(config, held, &make_parts)?;
+        let (config, folder) = begin(config, kept.folder())?;
+        kept.keep(folder.clone());
+        kept.save(None)?;
+        let opened = open(config, folder, &make_parts)?;
         Ok((hand_over(opened.handle, opened.extra), opened.ended))
     });
+    let kept = Kept {
+        folder: Mutex::default(),
+        unsaved: Mutex::default(),
+        saved,
+    };
     let starter = Starter {
         requests,
         results,
         step: Step::Idle(attempt),
-        folder: None,
+        kept: Arc::new(kept),
     };
     tokio::spawn(starter.run());
-    (requests_tx, results_rx)
+    (requests_tx, results_rx, drafts)
 }
 
 /// The task behind [`Engine::starter`].
@@ -203,8 +250,7 @@ struct Starter<H> {
     requests: mpsc::UnboundedReceiver<StartRequest>,
     results: mpsc::UnboundedSender<Result<H, StartFailure>>,
     step: Step<H>,
-    /// From the first attempt that takes it, until this task ends.
-    folder: Option<Arc<Folder>>,
+    kept: Arc<Kept>,
 }
 
 enum Step<H> {
@@ -224,9 +270,14 @@ impl<H: Send + 'static> Starter<H> {
             tokio::select! {
                 request = self.requests.recv(), if window => match request {
                     Some(StartRequest::Start) => self.start(),
+                    Some(StartRequest::SaveDraft(draft)) => self.save(draft).await,
                     None => window = false,
                 },
-                () = Self::moved(&mut self.step, &mut self.folder, &self.results) => {}
+                moved = Self::moved(&mut self.step) => {
+                    if let Some(result) = moved {
+                        channel::tell(&self.results, result);
+                    }
+                }
             }
         }
     }
@@ -234,37 +285,42 @@ impl<H: Send + 'static> Starter<H> {
     fn start(&mut self) {
         self.step = match std::mem::replace(&mut self.step, Step::Broken) {
             Step::Idle(mut attempt) => {
-                let mut folder = self.folder.clone();
+                let kept = self.kept.clone();
                 Step::Opening(tokio::task::spawn_blocking(move || {
-                    let made = catch_unwind(AssertUnwindSafe(|| attempt(&mut folder)));
+                    let made = catch_unwind(AssertUnwindSafe(|| attempt(&kept)));
                     let made = made.unwrap_or_else(|panic| Err(panicked(panic.as_ref())));
-                    (attempt, folder, made)
+                    (attempt, made)
                 }))
             }
             busy => busy,
         };
     }
 
-    /// Waits for the attempt to end, or for the engine it started, and says what came of it.
-    async fn moved(
-        step: &mut Step<H>,
-        folder: &mut Option<Arc<Folder>>,
-        results: &mpsc::UnboundedSender<Result<H, StartFailure>>,
-    ) {
-        let failure = match step {
+    async fn save(&mut self, draft: Draft) {
+        let kept = self.kept.clone();
+        let saved = tokio::task::spawn_blocking(move || kept.save(Some(draft))).await;
+        let saved = saved.unwrap_or_else(|e| Err(StartFailure::new(StartPart::Host, &e.into())));
+        if let Err(failure) = saved {
+            channel::tell(&self.results, Err(failure));
+        }
+    }
+
+    /// Waits for the attempt to end, or for the engine it started. `None`: it stopped as it was asked to.
+    async fn moved(step: &mut Step<H>) -> Option<Result<H, StartFailure>> {
+        match step {
             Step::Idle(_) | Step::Broken => std::future::pending().await,
             Step::Opening(work) => match work.await {
-                Ok((attempt, held, Ok((handle, ended)))) => {
-                    (*step, *folder) = (Step::Running(attempt, ended), held);
-                    return channel::tell(results, Ok(handle));
+                Ok((attempt, Ok((handle, ended)))) => {
+                    *step = Step::Running(attempt, ended);
+                    Some(Ok(handle))
                 }
-                Ok((attempt, held, Err(failure))) => {
-                    (*step, *folder) = (Step::Idle(attempt), held);
-                    failure
+                Ok((attempt, Err(failure))) => {
+                    *step = Step::Idle(attempt);
+                    Some(Err(failure))
                 }
                 Err(e) => {
                     *step = Step::Broken;
-                    StartFailure::new(StartPart::Host, &e.into())
+                    Some(Err(StartFailure::new(StartPart::Host, &e.into())))
                 }
             },
             Step::Running(_, ended) => {
@@ -273,15 +329,12 @@ impl<H: Send + 'static> Starter<H> {
                     *step = Step::Idle(attempt);
                 }
                 if said.is_ok() {
-                    return;
+                    return None;
                 }
-                StartFailure::new(
-                    StartPart::Host,
-                    &anyhow!("the engine ended without saying why"),
-                )
+                let error = anyhow!("the engine ended without saying why");
+                Some(Err(StartFailure::new(StartPart::Host, &error)))
             }
-        };
-        channel::tell(results, Err(failure));
+        }
     }
 }
 

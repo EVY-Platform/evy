@@ -17,6 +17,7 @@ struct LayoutNames {
     lock: &'static str,
     secret_key: &'static str,
     db: &'static str,
+    local_file: &'static str,
     sync_addr: &'static str,
     logs: &'static str,
     host_log: &'static str,
@@ -37,6 +38,7 @@ static LAYOUT: LayoutNames = LayoutNames {
     lock: "host.lock",
     secret_key: "secret.key",
     db: "evy.db",
+    local_file: "local.json",
     sync_addr: "sync.addr",
     logs: "logs",
     host_log: "host.log",
@@ -59,6 +61,7 @@ static LAYOUT: LayoutNames = LayoutNames {
 /// host.lock                     single-process lock
 /// secret.key                    Iroh secret key, 32 raw bytes hex-encoded, mode 0600
 /// evy.db                        SQLite
+/// local.json                    what must be readable without the stores: my drafts and my stops
 /// sync.addr                     bound sync socket addresses (written by the engine)
 /// logs/host.log                 engine log
 /// logs/ollama.log               output of an `ollama serve` this host spawned
@@ -109,6 +112,11 @@ impl DataLayout {
 
     pub fn db(&self) -> PathBuf {
         self.root.join(LAYOUT.db)
+    }
+
+    /// `local.json`: read and written while the lock is held.
+    pub fn local_file(&self) -> PathBuf {
+        self.root.join(LAYOUT.local_file)
     }
 
     pub fn sync_addr(&self) -> PathBuf {

@@ -57,6 +57,10 @@ use crate::settings::{DesktopSettings, current};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatEvent {
     OpenChanged(Option<String>),
+    BoxChanged,
+    Sent(WaitingPrompt),
+    /// EVY took the message with this id, or gave it back. Can come more than once.
+    Answered(String),
 }
 
 /// Whether anything still answers this view.
@@ -137,7 +141,10 @@ impl ChatView {
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send_from_composer(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    cx.emit(ChatEvent::BoxChanged);
+                    cx.notify();
+                }
                 _ => {}
             },
         )];
@@ -186,7 +193,7 @@ impl ChatView {
 
     /// Puts `text` in the box, as if I had typed it.
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        (self.composer).update(cx, |state, cx| state.set_value(text, window, cx));
+        composer::set_text(&self.composer, text.to_owned(), window, cx);
         cx.notify();
     }
 
@@ -284,6 +291,11 @@ impl ChatView {
             .map(peer_name));
         let line_changed = snapshot.waiting != self.snapshot.waiting
             || snapshot.active_turn != self.snapshot.active_turn;
+        if line_changed {
+            for prompt in &snapshot.waiting {
+                cx.emit(ChatEvent::Answered(prompt.message_id.clone()));
+            }
+        }
         self.follow_line(snapshot);
         if host_changed || names_changed {
             self.rebuild_rows(cx);
@@ -374,6 +386,9 @@ impl ChatView {
                     tools: Vec::new(),
                     steering: Vec::new(),
                 };
+                if let Some(id) = message_id {
+                    cx.emit(ChatEvent::Answered(id.clone()));
+                }
                 self.start_reply(reply, cx);
             }
             Event::ToolActivity {
@@ -490,13 +505,18 @@ impl ChatView {
         }
         let prompt = WaitingPrompt::new(self.open.clone(), text);
         let new_chat = (self.open.is_none()).then(|| prompt.conversation_id.clone());
-        if self.commands.send(Command::SendPrompt(prompt)).is_err() {
+        if self
+            .commands
+            .send(Command::SendPrompt(prompt.clone()))
+            .is_err()
+        {
             self.notice = Some(not_sent("EVY is not running."));
             cx.notify();
             return;
         }
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.emit(ChatEvent::Sent(prompt));
         self.notice = None;
         if new_chat.is_some() {
             self.select(new_chat, cx);

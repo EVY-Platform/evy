@@ -121,7 +121,7 @@ fn run(cli: &Cli) -> Result<()> {
         .build()
         .context("cannot start the async runtime")?;
 
-    let (requests, results) = {
+    let (requests, results, drafts) = {
         let _enter = runtime.enter();
         let cli = cli.clone();
         Engine::starter(move || cli.resolve())
@@ -136,7 +136,11 @@ fn run(cli: &Cli) -> Result<()> {
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
             evy_desktop::init(cx);
-            let starter = StarterEnds { requests, results };
+            let starter = StarterEnds {
+                requests,
+                results,
+                drafts,
+            };
             let opening = evy_desktop::open_main_window(starter, name.as_deref(), fullscreen, cx);
             cx.spawn(async move |cx| {
                 let view = match opening.await {

@@ -32,6 +32,7 @@ struct LayoutPaths {
     lock_file: PathBuf,
     secret_key: PathBuf,
     db: PathBuf,
+    local_file: PathBuf,
     sync_addr: PathBuf,
     host_log: PathBuf,
     ollama_log: PathBuf,
@@ -82,6 +83,7 @@ fn layout_paths() {
     assert_eq!(l.lock_file(), want.lock_file);
     assert_eq!(l.secret_key(), want.secret_key);
     assert_eq!(l.db(), want.db);
+    assert_eq!(l.local_file(), want.local_file);
     assert_eq!(l.sync_addr(), want.sync_addr);
     assert_eq!(l.host_log(), want.host_log);
     assert_eq!(l.ollama_log(), want.ollama_log);
