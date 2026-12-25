@@ -785,6 +785,27 @@
     "expected": "A=1\nURL=new\nB=2\nAUTH=Bearer new\nC=3"
   },
   {
+    "name": "lines that name a value of EVY's and do not set it, before a last line that does",
+    "mine": "# URL=old\n#AUTH=old\nMINE=URL=1 # AUTH=2\nQUOTED='AUTH=3'\nexportURL=4\nURL=old",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "# URL=old\n#AUTH=old\nMINE=URL=1 # AUTH=2\nQUOTED='AUTH=3'\nexportURL=4\nURL=new\nAUTH=Bearer new\n"
+  },
+  {
     "name": "a second line for a name of EVY's, which Hermes would read",
     "mine": "URL=old\nexport URL=mine\n 'URL' = mine\nexport AUTH=mine",
     "evys": "URL=new\nAUTH=Bearer new\n",
