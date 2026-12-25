@@ -47,6 +47,10 @@ pub(crate) struct Installed(pub(crate) &'static DesktopSettings);
 
 impl Global for Installed {}
 
+pub fn window_title(name: &str) -> String {
+    desktop().window.title_format.replace("{name}", name)
+}
+
 pub fn current(cx: &App) -> &'static DesktopSettings {
     cx.try_global::<Installed>()
         .map_or_else(desktop, |installed| installed.0)

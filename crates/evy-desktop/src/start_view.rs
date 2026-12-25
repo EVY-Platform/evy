@@ -32,8 +32,8 @@ use crate::app_view::{AppView, ShutdownState};
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::chrome::WindowChrome as _;
 use crate::drafts::{self, Drafts};
-use crate::settings::{DesktopSettings, current, desktop};
-use crate::{composer, gone, window_title};
+use crate::settings::{DesktopSettings, current, desktop, window_title};
+use crate::{composer, gone};
 
 /// The window's ends of the starter's channels.
 #[derive(Debug)]

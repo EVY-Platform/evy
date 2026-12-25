@@ -39,6 +39,7 @@ use crate::actions::{
     FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen, ToggleToolsPanel,
 };
 use crate::settings::AppAction;
+pub use crate::settings::window_title;
 use crate::start_view::{StartView, StarterEnds};
 
 /// Initialize gpui-kit, the theme, key bindings and the app menu from the packaged desktop
@@ -94,13 +95,6 @@ fn menu_item(label: String, action: AppAction) -> MenuItem {
         AppAction::FitScreen => MenuItem::action(label, FitScreen),
         AppAction::NewChat => MenuItem::action(label, NewChat),
     }
-}
-
-pub fn window_title(name: &str) -> String {
-    settings::desktop()
-        .window
-        .title_format
-        .replace("{name}", name)
 }
 
 /// Offset from the centred position so two instances on one Mac do not open on top of each

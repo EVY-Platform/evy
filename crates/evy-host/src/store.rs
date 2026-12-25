@@ -256,7 +256,7 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Creates the store at `path`, where [`holds_tables`] finds none.
+    /// Creates the store at `path`, where no store may be: a file with tables is refused.
     pub fn create(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
