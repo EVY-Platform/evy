@@ -1,17 +1,21 @@
 //! Local model manager: the shared Ollama service.
 //!
-//! Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it. A
-//! **local** Ollama (loopback, http) that is not running is started, and a missing model is pulled
-//! into it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into
-//! or follows a redirect away from it; an unreachable service or a missing model is reported.
+//! Ollama is **one shared local service**: two hosts on one Mac share it, so EVY stops it only to
+//! update it (`servers.rs`). A **local** Ollama (loopback, http) that is not running is started, and
+//! installed first when it is nowhere on this computer (`install.rs`). A missing model is pulled into
+//! it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into or
+//! follows a redirect away from it; an unreachable service or a missing model is reported.
 //!
 //! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
 //! (checked against Ollama 0.40.21).
 
+mod install;
+mod servers;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -25,8 +29,17 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::config::{Component, DataLayout, ModelTiming, Settings};
+use crate::config::{Component, DataLayout, HostConfig, ModelTiming, Settings};
+use crate::deps::environment::HostEnvironment;
+use crate::deps::installs::Installs;
+use crate::deps::provider::Resolved;
+use crate::deps::{self, Purpose};
+use crate::disk::blocking;
 use crate::log::LogSink;
+use crate::process_group::new_session;
+use crate::runtime::process::stop_group;
+use crate::store::Store;
+use install::{ServerTool, installing};
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
@@ -40,18 +53,30 @@ pub trait ModelManager: Send + Sync {
 
     /// Stop background polling. Never stops Ollama.
     async fn shutdown(&self);
+
+    /// Stops managing the server while its program is updated, until [`ModelManager::resume`], and
+    /// shows `step`. The server runs on.
+    async fn pause(&self, step: String);
+
+    /// Shows a step of the update.
+    fn show_update(&self, step: String);
+
+    /// Ends the servers that run from `program`: those EVY started, and the one a service of the
+    /// owner keeps running.
+    async fn end_servers(&self, program: &Path) -> Result<()>;
+
+    /// Manages the server again after [`ModelManager::pause`]: looks whether it answers, and starts
+    /// it when it does not. Changes nothing otherwise.
+    fn resume(&self);
 }
 
-/// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server and clear
-/// `binary_candidates` so no real Ollama is ever spawned.
+/// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server.
 #[derive(Clone, Debug)]
 pub struct OllamaConfig {
     pub origin: OllamaOrigin,
     pub model: String,
     /// Sent to a spawned `ollama serve` (as [`OllamaConfig::context_variable`]).
     pub context_length: u64,
-    /// Tried in order when a local Ollama is not running; the first existing file wins.
-    pub binary_candidates: Vec<PathBuf>,
     /// stdout/stderr of a spawned `ollama serve`.
     pub log_path: PathBuf,
     /// `timing.pull_idle_timeout` is the HTTP client's read timeout: a pull that receives nothing
@@ -62,7 +87,6 @@ pub struct OllamaConfig {
     pub context_variable: String,
     pub host_variable: String,
     pub use_proxy: bool,
-    pub not_installed: String,
 }
 
 impl OllamaConfig {
@@ -72,74 +96,127 @@ impl OllamaConfig {
             origin: m.ollama().clone(),
             model: m.id().to_owned(),
             context_length: m.ollama_context(),
-            binary_candidates: m.binary_candidates().to_vec(),
             log_path: layout.ollama_log(),
             timing: m.timing(),
             serve_args: m.serve_args().to_vec(),
             context_variable: m.context_variable().to_owned(),
             host_variable: m.host_variable().to_owned(),
             use_proxy: m.use_proxy(),
-            not_installed: m.not_installed().to_owned(),
         }
     }
 
     pub fn endpoint(&self) -> String {
         self.origin.base()
     }
+
+    /// [`Self::install_values`] of a server on this computer, which is the only one EVY installs.
+    pub(crate) fn local_install_values(&self) -> Option<Vec<(String, String)>> {
+        let local = self.origin.management() == OllamaManagement::Local;
+        local.then(|| self.install_values())
+    }
+
+    /// What `config/install/ollama.json` may name.
+    fn install_values(&self) -> Vec<(String, String)> {
+        vec![
+            ("server".to_owned(), self.endpoint()),
+            ("version_path".to_owned(), OLLAMA.paths.version.to_owned()),
+            ("context".to_owned(), self.context_length.to_string()),
+            ("context_variable".to_owned(), self.context_variable.clone()),
+            // Nothing is installed for a server elsewhere.
+            (
+                "host".to_owned(),
+                self.origin.host_port().unwrap_or_default(),
+            ),
+            ("host_variable".to_owned(), self.host_variable.clone()),
+        ]
+    }
 }
 
-fn locate_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|p| p.is_file()).cloned()
+impl ServerTool {
+    /// The model server `config/dependencies.json` names, on the computer `config` is for.
+    fn for_host(
+        config: &HostConfig,
+        ollama: &OllamaConfig,
+        owner: &HostEnvironment,
+        store: Arc<Store>,
+    ) -> Result<ServerTool> {
+        let registry = deps::registry()?;
+        let name = (registry.chosen(Purpose::ModelServer)).context("no model server is chosen")?;
+        let provider =
+            Arc::new(registry.system_tool(name, config, owner, ollama.install_values())?);
+        let settings = config.settings.install();
+        Ok(ServerTool {
+            name,
+            installs: Installs::new(registry.label(name)?, provider, settings),
+            lock: registry.install_lock(config, owner)?,
+            store,
+        })
+    }
 }
 
 #[derive(Debug)]
 pub struct OllamaManager {
     config: OllamaConfig,
+    tool: ServerTool,
     tx: watch::Sender<ModelStatus>,
     task: Mutex<Option<JoinHandle<()>>>,
+    child: ServeChild,
+    /// Where the worker logs, once it was started.
+    log: Mutex<Option<LogSink>>,
+}
+
+/// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a missed
+/// `/api/ps`) and updates, so the status keeps saying this host manages it. Dropping it never stops
+/// Ollama (`kill_on_drop(false)`).
+type ServeChild = Arc<Mutex<Option<Child>>>;
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl OllamaManager {
-    pub fn new(config: OllamaConfig) -> Self {
+    /// The manager of the host `config` is for, which installs programs for `owner` and remembers
+    /// them in `store`.
+    pub fn for_host(
+        config: &HostConfig,
+        owner: &HostEnvironment,
+        store: Arc<Store>,
+    ) -> Result<Self> {
+        let ollama = OllamaConfig::for_host(&config.settings, &config.layout());
+        let tool = ServerTool::for_host(config, &ollama, owner, store)?;
+        Ok(OllamaManager::new(ollama, tool))
+    }
+
+    fn new(config: OllamaConfig, tool: ServerTool) -> Self {
         let status = ModelStatus::new(&config.origin, config.model.clone());
         OllamaManager {
             config,
+            tool,
             tx: watch::Sender::new(status),
             task: Mutex::new(None),
+            child: ServeChild::default(),
+            log: Mutex::new(None),
         }
     }
-}
 
-#[async_trait]
-impl ModelManager for OllamaManager {
-    fn start(&self, log: LogSink) {
-        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
-        if task.is_some() {
-            log.warn(Component::Model, "model manager already started");
-            return;
-        }
+    fn work(&self, log: LogSink) -> JoinHandle<()> {
         let worker = Worker {
             config: self.config.clone(),
+            tool: self.tool.clone(),
             tx: self.tx.clone(),
             log,
             http: http_client(&self.config),
             tag_runner: None,
             last_error: None,
             pull_failed: false,
-            child: None,
+            child: self.child.clone(),
         };
-        *task = Some(tokio::spawn(worker.run()));
+        tokio::spawn(worker.run())
     }
 
-    fn status(&self) -> watch::Receiver<ModelStatus> {
-        self.tx.subscribe()
-    }
-
-    async fn shutdown(&self) {
-        // Dropping the worker drops any `Child` handle without killing it: Ollama keeps running.
-        let task = (self.task.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+    /// Ends the worker. Ollama keeps running.
+    async fn stop_work(&self) {
+        let task = lock(&self.task).take();
         if let Some(task) = task {
             task.abort();
             // The abort is the expected error. A panic came before it, and is the caller's too.
@@ -148,6 +225,71 @@ impl ModelManager for OllamaManager {
             {
                 std::panic::resume_unwind(panic);
             }
+        }
+    }
+}
+
+#[async_trait]
+impl ModelManager for OllamaManager {
+    fn start(&self, log: LogSink) {
+        let mut started = lock(&self.log);
+        if started.is_some() {
+            log.warn(Component::Model, "model manager already started");
+            return;
+        }
+        *lock(&self.task) = Some(self.work(log.clone()));
+        *started = Some(log);
+    }
+
+    fn status(&self) -> watch::Receiver<ModelStatus> {
+        self.tx.subscribe()
+    }
+
+    async fn shutdown(&self) {
+        self.stop_work().await;
+    }
+
+    async fn pause(&self, step: String) {
+        self.stop_work().await;
+        self.tx.send_modify(|s| {
+            s.state = ModelState::Updating { step };
+            s.version = None;
+            s.loaded = false;
+            s.context_length = None;
+        });
+    }
+
+    fn show_update(&self, step: String) {
+        self.tx
+            .send_modify(|s| s.state = ModelState::Updating { step });
+    }
+
+    async fn end_servers(&self, program: &Path) -> Result<()> {
+        let (program, args) = (program.to_owned(), self.config.serve_args.clone());
+        let timing = self.config.timing;
+        let stopped = async |group| {
+            stop_group(group, timing.stop_wait, timing.stop_poll).await;
+        };
+        let child = lock(&self.child).take();
+        if let Some(mut child) = child
+            && let Some(own) = child.id()
+        {
+            // Its group is only gone once its exit was waited for.
+            let (exit, ()) = tokio::join!(child.wait(), stopped(own));
+            exit.context("waiting for Ollama to end")?;
+        }
+        let looking = move || servers::running_from(&program, &args);
+        let groups = blocking("looking for the servers", looking).await?;
+        futures::future::join_all(groups.into_iter().map(stopped)).await;
+        Ok(())
+    }
+
+    fn resume(&self) {
+        let mut task = lock(&self.task);
+        if task.is_none()
+            && let Some(log) = &*lock(&self.log)
+        {
+            *task = Some(self.work(log.clone()));
         }
     }
 }
@@ -183,6 +325,7 @@ fn http_client(config: &OllamaConfig) -> reqwest::Client {
 
 struct Worker {
     config: OllamaConfig,
+    tool: ServerTool,
     tx: watch::Sender<ModelStatus>,
     log: LogSink,
     http: reqwest::Client,
@@ -194,10 +337,7 @@ struct Worker {
     /// The previous attempt's pull failed: the retry downloads without logging the download notice
     /// and progress again (the status still shows the progress).
     pull_failed: bool,
-    /// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a
-    /// missed `/api/ps`), so the status keeps saying this host manages it. Dropping it never stops
-    /// Ollama (`kill_on_drop(false)`).
-    child: Option<Child>,
+    child: ServeChild,
 }
 
 impl Worker {
@@ -249,8 +389,9 @@ impl Worker {
         self.config.origin.management() == OllamaManagement::External
     }
 
-    fn owns_ollama(&mut self) -> bool {
-        let Some(child) = &mut self.child else {
+    fn owns_ollama(&self) -> bool {
+        let mut started = lock(&self.child);
+        let Some(child) = &mut *started else {
             return false;
         };
         let Ok(Some(status)) = child.try_wait() else {
@@ -260,7 +401,7 @@ impl Worker {
             Component::Model,
             format!("the ollama serve this host started exited ({status})"),
         );
-        self.child = None;
+        *started = None;
         false
     }
 
@@ -274,7 +415,7 @@ impl Worker {
         // anything below can fail.
         let managed = self.owns_ollama();
         self.update(|s| s.managed = managed);
-        match self.version().await {
+        let version = match self.version().await {
             Ok(version) => {
                 if first {
                     self.log.info(
@@ -282,60 +423,22 @@ impl Worker {
                         format!("Ollama {version} is running at {}", self.config.endpoint()),
                     );
                 }
-                let managed = self.owns_ollama();
-                self.update(|s| {
-                    s.version = Some(version);
-                    s.managed = managed;
-                });
+                version
             }
-            Err(err) => {
-                if self.external() {
-                    // Never start or reconfigure a service EVY does not manage.
-                    return Err(format!(
-                        "Ollama at {} is unavailable: {err:#}",
-                        self.config.endpoint()
-                    ));
-                }
-                let Some(binary) = locate_binary(&self.config.binary_candidates) else {
-                    return Err(self.config.not_installed.clone());
-                };
-                self.log.info(
-                    Component::Model,
-                    format!(
-                        "Ollama is not answering ({err:#}); starting {} serve",
-                        binary.display()
-                    ),
-                );
-                self.update(|s| s.state = ModelState::Starting);
-                let mut child = spawn_serve(&self.config, &binary)
-                    .map_err(|e| format!("Could not start Ollama: {e:#}"))?;
-                let version = self.wait_for_version(&mut child).await?;
-                // Ours only if our `serve` is still alive; a loser of a start race exits on bind.
-                let ours = matches!(child.try_wait(), Ok(None));
-                if ours {
-                    self.log.info(
-                        Component::Model,
-                        format!(
-                            "started Ollama {version} (pid {}, context {}, log {})",
-                            child.id().unwrap_or_default(),
-                            self.config.context_length,
-                            self.config.log_path.display()
-                        ),
-                    );
-                    self.child = Some(child);
-                } else {
-                    self.log.info(
-                        Component::Model,
-                        format!("using Ollama {version} started by someone else"),
-                    );
-                }
-                let managed = self.owns_ollama();
-                self.update(|s| {
-                    s.version = Some(version);
-                    s.managed = managed;
-                });
+            // Never start or reconfigure a service EVY does not manage.
+            Err(err) if self.external() => {
+                return Err(format!(
+                    "Ollama at {} is unavailable: {err:#}",
+                    self.config.endpoint()
+                ));
             }
-        }
+            Err(err) => self.bring_server(&err).await?,
+        };
+        let managed = self.owns_ollama();
+        self.update(|s| {
+            s.version = Some(version);
+            s.managed = managed;
+        });
         self.ensure_model().await?;
         let runner = self.tag_runner.clone();
         self.update(|s| {
@@ -345,6 +448,73 @@ impl Worker {
             }
         });
         Ok(())
+    }
+
+    /// Starts the Ollama of this computer, installed first when there is none, and returns its
+    /// version. `err` says why no server answers.
+    async fn bring_server(&mut self, err: &anyhow::Error) -> Result<String, String> {
+        let program = {
+            let progress = installing(&self.tx);
+            let held = self.tool.lock.hold(&progress).await;
+            let held = held.map_err(|e| format!("{e:#}"))?;
+            if held.waited
+                && let Ok(version) = self.version().await
+            {
+                return Ok(version);
+            }
+            self.tool.program(&progress, &self.log).await?
+        };
+        let version = match &program.version {
+            Some(version) => {
+                let endpoint = self.config.endpoint();
+                self.log.info(
+                    Component::Model,
+                    format!("installed Ollama {version}, which answers at {endpoint}"),
+                );
+                version.clone()
+            }
+            None => self.serve(&program.program, err).await?,
+        };
+        self.tool.remember(Resolved {
+            version: Some(version.clone()),
+            ..program
+        })?;
+        Ok(version)
+    }
+
+    /// Starts `<binary> serve` and returns the version of the server that then answers.
+    async fn serve(&mut self, binary: &Path, err: &anyhow::Error) -> Result<String, String> {
+        self.log.info(
+            Component::Model,
+            format!(
+                "Ollama is not answering ({err:#}); starting {} serve",
+                binary.display()
+            ),
+        );
+        self.update(|s| s.state = ModelState::Starting);
+        let mut child = spawn_serve(&self.config, binary)
+            .map_err(|e| format!("Could not start Ollama: {e:#}"))?;
+        let version = self.wait_for_version(&mut child).await?;
+        // Ours only if our `serve` is still alive; a loser of a start race exits on bind.
+        let ours = matches!(child.try_wait(), Ok(None));
+        if ours {
+            self.log.info(
+                Component::Model,
+                format!(
+                    "started Ollama {version} (pid {}, context {}, log {})",
+                    child.id().unwrap_or_default(),
+                    self.config.context_length,
+                    self.config.log_path.display()
+                ),
+            );
+            *lock(&self.child) = Some(child);
+        } else {
+            self.log.info(
+                Component::Model,
+                format!("using Ollama {version} started by someone else"),
+            );
+        }
+        Ok(version)
     }
 
     async fn version(&self) -> Result<String> {
@@ -520,9 +690,8 @@ impl Worker {
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if self.child.is_some() && !self.owns_ollama() {
-                self.update(|s| s.managed = false);
-            }
+            let managed = self.owns_ollama();
+            self.update(|s| s.managed &= managed);
             let ps: PsResponse = match self.get_json(OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
                 Err(err) => {
@@ -563,7 +732,6 @@ impl Worker {
 }
 
 /// Spawn `<binary> serve` in its own session so it outlives EVY (and a Ctrl-C to EVY's terminal).
-#[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]
 fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
     if let Some(dir) = config.log_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -585,14 +753,7 @@ fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log))
         .kill_on_drop(false);
-    // SAFETY: the hook makes one system call, `setsid`, which is async-signal-safe, and neither
-    // allocates nor touches memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            rustix::process::setsid()?;
-            Ok(())
-        });
-    }
+    new_session(&mut cmd);
     cmd.spawn()
         .with_context(|| format!("spawning {} serve", binary.display()))
 }
@@ -706,10 +867,19 @@ struct PullProgress {
     error: Option<String>,
 }
 
+/// What a [`NoopModelManager`] was asked, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelStep {
+    Pause,
+    EndServers,
+    Resume,
+}
+
 #[derive(Debug)]
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
     starts: AtomicUsize,
+    steps: Mutex<Vec<ModelStep>>,
 }
 
 impl NoopModelManager {
@@ -727,7 +897,18 @@ impl NoopModelManager {
         NoopModelManager {
             tx: watch::Sender::new(status),
             starts: AtomicUsize::new(0),
+            steps: Mutex::default(),
         }
+    }
+
+    /// Its server says it is of `version`.
+    pub fn say_version(&self, version: &str) {
+        self.tx
+            .send_modify(|s| s.version = Some(version.to_owned()));
+    }
+
+    pub fn steps(&self) -> Vec<ModelStep> {
+        lock(&self.steps).clone()
     }
 
     pub fn starts(&self) -> usize {
@@ -752,6 +933,26 @@ impl ModelManager for NoopModelManager {
     }
 
     async fn shutdown(&self) {}
+
+    async fn pause(&self, step: String) {
+        lock(&self.steps).push(ModelStep::Pause);
+        self.show_update(step);
+    }
+
+    fn show_update(&self, step: String) {
+        self.tx
+            .send_modify(|s| s.state = ModelState::Updating { step });
+    }
+
+    async fn end_servers(&self, _program: &Path) -> Result<()> {
+        lock(&self.steps).push(ModelStep::EndServers);
+        Ok(())
+    }
+
+    fn resume(&self) {
+        lock(&self.steps).push(ModelStep::Resume);
+        self.tx.send_modify(|s| s.state = ModelState::Ready);
+    }
 }
 
 #[cfg(test)]

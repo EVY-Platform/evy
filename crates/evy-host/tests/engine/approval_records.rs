@@ -580,7 +580,7 @@ async fn approval_a_withdrawn_native_question_cannot_commit_the_turn() {
     host.shutdown().await;
 }
 
-/// A second native request past the ACP limit: Core overflows, retires what was waiting,
+/// A second native question while the owner has one: Core overflows, retires what was waiting,
 /// rejects new tool work, and ends with the too-many error.
 #[tokio::test]
 async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {

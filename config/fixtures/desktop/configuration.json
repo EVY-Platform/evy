@@ -14,7 +14,7 @@
   },
   "shortcut_hints": {
     "macos": {
-      "packaged": { "new_chat": "⌘N", "toggle_debug_panel": "⌘D" },
+      "packaged": { "new_chat": "⌘N", "toggle_debug_panel": "⌘D", "toggle_tools_panel": "⌘T" },
       "quit": ["cmd-q", "cmd-w"],
       "remapped": [
         { "action": "new_chat", "keys": "cmd-shift-n", "hint": "⌘⇧N" },
@@ -24,7 +24,7 @@
       ]
     },
     "linux": {
-      "packaged": { "new_chat": "ctrl-N", "toggle_debug_panel": "ctrl-D" },
+      "packaged": { "new_chat": "ctrl-N", "toggle_debug_panel": "ctrl-D", "toggle_tools_panel": "ctrl-T" },
       "quit": ["ctrl-q", "ctrl-w"],
       "remapped": [
         { "action": "new_chat", "keys": "cmd-shift-n", "hint": "❖shift-N" },

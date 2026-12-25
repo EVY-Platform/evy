@@ -32,6 +32,7 @@
     "available_memory_bytes": 9126805504,
     "cpu_usage_percent": 22
   },
+  "versions_found": { "node": "26.15.1", "pi": "1.11.0", "pi-acp": "0.0.36", "chrome-devtools-mcp": "1.17.0" },
   "debug_scroll_to_end": -3000,
   "peer_direct_addr": "127.0.0.1:53214",
   "log_lines": {

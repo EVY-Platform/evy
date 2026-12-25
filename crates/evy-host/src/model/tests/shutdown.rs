@@ -7,7 +7,7 @@ async fn shutdown_stops_polling() {
     let fake = Arc::new(fake_with_model());
     let endpoint = serve(fake.clone()).await;
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
+    let m = manager(test_config(&endpoint, tmp.path()), tmp.path(), None);
     m.start(LogSink::discard());
     wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     let calls = || fake.ps_calls.load(Ordering::SeqCst);
@@ -22,7 +22,11 @@ async fn shutdown_stops_polling() {
 #[should_panic(expected = "the worker broke")]
 async fn a_worker_that_panicked_fails_the_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
-    let m = OllamaManager::new(test_config(&FX.fake_ollama.external_endpoint, tmp.path()));
+    let m = manager(
+        test_config(&FX.fake_ollama.external_endpoint, tmp.path()),
+        tmp.path(),
+        None,
+    );
     let worker = tokio::spawn(async { panic!("the worker broke") });
     waits::until("the panic", TIMING.timeout(), || worker.is_finished()).await;
     *m.task.lock().unwrap() = Some(worker);

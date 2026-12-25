@@ -18,8 +18,8 @@
     "separator": "_"
   },
   "features": {
-    "pi": { "steering": true, "session_close": true, "session_load": true },
-    "hermes": { "steering": false, "session_close": false, "session_load": true }
+    "pi": { "program": "pi-acp", "session_load": "0.0.9", "session_close": "0.0.36", "steering": "0.0.36" },
+    "hermes": { "program": "hermes", "session_load": "0.9.0", "session_close": "1.0.8", "steering": null }
   },
   "streams": {
     "pi": {

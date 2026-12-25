@@ -1,0 +1,42 @@
+{
+  "lock": {
+    "macos": "{home}/Library/Application Support/EVY/install.lock",
+    "linux": "{home}/.local/share/EVY/install.lock"
+  },
+  "purposes": {
+    "model_server": { "use": "ollama", "options": ["ollama"] },
+    "agent_runtime": { "options": ["pi", "hermes"] },
+    "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] }
+  },
+  "runtimes": { "pi": "pi-acp", "hermes": "hermes" },
+  "tools": {
+    "ollama": { "label": "Ollama", "provider": "system", "spec": "config/install/ollama.json", "named_by": "EVY_OLLAMA" },
+    "node": { "label": "Node.js", "provider": "system", "spec": "config/install/node.json" },
+    "pi": {
+      "label": "Pi",
+      "provider": "system",
+      "spec": "config/install/pi.json",
+      "needs": ["node"],
+      "named_by": "EVY_PI"
+    },
+    "pi-acp": {
+      "label": "Pi's ACP adapter",
+      "provider": "system",
+      "spec": "config/install/pi-acp.json",
+      "needs": ["node", "pi"],
+      "named_by": "EVY_PI_ACP"
+    },
+    "hermes": {
+      "label": "Hermes",
+      "provider": "system",
+      "spec": "config/install/hermes.json",
+      "named_by": "EVY_HERMES"
+    },
+    "chrome-devtools-mcp": {
+      "label": "browser support",
+      "provider": "system",
+      "spec": "config/install/chrome-devtools-mcp.json",
+      "needs": ["node"]
+    }
+  }
+}

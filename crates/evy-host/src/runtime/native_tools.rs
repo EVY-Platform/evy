@@ -20,13 +20,14 @@ use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use serde::Deserialize;
 
 use crate::config::DataLayout;
-use crate::runtime::files::{write_atomic_executable, write_atomic_private};
-use crate::runtime::install::HostEnvironment;
+use crate::deps::environment::HostEnvironment;
+use crate::disk::{write_atomic_executable, write_atomic_private};
 use crate::runtime::marks;
 
 const PI_HOOK: &str = include_str!("../../../../runtimes/pi/evy-hook.ts");
 /// Starts Pi for pi-acp with the owner's environment.
 const PI_LAUNCHER: &str = include_str!("../../../../runtimes/pi/start-pi.sh");
+const PI_NODE: &str = include_str!("../../../../runtimes/pi/node-for-pi.sh");
 const HERMES_MANIFEST: &str = include_str!("../../../../runtimes/hermes/evy/plugin.yaml");
 const HERMES_MODULE: &str = include_str!("../../../../runtimes/hermes/evy/__init__.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
@@ -74,7 +75,7 @@ pub(crate) struct CommandRules {
     home: String,
     pub path: String,
     /// Prefixes of Pi's own variables, which a command does not see. The owner's variables of
-    /// that name never reach Pi (the toolchain's allow-list).
+    /// that name never reach Pi (the allow-list of `config/runtimes/environment.json`).
     pub pi_prefixes: Vec<String>,
     pi_setting: String,
     /// How EVY recognises what a command leaves running ([`marks::MarkPlace`]).
@@ -264,9 +265,11 @@ pub(crate) fn write_pi_hook(layout: &DataLayout) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`.
-pub(crate) fn write_pi_launcher(path: &Path) -> Result<()> {
-    write_atomic_executable(path, PI_LAUNCHER.as_bytes())
+/// Writes EVY's Pi launcher to `path`, which pi-acp runs in place of `pi`, and to `node` what Pi's own
+/// launcher then runs as Node.js.
+pub(crate) fn write_pi_launcher(path: &Path, node: &Path) -> Result<()> {
+    write_atomic_executable(node, PI_NODE.as_bytes())
+        .and_then(|()| write_atomic_executable(path, PI_LAUNCHER.as_bytes()))
         .with_context(|| format!("writing EVY's Pi launcher to {}", path.display()))
 }
 

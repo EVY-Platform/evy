@@ -2,7 +2,7 @@
 
 A personal assistant on the owner's computers. `crates/evy-host` is the headless host, `crates/evy-desktop`
 its GPUI app and `crates/evy-contracts` the plain data of both. The host drives the Pi and Hermes agents
-through thin hooks in `runtimes/`. Settings and contracts are in `config/`; `README.md` has the rest.
+through thin hooks in `runtimes/`. Settings and contracts are in `config/`; `README.md` says how to run it and `docs/dev_notes.md` has the rest.
 
 ## Standing rules
 
@@ -54,8 +54,8 @@ failure. (r) means no check exists: nothing will catch you.
 - `scripts/rules.sh --staged`: the structural rules on staged files. `--all` checks the repo. No build.
 - `scripts/check.sh --only fmt clippy tests-host tests-desktop`: the checks to run while you work, in half a minute. `--list` names the others.
 - `scripts/check.sh --changed`: every check CI runs that can run here, coverage of changed lines and repeats of changed tests.
-- `scripts/pre-push.sh`: the slow checks of what the branch changes, live tests included. The pre-push hook runs it; run
-  it by hand first, as it can take half an hour and does not repeat what passed.
+- `scripts/pre-push.sh`: the slow checks of what the branch changes. The pre-push hook runs it; run it by hand first, as
+  it does not repeat what passed. `--live` adds the live tests, which take 20 minutes and no hook or CI job runs.
 
 ## Lint to fix
 

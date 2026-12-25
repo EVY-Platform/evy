@@ -10,8 +10,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
+use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -60,6 +61,19 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
+    /// those EVY can update, as its own check does.
+    CheckTools,
+    /// Do one of [`ToolView::actions`] with the tool of that name, an update also to a version whose
+    /// update failed. One EVY cannot do is not done, and [`ToolView::failure`] says why a removal is
+    /// not.
+    ///
+    /// [`ToolView::actions`]: installs::ToolView::actions
+    /// [`ToolView::failure`]: installs::ToolView::failure
+    ChangeTool {
+        tool: String,
+        action: ToolAction,
+    },
     /// Allowlist a peer host ID (saved in settings) and start syncing with it.
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
@@ -171,6 +185,8 @@ pub enum PromptRefusal {
     SwitchingBack {
         to: RuntimeKind,
     },
+    /// A tool that the runtime or the model runs from is updated.
+    Updating,
     /// The runtime is starting, or starting again.
     NotReady,
     /// The runtime stopped working, and stays so until I restart it.
@@ -493,6 +509,10 @@ pub struct HostSnapshot {
     pub pending_approvals: Vec<ApprovalView>,
     pub grants: Vec<GrantView>,
     pub classifier: ClassifierStatus,
+    /// The tools of `config/dependencies.json` on this computer, each after those it needs.
+    pub tools: Vec<installs::ToolView>,
+    /// What the version found of each runtime has. Empty until the runtime was prepared.
+    pub features: BTreeMap<RuntimeKind, Features>,
 }
 
 /// The local permission classifier, which can add a check to any native step and never remove
@@ -535,7 +555,14 @@ impl HostSnapshot {
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
+            tools: Vec::new(),
+            features: BTreeMap::new(),
         }
+    }
+
+    /// Whether EVY uses `feature` of `runtime`, as its version was last found.
+    pub fn has(&self, runtime: RuntimeKind, feature: Feature) -> bool {
+        (self.features.get(&runtime)).is_some_and(|features| features.has(feature))
     }
 }
 
@@ -544,7 +571,7 @@ impl HostSnapshot {
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
     pub state: RuntimeState,
-    /// Install folder, launch command, session cwd and pinned versions (from
+    /// Program, launch command, session cwd and versions (from
     /// `RuntimeAdapter::describe`).
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
@@ -601,7 +628,7 @@ pub struct ModelStatus {
     /// e.g. `http://127.0.0.1:11434`.
     pub endpoint: String,
     pub state: ModelState,
-    /// True when this host started `ollama serve` itself (it is never stopped by EVY).
+    /// True when this host started `ollama serve` itself (EVY stops it only to update it).
     pub managed: bool,
     /// From `/api/version`.
     pub version: Option<String>,
@@ -656,6 +683,15 @@ impl Default for ModelStatus {
 pub enum ModelState {
     #[default]
     Checking,
+    /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
+    /// now, e.g. "downloading".
+    Installing {
+        step: String,
+    },
+    /// Its program is updated: nothing answers until that is done.
+    Updating {
+        step: String,
+    },
     /// Spawned `ollama serve`, waiting for `/api/version`.
     Starting,
     /// `POST /api/pull` in progress (`status` is Ollama's own status text).
@@ -665,7 +701,7 @@ pub enum ModelState {
         total: Option<u64>,
     },
     Ready,
-    /// e.g. "Ollama is not installed". The app still opens.
+    /// e.g. `Ollama at <address> is unavailable: …`. The app still opens.
     Failed(String),
 }
 

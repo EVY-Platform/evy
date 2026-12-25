@@ -60,7 +60,7 @@ impl ChatView {
     fn cannot_steer_note(&self) -> Option<SharedString> {
         let turn = self.snapshot.active_turn.as_ref()?;
         let mine = self.open.as_deref() == Some(turn.conversation_id.as_str()) && !turn.scheduled;
-        (mine && !turn.runtime.supports(Feature::Steering))
+        (mine && !self.snapshot.has(turn.runtime, Feature::Steering))
             .then(|| format!("{} can't be corrected mid-task", turn.runtime).into())
     }
 

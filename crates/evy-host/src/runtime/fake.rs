@@ -7,12 +7,13 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::fill;
+use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,10 +21,12 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
+use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
-use crate::runtime::install::progress::ProgressSink;
+use crate::runtime::features::FoundFeatures;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
@@ -139,8 +142,10 @@ pub struct FakeAdapterDefaults {
     /// `agentInfo.name` template; `{kind}` is the runtime kind.
     pub agent_name: String,
     pub chunk_delay_ms: u64,
-    /// Key of the fake's entry in `RuntimeDescription::versions`.
-    pub version_key: String,
+    /// The agent of each runtime, which EVY installed. Nothing is there.
+    pub programs: BTreeMap<RuntimeKind, PathBuf>,
+    /// The version of each runtime's agent that an install brings.
+    pub releases: BTreeMap<RuntimeKind, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -473,13 +478,14 @@ type StopHook = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Knobs {
     refuse_settings: bool,
-    /// How often its pins changed.
-    pins: usize,
+    /// The program its agent is, when it is not the one of [`FAKE`].
+    program: Option<Resolved>,
+    /// The version an install brings, when it is not that of [`FAKE`].
+    release: Option<String>,
     fail_condemn: usize,
     fail_prepare: usize,
     fail_start: usize,
-    /// How many of the next agents lack each feature.
-    omit: BTreeMap<Feature, usize>,
+    program_changed: usize,
     other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
@@ -510,7 +516,10 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    /// The next `prepare` installs the agent again.
+    condemned: AtomicBool,
     knobs: Mutex<Knobs>,
+    features: FoundFeatures,
     acp: AcpSettings,
     context_window: u64,
 }
@@ -534,7 +543,9 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
+            features: FoundFeatures::new(kind),
             acp: Settings::defaults().engine().acp.clone(),
             context_window: Settings::defaults().model().ollama_context(),
         }
@@ -565,9 +576,42 @@ impl FakeAdapter {
         self.knobs().refuse_settings = true;
     }
 
-    /// The runtime has other pins from now on, so another install.
-    pub fn change_pins(&self) {
-        self.knobs().pins += 1;
+    /// The agent on this computer.
+    fn agent(&self) -> Resolved {
+        let defaults = &FAKE.adapter;
+        let found = self.knobs().program.clone();
+        found.unwrap_or_else(|| Resolved {
+            tool: self.kind.features_program().to_owned(),
+            program: defaults.programs[&self.kind].clone(),
+            version: Some(defaults.releases[&self.kind].clone()),
+            source: Source::InstalledByEvy,
+        })
+    }
+
+    /// The agent is `program` from the next `prepare` on.
+    pub fn run_from(&self, program: Resolved) {
+        self.knobs().program = Some(program);
+    }
+
+    /// The agent is of `version` from the next `prepare` on, until it is installed again.
+    pub fn run_version(&self, version: &str) {
+        let version = Some(version.to_owned());
+        let agent = Resolved {
+            version,
+            ..self.agent()
+        };
+        self.run_from(agent);
+    }
+
+    /// An install brings `version` from now on.
+    pub fn release(&self, version: &str) {
+        self.knobs().release = Some(version.to_owned());
+    }
+
+    fn reinstall(&self) {
+        let release = self.knobs().release.clone();
+        self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
+        self.condemned.store(false, Ordering::SeqCst);
     }
 
     /// The next `condemn_install` fails (after counting it).
@@ -583,9 +627,9 @@ impl FakeAdapter {
         self.knobs().fail_start += n;
     }
 
-    /// The next `n` agents lack `feature`, whatever the contract says.
-    pub fn omit_on_next_starts(&self, feature: Feature, n: usize) {
-        *self.knobs().omit.entry(feature).or_default() += n;
+    /// The next start finds another program than the last `prepare` did.
+    pub fn change_program(&self) {
+        self.knobs().program_changed += 1;
     }
 
     /// The next `n` agents speak a version of the protocol that EVY does not.
@@ -775,16 +819,16 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
+        let agent = self.agent();
         RuntimeDescription {
             kind: self.kind,
-            install: format!("{}-{}", self.kind.as_str(), self.knobs().pins),
+            install: agent.program.display().to_string(),
             command: String::new(),
             session_cwd: self.state_dir.display().to_string(),
-            versions: [(
-                FAKE.adapter.version_key.clone(),
-                env!("CARGO_PKG_VERSION").to_string(),
-            )]
-            .into(),
+            versions: (agent.version.into_iter())
+                .map(|version| (agent.tool.clone(), version))
+                .collect(),
+            features: self.features.get(),
         }
     }
 
@@ -801,9 +845,20 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted prepare failure");
         }
+        if self.condemned.load(Ordering::SeqCst) {
+            self.reinstall();
+        }
+        self.features.read(&self.agent())?;
         std::fs::create_dir_all(&self.state_dir)
             .with_context(|| format!("creating {}", self.state_dir.display()))?;
         Ok(())
+    }
+
+    fn programs(&self) -> Vec<Resolved> {
+        if self.condemned.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        vec![self.agent()]
     }
 
     async fn condemn_install(&self) -> Result<()> {
@@ -812,14 +867,19 @@ impl RuntimeAdapter for FakeAdapter {
             !take(&mut self.knobs().fail_condemn),
             "scripted condemn failure"
         );
+        self.condemned.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        if take(&mut self.knobs().fail_start) {
-            bail!("scripted start failure");
-        }
+        ensure!(
+            !take(&mut self.knobs().fail_start),
+            "scripted start failure"
+        );
+        let changed = take(&mut self.knobs().program_changed);
+        ensure!(!changed, super::ProgramsChanged);
+        let features = self.features.read(&self.agent())?;
         super::native_tools::command_marks_in(&self.state_dir).create()?;
         let mut cmd = tokio::process::Command::new(&self.agent_bin);
         cmd.arg("--state-dir")
@@ -836,8 +896,7 @@ impl RuntimeAdapter for FakeAdapter {
             cmd.arg("--steering")
                 .arg(evy_contracts::wire_name(&knobs.steering));
             for feature in Feature::ALL {
-                let omitted = knobs.omit.get_mut(&feature).is_some_and(take);
-                if omitted || !self.kind.supports(feature) {
+                if !features.has(feature) {
                     cmd.arg("--without").arg(feature.as_str());
                 }
             }
@@ -854,7 +913,7 @@ impl RuntimeAdapter for FakeAdapter {
                 cmd.arg("--held-reply").arg(reply);
             }
         }
-        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp, &self.kind.features()).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp, features).await?;
         Ok(StartedRuntime {
             conn,
             info,
@@ -901,7 +960,7 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         self.knobs().discarded.push(session_id.to_owned());
-        if self.kind.supports(Feature::SessionClose) {
+        if self.features.get().has(Feature::SessionClose) {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the agent may have exited; the session file below is what must go"

@@ -31,6 +31,7 @@ use evy_host::api::{
 use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::deps::manager::ToolManager;
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
     Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
@@ -83,6 +84,8 @@ mod scripts;
 mod steer;
 #[path = "engine/switching.rs"]
 mod switching;
+#[path = "engine/tools.rs"]
+mod tools;
 #[path = "engine/turns.rs"]
 mod turns;
 #[path = "engine/waiting.rs"]
@@ -120,7 +123,7 @@ struct Fixture {
     tools: Tools,
     schedule_tools: ScheduleTools,
     history: HistoryData,
-    per_host_settings: PerHostSettings,
+    per_host_settings: lifecycle::PerHostSettings,
     approvals: ApprovalData,
     /// Process ids a fake stop says it left running.
     left_running: Vec<u32>,
@@ -421,37 +424,6 @@ struct HistoryData {
     tool_activity: Vec<ToolActivity>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PerHostSettings {
-    a: HostTuning,
-    b: HostTuning,
-    /// More start failures than either host retries.
-    failing_starts: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostTuning {
-    title_chars: usize,
-    restart_attempts: u32,
-    #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
-    restart_delay: Duration,
-    restart_multiplier: u32,
-}
-
-impl HostTuning {
-    fn settings(&self) -> evy_host::config::Settings {
-        evy_host::config::Settings::defaults_with(|o| {
-            o.limits.engine.title_chars = self.title_chars;
-            o.timing.engine.restart_delay = self.restart_delay;
-            o.timing.engine.restart_multiplier = self.restart_multiplier;
-            o.timing.engine.restart_attempts = self.restart_attempts;
-        })
-        .unwrap()
-    }
-}
-
 /// The two fake runtimes of one host (state dirs live next to the data dir).
 #[derive(Clone)]
 struct Fakes {
@@ -530,6 +502,7 @@ struct Opts {
     sync: SyncConfig,
     hooks: EngineHooks,
     model: Arc<dyn ModelManager>,
+    tools: Option<Arc<ToolManager>>,
     /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
@@ -575,6 +548,7 @@ impl Default for Opts {
             sync: SyncConfig::disabled(),
             hooks: EngineHooks::default(),
             model: Arc::new(NoopModelManager::new()),
+            tools: None,
             peers: Vec::new(),
             peer_addrs: BTreeMap::new(),
             settings: None,
@@ -637,6 +611,7 @@ impl Host {
             parts = parts.with_packaged_classifier();
         }
         parts.hooks = opts.hooks;
+        parts.tools = opts.tools;
         let (clock, hand) = Clock::manual();
         parts.clock = clock;
         let (handle, observed) = Engine::start_with_observed(config, parts)?;

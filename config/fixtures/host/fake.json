@@ -17,7 +17,8 @@
   "adapter": {
     "agent_name": "fake-{kind}",
     "chunk_delay_ms": 2,
-    "version_key": "fake"
+    "programs": { "pi": "/evy/bin/pi-acp", "hermes": "/evy/bin/hermes" },
+    "releases": { "pi": "0.0.36", "hermes": "1.1.1" }
   },
   "agent": {
     "name": "evy-fake-agent",

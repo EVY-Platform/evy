@@ -19,8 +19,8 @@ use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 
 use crate::fixture::{FX, at, me, peer};
 use crate::harness::{
-    add_conversation, add_turn, binding, click, element_bounds, has, open_app, open_app_with,
-    open_app_with_fit_probe, open_conversation, ready_snapshot, settings_with,
+    add_conversation, add_turn, binding, click, drag_divider, element_bounds, has, open_app,
+    open_app_with, open_app_with_fit_probe, open_conversation, ready_snapshot, settings_with,
 };
 
 fn packaged_bindings(action: AppAction) -> Vec<&'static str> {
@@ -221,14 +221,6 @@ fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
         window.render_frame(cx);
         window.find(id).bounds().size.width.as_f32()
     })
-}
-
-fn drag_divider(cx: &mut VisualTestContext, id: &'static str, to_x: f32) {
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let from = window.find(id).bounds().center();
-        window.drag(from, point(px(to_x), from.y), cx);
-    });
 }
 
 #[gpui::test]

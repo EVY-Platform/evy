@@ -1,28 +1,30 @@
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
 use std::sync::LazyLock;
 
+use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, ToolGroup};
 use serde_json::{Value, json};
 
 use super::import::{import_spec, imported, message_uid};
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
+use crate::disk::block_atomic_write;
+use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
-use crate::runtime::files::block_atomic_write;
+use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
-use crate::runtime::tests::{KillsGroup, in_install, started};
+use crate::runtime::tests::{KillsGroup, started};
 use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 impl HermesAdapter {
     fn launch_now(&self) -> LaunchGroups {
-        self.native.now(&self.installer)
+        self.native.now()
     }
 }
 
-/// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
+/// `config/fixtures/host/hermes.json`. `{seen}` is filled in by the tests.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -39,6 +41,7 @@ struct Fixture {
     message_uids: MessageUids,
     staging: Staging,
     description: Description,
+    prepare: Prepare,
     launch: LaunchCase,
     fake_bin: FakeBin,
     readiness: Readiness,
@@ -73,7 +76,7 @@ struct MessageUids {
     hex_chars: usize,
 }
 
-/// Fake import scripts, run as the install's Python (`$1` is `-`, `$2` the import file).
+/// Fake import scripts, run as Hermes' Python (`$1` is `-`, `$2` the import file).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Staging {
@@ -95,27 +98,33 @@ struct Staging {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Description {
-    installs: String,
     workspace: String,
     command_tail: String,
 }
 
-/// The launch of a seeded install; `{install}` is its folder, other paths are below the
-/// data folder.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prepare {
+    updated_version: String,
+    /// A `pm install` that leaves nothing, and says `said`.
+    failing_pm: String,
+    said: String,
+    failure: String,
+}
+
+/// The launch of the Hermes found. Paths are below the data folder.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchCase {
     host_env: BTreeMap<String, String>,
-    /// The host variable Hermes keeps (its real home).
-    kept_home: String,
+    /// The variable with the home of the computer Hermes is on.
+    computer_home: String,
     absent: Vec<String>,
     home_variable: String,
     data: String,
     lock_variable: String,
     locks: String,
     fixed: BTreeMap<String, String>,
-    bin: String,
-    source: String,
     gateway_args: Vec<String>,
     attach_args: Vec<String>,
     acp_args: Vec<String>,
@@ -126,7 +135,6 @@ struct LaunchCase {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FakeBin {
-    shell: String,
     gateway: String,
     probe: String,
     /// Answers `gateway attach`: prints `ticket`, and refuses unless the shell condition
@@ -138,7 +146,6 @@ struct FakeBin {
     /// Answers every ACP request. Notes its start in the file `acps` of the workspace.
     acp: String,
     ticket: String,
-    mode: String,
 }
 
 #[derive(Deserialize)]
@@ -191,7 +198,9 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn config_in(root: &Path) -> HostConfig {
-    HostConfig::new(&FX.host.name, root, idle_target(root))
+    let mut config = HostConfig::new(&FX.host.name, root, idle_target(root));
+    config.install_home = Some(fake_home::home_of(root));
+    config
 }
 
 fn adapter(root: &Path) -> HermesAdapter {
@@ -202,38 +211,43 @@ fn fixture_root() -> &'static Path {
     Path::new(&FX.host.data_dir)
 }
 
-fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
-    let mut vars: Vec<(OsString, OsString)> = FX
-        .launch
-        .host_env
-        .iter()
-        .map(|(k, v)| (k.into(), v.into()))
-        .collect();
-    vars.push(("PATH".into(), environment::search_path()));
-    let config = config_in(root).with_settings(settings);
-    let installer = Installer::new(
-        config.layout().installs_dir(),
-        &config.settings,
-        install::HostEnvironment::from_vars(vars),
-    );
-    HermesAdapter::new(&config).with_installer(installer)
+/// The fixture's environment of the host process.
+fn owner() -> HostEnvironment {
+    let vars = FX.launch.host_env.iter();
+    let vars = vars.map(|(k, v)| (k.into(), v.into()));
+    HostEnvironment::from_vars(vars.chain([("PATH".into(), environment::search_path())]))
 }
 
-fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Installed {
-    use std::os::unix::fs::PermissionsExt as _;
-    let installed = a
-        .installer
-        .seed(install::packaged(RuntimeKind::Hermes).unwrap());
-    crate::runtime::browser::seed_server(&a.installer);
-    let bin = installed.path(&LAUNCH.bin, &[]).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
-    let mode = u32::from_str_radix(&FX.fake_bin.mode, 8).unwrap();
-    for (name, script) in [(&LAUNCH.executable, hermes), (&LAUNCH.python, python)] {
-        let path = bin.join(name);
-        std::fs::write(&path, format!("{}{script}", FX.fake_bin.shell)).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
+    HermesAdapter::for_owner(&config_in(root).with_settings(settings), owner())
+}
+
+/// Puts every program in the home of `a`, its dependencies in the data folder, and what Hermes does
+/// beyond answering EVY's questions: `hermes`, and `python` as its Python.
+fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Programs {
+    let home = a.programs.home();
+    fake_home::put_browser_server(home);
+    fake_home::put_hermes(home, &HOME.versions[HERMES], &HOME.hermes_commits, hermes);
+    fake_home::put(home, &HOME.hermes_python, &format!("#!/bin/sh\n{python}"));
+    let data = a.layout.hermes_data();
+    std::fs::create_dir_all(&data).unwrap();
+    let commits = std::process::Command::new("/bin/sh")
+        .args(["-c", &HOME.hermes_commits])
+        .env("HERMES_HOME", &data)
+        .status();
+    assert!(commits.unwrap().success());
+    fake_home::programs(home)
+}
+
+/// What the `pm` of the Hermes that `a` found was called with.
+fn pm_calls(a: &HermesAdapter) -> Vec<String> {
+    match std::fs::read_to_string(a.layout.hermes_data().join(&HOME.hermes_calls)) {
+        Ok(calls) => calls.lines().map(str::to_owned).collect(),
+        Err(e) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+            Vec::new()
+        }
     }
-    installed
 }
 
 fn rendered(a: &HermesAdapter, tools: Option<&ToolEndpoint>) -> String {
@@ -250,9 +264,30 @@ fn names_and_description() {
         Path::new(&desc.session_cwd),
         fixture_root().join(&d.workspace)
     );
-    assert!(Path::new(&desc.install).starts_with(fixture_root().join(&d.installs)));
-    assert!(desc.command.ends_with(&d.command_tail), "{}", desc.command);
+    // Nothing was looked for yet.
+    assert_eq!((desc.install.as_str(), desc.command.as_str()), ("", ""));
+    assert!(desc.versions.is_empty());
     assert_eq!(a.config_path(), Path::new(&FX.config_path));
+}
+
+/// Its site cannot be reached here, so an install would fail.
+#[tokio::test]
+async fn a_hermes_i_installed_myself_is_run_as_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = hosted(tmp.path(), crate::config::Settings::defaults());
+    seeded(&a, "", "");
+    let program = a.programs.home().join(&HOME.hermes);
+    let before = std::fs::read(&program).unwrap();
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    let programs = a.programs();
+    assert!(programs.iter().all(|found| found.source == Source::Found));
+    fake_home::assert_programs_of(RuntimeKind::Hermes, &programs);
+    let desc = a.describe();
+    assert_eq!(Path::new(&desc.install), program);
+    let command = format!("{} {}", desc.install, FX.description.command_tail);
+    assert_eq!(desc.command, command);
+    assert_eq!(desc.versions[HERMES], HOME.versions[HERMES]);
+    assert_eq!(std::fs::read(&program).unwrap(), before);
 }
 
 #[test]
@@ -367,59 +402,129 @@ fn message_uids_are_deterministic_unique_and_hermes_shaped() {
 }
 
 #[test]
-fn the_launch_keeps_hermes_in_the_data_folder() {
+fn the_launch_runs_the_hermes_found_with_evys_profile_folders() {
     let tmp = tempfile::tempdir().unwrap();
     let l = &FX.launch;
     let a = hosted(tmp.path(), crate::config::Settings::defaults());
-    let installed = seeded(&a, "", "");
+    let home = a.programs.home();
     let specs = a
-        .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+        .launch_from(
+            &fake_home::programs(home),
+            &HookEndpoint::fixture(),
+            &a.launch_now(),
+        )
         .unwrap()
         .specs;
-    let bin = in_install(&l.bin, &installed);
-    assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
-    assert_eq!(specs.gateway.args, l.gateway_args);
-    assert_eq!(specs.acp.program, bin.join(&LAUNCH.executable));
-    assert_eq!(specs.acp.args, l.acp_args);
-    assert_eq!(specs.attach.program, bin.join(&LAUNCH.executable));
-    assert_eq!(specs.attach.args, l.attach_args);
-    for spec in [&specs.gateway, &specs.acp] {
+    for (spec, args) in [
+        (&specs.gateway, &l.gateway_args),
+        (&specs.attach, &l.attach_args),
+        (&specs.acp, &l.acp_args),
+    ] {
+        assert_eq!(spec.program, home.join(&HOME.hermes));
+        assert_eq!(&spec.args, args);
         assert_eq!(spec.cwd, tmp.path().join(&FX.workspace_dir));
         let value = |name: &str| spec.env_value(name).map(PathBuf::from);
         assert_eq!(value(&l.home_variable), Some(tmp.path().join(&l.data)));
         assert_eq!(value(&l.lock_variable), Some(tmp.path().join(&l.locks)));
-        assert_eq!(
-            value(&l.kept_home),
-            l.host_env.get(&l.kept_home).map(PathBuf::from)
-        );
+        // Hermes puts launchers of its own in this home.
+        assert_eq!(value(&l.computer_home), Some(home.to_owned()));
         for name in &l.absent {
             assert_eq!(value(name), None, "{name}");
         }
         for (name, want) in &l.fixed {
             assert_eq!(value(name), Some(PathBuf::from(want)), "{name}");
         }
-        let path = spec.env_value("PATH").unwrap();
-        assert_eq!(std::env::split_paths(path).next(), Some(bin.clone()));
     }
+}
+
+#[tokio::test]
+async fn the_import_runs_on_hermes_own_python() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = hosted(tmp.path(), crate::config::Settings::defaults());
+    let programs = seeded(&a, "", "");
+    a.create_folders().unwrap();
+    let home = a.programs.home();
     let file = a.import_file(&FX.import_spec.session_id);
-    let import = a.import_launch(&installed, &file).unwrap();
-    assert_eq!(import.program, bin.join(&LAUNCH.python));
-    assert_eq!(
-        import.args,
-        [
-            HERMES_SESSION.stdin_script.clone(),
-            file.display().to_string()
-        ]
-    );
+    let import = a.import_launch(&programs, &file).await.unwrap();
+    assert_eq!(import.program, home.join(&HOME.hermes_python));
+    let script = HERMES_SESSION.stdin_script.clone();
+    assert_eq!(import.args, [script, file.display().to_string()]);
     let value = |name: &str| import.env_value(name).map(PathBuf::from);
-    assert_eq!(
-        value(&HERMES_SESSION.environment.home),
-        Some(profile_dir(&tmp.path().join(&l.data)))
-    );
-    assert_eq!(
-        value(&HERMES_SESSION.environment.python_path),
-        Some(in_install(&l.source, &installed))
-    );
+    let names = &HERMES_SESSION.environment;
+    let data = tmp.path().join(&FX.launch.data);
+    assert_eq!(value(&names.home), Some(profile_dir(&data)));
+    let source = home.join(&HOME.hermes_source);
+    assert_eq!(value(&names.python_path), Some(source));
+    let mark = native_tools::command_marks(&a.layout, RuntimeKind::Hermes);
+    assert_eq!(import.env_value(&mark.variable), None);
+}
+
+/// A start may take only the ready timeout, so it never installs them.
+#[tokio::test]
+async fn evys_hermes_home_gets_its_dependencies_in_prepare_not_in_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = quick(tmp.path(), FX.readiness.startup_timeout);
+    let home = a.programs.home();
+    fake_home::put_browser_server(home);
+    let version = &HOME.versions[HERMES];
+    fake_home::put_hermes(home, version, &HOME.hermes_commits, "exit 1");
+    let (result, _, _) = started(&a).await;
+    failure(result);
+    assert_eq!(pm_calls(&a), [""; 0]);
+
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    assert_eq!(pm_calls(&a), [HOME.hermes_install.as_str()]);
+}
+
+#[tokio::test]
+async fn a_home_that_has_its_dependencies_is_not_prepared_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = crate::config::Settings::defaults;
+    let a = hosted(tmp.path(), settings());
+    let home = a.programs.home();
+    fake_home::put_browser_server(home);
+    let put = |version: &str| {
+        fake_home::put_hermes(home, version, &HOME.hermes_commits, "");
+    };
+    put(&HOME.versions[HERMES]);
+    let progress = ProgressSink::discard();
+    a.prepare(&progress).await.unwrap();
+    a.prepare(&progress).await.unwrap();
+    hosted(tmp.path(), settings())
+        .prepare(&progress)
+        .await
+        .unwrap();
+    assert_eq!(pm_calls(&a).len(), 1);
+
+    // Another version may need others, but Hermes starts on the old ones.
+    put(&FX.prepare.updated_version);
+    a.prepare(&progress).await.unwrap();
+    a.prepare(&progress).await.unwrap();
+    assert_eq!(pm_calls(&a).len(), 2);
+
+    // A host that ended before it could say which version they are for installs them again.
+    let record = &LAUNCH.dependencies.record;
+    std::fs::remove_file(a.layout.hermes_data().join(record)).unwrap();
+    a.prepare(&progress).await.unwrap();
+    assert_eq!(pm_calls(&a).len(), 3);
+}
+
+#[tokio::test]
+async fn dependencies_that_cannot_be_installed_fail_the_prepare() {
+    let p = &FX.prepare;
+    let version = &HOME.versions[HERMES];
+    // The second one ends well, but leaves none.
+    for (pm, why) in [(p.failing_pm.as_str(), p.said.as_str()), ("true", "")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = hosted(tmp.path(), crate::config::Settings::defaults());
+        fake_home::put_hermes(a.programs.home(), version, pm, "");
+        for tries in 1..=2 {
+            let failed = a.prepare(&ProgressSink::discard()).await.unwrap_err();
+            let told = format!("{failed:#}");
+            assert!(told.contains(&p.failure) && told.contains(why), "{told}");
+            assert_eq!(pm_calls(&a).len(), tries);
+        }
+    }
 }
 
 #[tokio::test]
@@ -437,10 +542,10 @@ async fn the_staging_file_never_outlives_the_import() {
     ] {
         let root = tmp.path().join(session_id);
         let a = hosted(&root, crate::config::Settings::defaults());
-        let installed = seeded(&a, "", script);
+        let programs = seeded(&a, "", script);
         a.write_files(&a.launch_now()).unwrap();
         let staging = a.import_file(session_id);
-        let mut import = Box::pin(a.import_with(&installed, session_id, &turns));
+        let mut import = Box::pin(a.import_with(&programs, session_id, &turns));
         if *session_id == f.ok_session_id {
             import.await.unwrap();
             assert!(
@@ -462,7 +567,7 @@ async fn the_staging_file_never_outlives_the_import() {
             drop(import);
         }
         assert!(!staging.exists(), "{session_id}");
-        let refused = a.import_with(&installed, "../x", &turns).await;
+        let refused = a.import_with(&programs, "../x", &turns).await;
         let error = refused.unwrap_err().to_string();
         assert!(error.contains("unsupported Hermes session id"), "{error}");
     }
@@ -495,13 +600,9 @@ async fn a_staging_file_that_cannot_be_removed_is_an_error() {
     let f = &FX.staging;
     let tmp = tempfile::tempdir().unwrap();
     let a = hosted(tmp.path(), crate::config::Settings::defaults());
-    let installed = seeded(&a, "", &f.kept_script);
+    let programs = seeded(&a, "", &f.kept_script);
     a.write_files(&a.launch_now()).unwrap();
-    let import = a.import_with(
-        &installed,
-        &f.kept_session_id,
-        std::slice::from_ref(&f.turn),
-    );
+    let import = a.import_with(&programs, &f.kept_session_id, std::slice::from_ref(&f.turn));
     let error = format!("{:#}", import.await.unwrap_err());
     assert!(error.contains("a copy of the chat is left"), "{error}");
 }
@@ -653,29 +754,83 @@ async fn acp_starts_once_while_the_gateway_becomes_ready() {
     }
 }
 
-/// The gateway is stopped with the start that failed. The install stays until the engine condemns
-/// it.
-#[tokio::test]
-async fn an_acp_that_cannot_load_sessions_is_unfit_and_can_be_condemned() {
+/// Puts a Hermes of `version` whose gateway takes clients in the home of `a`.
+fn put_running(a: &HermesAdapter, version: &str) {
     let bin = &FX.fake_bin;
-    let tmp = tempfile::tempdir().unwrap();
+    let ready = [("ticket", bin.ticket.as_str()), ("ready", &bin.acp_started)];
+    let runs = format!("{}{}{}", bin.gateway, fill(&bin.attach, &ready), bin.acp);
+    seeded(a, "", "");
+    fake_home::put_hermes(a.programs.home(), version, &HOME.hermes_commits, &runs);
+}
+
+#[tokio::test]
+async fn an_older_hermes_runs_without_session_close() {
     let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
-    let a = quick(tmp.path(), packaged);
-    let attach = fill(
-        &bin.attach,
-        &[("ticket", &bin.ticket), ("ready", &bin.never)],
+    for (version, closes) in [("0.20.5", false), ("1.0.7", false), ("1.0.8", true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = quick(tmp.path(), packaged);
+        put_running(&a, version);
+        a.prepare(&ProgressSink::discard()).await.unwrap();
+        // It has the `pm` command from 1.0.0 on.
+        assert_eq!(pm_calls(&a).is_empty(), version == "0.20.5");
+        let features = a.describe().features;
+        assert_eq!(features.has(Feature::SessionClose), closes, "{version}");
+        assert!(!features.has(Feature::Steering), "{version}");
+        let (result, group, _) = started(&a).await;
+        let runtime = result.unwrap();
+        a.discard_session(&runtime.conn, "s").await;
+        let asked = std::fs::read_to_string(a.workspace().join("closed"));
+        assert_eq!(asked.is_ok(), closes, "{version}: {asked:?}");
+        drop(runtime);
+        a.stop().await.unwrap();
+        assert_nothing_left(&a, group).await;
+    }
+}
+
+/// Nothing is started, and no dependencies are installed for it.
+#[tokio::test]
+async fn a_copy_too_old_to_load_sessions_fails_and_names_its_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = hosted(tmp.path(), crate::config::Settings::defaults());
+    seeded(&a, "", "");
+    fake_home::put_hermes(a.programs.home(), "0.8.9", &HOME.hermes_commits, "");
+    let program = a.programs.home().join(&HOME.hermes);
+    let says = format!(
+        "Hermes at {} is version 0.8.9, and EVY needs 0.9.0 or later",
+        program.display()
     );
-    let acp = bin.acp.replace("loadSession", "other");
-    seeded(&a, &format!("{}{attach}{acp}", bin.gateway), "");
-    a.installed().unwrap();
-    let (result, group, _) = started(&a).await;
-    let error = result.expect_err("the start fails");
-    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
-    assert_eq!(unfit.why, Unfit::Lacks(Feature::SessionLoad));
-    assert_nothing_left(&a, group).await;
-    a.installed().unwrap();
+    let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    for error in [prepared, start.unwrap_err()] {
+        assert_eq!(error.to_string(), says);
+        let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+        assert_eq!(unfit.why, Unfit::TooOld(says.clone()));
+    }
+    assert_eq!(pm_calls(&a), [""; 0]);
+    assert!(a.gateway.lock().await.is_none());
+}
+
+/// Hermes' folder may hold the owner's own profile, so what the engine condemns stays there, for its
+/// installer to update.
+#[tokio::test]
+async fn a_condemned_hermes_stays_and_counts_as_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = crate::config::Settings::defaults;
+    let a = hosted(tmp.path(), settings());
+    seeded(&a, "", "");
+    fake_home::installed_by_evy(&config_in(tmp.path()), HERMES, &HOME.versions[HERMES]);
+    a.prepare(&ProgressSink::discard()).await.unwrap();
     a.condemn_install().await.unwrap();
-    a.installed().unwrap_err();
+    let home = a.programs.home();
+    for place in [&HOME.hermes, &HOME.hermes_python, &HOME.node] {
+        assert!(home.join(place).exists(), "{place}");
+    }
+    let next = hosted(tmp.path(), settings());
+    let missing = next.programs.for_start().await.unwrap_err();
+    assert!(
+        missing.to_string().contains("not installed yet"),
+        "{missing:#}"
+    );
 }
 
 #[tokio::test]
@@ -710,7 +865,7 @@ async fn assert_nothing_left(a: &HermesAdapter, group: KillsGroup) {
     assert!(a.gateway.lock().await.is_none());
     assert!(!a.record_path().exists(), "the gateway's record is gone");
     assert!(
-        !process::group_alive(group.0),
+        !group_alive(group.0),
         "the gateway and what ran in its group are gone"
     );
 }
@@ -720,13 +875,13 @@ async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(&FX.host.name);
     let crashed = hosted(&root, crate::config::Settings::defaults());
-    let installed = seeded(&crashed, &FX.fake_bin.gateway, "");
+    let programs = seeded(&crashed, &FX.fake_bin.gateway, "");
     let Launch { specs, .. } = crashed
-        .launch_from(&installed, &HookEndpoint::fixture(), &crashed.launch_now())
+        .launch_from(&programs, &HookEndpoint::fixture(), &crashed.launch_now())
         .unwrap();
     let mut gateway = crashed.run_gateway(&specs.gateway).unwrap();
     let group = gateway.group;
-    (ProcessRecord::new(group, path_text(installed.dir()).unwrap()).unwrap())
+    (ProcessRecord::new(group, &LAUNCH.marker).unwrap())
         .write(&crashed.record_path())
         .unwrap();
     let _gateway = KillsGroup(group);
@@ -736,9 +891,9 @@ async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
     drop(crashed);
 
     let next = hosted(&root, crate::config::Settings::defaults());
-    assert!(process::group_alive(group));
+    assert!(group_alive(group));
     next.cleanup(LogSink::discard()).await.unwrap();
-    assert!(!process::group_alive(group), "the gateway was ended");
+    assert!(!group_alive(group), "the gateway was ended");
     assert!(!next.record_path().exists());
 }
 
@@ -753,12 +908,9 @@ fn every_launch_runs_the_gateway_with_this_launchs_token() {
             .with_native_tools(RuntimeKind::Hermes, groups)
             .unwrap();
         let a = hosted(tmp.path(), settings);
-        let installed = seeded(&a, "", "");
+        let programs = seeded(&a, "", "");
         let launch = a.launch_now();
-        let Launch { specs, .. } = a.launch_from(&installed, &hook, &launch).unwrap();
-        let bin = in_install(&FX.launch.bin, &installed);
-        assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
-        assert_eq!(specs.gateway.args, LAUNCH.gateway);
+        let Launch { specs, .. } = a.launch_from(&programs, &hook, &launch).unwrap();
         for spec in [&specs.gateway, &specs.acp] {
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
@@ -776,12 +928,12 @@ fn every_launch_runs_the_gateway_with_this_launchs_token() {
 async fn a_plugin_that_cannot_be_written_fails_the_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let a = hosted(tmp.path(), crate::config::Settings::defaults());
-    let installed = seeded(&a, &FX.fake_bin.gateway, "");
+    let programs = seeded(&a, &FX.fake_bin.gateway, "");
     let plugins = profile_dir(&a.layout.hermes_data()).join(&FX.plugins_dir);
     std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
     std::fs::write(&plugins, "").unwrap();
     assert!(
-        a.launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+        a.launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
             .is_err()
     );
     assert!(
@@ -799,7 +951,7 @@ async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
     let a = hosted(tmp.path(), crate::config::Settings::defaults());
     seeded(&a, &FX.fake_bin.gateway, "");
     let dir = a.layout.runtime_dir(RuntimeKind::Hermes);
-    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
     // Nothing to read or remove there, so only writing the mark fails.
     std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
     let error = (a.start(LogSink::discard(), HookEndpoint::fixture()).await)
@@ -815,24 +967,26 @@ async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
 #[test]
 fn every_launch_carries_its_own_mark_and_the_owners_home() {
     let tmp = tempfile::tempdir().unwrap();
-    let a = hosted(tmp.path(), crate::config::Settings::defaults());
-    let installed = seeded(&a, "", "");
+    let groups = adapter(tmp.path()).launch_now();
+    // On the owner's computer itself, with no folder standing for it.
+    let mut config = config_in(tmp.path());
+    config.install_home = None;
+    let a = HermesAdapter::for_owner(&config, owner());
+    let programs = fake_home::programs(tmp.path());
     let place = native_tools::command_marks(&a.layout, RuntimeKind::Hermes);
     let mut values = std::collections::BTreeSet::new();
     for _ in 0..2 {
         let launch = a
-            .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+            .launch_from(&programs, &HookEndpoint::fixture(), &groups)
             .unwrap();
         let value = std::fs::read_to_string(&place.path).unwrap();
-        let owner = &FX.launch.host_env[&FX.launch.kept_home];
+        let home = &FX.launch.computer_home;
         for spec in [&launch.specs.gateway, &launch.specs.acp] {
             let set = |name: &str| spec.env_value(name).unwrap();
             assert_eq!(set(&place.variable), value.as_str());
-            assert_eq!(set(&FX.launch.kept_home), owner.as_str());
+            assert_eq!(set(home), FX.launch.host_env[home].as_str());
         }
         values.insert(value);
     }
     assert_eq!(values.len(), 2);
-    let import = a.import_launch(&installed, tmp.path()).unwrap();
-    assert_eq!(import.env_value(&place.variable), None);
 }

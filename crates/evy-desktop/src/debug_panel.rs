@@ -1,11 +1,11 @@
-//! The debug panel shows every `HostSnapshot` field, except that permissions appear as counts only:
-//! what a question would read or send and what a grant covers stay in the chat's trusted views.
-//! Jargon is fine here.
+//! The debug panel shows the `HostSnapshot`, except the tools, which have their own panel, and
+//! permissions, which appear as counts only: what a question would read or send and what a grant
+//! covers stay in the chat's trusted views. Jargon is fine here.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use evy_contracts::record::short_id;
-use evy_contracts::runtime_names::Feature;
+use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_host::api::{
     Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
     ScheduleRank, SwitchStep,
@@ -28,9 +28,9 @@ use gpui_kit::component::{
     v_flex,
 };
 
-use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, thousands, timestamp};
 use crate::gone;
+use crate::panel;
 use crate::settings::{AppAction, DesktopSettings, current};
 
 #[derive(Debug)]
@@ -278,20 +278,13 @@ impl DebugPanel {
         let mut rows = vec![
             kv(ui, "kind", r.kind.display_name()),
             kv_colored(ui, "state", state, color),
-            kv(ui, "features", feature_names(&r.kind.features())),
         ];
         match &r.description {
             Some(d) => {
                 rows.push(kv_mono(ui, "install", or_dash(&d.install)));
                 rows.push(kv_mono(ui, "command", or_dash(&d.command)));
                 rows.push(kv_mono(ui, "session cwd", or_dash(&d.session_cwd)));
-                let pinned = d
-                    .versions
-                    .iter()
-                    .map(|(k, v)| format!("{k} {v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                rows.push(kv(ui, "pinned", or_dash(&pinned)));
+                rows.push(kv(ui, "versions", version_list(&d.versions)));
             }
             None => rows.push(kv(ui, "install", "—")),
         }
@@ -299,8 +292,8 @@ impl DebugPanel {
             Some(a) => {
                 rows.push(kv(ui, "agent", format!("{} {}", a.name, a.version)));
                 rows.push(kv(ui, "protocol", format!("v{}", a.protocol_version)));
-                let unused = feature_names(&a.unused(&r.kind.features()));
-                rows.push(kv(ui, "advertised, not used", unused));
+                let advertised = feature_names(a.advertised.iter().copied());
+                rows.push(kv(ui, "advertised", advertised));
                 // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
                 rows.push(kv_mono(ui, "capabilities", format!("{:#}", a.capabilities)));
             }
@@ -344,12 +337,25 @@ impl DebugPanel {
             .into_any_element()
     }
 
+    /// What the version found of each runtime has.
+    fn features_section(&self) -> gpui::Div {
+        let ui = self.settings;
+        let rows = RuntimeKind::ALL.map(|kind| {
+            let features = self.snapshot.features.get(&kind).into_iter();
+            let names = feature_names(features.flat_map(Features::iter));
+            kv(ui, kind.to_string(), names)
+        });
+        section(ui, "Features", rows.into())
+    }
+
     fn model_section(&self) -> AnyElement {
         let ui = self.settings;
         let t = &ui.theme;
         let m = &self.snapshot.model;
         let (state, color) = match &m.state {
             ModelState::Checking => ("checking".to_string(), t.palette.yellow),
+            ModelState::Installing { step } => (format!("installing: {step}"), t.palette.yellow),
+            ModelState::Updating { step } => (format!("updating: {step}"), t.palette.yellow),
             ModelState::Starting => ("starting".into(), t.palette.yellow),
             ModelState::Pulling {
                 status,
@@ -664,40 +670,15 @@ impl Render for DebugPanel {
             .size_full()
             .bg(t.palette.panel)
             .text_size(t.text.small)
-            .child(
-                h_flex()
-                    .id("debug-titlebar")
-                    .test_support()
-                    .titlebar_strip(window, cx)
-                    .px(t.spacing.xl)
-                    .justify_between()
-                    .border_b(t.border_width)
-                    .border_color(t.palette.border)
-                    .child(
-                        div()
-                            .block_mouse_except_scroll()
-                            .text_size(t.text.normal)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.palette.foreground)
-                            .child("Debug"),
-                    )
-                    .child(
-                        div()
-                            .block_mouse_except_scroll()
-                            .text_color(t.palette.subtle_foreground)
-                            .children(ui.shortcut_hint(AppAction::ToggleDebugPanel)),
-                    ),
-            )
+            .child(panel::titlebar(
+                "debug-titlebar",
+                "Debug",
+                AppAction::ToggleDebugPanel,
+                window,
+                cx,
+            ))
             .when(self.engine_gone, |el| {
-                el.child(
-                    div()
-                        .id("debug-engine-gone")
-                        .test_support()
-                        .px(t.spacing.xl)
-                        .py(t.spacing.xs)
-                        .text_color(t.palette.red)
-                        .child("EVY is not running."),
-                )
+                el.child(panel::engine_gone("debug-engine-gone", ui))
             })
             .child(
                 v_flex()
@@ -712,6 +693,7 @@ impl Render for DebugPanel {
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
+                    .child(self.features_section())
                     .child(self.store_section())
                     .child(self.permissions_section())
                     .child(self.switch_section(now))
@@ -728,9 +710,17 @@ fn or_dash(s: &str) -> String {
     }
 }
 
-fn feature_names(features: &[Feature]) -> String {
-    let names: Vec<&str> = features.iter().map(|feature| feature.as_str()).collect();
+fn feature_names(features: impl Iterator<Item = Feature>) -> String {
+    let names: Vec<&str> = features.map(Feature::as_str).collect();
     or_dash(&names.join(", "))
+}
+
+/// `pi 1.8.0, pi-acp 47dacdf9`.
+fn version_list(versions: &BTreeMap<String, String>) -> String {
+    let versions: Vec<String> = (versions.iter())
+        .map(|(part, version)| format!("{part} {version}"))
+        .collect();
+    or_dash(&versions.join(", "))
 }
 
 fn section_title(ui: &DesktopSettings, title: &'static str) -> impl IntoElement {

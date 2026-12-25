@@ -1,7 +1,8 @@
-//! Packaged Pi/Hermes MCP check, Pi's context window with a prompt longer than 32,768 tokens, and
-//! both runtimes' native sessions (imports, restarts and stopped replies: [`sessions`]), with
-//! deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port, injected
-//! through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides are ignored).
+//! EVY's tools on the real Pi and Hermes, Pi's context window with a prompt longer than 32,768
+//! tokens, and both runtimes' native sessions (imports, restarts and stopped replies:
+//! [`sessions`]), with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral
+//! loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides
+//! are ignored).
 //! Installs the runtimes on first use; no model or accounts needed. The default Ollama port must be
 //! free, as the tests check that nothing goes there: quit Ollama first. Run with
 //! `cargo test -p evy-host --test live_tools -- --ignored --nocapture --test-threads=1`.
@@ -20,9 +21,9 @@ use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_contracts::schedule::{RunState, ScheduleStatus};
 use evy_host::acp::TurnOutcome;
 use evy_host::api::{Command, Event};
+use evy_host::deps::progress::ProgressSink;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::log::{LogLevel, LogSink};
-use evy_host::runtime::install::progress::ProgressSink;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::{RuntimeAdapter, profiles};
@@ -124,7 +125,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let script = Arc::new(ScheduleScript::default());
     let model = ModelFixture::start(script.clone()).await;
@@ -229,7 +230,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
 /// window of 32,768 tokens or less (let it through by removing it from the fixture's isolated
 /// targets).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; run by the pre-push hook"]
+#[ignore = "installs Pi; run by scripts/pre-push.sh --live"]
 async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
     let b = &FX.long_prompt;
     let script = Arc::new(RecordingScript::default());

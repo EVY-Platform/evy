@@ -48,11 +48,12 @@ ONE_SIDED="coverage|check.sh+pre-push|it needs an instrumented build of every te
 diff-cover|check.sh+pre-push|it reads the instrumented tests, as coverage does
 ignored-tests|check.sh+pre-push|it needs every test binary, and no CI job builds them all
 stress|check.sh+pre-push|it repeats tests for up to five minutes, which is too slow for CI
-live-smoke|CI|the pre-push hook runs its tests as part of live-scripted-1 to -3
-live-scripted-1|pre-push|it installs the real Pi and Hermes, and the three parts take 16 to 20 minutes together
-live-scripted-2|pre-push|it installs the real Pi and Hermes, as live-scripted-1 does
-live-scripted-3|pre-push|it installs the real Pi and Hermes, as live-scripted-1 does
-live-stress|pre-push|it needs the runtimes its part of live-scripted installed
+live-install|CI|it installs the real Pi, Hermes and browser server where they are missing, which takes minutes and gigabytes
+live-smoke|CI|scripts/pre-push.sh --live runs its tests as part of live-scripted-1 to -3
+live-scripted-1|pre-push|it runs the real Pi and Hermes, and the three parts take 16 to 20 minutes together
+live-scripted-2|pre-push|it runs the real Pi and Hermes, as live-scripted-1 does
+live-scripted-3|pre-push|it runs the real Pi and Hermes, as live-scripted-1 does
+live-stress|CI+pre-push|it repeats what live-install or a part of live-scripted has just run, on the runtimes that left
 classifier-cost|pre-push|it takes a release build, and measures time, which the checks beside it in check.sh would disturb"
 
 # Generated data and lock files.

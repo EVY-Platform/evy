@@ -1,5 +1,5 @@
-//! Pi adapter: `@earendil-works/pi-coding-agent` + `pi-acp`, installed in EVY's data folder (see
-//! [`install`]) and started as a child process, one per ACP connection.
+//! Pi adapter: the Pi and the pi-acp found on this computer, or installed there (see
+//! `programs.rs`). pi-acp is a child process, one per ACP connection.
 //!
 //! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
 //! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
@@ -15,40 +15,53 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use evy_contracts::PI_SESSION;
-use evy_contracts::runtime_names::{Feature, RuntimeKind};
+use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::{PI_SESSION, embedded, fill};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
+use crate::deps::environment::HostEnvironment;
+use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
+use crate::deps::toolset::Programs;
+use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
-use crate::runtime::files::{path_text, write_atomic, write_atomic_private};
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::install::{self, Installed, Installer};
+use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
+use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
     profiles, valid_session_id,
 };
 
-/// The `launch` section of `config/runtimes/pi/install.json`. Templates may name the install's
-/// values, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent directory), `{launcher}` (what pi-acp
-/// runs as Pi), `{owner_home}` and `{owner_path}`.
+const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.json");
+
+/// Pi and its adapter, by their names in `config/dependencies.json`.
+const PI: &str = "pi";
+const PI_ACP: &str = "pi-acp";
+
+/// `config/runtimes/pi/launch.json`. Its templates name the programs found, `{pi}` and `{pi_acp}`, the
+/// folder of the Node.js found, `{node_bin}`, `{home}` (pi-acp's `HOME`), `{agent}` (Pi's agent
+/// directory), `{launcher}` (what pi-acp runs as Pi), `{owner_home}` and `{owner_path}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PiLaunch {
     program: String,
-    args: Vec<String>,
     /// In front of the search path.
     path: Vec<String>,
     env: BTreeMap<String, String>,
     /// In `runtimes/pi/`: EVY's launcher, written at every launch.
     launcher: String,
+    /// In `runtimes/pi/`: the data folder in which Pi's own launcher looks for a Node.js.
+    data_home: String,
+    /// Below it: where that is.
+    node: String,
     /// Below the agent's `sessions/`: imported sessions.
     import_dir: String,
     /// In `runtimes/pi/`: the running pi-acp, for cleanup after a crash.
@@ -61,14 +74,11 @@ struct Launch {
     first_step: FirstStep,
 }
 
-static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
-    install::launch_section(install::recipe(RuntimeKind::Pi))
-        .expect("packaged Pi launch section is valid")
-});
+static LAUNCH: LazyLock<PiLaunch> =
+    LazyLock::new(|| embedded("config/runtimes/pi/launch.json", LAUNCH_JSON));
 
-/// What EVY uses of Pi over ACP is its `features` in `config/contracts/runtimes.json`. `session/load`
-/// finds any `*.jsonl` under `agent/sessions/` by the id in its
-/// header and replays history as message chunks.
+/// `session/load` finds any `*.jsonl` under `agent/sessions/` by the id in its header and replays
+/// history as message chunks.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -78,7 +88,8 @@ pub struct PiAdapter {
     model: ModelSettings,
     lifecycle: PiLifecycle,
     acp: AcpSettings,
-    installer: Installer,
+    programs: ToolPrograms,
+    features: FoundFeatures,
     tools: Option<ToolEndpoint>,
     native: NativeLaunch,
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
@@ -90,19 +101,20 @@ pub struct PiAdapter {
 impl PiAdapter {
     /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
     pub fn new(config: &HostConfig) -> Self {
-        Self::for_owner(config, install::HostEnvironment::from_process())
+        Self::for_owner(config, HostEnvironment::from_process())
     }
 
-    pub fn for_owner(config: &HostConfig, host: install::HostEnvironment) -> Self {
+    pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
         PiAdapter {
-            installer: Installer::new(layout.installs_dir(), &config.settings, host),
+            programs: ToolPrograms::new(PI_ACP, config, host.clone()),
+            features: FoundFeatures::new(RuntimeKind::Pi),
+            native: NativeLaunch::new(RuntimeKind::Pi, config, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
             tools: None,
-            native: NativeLaunch::new(RuntimeKind::Pi, config),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
         }
@@ -113,19 +125,9 @@ impl PiAdapter {
         self
     }
 
-    #[cfg(test)]
-    fn with_installer(mut self, installer: Installer) -> Self {
-        self.installer = installer;
-        self
-    }
-
-    fn installed(&self) -> Result<Installed> {
-        self.installer.locate(install::packaged(RuntimeKind::Pi)?)
-    }
-
     fn launch_from(
         &self,
-        installed: &Installed,
+        programs: &Programs,
         hook: &HookEndpoint,
         groups: &LaunchGroups,
     ) -> Result<Launch> {
@@ -133,59 +135,63 @@ impl PiAdapter {
         let mark = (self.command_marks().create()).context("preparing EVY's command prefix")?;
         let command_prefix = super::commands::prefix(&owner_path, &mark);
         self.write_config(groups, Some(&command_prefix))?;
-        native_tools::write_pi_launcher(&self.launcher_path())?;
+        native_tools::write_pi_launcher(
+            &self.launcher_path(),
+            &self.data_home().join(&LAUNCH.node),
+        )?;
         Ok(Launch {
-            spec: self.spec(installed, &owner_path, Some((hook, &mark)))?,
+            spec: self.spec(programs, &owner_path, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
         })
     }
 
     fn owner_path(&self) -> Result<String> {
-        native_tools::owner_path(self.installer.host())
+        native_tools::owner_path(self.programs.owner())
             .context("the owner's search path is not known")
     }
 
     /// pi-acp's command and environment; `launch` is `None` only to describe it.
     ///
-    /// The environment is the toolchain's allow-list plus the launch section of
-    /// `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
+    /// The environment is the allow-list plus that of
+    /// `config/runtimes/pi/launch.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
     /// `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it. `HOME` is `<pi-home>`, where pi-acp keeps its
     /// session map (`$HOME/.pi/pi-acp/`). `NPM_CONFIG_OFFLINE` and `NODE_ENV` are for pi-acp only:
     /// the launcher takes them out before Pi starts. Pi inherits the hook's address and token,
     /// which the hook takes out as it loads.
     fn spec(
         &self,
-        installed: &Installed,
+        programs: &Programs,
         owner_path: &str,
         launch: Option<(&HookEndpoint, &CommandMark)>,
     ) -> Result<LaunchSpec> {
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let launcher = self.launcher_path();
+        let data_home = self.data_home();
         let owner_home = (self.file_home()).context("the owner's home folder is not known")?;
-        let extra = [
+        let values = [
+            ("pi_acp", path_text(&programs.get(PI_ACP)?.program)?),
+            ("pi", path_text(&programs.get(PI)?.program)?),
+            ("node_bin", path_text(programs.folder(NODE)?)?),
             ("home", path_text(&home)?),
             ("agent", path_text(&agent)?),
             ("launcher", path_text(&launcher)?),
+            ("data_home", path_text(&data_home)?),
             ("owner_home", path_text(&owner_home)?),
             ("owner_path", owner_path),
         ];
-        let mut env = installed.environment(
-            self.installer.host(),
-            &[],
-            &LAUNCH.path,
-            &LAUNCH.env,
-            &extra,
-        )?;
+        let path: Vec<PathBuf> = (LAUNCH.path.iter())
+            .map(|folder| fill(folder, &values).into())
+            .collect();
+        let set: Vec<(String, String)> = (LAUNCH.env.iter())
+            .map(|(name, value)| (name.clone(), fill(value, &values)))
+            .collect();
+        let mut env = self.programs.owner().child(&[], &path, &set)?;
         env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
         env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         Ok(LaunchSpec {
-            program: installed.path(&LAUNCH.program, &extra)?,
-            args: LAUNCH
-                .args
-                .iter()
-                .map(|a| installed.fill(a, &extra))
-                .collect::<Result<_>>()?,
+            program: fill(&LAUNCH.program, &values).into(),
+            args: Vec::new(),
             cwd: self.workspace(),
             env,
         })
@@ -210,6 +216,12 @@ impl PiAdapter {
         self.layout
             .runtime_dir(RuntimeKind::Pi)
             .join(&LAUNCH.launcher)
+    }
+
+    fn data_home(&self) -> PathBuf {
+        self.layout
+            .runtime_dir(RuntimeKind::Pi)
+            .join(&LAUNCH.data_home)
     }
 
     fn command_marks(&self) -> MarkPlace {
@@ -303,7 +315,7 @@ impl PiAdapter {
             &agent.join(&PI_SESSION.layout.settings),
             profile.settings_json.as_bytes(),
         )?;
-        // Pi's pinned ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
+        // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile. The file holds this launch's credential and nothing older.
         write_atomic_private(
             &agent.join(&PI_SESSION.layout.mcp),
@@ -377,7 +389,7 @@ impl RuntimeAdapter for PiAdapter {
 
     fn file_home(&self) -> Option<PathBuf> {
         // The launcher gives Pi this `HOME`, and Pi expands `~` with it.
-        native_tools::owner_home(self.installer.host())
+        native_tools::owner_home(self.programs.owner())
     }
 
     fn context_window(&self) -> u64 {
@@ -389,39 +401,39 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let plan = install::packaged(RuntimeKind::Pi).ok();
-        let dir = plan.map(|plan| plan.dir(self.installer.installs()));
-        // What the next start runs, from the install as it would be (nothing is checked or written).
-        let command = plan
-            .zip(dir.as_ref())
-            .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
-            .and_then(|installed| self.spec(&installed, &self.owner_path().ok()?, None).ok());
+        let found = self.programs.found();
+        // What the next start runs, from what was found (nothing is looked for or written).
+        let command = (self.owner_path())
+            .and_then(|owner_path| self.spec(&found, &owner_path, None))
+            .map_or_default(|spec| spec.describe());
+        let (install, versions) = self.programs.described(&found);
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            install: dir.map_or_default(|d| d.display().to_string()),
-            command: command.map_or_default(|spec| spec.describe()),
+            install,
+            command,
             session_cwd: self.workspace().display().to_string(),
-            versions: plan
-                .and_then(|plan| plan.versions().ok())
-                .unwrap_or_default(),
+            versions,
+            features: self.features.get(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Pi install…");
-        self.installer
-            .ensure(install::packaged(RuntimeKind::Pi)?, progress)
-            .await?;
-        let groups = self.native.ensure(&self.installer, progress).await?;
+        self.features.forget();
+        let programs = self.programs.ensure(progress).await?;
+        self.features.read(programs.get(PI_ACP)?)?;
+        let groups = self.native.ensure(progress).await?;
         progress.report("writing Pi settings…");
-        self.write_config(&groups, None)?;
-        self.native.keep(groups);
-        Ok(())
+        self.write_config(&groups, None)
+    }
+
+    fn programs(&self) -> Vec<Resolved> {
+        let (own, browser) = (self.programs.found(), self.native.programs());
+        own.all().iter().chain(browser.all()).cloned().collect()
     }
 
     async fn condemn_install(&self) -> Result<()> {
-        let plan = install::packaged(RuntimeKind::Pi)?;
-        self.installer.condemn(plan).await
+        self.programs.condemn().await
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
@@ -431,11 +443,11 @@ impl RuntimeAdapter for PiAdapter {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
-        // Verified before anything runs from it.
-        let installed = self.installed()?;
-        let groups = self.native.for_start(&self.installer).await?;
+        let programs = self.programs.for_start().await?;
+        let features = self.features.read(programs.get(PI_ACP)?)?;
+        let groups = self.native.for_start().await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let launch = self.launch_from(&installed, &hook, &groups)?;
+        let launch = self.launch_from(&programs, &hook, &groups)?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", launch.spec.describe()),
@@ -451,14 +463,13 @@ impl RuntimeAdapter for PiAdapter {
             kind: RuntimeKind::Pi,
             name: "pi-acp",
             group,
-            install: installed.dir(),
+            marker: path_text(&programs.get(PI_ACP)?.program)?,
             record: &self.record_path(),
             log: &log,
         };
-        let needs = self.kind().features();
         let ready = started
             .finish(
-                async { (agent.initialize(&needs).await).context("starting Pi") },
+                async { (agent.initialize(features).await).context("starting Pi") },
                 self.stop(),
             )
             .await;
@@ -501,14 +512,7 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
-        if self.kind().supports(Feature::SessionClose)
-            && let Err(e) = conn.close_session(session_id).await
-        {
-            log.warn(
-                RuntimeKind::Pi.as_str(),
-                format!("closing session {session_id} failed: {e:#}"),
-            );
-        }
+        super::close_session(RuntimeKind::Pi, self.features.get(), conn, session_id, &log).await;
         let Some(lookup) = self.session_lookup(session_id) else {
             return;
         };

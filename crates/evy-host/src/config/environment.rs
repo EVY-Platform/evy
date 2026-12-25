@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
@@ -117,6 +117,47 @@ impl Environment {
                 .collect()
         })
     }
+}
+
+/// The variables that name a program.
+const PROGRAMS: [EnvTarget; 4] = [
+    EnvTarget::OllamaBinary,
+    EnvTarget::PiBinary,
+    EnvTarget::PiAcpBinary,
+    EnvTarget::HermesBinary,
+];
+
+/// Where EVY looks for the programs it uses, before their usual places.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProgramSettings {
+    /// By variable (`EVY_OLLAMA`): the program itself.
+    named: BTreeMap<&'static str, PathBuf>,
+    /// The folders of `PATH`.
+    pub search_path: Vec<PathBuf>,
+}
+
+impl ProgramSettings {
+    pub(super) fn resolve(env: &Environment) -> Result<ProgramSettings> {
+        let mut named = BTreeMap::new();
+        for target in PROGRAMS {
+            if let Some(program) = env.path(target)? {
+                named.insert(name(target), program);
+            }
+        }
+        Ok(ProgramSettings {
+            named,
+            search_path: env.search_path(EnvTarget::SearchPath),
+        })
+    }
+
+    pub(crate) fn named(&self, variable: &str) -> Option<&Path> {
+        self.named.get(variable).map(PathBuf::as_path)
+    }
+}
+
+/// Whether `variable` is one that names a program.
+pub(crate) fn names_a_program(variable: &str) -> bool {
+    PROGRAMS.into_iter().any(|target| name(target) == variable)
 }
 
 /// The allowlisted variable for a target. `config/env.json` maps each target exactly once

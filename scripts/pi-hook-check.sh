@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Type-check the Pi hook against the pinned Pi package and the types of the Node EVY installs
-# (config/runtimes/toolchain.json), then run its tests, in a scratch folder (never in
-# runtimes/pi). The tests load the hook as Pi does, as TypeScript: `node` must be one that runs
-# it (EVY installs Node 24).
+# Type-check the Pi hook against the latest Pi (scripts/latest-runtimes.sh) and Node's types, then
+# run its tests, in a scratch folder (never in runtimes/pi). The tests load the hook as Pi does, as
+# TypeScript: `node` must be one that runs it, as the newest LTS, which EVY installs, does.
 #
 #   scripts/pi-hook-check.sh <scratch folder>
 set -euo pipefail
@@ -13,14 +12,16 @@ work=$1
 
 # shellcheck source=scripts/versions.env
 . "$ROOT/scripts/versions.env"
+# shellcheck source=scripts/latest-runtimes.sh
+. "$ROOT/scripts/latest-runtimes.sh"
 
-pkg=$(jq -er '.inputs.PI_PACKAGE' "$ROOT/config/runtimes/pi/install.json")
-ver=$(jq -er '.inputs.PI_VERSION' "$ROOT/config/runtimes/pi/install.json")
+latest_pi
+echo "type-checking against $PI_PACKAGE@$PI_VERSION"
 mkdir -p "$work"
 cp "$ROOT/runtimes/pi/evy-hook.ts" "$ROOT/runtimes/pi/evy-hook.test.mjs" "$work/"
 echo '{ "type": "module" }' >"$work/package.json"
 npm install --prefix "$work" --no-save --ignore-scripts --no-audit --no-fund \
-    "$pkg@$ver" "typescript@$TYPESCRIPT_VERSION" "@types/node@$TYPES_NODE_VERSION"
+    "$PI_PACKAGE@$PI_VERSION" "typescript@$TYPESCRIPT_VERSION" "@types/node@$TYPES_NODE_VERSION"
 cd "$work"
 node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --noImplicitReturns \
     --noImplicitOverride --noFallthroughCasesInSwitch --noUnusedLocals --noUnusedParameters \

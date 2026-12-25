@@ -24,7 +24,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PATHS="
 rust        crates config runtimes scripts training Cargo.toml Cargo.lock clippy.toml rust-toolchain.toml .config/nextest.toml .env.example .github
 python      crates/evy-host crates/evy-contracts config runtimes training Cargo.toml Cargo.lock rust-toolchain.toml scripts/python-tests.sh scripts/check.sh scripts/versions.env .github
-live        crates :!crates/evy-desktop config runtimes Cargo.toml Cargo.lock rust-toolchain.toml .config/nextest.toml scripts/check.sh scripts/fetch-classifier.sh .github
+live        crates :!crates/evy-desktop config runtimes Cargo.toml Cargo.lock rust-toolchain.toml .config/nextest.toml scripts/check.sh scripts/fetch-classifier.sh scripts/latest-runtimes.sh .github
 classifier  Cargo.lock training/permissions/experiment.json crates/evy-host/src/engine/classifier.rs crates/evy-host/src/engine/classifier config/classifier config/contracts/permission-*.json
 "
 

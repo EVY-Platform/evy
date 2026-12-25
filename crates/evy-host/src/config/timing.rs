@@ -47,6 +47,7 @@ pub struct Timing {
     pub sync: SyncTiming,
     pub model: ModelTiming,
     pub install: InstallTiming,
+    pub tool_updates: ToolUpdateTiming,
     pub pi: PiTiming,
     pub hermes: HermesTiming,
 }
@@ -212,6 +213,22 @@ pub struct ModelTiming {
     /// How long to wait for `/api/version` after spawning `ollama serve`.
     #[serde(rename = "start_timeout_ms", with = "ms")]
     pub start_timeout: Duration,
+    /// How long a server gets to end after SIGTERM, before SIGKILL, when its program is updated.
+    #[serde(rename = "stop_wait_ms", with = "ms")]
+    pub stop_wait: Duration,
+    #[serde(rename = "stop_poll_ms", with = "ms")]
+    pub stop_poll: Duration,
+}
+
+/// When EVY looks for new versions of its tools by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolUpdateTiming {
+    /// How long after EVY started.
+    #[serde(rename = "first_check_after_ms", with = "ms")]
+    pub first_check_after: Duration,
+    #[serde(rename = "check_every_ms", with = "ms")]
+    pub check_every: Duration,
 }
 
 /// The durations of [`InstallSettings`](super::operational::InstallSettings).
@@ -226,10 +243,27 @@ pub struct InstallTiming {
     pub step_timeout: Duration,
     #[serde(rename = "check_timeout_ms", with = "ms")]
     pub check_timeout: Duration,
+    #[serde(rename = "check_settle_ms", with = "ms")]
+    pub check_settle: Duration,
     #[serde(rename = "cleanup_timeout_ms", with = "ms")]
     pub cleanup_timeout: Duration,
+    #[serde(rename = "cleanup_poll_ms", with = "ms")]
+    pub cleanup_poll: Duration,
+    #[serde(rename = "lock_poll_ms", with = "ms")]
+    pub lock_poll: Duration,
     #[serde(rename = "default_browser_timeout_ms", with = "ms")]
     pub default_browser_timeout: Duration,
+    #[serde(rename = "server_timeout_ms", with = "ms")]
+    pub server_timeout: Duration,
+    #[serde(rename = "server_poll_ms", with = "ms")]
+    pub server_poll: Duration,
+    #[serde(rename = "server_settle_ms", with = "ms")]
+    pub server_settle: Duration,
+    #[serde(rename = "retry_min_ms", with = "ms")]
+    pub retry_min: Duration,
+    #[serde(rename = "retry_max_ms", with = "ms")]
+    pub retry_max: Duration,
+    pub retry_multiplier: u32,
 }
 
 /// The durations of [`PiLifecycle`](super::operational::PiLifecycle).
@@ -308,6 +342,11 @@ impl Timing {
                 "model.start_poll_ms must not exceed model.start_timeout_ms",
             ),
             (
+                self.model.stop_poll,
+                self.model.stop_wait,
+                "model.stop_poll_ms must not exceed model.stop_wait_ms",
+            ),
+            (
                 self.hermes.ready_retry,
                 self.hermes.ready_timeout,
                 "hermes.ready_retry_ms must not exceed hermes.ready_timeout_ms",
@@ -316,6 +355,26 @@ impl Timing {
                 self.sync.backoff_min,
                 self.sync.backoff_max,
                 "sync.backoff_min_ms must not exceed sync.backoff_max_ms",
+            ),
+            (
+                self.install.check_settle,
+                self.install.check_timeout,
+                "install.check_settle_ms must not exceed install.check_timeout_ms",
+            ),
+            (
+                self.install.server_poll,
+                self.install.server_settle,
+                "install.server_poll_ms must not exceed install.server_settle_ms",
+            ),
+            (
+                self.install.server_settle,
+                self.install.server_timeout,
+                "install.server_settle_ms must not exceed install.server_timeout_ms",
+            ),
+            (
+                self.install.retry_min,
+                self.install.retry_max,
+                "install.retry_min_ms must not exceed install.retry_max_ms",
             ),
             // A tick longer than the gap would read every tick as the host having been asleep.
             (
@@ -345,4 +404,98 @@ impl Timing {
 /// can describe their timings the same way.
 pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
+}
+
+/// The waits between attempts: from `min`, each `multiplier` times the last, up to `max`.
+#[derive(Clone, Debug)]
+pub(crate) struct Backoff {
+    next: Duration,
+    min: Duration,
+    max: Duration,
+    multiplier: u32,
+}
+
+impl Backoff {
+    pub(crate) fn new(min: Duration, max: Duration, multiplier: u32) -> Self {
+        Self {
+            next: min,
+            min,
+            max,
+            multiplier,
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = delay
+            .checked_mul(self.multiplier)
+            .map_or(self.max, |grown| grown.min(self.max));
+        delay
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    #[derive(Deserialize)]
+    struct Reconnect {
+        sync_reconnect_delays_ms: Vec<u64>,
+        overflowing_sync_backoff: Overflowing,
+    }
+
+    #[derive(Deserialize)]
+    struct Overflowing {
+        backoff_multiplier: u32,
+        #[serde(rename = "backoff_max_ms", deserialize_with = "millis")]
+        backoff_max: Duration,
+        attempts: usize,
+    }
+
+    fn sync_backoff(settings: &Settings) -> Backoff {
+        let sync = settings.sync();
+        Backoff::new(sync.backoff_min, sync.backoff_max, sync.backoff_multiplier)
+    }
+
+    fn reconnect() -> Reconnect {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn reconnect_delays_grow_stay_capped_and_reset() {
+        let settings = Settings::defaults();
+        let want: Vec<Duration> = reconnect()
+            .sync_reconnect_delays_ms
+            .into_iter()
+            .map(Duration::from_millis)
+            .collect();
+        let mut backoff = sync_backoff(&settings);
+        let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
+        assert_eq!(got, want);
+        assert_eq!(backoff.next(), settings.sync().backoff_max);
+        backoff.reset();
+        assert_eq!(backoff.next(), settings.sync().backoff_min);
+    }
+
+    #[test]
+    fn reconnect_growth_saturates_at_the_cap() {
+        let o = reconnect().overflowing_sync_backoff;
+        let settings = Settings::defaults_with(|op| {
+            op.timing.sync.backoff_multiplier = o.backoff_multiplier;
+            op.timing.sync.backoff_max = o.backoff_max;
+        })
+        .unwrap();
+        let mut backoff = sync_backoff(&settings);
+        let last = (0..o.attempts).map(|_| backoff.next()).last();
+        assert_eq!(last, Some(o.backoff_max));
+        assert_eq!(backoff.next(), o.backoff_max);
+    }
 }

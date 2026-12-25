@@ -1,4 +1,4 @@
-//! `initialize`: what EVY says about itself, what the agent answers, and what EVY then uses of it.
+//! `initialize`: what EVY says about itself, what the agent answers, and whether EVY can speak with it.
 
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
@@ -19,23 +19,17 @@ pub struct AgentInfo {
     pub protocol_version: u32,
     /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
     pub capabilities: Value,
-    /// The features the agent says it has. EVY uses those the contract gives its runtime
-    /// (`RuntimeKind::features`).
+    /// The features the agent says it has, to show. EVY uses those that its version gives
+    /// (`RuntimeKind::features_at`).
     pub advertised: Vec<Feature>,
 }
 
 impl AgentInfo {
-    /// Whether this agent, started as `program`, is one EVY can use when it `needs` those features.
-    pub(super) fn fits(&self, needs: &[Feature], program: &str) -> Result<(), UnfitInstall> {
-        let why = if self.protocol_version == u32::from(ACP.protocol_version) {
-            let missing = needs.iter().find(|f| !self.advertised.contains(f));
-            missing.map(|feature| Unfit::Lacks(*feature))
-        } else {
-            Some(Unfit::Protocol(self.protocol_version))
-        };
-        let Some(why) = why else {
+    /// Whether this agent, started as `program`, speaks EVY's version of the protocol.
+    pub(super) fn fits(&self, program: &str) -> Result<(), UnfitInstall> {
+        if self.protocol_version == u32::from(ACP.protocol_version) {
             return Ok(());
-        };
+        }
         let agent = if self.name.is_empty() {
             program
         } else {
@@ -43,14 +37,8 @@ impl AgentInfo {
         };
         Err(UnfitInstall {
             agent: agent.to_owned(),
-            why,
+            why: Unfit::Protocol(self.protocol_version),
         })
-    }
-
-    /// The features the agent advertises that EVY does not use, when it uses `needs`.
-    pub fn unused(&self, needs: &[Feature]) -> Vec<Feature> {
-        let advertised = self.advertised.iter().copied();
-        advertised.filter(|f| !needs.contains(f)).collect()
     }
 }
 

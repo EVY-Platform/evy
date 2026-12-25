@@ -2,6 +2,8 @@ name: CI
 
 # The checks that are fast enough to wait for. The slow ones run before the push instead
 # (scripts/pre-push.sh). A push to dev runs every job and saves the build caches.
+# Every job runs on Linux. The macOS build is checked on the owner's Mac, by scripts/check.sh and the
+# pre-push hook.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -98,20 +100,13 @@ jobs:
           SKIP: gitleaks
         run: scripts/check.sh --only prek
 
-      # Pi loads its hook as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
-      # the hook's tests run on that Node.
-      - name: Read EVY's Node version
-        id: node
-        shell: bash
-        run: |
-          version=$(jq -er '.archives.node.url' config/runtimes/toolchain.json | sed -n 's|.*/dist/v\([0-9.]*\)/.*|\1|p')
-          [ -n "$version" ]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
+      # Pi loads its hook as TypeScript on the newest LTS of Node, which EVY installs: the hook's
+      # tests run on that Node.
       - name: Install Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.node.outputs.version }}
+          node-version: lts/*
+          check-latest: true
 
       - name: Type-check and test the Pi hook
         run: scripts/check.sh --only pi-hook
@@ -150,19 +145,11 @@ jobs:
         run: scripts/check.sh --only python-tests
 
   clippy:
-    name: EVY Clippy ${{ matrix.os }}
+    name: EVY Clippy Linux
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: Linux
-            runner: ubuntu-24.04
-          - os: macOS
-            runner: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,13 +159,13 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: ${{ matrix.os }}-clippy
+          shared-key: Linux-clippy
 
       - name: Clippy
         run: scripts/check.sh --only clippy
 
-  # What one platform covers for both: `shipped` reads the features of every platform, `shear` scans
-  # the sources, and the docs are the same.
+  # What does not depend on the platform it runs on: `shipped` reads the features of every platform,
+  # `shear` scans the sources, and the docs are the same.
   rust-checks:
     name: EVY Rust checks
     needs: changes
@@ -211,15 +198,14 @@ jobs:
         run: scripts/check.sh --only docs
 
   tests:
-    name: EVY Tests ${{ matrix.part }} ${{ matrix.os }}
+    name: EVY Tests ${{ matrix.part }} Linux
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os == 'macOS' && 'macos-26' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [Linux, macOS]
         part: [host, desktop]
     steps:
       - name: Checkout
@@ -227,14 +213,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify xcodebuild
-        if: matrix.os == 'macOS'
-        run: xcodebuild -version
-
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: ${{ matrix.os }}-tests-${{ matrix.part }}
+          shared-key: Linux-tests-${{ matrix.part }}
           tools: nextest
 
       # One step for each part: rule B2 reads the check's name from the command, so it is written out.
@@ -255,17 +237,83 @@ jobs:
         if: matrix.part == 'desktop'
         run: scripts/check.sh --only screenshots
 
-  # Three of the live tests that run on the scripted model (support/scripted_model.rs) and need no
-  # Ollama, on the installed Pi and Hermes: the live-smoke profile of .config/nextest.toml. The
-  # pre-push hook runs all of them. The browser test drives the Chrome that the runner image ships, at
-  # the path config/fixtures/host/live_browser.json names, and fails if it is not there.
-  live-smoke:
-    name: EVY Live smoke
+  # What EVY Live smoke runs on. The latest releases are looked up here. When a run has installed them
+  # already (.github/actions/runtime-installs says whose installs it trusts), this job builds nothing
+  # and ends in a minute. Otherwise it runs the official installers through EVY's own code and saves
+  # what they left.
+  # The time limit: an install takes 5 to 10 minutes, and a build without a cache about as long.
+  live-install:
+    name: EVY Live install
     needs: changes
     if: needs.changes.outputs.live == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # actions: read lists the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.installs.outputs.name }}
+      run-id: ${{ steps.installs.outputs.run-id || github.run_id }}
+    steps:
+      # Full history: "Repeat the changed install tests" compares with the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Look for the runtime installs
+        id: installs
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: find
+
+      - name: Set up Rust
+        if: steps.installs.outputs.run-id == ''
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: Linux-tests-host
+          save: "false"
+          tools: nextest
+
+      - name: Install the runtimes
+        if: steps.installs.outputs.run-id == ''
+        run: scripts/check.sh --only live-install
+
+      # A changed test names the installs anew, so a run that changes one gets here. The pre-push hook
+      # does not run these tests, so they are repeated here.
+      - name: Repeat the changed install tests
+        if: steps.installs.outputs.run-id == '' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EVY_BASE: origin/${{ github.base_ref }}
+          EVY_LIVE_PROFILE: live-install
+        run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Only once the tests passed on it. A fork's pull request saves one too, for its own EVY Live smoke.
+      - name: Save the runtime installs
+        if: steps.installs.outputs.run-id == ''
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: save
+          name: ${{ steps.installs.outputs.name }}
+
+      - name: Disk left
+        if: always()
+        run: df -h .
+
+  # Three of the live tests that run on the scripted model (support/scripted_model.rs) and need no
+  # Ollama, on the installed Pi and Hermes: the live-smoke profile of .config/nextest.toml. The
+  # pre-push hook runs all of them. The browser test drives the Chrome that the runner image ships, at
+  # the path config/fixtures/host/live_browser.json names, and fails if it is not there. Skipped when
+  # EVY Live install is, and when that fails, which EVY CI reports.
+  live-smoke:
+    name: EVY Live smoke
+    needs: live-install
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # actions: read lists and downloads the saved runtime installs.
+    # actions: read downloads the saved runtime installs.
     permissions:
       contents: read
       actions: read
@@ -282,26 +330,16 @@ jobs:
           save: "false"
           tools: nextest
 
-      # .github/actions/runtime-installs says why and whose installs it trusts. Restored after
-      # "Set up Rust", whose cache deletes loose files under target/.
+      # After "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
-        id: installs
         uses: ./.github/actions/runtime-installs
         with:
           mode: restore
+          name: ${{ needs.live-install.outputs.name }}
+          run-id: ${{ needs.live-install.outputs.run-id }}
 
       - name: Live tests on both runtimes and the browser
         run: scripts/check.sh --only live-smoke
-
-      # When nothing was restored: saved even if a test failed, once all three installs are complete.
-      # A fork's pull request saves nothing, as no run would take its artifact.
-      - name: Save the runtime installs
-        if: >-
-          ${{ !cancelled() && steps.installs.outcome == 'success' && steps.installs.outputs.restored != 'true'
-          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: ./.github/actions/runtime-installs
-        with:
-          mode: save
 
   # The one check of this workflow a pull request needs, so it waits for every job above: add a new job
   # to `needs`. A job is skipped when `changes` says that nothing it covers changed, and also when
@@ -309,7 +347,7 @@ jobs:
   ci:
     name: EVY CI
     if: always()
-    needs: [changes, formatting, lint, permission-tests, clippy, rust-checks, tests, live-smoke]
+    needs: [changes, formatting, lint, permission-tests, clippy, rust-checks, tests, live-install, live-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

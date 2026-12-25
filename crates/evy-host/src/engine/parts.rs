@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
 
@@ -14,15 +15,16 @@ use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
 use crate::config::HostConfig;
+use crate::deps;
+use crate::deps::environment::HostEnvironment;
+use crate::deps::manager::ToolManager;
 use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 #[cfg(feature = "test-support")]
 use crate::runtime::endpoints::HookEndpoint;
 use crate::runtime::hermes::HermesAdapter;
-use crate::runtime::install::HostEnvironment;
 use crate::runtime::pi::PiAdapter;
-#[cfg(feature = "test-support")]
 use crate::store::Store;
 use crate::sync::SyncConfig;
 use crate::tools::ToolServer;
@@ -37,6 +39,8 @@ pub struct EngineParts {
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
+    /// Every tool on this computer. `None`: the host shows none and keeps none up to date.
+    pub tools: Option<Arc<ToolManager>>,
     #[cfg(feature = "test-support")]
     pub hooks: EngineHooks,
     #[cfg(not(feature = "test-support"))]
@@ -70,6 +74,7 @@ impl EngineParts {
             adapters,
             model,
             sync,
+            tools: None,
             hooks: EngineHooks::default(),
             clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
@@ -79,12 +84,38 @@ impl EngineParts {
         }
     }
 
-    /// The real parts, whose adapters run the runtimes installed for `owner`.
+    /// The real parts, for the owner whose process this is.
+    pub(super) fn real(
+        config: &HostConfig,
+        tools: &ToolServer,
+        store: &Arc<Store>,
+    ) -> Result<Self> {
+        let mut parts = Self::without_tools(config, tools, store)?;
+        let owner = HostEnvironment::from_process();
+        let server = OllamaConfig::for_host(&config.settings, &config.layout());
+        let server = server.local_install_values();
+        let manager = ToolManager::for_host(deps::registry()?, config, &owner, server.as_deref())?;
+        parts.tools = Some(Arc::new(manager));
+        Ok(parts)
+    }
+
+    /// The real parts, for a host that manages no tools: a live test shares its
+    /// programs with others.
+    pub(super) fn without_tools(
+        config: &HostConfig,
+        tools: &ToolServer,
+        store: &Arc<Store>,
+    ) -> Result<Self> {
+        Self::for_owner(config, tools, store, &HostEnvironment::from_process())
+    }
+
+    /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
     pub(super) fn for_owner(
         config: &HostConfig,
         tools: &ToolServer,
+        store: &Arc<Store>,
         owner: &HostEnvironment,
-    ) -> Self {
+    ) -> Result<Self> {
         let pi: Arc<dyn RuntimeAdapter> = Arc::new(
             PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
         );
@@ -93,22 +124,16 @@ impl EngineParts {
                 .with_tools(tools.endpoint(RuntimeKind::Hermes)),
         );
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
-        EngineParts::new(
-            adapters,
-            Arc::new(OllamaManager::new(OllamaConfig::for_host(
-                &config.settings,
-                &config.layout(),
-            ))),
-            SyncConfig::from_host_config(config),
-        )
+        let model = OllamaManager::for_host(config, owner, store.clone())?;
+        let sync = SyncConfig::from_host_config(config);
         // The one place the intent extractor, the page namer and the steer reader are chosen: the
         // agent's model on the Ollama on this machine only. Extraction runs once per interactive
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; the steer reader once per message sent during a task.
-        .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
-            &config.settings,
-        )))
-        .with_packaged_classifier()
+        let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
+        Ok(EngineParts::new(adapters, Arc::new(model), sync)
+            .with_local_model(local)
+            .with_packaged_classifier())
     }
 
     /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes

@@ -14,7 +14,6 @@ runs:
   using: composite
   steps:
     - name: Install Linux packages
-      if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
@@ -23,14 +22,6 @@ runs:
           zstd libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
           libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
           libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
-
-    # The classifier fetch below reads its pin with it. The Linux packages above include it.
-    - name: Verify jq
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        command -v jq || brew install jq
-        jq --version
 
     - name: Install Rust toolchain
       shell: bash
@@ -50,8 +41,8 @@ runs:
         shared-key: ${{ inputs.shared-key }}
         save-if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/dev' }}
 
-    # The pinned CatBoost model library the permission classifier loads; its parity tests run
-    # on both platforms. The script checks the SHA-256 of a cached copy too.
+    # The pinned CatBoost model library the permission classifier loads. The script checks the
+    # SHA-256 of a cached copy too.
     - name: Cache the classifier library
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

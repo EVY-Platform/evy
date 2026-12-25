@@ -1,8 +1,8 @@
 name: Dependencies
 
 # Licences, bans and sources (deny.toml) on every pull request. Advisories, for the crates and for
-# the npm and Python pins (scripts/audit-pins.sh), run only on dev, daily and by hand: a newly
-# published advisory must not turn an unrelated pull request red.
+# the npm and Python packages of the programs EVY installs (scripts/audit-pins.sh), run only on dev,
+# daily and by hand: a newly published advisory must not turn an unrelated pull request red.
 on:
   pull_request:
     # Same list as ci.yml: what is checked is the commits, so only new ones start a run.
@@ -60,9 +60,9 @@ jobs:
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: scripts/check.sh --only advisories
 
-      # The npm packages and Python locks cargo-deny does not see, pi-acp's and Hermes' (public
-      # files on GitHub, downloaded without a token) included. Exceptions, with their reasons,
-      # are in scripts/advisory-exceptions.json.
+      # The npm packages and Python locks cargo-deny does not see: the training locks, and what the
+      # latest Pi, pi-acp, browser server and Hermes bring (looked up without a token). Exceptions,
+      # with their reasons, are in scripts/advisory-exceptions.json.
       - name: npm and Python advisories
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: scripts/check.sh --only audit-pins

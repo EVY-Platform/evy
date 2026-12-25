@@ -1,0 +1,41 @@
+{
+  "cellar": "Cellar",
+  "program": "bin/brew",
+  "set": {
+    "HOMEBREW_NO_INSTALL_CLEANUP": "1",
+    "HOMEBREW_NO_ENV_HINTS": "1"
+  },
+  "servers": "end_after",
+  "update": [
+    {
+      "name": "asking Homebrew for new versions",
+      "failure": "Homebrew could not look for new versions",
+      "prepares": true,
+      "do": { "run": { "command": ["{brew}", "update"] } }
+    },
+    {
+      "name": "upgrading it with Homebrew",
+      "failure": "Homebrew could not upgrade it",
+      "do": { "run": { "command": ["{brew}", "upgrade", "--formula", "{formula}"] } }
+    }
+  ],
+  "unlink": [
+    {
+      "name": "taking the new version out of use",
+      "failure": "Homebrew could not take the new version out of use",
+      "do": { "run": { "command": ["{brew}", "unlink", "{formula}"] } }
+    }
+  ],
+  "link": [
+    {
+      "name": "putting the earlier version back in use",
+      "failure": "Homebrew could not put the earlier version back in use",
+      "do": { "run": { "command": ["{brew}", "link", "--overwrite", "--formula", "{formula}"] } }
+    },
+    {
+      "name": "setting the earlier version up",
+      "failure": "Homebrew could not set the earlier version up",
+      "do": { "run": { "command": ["{brew}", "postinstall", "{formula}"] } }
+    }
+  ]
+}

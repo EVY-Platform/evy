@@ -1,8 +1,8 @@
 //! Steering the real Pi, in the middle of a reply the scripted model holds and with no turn running,
-//! and that the real Hermes does not offer it.
+//! and that no newest agent has more than `config/contracts/runtimes.json` says.
 
-use evy_contracts::runtime_names::Feature;
 use evy_host::acp::{PromptStream, Steered, TurnEvent, TurnOutcome};
+use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
 use evy_test_support::timing::TIMING;
@@ -35,7 +35,7 @@ async fn next(stream: &mut PromptStream) -> Option<Next> {
 /// The turn takes the message and goes on: what the model said stays, the model gets the
 /// correction in the same turn, and no text of the agent's bridge appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; run by the pre-push hook"]
+#[ignore = "installs Pi; run by scripts/pre-push.sh --live"]
 async fn pi_a_reply_is_steered() {
     let h = Harness::new(PiAdapter::new).await;
     let conn = h.start().await;
@@ -72,17 +72,29 @@ async fn pi_a_reply_is_steered() {
     h.stop(conn).await;
 }
 
-/// EVY only queues a message during a Hermes task because the pinned Hermes cannot take one.
+/// EVY uses what the table gives a version and never asks the agent, so a feature that a release
+/// brings stays off until the table has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; run by the pre-push hook"]
-async fn hermes_does_not_advertise_steering_yet() {
-    let h = Harness::new(HermesAdapter::new).await;
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
+async fn the_newest_hermes_is_no_newer_than_the_feature_table() {
+    in_the_table(Harness::new(PiAdapter::new).await).await;
+    in_the_table(Harness::new(HermesAdapter::new).await).await;
+}
+
+/// The runtime of `h` advertises nothing that the table says no release has.
+async fn in_the_table<A: RuntimeAdapter>(h: Harness<A>) {
+    let kind = h.adapter.kind();
     let started = h.launch().await;
-    let advertised = &started.info.advertised;
+    let advertised = started.info.advertised.iter();
+    let unknown: Vec<_> = (advertised.copied())
+        .filter(|feature| kind.first_with(*feature).is_none())
+        .collect();
     assert!(
-        !advertised.contains(&Feature::Steering),
-        "Hermes advertises steering now ({advertised:?}): follow \"Upstream work to come back to\" \
-         in docs/phase_1_specs.md"
+        unknown.is_empty(),
+        "{kind} {} advertises {unknown:?}: give each its first version in \
+         config/contracts/runtimes.json, after \"Upstream work to come back to\" in \
+         docs/phase_1_specs.md",
+        started.info.version
     );
     h.stop(started.conn).await;
 }

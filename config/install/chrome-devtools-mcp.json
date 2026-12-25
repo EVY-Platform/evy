@@ -1,0 +1,83 @@
+{
+  "program": "chrome-devtools-mcp",
+  "pass": [
+    "HOME"
+  ],
+  "set": {
+    "PATH": "{needs}:{home}/.local/bin:/usr/bin:/bin",
+    "npm_config_cache": "{work}/npm-cache",
+    "npm_config_userconfig": "{work}/npmrc",
+    "npm_config_globalconfig": "{work}/npmrc-global",
+    "npm_config_update_notifier": "false"
+  },
+  "newest": {
+    "json": { "url": "https://registry.npmjs.org/chrome-devtools-mcp/latest", "pointer": "/version", "max_bytes": 1048576 }
+  },
+  "systems": {
+    "macos": {
+      "lookup": ["{home}/.local/bin", "{root}/opt/homebrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/chrome-devtools-mcp", "{home}/.local/lib/node_modules/chrome-devtools-mcp"],
+      "steps": [
+        {
+          "name": "downloading it from npm",
+          "failure": "npm could not install it",
+          "do": {
+            "run": {
+              "command": [
+                "npm",
+                "install",
+                "-g",
+                "--prefix",
+                "{home}/.local",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "chrome-devtools-mcp"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"]
+      },
+      "removable": true,
+      "remove": ["{home}/.local/bin/chrome-devtools"]
+    },
+    "linux": {
+      "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/chrome-devtools-mcp", "{home}/.local/lib/node_modules/chrome-devtools-mcp"],
+      "steps": [
+        {
+          "name": "downloading it from npm",
+          "failure": "npm could not install it",
+          "do": {
+            "run": {
+              "command": [
+                "npm",
+                "install",
+                "-g",
+                "--prefix",
+                "{home}/.local",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "chrome-devtools-mcp"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"]
+      },
+      "removable": true,
+      "remove": ["{home}/.local/bin/chrome-devtools"]
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "it does not run",
+    "by": { "command": { "args": ["--version"] } }
+  }
+}

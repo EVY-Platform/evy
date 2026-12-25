@@ -63,15 +63,30 @@
     "pull_idle_timeout_ms": 120000,
     "start_poll_ms": 250,
     "poll_interval_ms": 5000,
-    "start_timeout_ms": 15000
+    "start_timeout_ms": 15000,
+    "stop_wait_ms": 5000,
+    "stop_poll_ms": 100
   },
   "install": {
     "connect_timeout_ms": 2000,
     "read_timeout_ms": 120000,
     "step_timeout_ms": 1800000,
     "check_timeout_ms": 60000,
+    "check_settle_ms": 5000,
     "cleanup_timeout_ms": 30000,
-    "default_browser_timeout_ms": 5000
+    "cleanup_poll_ms": 20,
+    "lock_poll_ms": 250,
+    "default_browser_timeout_ms": 5000,
+    "server_timeout_ms": 120000,
+    "server_poll_ms": 500,
+    "server_settle_ms": 5000,
+    "retry_min_ms": 60000,
+    "retry_max_ms": 3600000,
+    "retry_multiplier": 2
+  },
+  "tool_updates": {
+    "first_check_after_ms": 60000,
+    "check_every_ms": 21600000
   },
   "pi": {
     "stop_wait_ms": 5000,

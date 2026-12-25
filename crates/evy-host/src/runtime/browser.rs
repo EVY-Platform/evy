@@ -12,29 +12,31 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, anyhow, ensure};
-use evy_contracts::load;
+use anyhow::{Context, Result, ensure};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::{
     Browser, BrowserChoice, BrowserTarget, RuntimeKind, ToolGroup, mcp_tool_name,
 };
+use evy_contracts::{embedded, load};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::HostConfig;
-use crate::runtime::files::path_text;
-use crate::runtime::install::app::AppRecipe;
-use crate::runtime::install::progress::ProgressSink;
-use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
+use crate::config::{HostConfig, InstallSettings};
+use crate::deps::app_install::{AppInstaller, AppRecipe};
+use crate::deps::environment::HostEnvironment;
+use crate::deps::progress::ProgressSink;
+use crate::deps::toolset::Programs;
+use crate::deps::{self, Purpose, command};
+use crate::disk::path_text;
 use crate::runtime::native_tools;
+use crate::runtime::programs::{NODE, ToolPrograms};
 
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
-const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
+const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/browser/launch.json");
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
-    install: InstallNames,
     placeholders: Placeholders,
     browsers: BTreeMap<Browser, Entry>,
     /// The order in which installed browsers are tried when the default is none of them.
@@ -60,14 +62,6 @@ struct AppInstall {
 struct Placeholders {
     home: String,
     user_data_dir: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallNames {
-    /// The install folder prefix.
-    name: String,
-    label: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,17 +114,18 @@ struct LaunchServices {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerRules {
-    /// After the install's own arguments; `{user_data_dir}` is the profile.
+    /// `{user_data_dir}` is the profile.
     args: Vec<String>,
     env: BTreeMap<String, String>,
     /// Texts of the server's replies that mean it could not attach to the browser.
     unreachable: Vec<String>,
 }
 
-/// The install recipe's `launch` section: each server's program and arguments.
+/// `config/runtimes/browser/launch.json`: how each server runs. Its strings name `{chrome_server}` and
+/// `{node_bin}`, the program found and the folder of its Node.js, and `{owner_path}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InstallLaunch {
+struct BrowserLaunch {
     servers: BTreeMap<String, ServerLaunch>,
 }
 
@@ -138,8 +133,12 @@ struct InstallLaunch {
 #[serde(deny_unknown_fields)]
 struct ServerLaunch {
     program: String,
-    args: Vec<String>,
+    /// Besides that of its [`ServerRules`].
+    env: BTreeMap<String, String>,
 }
+
+static LAUNCH: LazyLock<BrowserLaunch> =
+    LazyLock::new(|| embedded("config/runtimes/browser/launch.json", LAUNCH_JSON));
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     load(
@@ -148,20 +147,13 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     )
 });
 
-static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
-    install::other_plan(&CATALOG.install.name, &CATALOG.install.label, INSTALL_JSON)
-        .map_err(|e| format!("{e:#}"))
-});
-
 impl Catalog {
     fn validate(&self) -> Result<()> {
-        let launch: InstallLaunch = install::launch_section(INSTALL_JSON)
-            .context("config/runtimes/browser/install.json")?;
         let placeholder = |name: &str| format!("{{{name}}}");
         for (browser, entry) in &self.browsers {
             ensure!(
                 self.servers.contains_key(&entry.server)
-                    && launch.servers.contains_key(&entry.server),
+                    && LAUNCH.servers.contains_key(&entry.server),
                 "{browser:?} names an unknown server {}",
                 entry.server
             );
@@ -251,8 +243,11 @@ impl Catalog {
     }
 }
 
-fn servers_plan() -> Result<&'static Plan> {
-    PLAN.as_ref().map_err(|e| anyhow!("{e}"))
+/// The tool that `config/dependencies.json` chooses for the browser tools.
+fn server_tool() -> &'static str {
+    (deps::registry().ok())
+        .and_then(|registry| registry.chosen(Purpose::BrowserTools))
+        .expect("the packaged registry has a tool for the browser tools")
 }
 
 #[cfg(test)]
@@ -325,12 +320,21 @@ fn default_id(os: Os, reply: &str) -> Option<String> {
     }
 }
 
-async fn ask(probe: &DefaultProbe, home: &str, installer: &Installer) -> Option<String> {
+/// What the system says of the default browser. The command gets the owner's whole environment, not
+/// the allow-list.
+async fn ask(
+    probe: &DefaultProbe,
+    home: &str,
+    owner: &HostEnvironment,
+    settings: &InstallSettings,
+) -> Option<String> {
+    let limit = settings.default_browser_timeout;
     let program = probe.program.iter().find(|p| p.is_file())?;
     let mut argv = vec![path_text(program).ok()?.to_owned()];
     let home_value = [(CATALOG.placeholders.home.as_str(), home)];
     argv.extend((probe.args.iter()).map(|a| evy_contracts::fill(a, &home_value)));
-    let output = (installer.default_browser(&argv, Path::new(home)).await).ok()?;
+    let output =
+        (command::output(settings, &argv, Path::new(home), owner.vars(), limit).await).ok()?;
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -338,11 +342,19 @@ fn owner_home(host: &HostEnvironment) -> Result<PathBuf> {
     native_tools::owner_home(host).context("the owner's home folder is not known")
 }
 
-async fn detect(installer: &Installer) -> Result<Option<BrowserChoice>> {
+/// The browser of the owner whose tools `programs` are.
+async fn detect(programs: &ToolPrograms) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
-    let home = owner_home(installer.host())?;
+    let home = owner_home(programs.owner())?;
     let home = path_text(&home)?;
-    let default = (ask(&CATALOG.default_browser[&os], home, installer).await)
+    let settings = programs.install_settings();
+    let default = (ask(
+        &CATALOG.default_browser[&os],
+        home,
+        programs.owner(),
+        settings,
+    )
+    .await)
         .and_then(|reply| default_id(os, &reply));
     Ok(choose(os, home, default.as_deref(), Path::exists))
 }
@@ -375,22 +387,25 @@ impl AppInstall {
     }
 }
 
-async fn owners(installer: &Installer, progress: &ProgressSink) -> Result<BrowserChoice> {
+async fn owners(
+    programs: &ToolPrograms,
+    apps: &AppInstaller,
+    progress: &ProgressSink,
+) -> Result<BrowserChoice> {
     let os = Os::current()?;
-    let find = || detect(installer);
+    let find = || detect(programs);
     let Some(install) = CATALOG.app_install.get(&os) else {
         return find_or_install(os, find, None::<std::future::Ready<Result<()>>>).await;
     };
-    let destination = install.destination(installer.host())?;
-    installer.clear_app(&install.app, &destination).await?;
+    let destination = install.destination(programs.owner())?;
+    apps.clear_app(&install.app, &destination).await?;
     let label = &CATALOG.browsers[&install.browser].label;
-    let install = installer.install_app(&install.app, label, &destination, progress);
+    let install = apps.install_app(&install.app, label, &destination, progress);
     find_or_install(os, find, Some(install)).await
 }
 
-/// The pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs, so
-/// neither runtime's install changes with it (`config/runtimes/browser/install.json`). It attaches to
-/// the running browser: `--autoConnect` reads the profile's `DevToolsActivePort`.
+/// The browser server found on this computer, on the Node.js found. It attaches to the running browser:
+/// `--autoConnect` reads the profile's `DevToolsActivePort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
@@ -434,31 +449,34 @@ impl FirstStep {
     }
 }
 
-fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
+/// The server of `choice` that `programs` holds, for the owner whose search path is `owner_path`.
+fn server(choice: &BrowserChoice, programs: &Programs, owner_path: &str) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
-    let launch: InstallLaunch = install::launch_section(INSTALL_JSON)?;
-    let own = launch
-        .servers
-        .get(&entry.server)
-        .with_context(|| format!("no launch for {}", entry.server))?;
-    let profile = choice
-        .user_data_dir
-        .to_str()
-        .context("the browser profile's path is not valid UTF-8")?;
-    let mut args = own
-        .args
-        .iter()
-        .map(|a| installed.fill(a, &[]))
-        .collect::<Result<Vec<_>>>()?;
-    args.extend(rules.args.iter().map(|a| {
-        evy_contracts::fill(a, &[(CATALOG.placeholders.user_data_dir.as_str(), profile)])
-    }));
+    let launch = &LAUNCH.servers[&entry.server];
+    let profile =
+        (choice.user_data_dir.to_str()).context("the browser profile's path is not valid UTF-8")?;
+    let values = [
+        (
+            "chrome_server",
+            path_text(&programs.get(server_tool())?.program)?,
+        ),
+        ("node_bin", path_text(programs.folder(NODE)?)?),
+        ("owner_path", owner_path),
+    ];
+    let mut env = rules.env.clone();
+    env.extend(
+        (launch.env.iter())
+            .map(|(name, value)| (name.clone(), evy_contracts::fill(value, &values))),
+    );
+    let profile = [(CATALOG.placeholders.user_data_dir.as_str(), profile)];
     Ok(BrowserServer {
         name: entry.server.clone(),
-        command: installed.fill(&own.program, &[])?,
-        args,
-        env: rules.env.clone(),
+        command: evy_contracts::fill(&launch.program, &values),
+        args: (rules.args.iter())
+            .map(|a| evy_contracts::fill(a, &profile))
+            .collect(),
+        env,
         tools: native_tools::server_tools(&mcp_tool_name(&entry.server, "")),
         first_step: FirstStep::of(choice.browser),
     })
@@ -475,79 +493,90 @@ pub(crate) struct NativeLaunch {
     /// The groups the owner's settings turn on.
     pub(super) groups: Vec<ToolGroup>,
     target: BrowserTarget,
-    /// What the last `prepare` resolved, for the `start` that follows it, so a launch looks for
-    /// the browser once.
-    prepared: Mutex<Option<LaunchGroups>>,
+    server: ToolPrograms,
+    apps: AppInstaller,
+    /// The browser the last `prepare` found, for the `start` that follows it, so a launch looks for
+    /// it once.
+    prepared: Mutex<Option<BrowserChoice>>,
 }
 
 impl NativeLaunch {
-    pub(crate) fn new(kind: RuntimeKind, config: &HostConfig) -> NativeLaunch {
+    pub(crate) fn new(
+        kind: RuntimeKind,
+        config: &HostConfig,
+        owner: HostEnvironment,
+    ) -> NativeLaunch {
         NativeLaunch {
             groups: config.settings.native_tools(kind).to_vec(),
             target: config.browser.clone(),
+            apps: AppInstaller::new(
+                config.layout().install_work_dir(),
+                *config.settings.install(),
+                owner.clone(),
+            ),
+            server: ToolPrograms::new(server_tool(), config, owner),
             prepared: Mutex::new(None),
         }
     }
 
-    pub(crate) async fn ensure(
-        &self,
-        installer: &Installer,
-        progress: &ProgressSink,
-    ) -> Result<LaunchGroups> {
-        let choice = match &self.target {
-            BrowserTarget::Owners => owners(installer, progress).await?,
-            BrowserTarget::Profile(choice) => choice.clone(),
-        };
-        let installed = installer.ensure(servers_plan()?, progress).await?;
-        self.launch(&choice, &installed)
+    /// The browser server and its Node.js, as they were last looked for.
+    pub(super) fn programs(&self) -> Programs {
+        self.server.found()
     }
 
-    fn launch(&self, choice: &BrowserChoice, installed: &Installed) -> Result<LaunchGroups> {
+    pub(crate) async fn ensure(&self, progress: &ProgressSink) -> Result<LaunchGroups> {
+        let choice = match &self.target {
+            BrowserTarget::Owners => owners(&self.server, &self.apps, progress).await?,
+            BrowserTarget::Profile(choice) => choice.clone(),
+        };
+        let programs = self.server.ensure(progress).await?;
+        let launch = self.launch(&choice, &programs)?;
+        *self.prepared() = Some(choice);
+        Ok(launch)
+    }
+
+    fn launch(&self, choice: &BrowserChoice, programs: &Programs) -> Result<LaunchGroups> {
+        let owner_path = native_tools::owner_path(self.server.owner())
+            .context("the owner's search path is not known")?;
         Ok(LaunchGroups {
             groups: self.groups.clone(),
-            browser: server(choice, installed)?,
+            browser: server(choice, programs, &owner_path)?,
         })
     }
 
-    /// Keeps what `prepare` resolved for the next [`Self::for_start`].
-    pub(crate) fn keep(&self, launch: LaunchGroups) {
-        *self.prepared() = Some(launch);
-    }
-
-    /// What `prepare` kept, once: a start with nothing kept (a restart) looks for the browser
-    /// again.
-    pub(crate) async fn for_start(&self, installer: &Installer) -> Result<LaunchGroups> {
+    /// What a start launches. The browser the last `prepare` found serves one start: the next (a
+    /// restart) looks for the browser again.
+    pub(crate) async fn for_start(&self) -> Result<LaunchGroups> {
         let kept = self.prepared().take();
-        let installed = installer.locate(servers_plan()?)?;
-        if let Some(launch) = kept {
-            return Ok(launch);
-        }
-        let choice = match &self.target {
-            BrowserTarget::Owners => {
-                (detect(installer).await?).context(none_installed(Os::current()?))?
+        let programs = self.server.for_start().await?;
+        let choice = match (kept, &self.target) {
+            (Some(choice), _) => choice,
+            (None, BrowserTarget::Owners) => {
+                (detect(&self.server).await?).context(none_installed(Os::current()?))?
             }
-            BrowserTarget::Profile(choice) => choice.clone(),
+            (None, BrowserTarget::Profile(choice)) => choice.clone(),
         };
-        self.launch(&choice, &installed)
+        self.launch(&choice, &programs)
     }
 
-    fn prepared(&self) -> MutexGuard<'_, Option<LaunchGroups>> {
+    fn prepared(&self) -> MutexGuard<'_, Option<BrowserChoice>> {
         (self.prepared.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
-    pub(crate) fn now(&self, installer: &Installer) -> LaunchGroups {
-        let installed = installer.seed(servers_plan().unwrap());
+    pub(crate) fn home(&self) -> &Path {
+        self.server.home()
+    }
+
+    /// The launch with the server its home would hold, which nothing looks for.
+    #[cfg(test)]
+    pub(crate) fn now(&self) -> LaunchGroups {
         let BrowserTarget::Profile(choice) = &self.target else {
             panic!("a test names its own profile");
         };
-        self.launch(choice, &installed).unwrap()
+        let programs = crate::runtime::fake_home::programs(self.home());
+        self.launch(choice, &programs).unwrap()
     }
-}
-
-#[cfg(test)]
-pub(crate) fn seed_server(installer: &Installer) {
-    installer.seed(servers_plan().unwrap());
 }
 
 #[cfg(test)]
@@ -556,265 +585,13 @@ pub(crate) fn macos_app() -> &'static AppRecipe {
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
-    let plan = servers_plan().unwrap();
-    let installed = Installed::unchecked(plan, &plan.dir(installs)).unwrap();
-    let BrowserTarget::Profile(choice) = idle_target(installs) else {
+pub(crate) fn fixture_server(home: &Path) -> BrowserServer {
+    let BrowserTarget::Profile(choice) = idle_target(home) else {
         unreachable!("a profile")
     };
-    server(&choice, &installed).unwrap()
+    let programs = crate::runtime::fake_home::programs(home);
+    server(&choice, &programs, "/usr/bin").unwrap()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Settings;
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fixture {
-        home: String,
-        choices: Vec<ChoiceCase>,
-        replies: Vec<ReplyCase>,
-        probe: ProbeCase,
-        server: ServerTemplate,
-        /// One row per browser and OS; the profile path is the only part that varies.
-        servers: Vec<ServerCase>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ServerTemplate {
-        leading_args: Vec<String>,
-        trailing_args: Vec<String>,
-        env: BTreeMap<String, String>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ChoiceCase {
-        name: String,
-        os: Os,
-        default_id: Option<String>,
-        /// Paths that exist.
-        installed: Vec<String>,
-        /// `None`: no browser.
-        expect: Option<Browser>,
-        user_data_dir: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ReplyCase {
-        os: Os,
-        reply: String,
-        expect: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ProbeCase {
-        answers: String,
-        reply: String,
-        fails: String,
-        hangs: String,
-        limit_ms: u64,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ServerCase {
-        os: Os,
-        browser: Browser,
-        /// Follows `leading_args` and precedes `trailing_args`.
-        profile: String,
-    }
-
-    fn fixture() -> Fixture {
-        serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/browser.json"
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn the_catalog_and_the_install_load() {
-        assert!(!CATALOG.browsers.is_empty());
-        let plan = servers_plan().unwrap();
-        assert!(plan.versions().unwrap().len() >= CATALOG.servers.len());
-        for runtime in RuntimeKind::ALL {
-            let pinned = install::packaged(runtime).unwrap();
-            assert_ne!(plan.identity(), pinned.identity(), "{runtime}");
-        }
-    }
-
-    #[test]
-    fn the_owners_default_browser_wins_and_installed_ones_follow() {
-        let f = fixture();
-        for case in &f.choices {
-            let installed = |path: &Path| case.installed.iter().any(|p| Path::new(p) == path);
-            let chosen = choose(case.os, &f.home, case.default_id.as_deref(), installed);
-            match (&case.expect, chosen) {
-                (Some(browser), Some(choice)) => {
-                    assert_eq!(choice.browser, *browser, "{}", case.name);
-                    assert_eq!(
-                        choice.user_data_dir,
-                        PathBuf::from(case.user_data_dir.as_deref().unwrap()),
-                        "{}",
-                        case.name
-                    );
-                }
-                (None, None) => {}
-                (want, got) => panic!("{}: want {want:?}, got {got:?}", case.name),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn without_a_browser_one_is_installed_and_chosen() {
-        let BrowserTarget::Profile(choice) = idle_target(Path::new("data")) else {
-            panic!("a profile");
-        };
-        for os in Os::ALL {
-            let here = std::cell::Cell::new(false);
-            let find = async || Ok(here.get().then(|| choice.clone()));
-            let install = async || {
-                assert!(!here.replace(true), "installed once");
-                Ok(())
-            };
-            assert_eq!(
-                find_or_install(os, find, Some(install())).await.unwrap(),
-                choice
-            );
-            assert_eq!(
-                find_or_install(os, find, Some(install())).await.unwrap(),
-                choice
-            );
-
-            here.set(false);
-            let text = |error: anyhow::Error| format!("{error:#}");
-            let fails = async { Err(anyhow!("no network")) };
-            let failed = text(find_or_install(os, find, Some(fails)).await.unwrap_err());
-            assert!(failed.contains("no network"), "{failed}");
-            let useless = async { Ok(()) };
-            let still = text(find_or_install(os, find, Some(useless)).await.unwrap_err());
-            let nothing = None::<std::future::Ready<Result<()>>>;
-            let none = text(find_or_install(os, find, nothing).await.unwrap_err());
-            for error in [&failed, &still, &none] {
-                assert!(error.starts_with(none_installed(os)), "{error}");
-                for entry in CATALOG.browsers.values() {
-                    assert!(error.contains(&entry.label), "{error}");
-                }
-            }
-        }
-        assert!(!CATALOG.app_install.contains_key(&Os::Linux));
-    }
-
-    #[test]
-    fn the_default_browser_is_read_from_each_os_reply() {
-        for case in fixture().replies {
-            assert_eq!(
-                default_id(case.os, &case.reply),
-                case.expect,
-                "{}",
-                case.reply
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_default_browser_the_os_does_not_name_in_time_is_unknown() {
-        let case = fixture().probe;
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().to_str().unwrap();
-        let installer = |settings: &Settings| {
-            Installer::new(dir.path(), settings, HostEnvironment::from_process())
-        };
-        let probe = |script: &str| DefaultProbe {
-            program: vec!["/bin/sh".into()],
-            args: vec!["-c".to_owned(), script.to_owned()],
-            reply: ProbeReply::Line,
-        };
-        let packaged = installer(&Settings::defaults());
-        let answer = ask(&probe(&case.answers), home, &packaged).await;
-        assert_eq!(answer.as_deref(), Some(case.reply.as_str()));
-        assert_eq!(ask(&probe(&case.fails), home, &packaged).await, None);
-        let hurried = Settings::defaults_with(|operational| {
-            operational.timing.install.default_browser_timeout =
-                std::time::Duration::from_millis(case.limit_ms);
-        });
-        let hurried = installer(&hurried.unwrap());
-        assert_eq!(ask(&probe(&case.hangs), home, &hurried).await, None);
-    }
-
-    #[test]
-    fn server_flags_render_per_browser_and_os() {
-        let f = fixture();
-        let dir = tempfile::tempdir().unwrap();
-        let plan = servers_plan().unwrap();
-        let installed = Installed::unchecked(plan, dir.path()).unwrap();
-        let launch: InstallLaunch = install::launch_section(INSTALL_JSON).unwrap();
-        let mut args = f.server.leading_args.clone();
-        for case in &f.servers {
-            args.truncate(f.server.leading_args.len());
-            args.push(case.profile.clone());
-            args.extend(f.server.trailing_args.iter().cloned());
-            let choice = BrowserChoice {
-                browser: case.browser,
-                user_data_dir: PathBuf::from(evy_contracts::fill(
-                    &CATALOG.browsers[&case.browser].user_data_dir[&case.os],
-                    &[(CATALOG.placeholders.home.as_str(), f.home.as_str())],
-                )),
-            };
-            let server = server(&choice, &installed).unwrap();
-            let own = &launch.servers[&server.name];
-            assert_eq!(server.args.len(), own.args.len() + args.len());
-            assert_eq!(
-                &server.args[own.args.len()..],
-                args.as_slice(),
-                "{:?} on {}",
-                case.browser,
-                case.os.as_str()
-            );
-            assert!(server.command.starts_with(dir.path().to_str().unwrap()));
-            assert_eq!(server.env, f.server.env);
-            assert_eq!(
-                server.first_step.text,
-                CATALOG.browsers[&case.browser].first_step
-            );
-            let marker = &CATALOG.servers[&server.name].unreachable[0];
-            assert!(server.first_step.needed_for(&format!("Error: {marker}.")));
-            assert!(!server.first_step.needed_for(&server.first_step.text));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_start_uses_what_its_prepare_found_while_the_server_is_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = HostConfig::new("browser", dir.path(), idle_target(dir.path()));
-        let installer = Installer::new(
-            dir.path(),
-            &config.settings,
-            HostEnvironment::from_process(),
-        );
-        let native = NativeLaunch::new(RuntimeKind::Hermes, &config);
-        let installed = installer.seed(servers_plan().unwrap());
-        let BrowserTarget::Profile(choice) = &config.browser else {
-            panic!("a test names its own profile");
-        };
-        let mut found = choice.clone();
-        found.user_data_dir.push("found");
-        let kept = || native.launch(&found, &installed).unwrap();
-        for expected in [&found, choice] {
-            if expected == &found {
-                native.keep(kept());
-            }
-            let launch = native.for_start(&installer).await.unwrap();
-            assert_eq!(launch.groups, native.groups);
-            assert_eq!(launch.browser, server(expected, &installed).unwrap());
-        }
-        native.keep(kept());
-        std::fs::remove_dir_all(installed.dir()).unwrap();
-        assert!(native.for_start(&installer).await.is_err());
-    }
-}
+mod tests;

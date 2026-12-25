@@ -11,3 +11,18 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
     }
     format!("{}…", head(s, max))
 }
+
+/// `text` as one word of a POSIX shell command.
+pub(crate) fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_word_keeps_its_quotes() {
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+}

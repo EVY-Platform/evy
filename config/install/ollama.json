@@ -1,0 +1,170 @@
+{
+  "program": "ollama",
+  "pass": ["HOME"],
+  "newest": {
+    "redirect": {
+      "url": "https://github.com/ollama/ollama/releases/latest",
+      "prefix": "https://github.com/ollama/ollama/releases/tag/v"
+    }
+  },
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{root}/Applications/Ollama.app/Contents/Resources",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "destinations": ["{root}/Applications/Ollama.app"],
+      "steps": [
+        {
+          "name": "downloading",
+          "failure": "the download stopped",
+          "prepares": true,
+          "do": { "download": { "url": "https://ollama.com/download/Ollama-darwin.zip", "to": "{work}/Ollama-darwin.zip", "max_bytes": 4294967296 } }
+        },
+        {
+          "name": "unpacking",
+          "failure": "the download could not be unpacked",
+          "prepares": true,
+          "do": { "run": { "command": ["{root}/usr/bin/ditto", "-x", "-k", "{work}/Ollama-darwin.zip", "{work}/unpacked"] } }
+        },
+        {
+          "name": "checking its signature",
+          "failure": "the download is not signed by Ollama's makers",
+          "prepares": true,
+          "do": {
+            "run": {
+              "command": [
+                "{root}/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
+                "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"3MU9H2V9Y9\"",
+                "{work}/unpacked/Ollama.app"
+              ]
+            }
+          }
+        },
+        {
+          "name": "moving it to Applications",
+          "failure": "it could not be moved to Applications",
+          "on": ["install"],
+          "do": {
+            "run": {
+              "command": ["{root}/bin/mv", "{work}/unpacked/Ollama.app", "{root}/Applications/Ollama.app"],
+              "admin": { "unless_writable": ["{root}/Applications"] }
+            }
+          }
+        },
+        {
+          "name": "setting its context size",
+          "failure": "its context size could not be set",
+          "on": ["install"],
+          "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{context_variable}", "{context}"] } }
+        },
+        {
+          "name": "setting its address",
+          "failure": "its address could not be set",
+          "on": ["install"],
+          "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{host_variable}", "{host}"] } }
+        },
+        {
+          "name": "{putting}",
+          "failure": "{not_put}",
+          "on": {
+            "update": {
+              "putting": "putting it in the place of the earlier version",
+              "not_put": "it could not be put in the place of the earlier version",
+              "app": "{work}/unpacked/Ollama.app"
+            },
+            "back": {
+              "putting": "putting the earlier version back",
+              "not_put": "the earlier version could not be put back",
+              "app": "{kept}{root}/Applications/Ollama.app"
+            }
+          },
+          "do": {
+            "run": {
+              "command": ["/bin/sh", "-c", "{script}", "evy-replace-app", "{app}", "{root}/Applications/Ollama.app"],
+              "script": "config/install/evy-replace-app.sh",
+              "admin": { "unless_writable": ["{root}/Applications", "{root}/Applications/Ollama.app"] }
+            }
+          }
+        },
+        {
+          "name": "stopping the version that runs",
+          "failure": "the version that runs could not be stopped",
+          "on": ["update", "back"],
+          "do": {
+            "run": {
+              "command": ["/bin/sh", "-c", "{script}", "evy-stop-app", "{root}/Applications/Ollama.app", "30"],
+              "script": "config/install/evy-stop-app.sh"
+            }
+          }
+        },
+        {
+          "name": "opening it",
+          "failure": "it could not be opened",
+          "on": ["install", "update", "back"],
+          "do": { "run": { "command": ["{root}/usr/bin/open", "-a", "{root}/Applications/Ollama.app", "--args", "hidden"] } }
+        }
+      ],
+      "update": { "homebrew": "ollama", "servers": "end_before" }
+    },
+    "linux": {
+      "lookup": ["{root}/usr/local/bin", "{root}/usr/bin"],
+      "destinations": ["{root}/usr/local/bin/ollama"],
+      "steps": [
+        {
+          "name": "{installing}, once an administrator's password is entered",
+          "failure": "{not_installed}",
+          "on": {
+            "install": {
+              "installing": "installing",
+              "not_installed": "its installer failed",
+              "settings": "{root}/etc/systemd/system/ollama.service.d",
+              "release": ""
+            },
+            "update": {
+              "installing": "installing the latest version",
+              "not_installed": "its installer failed",
+              "settings": "",
+              "release": ""
+            },
+            "back": {
+              "installing": "installing the earlier version again",
+              "not_installed": "the earlier version could not be installed again",
+              "settings": "",
+              "release": "{version}"
+            }
+          },
+          "do": {
+            "run": {
+              "command": [
+                "/bin/sh", "-c", "{script}", "evy-install-ollama",
+                "https://ollama.com/install.sh",
+                "{settings}",
+                "/run/evy-install-ollama.lock",
+                "1500", "30",
+                "4194304", "300",
+                "{release}",
+                "{context_variable}={context}",
+                "{host_variable}={host}"
+              ],
+              "script": "config/install/evy-install-ollama.sh",
+              "admin": "always"
+            }
+          }
+        }
+      ],
+      "update": {
+        "with": ["{root}/usr/local/lib/ollama"],
+        "not_kept": ["{root}/usr/local/bin/ollama"],
+        "homebrew": "ollama",
+        "servers": "end_before"
+      }
+    }
+  },
+  "check": {
+    "name": "waiting for it to start",
+    "failure": "it did not start",
+    "by": { "server": { "url": "{server}{version_path}", "version": "version" } }
+  }
+}

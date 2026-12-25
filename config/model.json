@@ -13,17 +13,11 @@
     "hermes_minimum_tokens": 64000
   },
   "binary": {
-    "executable": "ollama",
-    "install_dirs": [
-      "/opt/homebrew/bin",
-      "/usr/local/bin"
-    ],
     "serve_args": [
       "serve"
     ],
     "context_variable": "OLLAMA_CONTEXT_LENGTH",
     "host_variable": "OLLAMA_HOST"
   },
-  "use_proxy": false,
-  "not_installed": "Ollama is not installed"
+  "use_proxy": false
 }

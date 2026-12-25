@@ -6,8 +6,8 @@ use super::support;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::config::HostConfig;
+use evy_host::deps::environment::HostEnvironment;
 use evy_host::engine::{Engine, EngineHandle, Observed};
-use evy_host::runtime::install::HostEnvironment;
 use evy_test_support::environment;
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
@@ -30,8 +30,6 @@ pub(super) struct Fixture {
     /// The probe's own settings, read by [`support::approval_probe`].
     #[serde(rename = "probe")]
     pub(super) _probe: IgnoredAny,
-    /// The versions the observations hold for, per runtime (must equal the install recipes).
-    pub(super) pins: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) answers: Answers,
     pub(super) files: Files,
     pub(super) pi: Scenarios,
@@ -447,6 +445,15 @@ impl Bench {
         scenarios(self.kind)
             .get(name)
             .unwrap_or_else(|| panic!("no {name} scenario for {}", self.kind))
+    }
+
+    /// The home of a command with [`Launch::OwnHome`]. Hermes runs in the folder that stands for
+    /// this computer, where its program is.
+    pub(super) fn home(&self) -> PathBuf {
+        match self.kind {
+            RuntimeKind::Pi => own_home(&self.dir),
+            RuntimeKind::Hermes => self.config.install_home.clone().expect("an install home"),
+        }
     }
 
     pub(super) fn workspace(&self) -> PathBuf {

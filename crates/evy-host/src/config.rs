@@ -30,6 +30,7 @@ use url::Url;
 pub(crate) use data_dir::create_private_dir;
 pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key};
 pub use environment::Environment;
+use environment::ProgramSettings;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
@@ -60,15 +61,17 @@ pub struct HostConfig {
     /// The resolved configuration snapshot (packaged defaults unless set with
     /// [`HostConfig::with_settings`]).
     pub settings: Arc<Settings>,
-    /// Where runtimes are installed, when not in the data folder's own `runtimes/installs/`.
-    /// Tests share one install between many temporary data folders.
-    pub runtime_installs: Option<PathBuf>,
     /// The browser the browser tools attach to. It has no default, so that nothing but the app
     /// itself reaches the owner's own.
     pub browser: BrowserTarget,
     /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
+    /// The folder that stands for this computer when EVY looks for a program or installs one:
+    /// `/Applications`, `/usr` and the home are inside it, and so are the system's own commands.
+    /// `None` is the computer itself. A test gives a throwaway one, where nothing can be installed
+    /// but what the test puts there.
+    pub install_home: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -86,9 +89,9 @@ impl HostConfig {
             no_relay: false,
             sync_bind: None,
             settings: Arc::new(Settings::defaults()),
-            runtime_installs: None,
             browser,
             classifier_library: None,
+            install_home: None,
         }
     }
 
@@ -99,10 +102,7 @@ impl HostConfig {
     }
 
     pub fn layout(&self) -> DataLayout {
-        DataLayout {
-            root: self.data_dir.clone(),
-            installs: self.runtime_installs.clone(),
-        }
+        DataLayout::new(&self.data_dir)
     }
 
     /// Checks made before the engine creates any state.
@@ -124,6 +124,7 @@ impl HostConfig {
 pub struct Settings {
     host: HostSettings,
     model: ModelSettings,
+    programs: ProgramSettings,
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
@@ -192,12 +193,10 @@ pub struct ModelSettings {
     pi_context: u64,
     hermes_minimum: u64,
     timing: ModelTiming,
-    binary_candidates: Vec<PathBuf>,
     serve_args: Vec<String>,
     context_variable: String,
     host_variable: String,
     use_proxy: bool,
-    not_installed: String,
 }
 
 impl ModelSettings {
@@ -242,11 +241,6 @@ impl ModelSettings {
         self.timing
     }
 
-    /// `EVY_OLLAMA`, every `PATH` entry, then the packaged install locations; first file wins.
-    pub(crate) fn binary_candidates(&self) -> &[PathBuf] {
-        &self.binary_candidates
-    }
-
     pub(crate) fn serve_args(&self) -> &[String] {
         &self.serve_args
     }
@@ -263,11 +257,6 @@ impl ModelSettings {
 
     pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
-    }
-
-    /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
-    pub(crate) fn not_installed(&self) -> &str {
-        &self.not_installed
     }
 }
 
@@ -311,7 +300,6 @@ impl Settings {
         let views = operational.views(os);
 
         let home = env.system_path(EnvTarget::Home);
-        let search_path = env.search_path(EnvTarget::SearchPath);
         let data_dir = data_directory(os, env, home.as_deref())?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
@@ -334,13 +322,6 @@ impl Settings {
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = operational.timing.model;
-        let mut binary_candidates: Vec<PathBuf> =
-            env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
-        binary_candidates.extend(
-            (search_path.iter())
-                .chain(&MODEL.binary.install_dirs)
-                .map(|dir| dir.join(&MODEL.binary.executable)),
-        );
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
@@ -350,12 +331,10 @@ impl Settings {
             pi_context,
             hermes_minimum: MODEL.context.hermes_minimum_tokens,
             timing,
-            binary_candidates,
             serve_args: MODEL.binary.serve_args.clone(),
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
-            not_installed: MODEL.not_installed.clone(),
         };
 
         let tools = tool_settings(&operational);
@@ -366,6 +345,7 @@ impl Settings {
         let settings = Settings {
             host,
             model,
+            programs: ProgramSettings::resolve(env)?,
             tools,
             timing: operational.timing,
             views,
@@ -393,6 +373,10 @@ impl Settings {
 
     pub fn model(&self) -> &ModelSettings {
         &self.model
+    }
+
+    pub(crate) fn programs(&self) -> &ProgramSettings {
+        &self.programs
     }
 
     pub fn engine(&self) -> &EngineSettings {
@@ -465,6 +449,9 @@ impl Settings {
             EnvTarget::DataDir
             | EnvTarget::DataHome
             | EnvTarget::OllamaBinary
+            | EnvTarget::PiBinary
+            | EnvTarget::PiAcpBinary
+            | EnvTarget::HermesBinary
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }

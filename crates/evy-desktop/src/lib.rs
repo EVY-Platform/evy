@@ -19,9 +19,11 @@ pub mod debug_panel;
 pub mod format;
 mod gone;
 mod history;
+mod panel;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;
+pub mod tools_panel;
 
 use anyhow::Result;
 use evy_host::engine::EngineHandle;
@@ -30,7 +32,9 @@ use gpui::{
     Pixels, Point, Task, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
-use crate::actions::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
+use crate::actions::{
+    FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen, ToggleToolsPanel,
+};
 use crate::app_view::AppView;
 use crate::settings::AppAction;
 
@@ -70,6 +74,7 @@ pub fn init_with(settings: &'static settings::DesktopSettings, cx: &mut App) {
 fn boxed_action(action: AppAction) -> Box<dyn Action> {
     match action {
         AppAction::ToggleDebugPanel => Box::new(ToggleDebugPanel),
+        AppAction::ToggleToolsPanel => Box::new(ToggleToolsPanel),
         AppAction::Quit => Box::new(Quit),
         AppAction::ToggleFullscreen => Box::new(ToggleFullscreen),
         AppAction::FitScreen => Box::new(FitScreen),
@@ -80,6 +85,7 @@ fn boxed_action(action: AppAction) -> Box<dyn Action> {
 fn menu_item(label: String, action: AppAction) -> MenuItem {
     match action {
         AppAction::ToggleDebugPanel => MenuItem::action(label, ToggleDebugPanel),
+        AppAction::ToggleToolsPanel => MenuItem::action(label, ToggleToolsPanel),
         AppAction::Quit => MenuItem::action(label, Quit),
         AppAction::ToggleFullscreen => MenuItem::action(label, ToggleFullscreen),
         AppAction::FitScreen => MenuItem::action(label, FitScreen),

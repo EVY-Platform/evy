@@ -11,11 +11,13 @@
 //! This crate depends on no other crate of the workspace, so any part may use it. A contract with
 //! one user is with that user instead: the engine keeps the permission and intent contracts.
 
+pub mod installs;
 pub mod os;
 pub mod record;
 pub mod runtime_names;
 pub mod schedule;
 pub mod utc;
+pub mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

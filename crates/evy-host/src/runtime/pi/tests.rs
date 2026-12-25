@@ -1,21 +1,25 @@
 use std::sync::LazyLock;
 
 use evy_contracts::fill;
-use evy_contracts::runtime_names::{Feature, ToolGroup};
+use evy_contracts::runtime_names::{Feature, Features, ToolGroup};
 use evy_test_support::environment;
 use serde::Deserialize;
 
 use super::*;
 use crate::acp::{Unfit, UnfitInstall};
+use crate::disk::block_atomic_write;
+use crate::process_group::group_alive;
+use crate::runtime::ProgramsChanged;
 use crate::runtime::browser::idle_target;
-use crate::runtime::files::block_atomic_write;
+use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
-use crate::runtime::tests::{in_install, started};
+use crate::runtime::tests::started;
+use evy_contracts::installs::Source;
 use serde_json::json;
 
 impl PiAdapter {
     fn launch_now(&self) -> LaunchGroups {
-        self.native.now(&self.installer)
+        self.native.now()
     }
 }
 
@@ -35,22 +39,21 @@ struct Fixture {
     launch: LaunchCase,
 }
 
-/// The launch of a pre-seeded install; `{install}` is its folder, other paths are below the
-/// data folder.
+/// The launch of the programs in a fake home; the paths are below the data folder.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchCase {
-    installs: String,
-    program: String,
-    /// What the launcher gives Node to run as Pi.
-    pi_cli: String,
-    /// In place of `program`: leaves a process running in its group, and exits on the first
+    /// In place of pi-acp: leaves a process running in its group, and exits on the first
     /// ACP request, having copied its record to `recorded` in the workspace.
     fake_program: String,
-    /// In place of `program`: answers `initialize` as a pi-acp without steering, then waits.
+    /// In place of pi-acp: answers `initialize` as a pi-acp without steering, then waits.
     bare_program: String,
-    args: Vec<String>,
-    path_first: Vec<String>,
+    /// In place of pi-acp or Pi: says which Node.js a `node` on its `PATH` is.
+    node_teller: String,
+    /// In place of Pi: what matters of the launcher its installer writes.
+    managed_launcher: String,
+    /// In place of Pi: bash, so Pi's arguments are bash's.
+    bash: String,
     home: String,
     agent: String,
     workspace: String,
@@ -58,7 +61,6 @@ struct LaunchCase {
     host_env: BTreeMap<String, String>,
     absent: Vec<String>,
     passed: Vec<String>,
-    command_tail: String,
     not_installed: String,
 }
 
@@ -141,7 +143,9 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn config_in(root: &Path) -> HostConfig {
-    HostConfig::new(&FX.host.name, root, idle_target(root))
+    let mut config = HostConfig::new(&FX.host.name, root, idle_target(root));
+    config.install_home = Some(fake_home::home_of(root));
+    config
 }
 
 fn adapter() -> PiAdapter {
@@ -161,8 +165,9 @@ fn names_and_description() {
     let data = Path::new(&FX.host.data_dir);
     assert_eq!(d.kind, RuntimeKind::Pi);
     assert_eq!(Path::new(&d.session_cwd), data.join(&l.workspace));
-    assert!(Path::new(&d.install).starts_with(data.join(&l.installs)));
-    assert!(d.command.ends_with(&l.command_tail), "{}", d.command);
+    // Nothing was looked for yet.
+    assert_eq!((d.install.as_str(), d.command.as_str()), ("", ""));
+    assert!(d.versions.is_empty());
     assert_eq!(a.kind(), RuntimeKind::Pi);
     assert_eq!(
         adapter().import_path(&FX.import_path.session_id),
@@ -170,40 +175,39 @@ fn names_and_description() {
     );
 }
 
-/// An adapter below `root` whose host process has the fixture's environment, and the install
-/// it would launch (pre-seeded: nothing is downloaded).
-fn launching(root: &Path) -> (PiAdapter, Installed) {
-    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = FX
-        .launch
-        .host_env
-        .iter()
-        .map(|(k, v)| (k.into(), v.into()))
-        .collect();
-    vars.push(("PATH".into(), environment::search_path()));
-    let config = config_in(root);
-    let installer = Installer::new(
-        config.layout().installs_dir(),
-        &config.settings,
-        install::HostEnvironment::from_vars(vars),
-    );
-    let a = PiAdapter::new(&config).with_installer(installer);
-    let plan = install::packaged(RuntimeKind::Pi).unwrap();
-    let installed = Installed::unchecked(plan, &plan.dir(&config.layout().installs_dir())).unwrap();
-    (a, installed)
+/// The fixture's environment of the host process.
+fn owner() -> HostEnvironment {
+    let vars = FX.launch.host_env.iter();
+    let vars = vars.map(|(k, v)| (k.into(), v.into()));
+    HostEnvironment::from_vars(vars.chain([("PATH".into(), environment::search_path())]))
+}
+
+/// An adapter below `root` whose host process has the fixture's environment, and the programs it
+/// would find in its home, which is empty.
+fn launching(root: &Path) -> (PiAdapter, Programs) {
+    let a = PiAdapter::for_owner(&config_in(root), owner());
+    (a, fake_home::programs(&fake_home::home_of(root)))
+}
+
+/// `launching`, with every program in its home and `adapter` in the place of pi-acp.
+fn launching_fake(root: &Path, adapter: &str) -> PiAdapter {
+    let (a, _) = launching(root);
+    fake_home::put_pi(a.programs.home(), adapter);
+    fake_home::put_browser_server(a.programs.home());
+    a
 }
 
 #[test]
-fn the_launch_keeps_pi_in_the_data_folder() {
+fn the_launch_runs_the_pi_found_with_evys_profile_folders() {
     let tmp = tempfile::tempdir().unwrap();
     let l = &FX.launch;
-    let (a, installed) = launching(tmp.path());
+    let (a, programs) = launching(tmp.path());
     let Launch { spec, .. } = a
-        .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+        .launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
         .unwrap();
-    let at = |t: &str| in_install(t, &installed);
-    assert_eq!(spec.program, at(&l.program));
-    let args: Vec<PathBuf> = spec.args.iter().map(PathBuf::from).collect();
-    assert_eq!(args, l.args.iter().map(|a| at(a)).collect::<Vec<_>>());
+    let at = |place: &str| a.programs.home().join(place);
+    assert_eq!(spec.program, at(&HOME.pi_acp));
+    assert!(spec.args.is_empty());
     assert_eq!(spec.cwd, tmp.path().join(&l.workspace));
     assert!(spec.cwd.is_dir());
     let value = |name: &str| {
@@ -223,7 +227,10 @@ fn the_launch_keeps_pi_in_the_data_folder() {
         value("PI_ACP_PI_COMMAND").map(PathBuf::from),
         Some(a.launcher_path())
     );
-    assert_eq!(value("EVY_PI_CLI").map(PathBuf::from), Some(at(&l.pi_cli)));
+    assert_eq!(
+        value("EVY_PI_PROGRAM").map(PathBuf::from),
+        Some(at(&HOME.pi))
+    );
     let mark = a.command_marks();
     assert_eq!(
         value(&mark.variable),
@@ -238,13 +245,78 @@ fn the_launch_keeps_pi_in_the_data_folder() {
     for name in &l.passed {
         assert_eq!(value(name), l.host_env.get(name).cloned(), "{name}");
     }
-    let path: Vec<PathBuf> = std::env::split_paths(&value("PATH").unwrap()).collect();
-    let first: Vec<PathBuf> = l.path_first.iter().map(|p| at(p)).collect();
-    assert_eq!(path[..first.len()], first[..]);
+}
+
+/// Another Node.js on the owner's `PATH` may be too old for them.
+#[test]
+fn pi_and_its_adapter_get_the_node_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.node_teller);
+    let home = a.programs.home();
+    fake_home::put(home, &HOME.pi, &FX.launch.node_teller);
+    let launch = launched(&a, &fake_home::programs(home));
+    let adapter = std::process::Command::new(&launch.spec.program)
+        .env_clear()
+        .envs(launch.spec.env.iter().map(|(k, v)| (k, v)))
+        .output()
+        .unwrap();
+    for ran in [adapter, run_as_pi(&launch, &[], None)] {
+        let node = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!(Path::new(node.trim()), home.join(&HOME.node));
+    }
+}
+
+/// Pi's own launcher prefers the Node.js its installer once put in the owner's home. That one is not
+/// what EVY found and checked, and nothing Pi runs may see how EVY keeps it out.
+#[test]
+fn pis_own_launcher_runs_it_on_the_node_found_and_not_on_an_older_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("owner/.local/share/pi-node/current/bin");
+    fake_home::put(&old, "node", "#!/bin/sh\necho the old one\n");
+    let path = environment::search_path();
+    let host = HostEnvironment::from_vars([
+        ("HOME".into(), tmp.path().join("owner").into_os_string()),
+        ("PATH".into(), path.clone()),
+    ]);
+    let a = PiAdapter::for_owner(&config_in(tmp.path()), host);
+    let home = a.programs.home();
+    fake_home::put(home, &HOME.pi, &FX.launch.managed_launcher);
+    let node = fake_home::put(home, &HOME.node, &FX.launch.bash);
+    let launch = launched(&a, &fake_home::programs(home));
+    let ran = run_as_pi(&launch, &["-c", "echo \"$PATH\"; printenv"], None);
+    assert!(ran.status.success(), "{ran:?}");
+    let ran = String::from_utf8(ran.stdout).unwrap();
+    let node = node.parent().unwrap().display();
+    let path = format!("{node}:{}", path.to_str().unwrap());
+    assert_eq!(ran.lines().next(), Some(path.as_str()));
+    assert!(
+        !ran.contains("XDG_DATA_HOME") && !ran.contains("EVY_PI"),
+        "{ran}"
+    );
+}
+
+/// Its npm fails, so an install would too.
+#[tokio::test]
+async fn a_copy_i_installed_myself_is_run_as_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    let home = a.programs.home();
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    let programs = a.programs();
+    assert!(programs.iter().all(|found| found.source == Source::Found));
+    fake_home::assert_programs_of(RuntimeKind::Pi, &programs);
+    let d = a.describe();
+    assert_eq!(Path::new(&d.install), home.join(&HOME.pi_acp));
+    assert_eq!(d.command, d.install);
+    for tool in ["node", "pi", "pi-acp"] {
+        assert_eq!(d.versions[tool], HOME.versions[tool]);
+    }
+    let text = std::fs::read_to_string(home.join(&HOME.pi_acp)).unwrap();
+    assert_eq!(text, FX.launch.bare_program);
 }
 
 #[tokio::test]
-async fn a_start_without_an_install_runs_nothing() {
+async fn a_start_with_no_pi_found_runs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, _) = launching(tmp.path());
     let error = a
@@ -402,12 +474,11 @@ fn session_id_check() {
     }
 }
 
-fn with_groups(root: &Path, plain: &PiAdapter, groups: &[ToolGroup]) -> PiAdapter {
+fn with_groups(root: &Path, groups: &[ToolGroup]) -> PiAdapter {
     let settings = crate::config::Settings::defaults()
         .with_native_tools(RuntimeKind::Pi, groups)
         .unwrap();
-    let config = config_in(root).with_settings(settings);
-    PiAdapter::new(&config).with_installer(plain.installer.clone())
+    PiAdapter::for_owner(&config_in(root).with_settings(settings), owner())
 }
 
 /// Every launch gives pi-acp this launch's address and token; the enabled groups' built-in
@@ -415,7 +486,7 @@ fn with_groups(root: &Path, plain: &PiAdapter, groups: &[ToolGroup]) -> PiAdapte
 #[test]
 fn every_launch_passes_this_launchs_address_and_token() {
     let tmp = tempfile::tempdir().unwrap();
-    let (plain, installed) = launching(tmp.path());
+    let (plain, programs) = launching(tmp.path());
     let read = |file: &str| -> Value {
         serde_json::from_str(&std::fs::read_to_string(plain.agent_dir().join(file)).unwrap())
             .unwrap()
@@ -423,8 +494,8 @@ fn every_launch_passes_this_launchs_address_and_token() {
     let hook = HookEndpoint::fixture();
     let all = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
     for groups in [&all[..], &[ToolGroup::Browser]] {
-        let a = with_groups(tmp.path(), &plain, groups);
-        let Launch { spec, .. } = a.launch_from(&installed, &hook, &a.launch_now()).unwrap();
+        let a = with_groups(tmp.path(), groups);
+        let Launch { spec, .. } = a.launch_from(&programs, &hook, &a.launch_now()).unwrap();
         for (name, value) in hook.env() {
             assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
         }
@@ -440,34 +511,14 @@ fn every_launch_passes_this_launchs_address_and_token() {
 async fn a_start_without_the_browser_server_runs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, _) = launching(tmp.path());
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
+    fake_home::put_pi(a.programs.home(), &FX.launch.bare_program);
     let error = a
         .start(LogSink::discard(), HookEndpoint::fixture())
         .await
         .unwrap_err();
-    let missing = a.native.for_start(&a.installer).await.unwrap_err();
+    let missing = a.native.for_start().await.unwrap_err();
     assert_eq!(format!("{error:#}"), format!("{missing:#}"));
     assert!(a.group.lock().unwrap().is_none());
-}
-
-/// Writes `text` as a program where `template` names it in the install.
-fn place_executable(template: &str, text: &str, installed: &Installed) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let path = in_install(template, installed);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// `launching`, with the fixture's `fake_program` in place of Node.
-fn launching_fake(root: &Path) -> PiAdapter {
-    let (a, installed) = launching(root);
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
-    crate::runtime::browser::seed_server(&a.installer);
-    place_executable(&FX.launch.program, &FX.launch.fake_program, &installed);
-    a
 }
 
 /// Without its record a crashed host's pi-acp could not be ended, so the start fails and
@@ -475,12 +526,12 @@ fn launching_fake(root: &Path) -> PiAdapter {
 #[tokio::test]
 async fn a_pi_that_cannot_be_recorded_fails_the_start() {
     let tmp = tempfile::tempdir().unwrap();
-    let a = launching_fake(tmp.path());
+    let a = launching_fake(tmp.path(), &FX.launch.fake_program);
     block_atomic_write(&a.record_path());
     let (result, group, _) = started(&a).await;
     let error = format!("{:#}", result.expect_err("the start fails"));
     assert!(error.contains("recording pi-acp"), "{error}");
-    assert!(!process::group_alive(group.0));
+    assert!(!group_alive(group.0));
     assert!(a.group.lock().unwrap().is_none());
     assert!(!a.record_path().exists());
 }
@@ -490,44 +541,103 @@ async fn a_pi_that_cannot_be_recorded_fails_the_start() {
 #[tokio::test]
 async fn a_failed_handshake_leaves_nothing_running() {
     let tmp = tempfile::tempdir().unwrap();
-    let a = launching_fake(tmp.path());
+    let a = launching_fake(tmp.path(), &FX.launch.fake_program);
     let (result, group, _) = started(&a).await;
     let error = format!("{:#}", result.expect_err("the start fails"));
     assert!(error.contains("starting Pi"), "{error}");
     let recorded = ProcessRecord::read(&a.workspace().join("recorded")).unwrap();
     assert_eq!(recorded.pid, group.0);
-    assert!(!process::group_alive(group.0));
+    assert!(!group_alive(group.0));
     assert!(a.group.lock().unwrap().is_none());
     assert!(!a.record_path().exists());
 }
 
-/// A pi-acp without the steering patch. The install stays until the engine condemns it.
+/// The agent says that it has no steering, but its version has it.
 #[tokio::test]
-async fn a_bridge_without_steering_is_unfit_and_can_be_condemned() {
+async fn a_start_uses_what_the_version_of_pi_acp_has() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
-    a.installer
-        .seed(install::packaged(RuntimeKind::Pi).unwrap());
-    crate::runtime::browser::seed_server(&a.installer);
-    place_executable(&FX.launch.program, &FX.launch.bare_program, &installed);
-    a.installed().unwrap();
-    let (result, group, _) = started(&a).await;
-    let error = result.expect_err("the start fails");
-    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
-    assert_eq!(unfit.why, Unfit::Lacks(Feature::Steering));
-    assert!(!process::group_alive(group.0));
-    a.installed().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    assert_eq!(a.describe().features, Features::default());
+    let (result, _group, _) = started(&a).await;
+    let info = result.unwrap().info;
+    assert!(!info.advertised.contains(&Feature::Steering));
+    let all: Features = Feature::ALL.into_iter().collect();
+    assert_eq!(a.describe().features, all);
+    a.stop().await.unwrap();
+}
+
+/// Its site cannot be reached here, so the install of the adapter fails.
+#[tokio::test]
+async fn a_preparation_that_failed_describes_what_is_there_without_the_adapter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    std::fs::remove_file(a.programs.home().join(&HOME.pi_acp)).unwrap();
+    let failed = a.prepare(&ProgressSink::discard()).await;
+    assert!(failed.is_err());
+    let d = a.describe();
+    assert_eq!((d.install.as_str(), d.command.as_str()), ("", ""));
+    let versions: Vec<_> = d.versions.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    assert_eq!(
+        versions,
+        [
+            ("node", &HOME.versions["node"]),
+            ("pi", &HOME.versions["pi"])
+        ]
+    );
+}
+
+/// Nothing is started. It stays until the engine condemns it, which leaves Pi and Node.js.
+#[tokio::test]
+async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    fake_home::put_pi_acp_version(a.programs.home(), "0.0.8");
+    fake_home::installed_by_evy(&config_in(tmp.path()), PI_ACP, "0.0.8");
+    let there = |place: &str| a.programs.home().join(place).exists();
+    let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    for error in [prepared, start.unwrap_err()] {
+        let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+        assert!(matches!(unfit.why, Unfit::TooOld(_)), "{unfit}");
+    }
+    assert!(a.group.lock().unwrap().is_none());
+    assert_eq!(a.describe().features, Features::default());
+    assert!(there(&HOME.pi_acp));
     a.condemn_install().await.unwrap();
-    a.installed().unwrap_err();
+    assert!(!there(&HOME.pi_acp));
+    assert!(there(&HOME.pi) && there(&HOME.node));
+}
+
+/// A restart prepares nothing, and the owner may have replaced the adapter meanwhile.
+#[tokio::test]
+async fn a_restart_on_another_program_than_was_prepared_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    a.prepare(&ProgressSink::discard()).await.unwrap();
+    for _ in 0..2 {
+        a.programs.for_start().await.unwrap();
+    }
+    fake_home::put_pi_acp_version(a.programs.home(), "0.0.8");
+    let changed = a.programs.for_start().await.unwrap_err();
+    assert!(changed.is::<ProgramsChanged>(), "{changed:#}");
+
+    // One that is gone is installed again, by preparing.
+    std::fs::remove_file(a.programs.home().join(&HOME.pi_acp)).unwrap();
+    let gone = a.programs.for_start().await.unwrap_err();
+    assert!(gone.is::<ProgramsChanged>(), "{gone:#}");
+    assert!(
+        format!("{gone:#}").contains("not installed yet"),
+        "{gone:#}"
+    );
 }
 
 #[tokio::test]
 async fn a_hook_that_cannot_be_written_fails_the_launch() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
+    let (a, programs) = launching(tmp.path());
     std::fs::write(a.layout.hooks_dir(), "").unwrap();
     let error = a
-        .launch_from(&installed, &HookEndpoint::fixture(), &a.launch_now())
+        .launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains(&a.layout.hooks_dir().display().to_string()));
@@ -542,24 +652,25 @@ async fn a_hook_that_cannot_be_written_fails_the_launch() {
 #[test]
 fn a_command_prefix_that_cannot_be_prepared_fails_the_launch() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
+    let (a, programs) = launching(tmp.path());
     let dir = a.layout.runtime_dir(RuntimeKind::Pi);
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
     // Nothing to read or remove there, so only writing the mark fails.
     std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
     let hook = HookEndpoint::fixture();
-    let error = (a.launch_from(&installed, &hook, &a.launch_now()).err()).unwrap();
+    let error = (a.launch_from(&programs, &hook, &a.launch_now()).err()).unwrap();
     assert!(
         format!("{error:#}").contains("preparing EVY's command prefix"),
         "{error:#}"
     );
 }
 
-/// Puts bash where the launcher finds Node, so Pi's arguments are bash's.
-fn seed_bash_for_pi(installed: &Installed) {
-    let node = "#!/bin/sh\nshift\nexec /bin/bash \"$@\"\n";
-    place_executable(&FX.launch.program, node, installed);
-    place_executable(&FX.launch.pi_cli, "", installed);
+/// `launching_fake`, with bash in the place of Pi.
+fn launching_bash(root: &Path) -> (PiAdapter, Programs) {
+    let a = launching_fake(root, &FX.launch.bare_program);
+    fake_home::put(a.programs.home(), &HOME.pi, &FX.launch.bash);
+    let programs = fake_home::programs(a.programs.home());
+    (a, programs)
 }
 
 /// Runs what pi-acp runs as Pi, as it does: with its own environment and arguments for Pi.
@@ -575,8 +686,8 @@ fn run_as_pi(launch: &Launch, args: &[&str], without: Option<&str>) -> std::proc
         .unwrap()
 }
 
-fn launched(a: &PiAdapter, installed: &Installed) -> Launch {
-    a.launch_from(installed, &HookEndpoint::fixture(), &a.launch_now())
+fn launched(a: &PiAdapter, programs: &Programs) -> Launch {
+    a.launch_from(programs, &HookEndpoint::fixture(), &a.launch_now())
         .unwrap()
 }
 
@@ -584,9 +695,8 @@ fn launched(a: &PiAdapter, installed: &Installed) -> Launch {
 #[test]
 fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
-    seed_bash_for_pi(&installed);
-    let launch = launched(&a, &installed);
+    let (a, programs) = launching_bash(tmp.path());
+    let launch = launched(&a, &programs);
     let script =
         "printf '%s\\n' \"$HOME\" \"$PATH\" \"$PI_CODING_AGENT_DIR\" \"$EVY_HOOK_TOKEN\" \"$1\"";
     let ran = run_as_pi(&launch, &["-c", script, "pi", "an argument"], None);
@@ -594,7 +704,10 @@ fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against()
     let ran = String::from_utf8(ran.stdout).unwrap();
     let home = a.file_home().unwrap();
     assert_eq!(home, Path::new(&FX.launch.host_env["HOME"]));
+    let node = a.programs.home().join(&HOME.node);
+    let node = node.parent().unwrap().display();
     let path = environment::search_path().into_string().unwrap();
+    let path = format!("{node}:{path}");
     assert_eq!(
         ran.lines().collect::<Vec<_>>(),
         [
@@ -610,11 +723,10 @@ fn pi_runs_with_the_owners_home_which_is_the_one_file_paths_are_judged_against()
 /// Without its own folder Pi would use the owner's `~/.pi`, and a part that is missing is an
 /// error, never another `pi`.
 #[test]
-fn the_launcher_starts_nothing_without_pis_folder_or_a_part_of_the_install() {
+fn the_launcher_starts_nothing_without_pis_folder_pi_or_its_node() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
-    seed_bash_for_pi(&installed);
-    let launch = launched(&a, &installed);
+    let (a, programs) = launching_bash(tmp.path());
+    let launch = launched(&a, &programs);
     let refused = |without: Option<&str>, named: &str| {
         let ran = run_as_pi(&launch, &["-c", "echo ran"], without);
         assert!(!ran.status.success(), "{ran:?}");
@@ -624,15 +736,15 @@ fn the_launcher_starts_nothing_without_pis_folder_or_a_part_of_the_install() {
     };
     for name in [
         "PI_CODING_AGENT_DIR",
-        "EVY_PI_NODE",
-        "EVY_PI_CLI",
+        "EVY_PI_PROGRAM",
+        "EVY_PI_NODE_BIN",
         "EVY_OWNER_HOME",
         "EVY_OWNER_PATH",
     ] {
         refused(Some(name), name);
     }
-    for part in [&FX.launch.pi_cli, &FX.launch.program] {
-        let part = in_install(part, &installed);
+    for part in [&HOME.node, &HOME.pi] {
+        let part = a.programs.home().join(part);
         std::fs::remove_file(&part).unwrap();
         refused(None, part.to_str().unwrap());
     }
@@ -641,23 +753,20 @@ fn the_launcher_starts_nothing_without_pis_folder_or_a_part_of_the_install() {
 #[test]
 fn an_owner_without_a_home_starts_nothing() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
-    let host = install::HostEnvironment::from_vars([("PATH".into(), "/usr/bin".into())]);
-    let config = config_in(tmp.path());
-    let installer = Installer::new(config.layout().installs_dir(), &config.settings, host);
-    let a = a.with_installer(installer);
+    let host = HostEnvironment::from_vars([("PATH".into(), "/usr/bin".into())]);
+    let a = PiAdapter::for_owner(&config_in(tmp.path()), host);
+    let programs = fake_home::programs(a.programs.home());
     assert_eq!(a.file_home(), None);
     let hook = HookEndpoint::fixture();
-    let error = (a.launch_from(&installed, &hook, &a.launch_now()).err()).unwrap();
+    let error = (a.launch_from(&programs, &hook, &a.launch_now()).err()).unwrap();
     assert!(format!("{error:#}").contains("home folder"), "{error:#}");
 }
 
 #[test]
 fn a_command_runs_as_the_owner_without_the_launchs_variables_and_with_the_mark() {
     let tmp = tempfile::tempdir().unwrap();
-    let (a, installed) = launching(tmp.path());
-    seed_bash_for_pi(&installed);
-    let launch = launched(&a, &installed);
+    let (a, programs) = launching_bash(tmp.path());
+    let launch = launched(&a, &programs);
     let path = a.agent_dir().join(&PI_SESSION.layout.settings);
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let prefix = settings[native_tools::pi_command_setting()]

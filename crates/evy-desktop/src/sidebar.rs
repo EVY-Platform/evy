@@ -1,5 +1,5 @@
-//! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
-//! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
+//! Sidebar: "New chat", "Tools" and the conversation list (title, relative time). The list is asked
+//! of the engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
 //! applied when it comes (see `crate::history`). A chat that is not saved yet, but where EVY replies
 //! or a message waits, comes first, from the snapshot. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
@@ -7,18 +7,19 @@
 use evy_host::api::{ConversationSummary, HistoryRequest, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{
-    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::actions::ToggleToolsPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::{first_message_title, relative_time};
 use crate::history::{self, Requests};
-use crate::settings::{AppAction, current};
+use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
@@ -60,6 +61,7 @@ pub struct Sidebar {
     conversations: Vec<ConversationSummary>,
     unsaved: Vec<UnsavedChat>,
     selected: Option<String>,
+    tools_open: bool,
     load_error: Option<String>,
     /// A list has arrived (until then "No chats yet" would be a guess).
     loaded: bool,
@@ -85,6 +87,7 @@ impl Sidebar {
             conversations: Vec::new(),
             unsaved: Vec::new(),
             selected: None,
+            tools_open: false,
             load_error: None,
             loaded: false,
             requests: Requests::new(true),
@@ -157,6 +160,11 @@ impl Sidebar {
             self.selected = id;
             cx.notify();
         }
+    }
+
+    pub fn set_tools_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.tools_open = open;
+        cx.notify();
     }
 
     /// Takes the chats of the running turn and of the waiting messages from `snapshot`. A chat whose
@@ -266,6 +274,51 @@ impl Sidebar {
                     .child(when),
             )
     }
+
+    /// Opens and closes the Tools panel, and is painted as selected while it is open.
+    fn render_tools_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let settings = current(cx);
+        let t = &settings.theme;
+        action_row("toggle-tools", t)
+            .mt(t.spacing.xs)
+            .text_size(t.text.normal)
+            .text_color(t.palette.secondary_foreground)
+            .when(self.tools_open, |el| {
+                el.bg(t.palette.selected).text_color(t.palette.foreground)
+            })
+            .when(!self.tools_open, |el| {
+                el.hover(|s| s.bg(t.palette.elevated))
+            })
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleToolsPanel), cx))
+            .child(div().flex_1().child(settings.tools_panel.title.as_str()))
+            .child(shortcut(AppAction::ToggleToolsPanel, settings))
+    }
+}
+
+/// The frame of a row of the sidebar that does something.
+fn action_row(
+    id: &'static str,
+    t: &ThemeSettings,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
+    h_flex()
+        .id(id)
+        .test_support()
+        .mx(t.spacing.md)
+        .px(t.spacing.md)
+        .h(t.control.height)
+        .gap(t.spacing.md)
+        .rounded(t.radii.medium)
+        .cursor_pointer()
+        .block_mouse_except_scroll()
+}
+
+/// The keys for `action`, at the end of its row.
+fn shortcut(action: AppAction, settings: &DesktopSettings) -> Div {
+    let t = &settings.theme;
+    div()
+        .text_size(t.text.small)
+        .text_color(t.palette.subtle_foreground)
+        .children(settings.shortcut_hint(action))
 }
 
 impl Render for Sidebar {
@@ -273,20 +326,11 @@ impl Render for Sidebar {
         let now = now_ms();
         let settings = current(cx);
         let t = &settings.theme;
-        let new_chat = h_flex()
-            .id("new-chat")
-            .test_support()
-            .mx(t.spacing.md)
-            .px(t.spacing.md)
-            .h(t.control.height)
-            .gap(t.spacing.md)
-            .rounded(t.radii.medium)
+        let new_chat = action_row("new-chat", t)
             .border(t.border_width)
             .border_color(t.palette.border_strong)
             .bg(t.palette.elevated)
             .hover(|s| s.bg(t.palette.selected))
-            .cursor_pointer()
-            .block_mouse_except_scroll()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)))
             .child(
                 div()
@@ -301,12 +345,7 @@ impl Render for Sidebar {
                     .font_weight(FontWeight::MEDIUM)
                     .child("New chat"),
             )
-            .child(
-                div()
-                    .text_size(t.text.small)
-                    .text_color(t.palette.subtle_foreground)
-                    .children(settings.shortcut_hint(AppAction::NewChat)),
-            );
+            .child(shortcut(AppAction::NewChat, settings));
 
         let unsaved = self.unsaved_chats().map(|chat| {
             let when = chat.state.label().to_owned();
@@ -390,6 +429,7 @@ impl Render for Sidebar {
                     ),
             )
             .child(new_chat)
+            .child(self.render_tools_toggle(cx))
             .child(list)
     }
 }

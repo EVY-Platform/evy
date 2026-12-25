@@ -7,8 +7,8 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
-//! The tests that are not ignored need no install: they check the pins and one scenario. The
-//! browser tests are `live_browser`.
+//! The tests that are not ignored need no install: they check one scenario. The browser
+//! tests are `live_browser`.
 //!
 //! Scenarios and expected payloads live in `config/fixtures/host/live_approvals.json`.
 
@@ -18,7 +18,6 @@ use evy_contracts::PREFLIGHT;
 use evy_contracts::runtime_names::{RuntimeKind, ToolGroup};
 use evy_host::api::{ApprovalView, AuditOutcome, OwnerDecision, RuntimeState};
 use evy_host::engine::PermissionRecords;
-use evy_host::runtime::install;
 use evy_host::runtime::native_tools;
 use evy_test_support::environment;
 use support::approval_probe::{Fault, PROBE};
@@ -130,13 +129,13 @@ async fn decisions_are_followed(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_decisions_are_followed() {
     decisions_are_followed(RuntimeKind::Hermes).await;
 }
@@ -174,13 +173,13 @@ async fn the_data_folder_is_out_of_reach_of_file_tools(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_the_data_folder_is_out_of_reach_of_file_tools() {
     the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_the_data_folder_is_out_of_reach_of_file_tools() {
     the_data_folder_is_out_of_reach_of_file_tools(RuntimeKind::Hermes).await;
 }
@@ -206,31 +205,31 @@ async fn a_hook_that_does_not_attach_gets_no_prompt(kind: RuntimeKind, fault: Fa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_a_missing_hook_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::NoHookFile).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_a_broken_hook_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::BrokenHookFile).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_a_hook_with_a_wrong_token_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Pi, Fault::WrongToken).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_a_hook_with_a_wrong_token_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::WrongToken).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_a_hook_that_fails_to_import_gets_no_prompt() {
     a_hook_that_does_not_attach_gets_no_prompt(RuntimeKind::Hermes, Fault::NoToken).await;
 }
@@ -265,13 +264,13 @@ async fn an_unreachable_host_mid_turn_writes_nothing(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_an_unreachable_host_mid_turn_writes_nothing() {
     an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_an_unreachable_host_mid_turn_writes_nothing() {
     an_unreachable_host_mid_turn_writes_nothing(RuntimeKind::Hermes).await;
 }
@@ -289,13 +288,13 @@ async fn an_unchecked_call_stops_the_runtime(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_an_unchecked_call_stops_the_runtime() {
     an_unchecked_call_stops_the_runtime(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_an_unchecked_call_stops_the_runtime() {
     an_unchecked_call_stops_the_runtime(RuntimeKind::Hermes).await;
 }
@@ -320,13 +319,13 @@ async fn identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(kind: 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_identical_reads_in_one_step_are_checked_as_the_runtime_runs_them() {
     identical_reads_in_one_step_are_checked_as_the_runtime_runs_them(RuntimeKind::Hermes).await;
 }
@@ -356,13 +355,13 @@ async fn two_calls_in_one_step_each_run_once(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_two_calls_in_one_step_each_run_once() {
     two_calls_in_one_step_each_run_once(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_two_calls_in_one_step_each_run_once() {
     two_calls_in_one_step_each_run_once(RuntimeKind::Hermes).await;
 }
@@ -396,7 +395,7 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     );
     assert_eq!(
         written(&bench, &commands.home),
-        own_home(&bench.dir).display().to_string()
+        bench.home().display().to_string()
     );
     let env = written(&bench, &commands.env);
     assert!(!env.contains(&token), "the hook's token");
@@ -472,13 +471,13 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_commands_run_as_the_owner_without_the_hook_token() {
     commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
     commands_run_as_the_owner_without_the_hook_token(RuntimeKind::Hermes).await;
 }
@@ -488,7 +487,7 @@ async fn hermes_commands_run_as_the_owner_without_the_hook_token() {
 /// Hermes shows a display copy instead (here with a value it stars as a secret), EVY cannot bind
 /// it, so the question reaches the owner, who declines: nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; run by the pre-push hook"]
+#[ignore = "installs Hermes; run by scripts/pre-push.sh --live"]
 async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
@@ -527,7 +526,7 @@ async fn hermes_asks_the_owner_only_about_commands_evy_cannot_bind() {
 /// allow answers Hermes' own question about the same call. The owner approves the first and
 /// declines the second, which leaves that file as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; run by the pre-push hook"]
+#[ignore = "installs Hermes; run by scripts/pre-push.sh --live"]
 async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
     let kind = RuntimeKind::Hermes;
     let mut bench = Bench::start(kind, &[ToolGroup::Files], Launch::Production).await;
@@ -592,7 +591,7 @@ async fn hermes_a_read_then_two_edits_in_one_turn_ask_once_for_each_edit() {
 
 /// Hermes reads a relative path against the folder the model last moved its terminal to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; run by the pre-push hook"]
+#[ignore = "installs Hermes; run by scripts/pre-push.sh --live"]
 async fn hermes_relative_and_home_paths_are_refused() {
     let kind = RuntimeKind::Hermes;
     let groups = [ToolGroup::Files, ToolGroup::Shell];
@@ -612,7 +611,7 @@ async fn hermes_relative_and_home_paths_are_refused() {
     bench.run("home_write", unasked).await.finished();
     assert!(bench.model.saw(&refusal) > refused);
     let name = home.path.strip_prefix("~/").unwrap();
-    assert!(!own_home(&bench.dir).join(name).exists());
+    assert!(!bench.home().join(name).exists());
     assert!(!bench.workspace().join("~").exists(), "a folder named ~");
     // Only the command that changed folder ran.
     assert_eq!(bench.count(AuditOutcome::Dispatched).await, 1);
@@ -623,7 +622,7 @@ async fn hermes_relative_and_home_paths_are_refused() {
 /// by relative path reach the workspace, each decided, done and audited once. The owner approves
 /// every question. Hermes' own is `workspace_writes`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_files_under_a_linked_data_folder() {
     let kind = RuntimeKind::Pi;
     let mut dir = Dir::new();
@@ -786,13 +785,13 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn pi_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
     what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
 }
@@ -829,12 +828,4 @@ fn the_read_then_edits_scenario_names_its_files_and_marker_apart() {
     let questions = [&WORDING.native_edit, &WORDING.native_read];
     assert_ne!(questions[0], questions[1]);
     assert!(questions.iter().all(|question| !question.is_empty()));
-}
-
-#[test]
-fn probe_pins_match_the_install_recipes() {
-    for kind in RuntimeKind::ALL {
-        let pinned = install::packaged(kind).unwrap().versions().unwrap();
-        assert_eq!(FX.pins[kind.as_str()], pinned, "{kind}");
-    }
 }

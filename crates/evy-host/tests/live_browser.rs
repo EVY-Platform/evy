@@ -1,4 +1,4 @@
-//! The browser tools in the packaged runtimes: each browser's own MCP server, installed by EVY
+//! The browser tools in the real runtimes: each browser's own MCP server, installed by EVY
 //! and started by the runtime, attached to a throwaway Chrome on local fixture sites.
 //! Never the owner's own browser or profile, never a real website.
 //!
@@ -383,13 +383,13 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; run by the pre-push hook"]
+#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; run by scripts/pre-push.sh --live"]
 async fn pi_browser_steps_follow_page_subjects() {
     browser_steps_follow_page_subjects(RuntimeKind::Pi).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; run by the pre-push hook"]
+#[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome; run by scripts/pre-push.sh --live"]
 async fn hermes_browser_steps_follow_page_subjects() {
     browser_steps_follow_page_subjects(RuntimeKind::Hermes).await;
 }

@@ -22,6 +22,7 @@
   "keybindings": {
     "macos": [
       { "keys": "cmd-d", "action": "toggle_debug_panel" },
+      { "keys": "cmd-t", "action": "toggle_tools_panel" },
       { "keys": "cmd-q", "action": "quit" },
       { "keys": "cmd-w", "action": "quit" },
       { "keys": "ctrl-cmd-f", "action": "toggle_fullscreen" },
@@ -29,6 +30,7 @@
     ],
     "linux": [
       { "keys": "ctrl-d", "action": "toggle_debug_panel" },
+      { "keys": "ctrl-t", "action": "toggle_tools_panel" },
       { "keys": "ctrl-q", "action": "quit" },
       { "keys": "ctrl-w", "action": "quit" },
       { "keys": "f11", "action": "toggle_fullscreen" },
@@ -44,6 +46,7 @@
       "title": "View",
       "items": [
         { "label": "New Chat", "action": "new_chat" },
+        { "label": "Toggle Tools", "action": "toggle_tools_panel" },
         { "label": "Toggle Debug Panel", "action": "toggle_debug_panel" },
         { "label": "Toggle Full Screen", "action": "toggle_fullscreen" }
       ]
@@ -98,6 +101,7 @@
     "header_height": 52,
     "sidebar": { "width": 220, "min_width": 168 },
     "debug_panel": { "width": 380, "min_width": 280 },
+    "tools_panel": { "width": 380, "min_width": 280 },
     "min_chat_width": 320,
     "divider_width": 6,
     "content_max_width": 760
@@ -125,6 +129,46 @@
     "copy_feedback_ms": 1500,
     "field_key_width": 104,
     "log_level_width": 40
+  },
+  "side_panels": { "engine_gone": "EVY is not running." },
+  "tools_panel": {
+    "title": "Tools",
+    "check": "Check now",
+    "last_checked": "Last checked {ago}",
+    "not_checked": "Not checked yet",
+    "purposes": {
+      "model_server": "Runs the language model on this computer",
+      "agent_runtime": "Answers your messages and does the work you ask for",
+      "browser_tools": "Lets EVY use your browser"
+    },
+    "needed_by_others": "Another tool needs it",
+    "version": "Version {version}",
+    "sources": {
+      "found": "Found on this computer",
+      "installed_by_evy": "Installed by EVY",
+      "none": "Not installed"
+    },
+    "updates": {
+      "up_to_date": "Up to date",
+      "available": "Update available: {latest}",
+      "not_by_evy": "Update available: {latest}. {reason}.",
+      "unknown": "EVY does not know yet if there is a newer version"
+    },
+    "activities": {
+      "waiting": "Waiting for EVY to finish something else",
+      "checking": "Checking",
+      "installing": "Installing: {step}",
+      "updating": "Updating: {step}",
+      "going_back": "Going back: {step}",
+      "removing": "Removing"
+    },
+    "actions": {
+      "install": "Install",
+      "update": "Update",
+      "remove": "Remove",
+      "confirm_remove": "Confirm remove",
+      "cancel": "Cancel"
+    }
   },
   "formatting": {
     "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],

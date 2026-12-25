@@ -1,0 +1,23 @@
+{
+  "program": "{pi_acp}",
+  "path": ["{node_bin}"],
+  "env": {
+    "HOME": "{home}",
+    "PI_CODING_AGENT_DIR": "{agent}",
+    "PI_ACP_PI_COMMAND": "{launcher}",
+    "EVY_PI_PROGRAM": "{pi}",
+    "EVY_PI_NODE_BIN": "{node_bin}",
+    "EVY_PI_DATA_HOME": "{data_home}",
+    "EVY_OWNER_HOME": "{owner_home}",
+    "EVY_OWNER_PATH": "{owner_path}",
+    "PI_OFFLINE": "1",
+    "PI_SKIP_VERSION_CHECK": "1",
+    "NPM_CONFIG_OFFLINE": "true",
+    "NODE_ENV": "production"
+  },
+  "launcher": "start-pi.sh",
+  "data_home": "node-for-pi",
+  "node": "pi-node/current/bin/node",
+  "import_dir": "evy",
+  "record": "process.json"
+}

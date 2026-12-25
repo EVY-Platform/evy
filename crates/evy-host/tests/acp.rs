@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use evy_contracts::fill;
-use evy_contracts::runtime_names::Feature;
+use evy_contracts::runtime_names::{Feature, Features};
 use evy_host::acp::{
     AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest,
     PromptStream, RequestKey, ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
@@ -200,27 +200,32 @@ fn acp_settings() -> evy_host::config::AcpSettings {
 }
 
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
-    spawn_needing(state_dir, extra, &[Feature::SessionLoad]).await
+    spawn_with(
+        state_dir,
+        extra,
+        [Feature::SessionLoad].into_iter().collect(),
+    )
+    .await
 }
 
-async fn spawn_needing(state_dir: &Path, extra: &[&str], needs: &[Feature]) -> Agent {
-    connect(command(state_dir, extra), &acp_settings(), needs).await
+async fn spawn_with(state_dir: &Path, extra: &[&str], features: Features) -> Agent {
+    connect(command(state_dir, extra), &acp_settings(), features).await
 }
 
 async fn spawn_command(
     cmd: tokio::process::Command,
     settings: &evy_host::config::AcpSettings,
 ) -> Agent {
-    connect(cmd, settings, &[]).await
+    connect(cmd, settings, Features::default()).await
 }
 
 async fn connect(
     cmd: tokio::process::Command,
     settings: &evy_host::config::AcpSettings,
-    needs: &[Feature],
+    features: Features,
 ) -> Agent {
     let (log, logs) = LogSink::channel();
-    let (conn, info) = timeout(t(), AcpConnection::spawn(cmd, log, settings, needs))
+    let (conn, info) = timeout(t(), AcpConnection::spawn(cmd, log, settings, features))
         .await
         .expect("spawn timed out")
         .expect("spawn failed");
@@ -326,28 +331,6 @@ async fn cancel_yields_cancelled() {
         message_text(&events),
         FAKE.replies.echo(&FX.prompts.after_cancel)
     );
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn list_and_close_sessions() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn_needing(dir.path(), &[], &Feature::ALL).await;
-    let s1 = a.conn.new_session(&FX.cwd).await.unwrap();
-    let s2 = a.conn.new_session(&FX.cwd).await.unwrap();
-    assert_ne!(s1, s2);
-    let listed = a.conn.list_sessions().await.unwrap();
-    assert!(
-        listed.contains(&s1) && listed.contains(&s2),
-        "{listed:?} lacks {s1} or {s2}"
-    );
-    a.conn.close_session(&s1).await.unwrap();
-    // A closed session must be loaded again before it can be prompted.
-    let (_, outcome) = collect(a.conn.prompt(&s1, &FX.prompts.hi)).await;
-    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
-    a.conn.load_session(&s1, &FX.cwd).await.unwrap();
-    let (_, outcome) = collect(a.conn.prompt(&s1, &FX.prompts.hi)).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
     a.conn.shutdown(t()).await;
 }
 
@@ -959,7 +942,7 @@ async fn spawn_fails_cleanly() {
     let (log, _logs) = LogSink::channel();
     let missing = tokio::process::Command::new(&FX.commands.missing);
     assert!(
-        AcpConnection::spawn(missing, log.clone(), &acp_settings(), &[])
+        AcpConnection::spawn(missing, log.clone(), &acp_settings(), Features::default())
             .await
             .is_err()
     );
@@ -968,7 +951,7 @@ async fn spawn_fails_cleanly() {
     // initialize timeout).
     let started = std::time::Instant::now();
     let exits = tokio::process::Command::new(&FX.commands.exits);
-    let err = AcpConnection::spawn(exits, log, &acp_settings(), &[])
+    let err = AcpConnection::spawn(exits, log, &acp_settings(), Features::default())
         .await
         .unwrap_err();
     assert!(
@@ -999,7 +982,7 @@ async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let mut silent = tokio::process::Command::new(program);
     silent.args(args);
     let started = std::time::Instant::now();
-    let err = AcpConnection::spawn(silent, log, &settings.engine().acp, &[])
+    let err = AcpConnection::spawn(silent, log, &settings.engine().acp, Features::default())
         .await
         .unwrap_err();
     assert!(

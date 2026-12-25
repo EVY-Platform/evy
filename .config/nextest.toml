@@ -2,8 +2,14 @@
 # profile, and scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that neither
 # runs, so a filter stands here and nowhere else.
 
-# EVY Live smoke, in CI: a decision of the owner on each runtime, and the browser. The browser test
-# also installs the browser server, and .github/actions/runtime-installs saves only all three installs.
+# EVY Live install, in CI: the official installers, before EVY Live smoke, which finds what they left.
+# One at a time, as both tests install into the same folder.
+[profile.live-install]
+default-filter = 'package(evy-host) & binary(live_install)'
+test-threads = 1
+fail-fast = false
+
+# EVY Live smoke, in CI: a decision of the owner on each runtime, and the browser.
 [profile.live-smoke]
 default-filter = '''
 package(evy-host) & (
@@ -14,7 +20,7 @@ package(evy-host) & (
 test-threads = 1
 fail-fast = false
 
-# The pre-push hook: the scripted-model live tests in three parts of about six minutes each, where
+# `scripts/pre-push.sh --live`: the scripted-model live tests in three parts of about six minutes each, where
 # Hermes's approval tests alone take that long. The third filter leaves out what the
 # first selects, so a new test of live_approvals is in one part whatever its name. The tests share one
 # set of runtime installs and check that nothing goes to Ollama's default port: one at a time.

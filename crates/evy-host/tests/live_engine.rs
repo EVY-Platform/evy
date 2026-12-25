@@ -1,7 +1,7 @@
 //! Live engine tests: what happens to a chat when the real Pi and Hermes are stopped, killed or
 //! switched, also in the middle of a reply, and when two hosts share it over real Iroh sync on
 //! loopback. The model is the scripted one ([`support::scripted_model`]), so no Ollama is needed,
-//! and CI runs them. Every test is `#[ignore]` (it installs the runtimes on first use) and they
+//! and `scripts/pre-push.sh --live` runs them. Every test is `#[ignore]` (it installs the runtimes on first use) and they
 //! must run one at a time:
 //!
 //! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1 --nocapture`
@@ -216,7 +216,7 @@ async fn wait_restarted(host: &mut Host, before: u32) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn two_hosts_share_the_conversation() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
     let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
@@ -260,7 +260,7 @@ async fn two_hosts_share_the_conversation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     // Dropped in reverse: the host first, the data dir last.
     let Rig {
@@ -294,7 +294,7 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
@@ -351,7 +351,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
     let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
@@ -375,7 +375,7 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
@@ -400,7 +400,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
 /// comes back and the planted code is still recalled. A blocked session would show up as a turn
 /// that never returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let mut rig = Rig::start(RuntimeKind::Hermes).await;
     let host = &mut rig.host;
@@ -429,7 +429,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
 /// supervision replaces the gateway (gracefully: a hard kill would leave the session behind a
 /// stale lock), and the next prompt in the same chat answers quickly with the planted code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let mut rig = Rig::start(RuntimeKind::Hermes).await;
     let host = &mut rig.host;
@@ -468,7 +468,7 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
 /// The correction reaches the task in the middle of its reply: what the model said stays, the
 /// reply follows the correction in the same turn, and no text of the agent's bridge appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn a_pi_task_is_steered_mid_reply() {
     let mut rig = Rig::start(RuntimeKind::Pi).await;
     let host = &mut rig.host;
@@ -505,7 +505,7 @@ async fn a_pi_task_is_steered_mid_reply() {
 
 /// EVY does not steer Hermes: the message waits for the task to end, then runs as its own turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes; run by the pre-push hook"]
+#[ignore = "installs the runtimes; run by scripts/pre-push.sh --live"]
 async fn a_message_sent_during_a_hermes_task_only_queues() {
     let mut rig = Rig::start(RuntimeKind::Hermes).await;
     let host = &mut rig.host;

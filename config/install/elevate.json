@@ -1,0 +1,27 @@
+{
+  "programs": {
+    "macos": {
+      "command": [
+        "{root}/usr/bin/osascript",
+        "-e", "on run argv",
+        "-e", "set commandLine to \"\"",
+        "-e", "repeat with argument in argv",
+        "-e", "set commandLine to commandLine & quoted form of (argument as text) & \" \"",
+        "-e", "end repeat",
+        "-e", "do shell script commandLine with administrator privileges",
+        "-e", "end run"
+      ],
+      "closed": { "code": 1, "says": "(-128)" },
+      "unavailable": { "code": 1, "says": "(-1713)" }
+    },
+    "linux": {
+      "command": ["{root}/usr/bin/pkexec"],
+      "closed": { "code": 126 },
+      "unavailable": { "code": 127 }
+    }
+  },
+  "messages": {
+    "closed": "the password prompt was closed",
+    "unavailable": "EVY cannot ask for an administrator's password here. Run this in a terminal: sudo {command}"
+  }
+}

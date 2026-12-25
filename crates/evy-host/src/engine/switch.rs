@@ -11,13 +11,13 @@
 use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 
-use super::switch_state::Switch;
+use super::supervise::{prepare, unfit_install};
+use super::switch_state::{Held, Switch};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
+use crate::acp::UnfitInstall;
 use crate::api::SwitchStep;
-use crate::channel;
 use crate::config::Component;
 use crate::runtime::StartedRuntime;
-use crate::runtime::install::progress::ProgressSink;
 use crate::store::settings_keys;
 
 impl Core {
@@ -31,14 +31,13 @@ impl Core {
             );
             return;
         }
-        if let Some(s) = &self.switch {
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "switch to {to} refused: a switch to {} is already running",
-                    s.to
-                ),
-            );
+        let held = self.held_by().map(|held| match held {
+            Held::Switch(s) => format!("a switch to {} is already running", s.to),
+            Held::Update(tool) => format!("EVY is updating {tool}"),
+        });
+        if let Some(why) = held {
+            let line = format!("switch to {to} refused: {why}");
+            self.log.warn(Component::Engine, line);
             return;
         }
         if to == self.selected {
@@ -58,29 +57,32 @@ impl Core {
             );
             return;
         }
-        let op = self.next_op();
         let from = self.selected;
         self.log.info(
             Component::Engine,
             format!("switching from {from} to {to}: preparing {to}"),
         );
+        let prepare_op = self.prepare_switch(to, Preparation::Ensure);
         self.switch = Some(Switch {
             from,
             to,
             step: SwitchStep::Prepare,
             started_at_ms: self.clock.now_ms(),
-            prepare_op: op,
+            prepare_op,
             error: None,
         });
+    }
+
+    /// Does what `preparation` says for `to` in a task, and returns its operation.
+    fn prepare_switch(&mut self, to: RuntimeKind, preparation: Preparation) -> u64 {
+        let op = self.next_op();
         let adapter = self.adapter(to);
         let tx = self.tasks_tx.clone();
+        let store = self.store.clone();
         let work = async move {
-            let progress = ProgressSink::new(move |step| {
-                channel::tell(&tx, TaskMsg::Progress { op, step });
-            });
             // Before the current runtime is stopped for one that would refuse to start.
             let result = match adapter.check_settings() {
-                Ok(()) => adapter.prepare(&progress).await,
+                Ok(()) => prepare(&*adapter, preparation, &store, &tx, op).await,
                 Err(e) => Err(e),
             };
             TaskMsg::SwitchPrepared { op, result }
@@ -89,10 +91,11 @@ impl Core {
             op,
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
+        op
     }
 
     /// Drain: new prompts are refused with a clear message, and the active turn runs to its end. The
-    /// user can still cancel it.
+    /// user can still cancel it. A target whose agent EVY cannot use is reinstalled once first.
     pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
         let Some(s) = self.switch.as_mut() else {
             return;
@@ -100,10 +103,19 @@ impl Core {
         if s.prepare_op != op || s.step != SwitchStep::Prepare {
             return;
         }
+        let to = s.to;
+        let result = match unfit_install(&result) {
+            None => result,
+            Some(unfit) => match self.beyond_repair(to, &unfit) {
+                None => return self.repair_target(to, &unfit),
+                Some(e) => Err(e),
+            },
+        };
         match result {
             Ok(()) => {
-                s.step = SwitchStep::Drain;
-                let to = s.to;
+                if let Some(s) = self.switch.as_mut() {
+                    s.step = SwitchStep::Drain;
+                }
                 if self.turn.is_some() {
                     self.log.info(
                         Component::Engine,
@@ -115,9 +127,18 @@ impl Core {
                 self.start_model();
             }
             Err(e) => {
-                let to = s.to;
                 self.fail_switch(format!("preparing {to}: {e:#}"));
             }
+        }
+    }
+
+    /// Prepares the switch's target `to` again, with another install of its `unfit` agent.
+    fn repair_target(&mut self, to: RuntimeKind, unfit: &UnfitInstall) {
+        self.log
+            .warn(Component::Engine, format!("{unfit}; reinstalling {to}"));
+        let op = self.prepare_switch(to, Preparation::Reinstall);
+        if let Some(s) = self.switch.as_mut() {
+            s.prepare_op = op;
         }
     }
 

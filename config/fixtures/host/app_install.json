@@ -1,0 +1,10 @@
+{
+  "image": "an image",
+  "too_large": "is larger than allowed",
+  "cleanup": {
+    "ends": "sleep 0.2; echo $$ > '{pid}'",
+    "fails": "exit 3",
+    "endless": "echo $$ > '{pid}'; sleep 600",
+    "limit_ms": 2000
+  }
+}

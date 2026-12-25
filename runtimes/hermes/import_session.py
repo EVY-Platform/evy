@@ -1,9 +1,10 @@
 """Import a host-held conversation into the Hermes profile through the gateway's own import
 verb (the gateway is the only state.db writer).
 
-Run with the installed Hermes' Python, script on stdin, input file as the argument:
-  HERMES_HOME=<hermes-data>/profiles/evy PYTHONPATH=<install>/hermes \
-    <install>/hermes/.venv/bin/python - <hermes-data>/evy-import/<session_id>.json < import_session.py
+Run with Hermes' own Python, script on stdin, input file as the argument. `hermes
+--print-runtime-command` names that Python first, and `hermes --version` the source folder:
+  HERMES_HOME=<hermes-data>/profiles/evy PYTHONPATH=<source folder> \
+    <python> - <hermes-data>/evy-import/<session_id>.json < import_session.py
 
 Input (a JSON file, not an argument value, because long chats exceed the per-argument size
 limit). Every fixed value comes from the host (config/contracts/hermes-session.json):

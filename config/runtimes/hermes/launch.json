@@ -1,0 +1,32 @@
+{
+  "program": "{hermes}",
+  "env": {
+    "HOME": "{home}",
+    "HERMES_HOME": "{data}",
+    "HERMES_GATEWAY_LOCK_DIR": "{locks}",
+    "HERMES_DISABLE_LAZY_INSTALLS": "1",
+    "PYTHONUNBUFFERED": "1",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "gateway": ["gateway", "run"],
+  "marker": "gateway",
+  "attach": ["-p", "{profile}", "gateway", "attach"],
+  "profile": "evy",
+  "import_dir": "evy-import",
+  "locks": "gateway-locks",
+  "log": "hermes-gateway.log",
+  "record": "gateway.json",
+  "dependencies": {
+    "since": "1.0.0",
+    "check": ["acp", "--version"],
+    "install": ["pm", "install", "--without", "agent-browser", "--without", "cua-driver"],
+    "record": "installs/evy-dependencies.version",
+    "step": "installing Hermes' dependencies in EVY's folder…",
+    "failure": "Hermes' dependencies could not be installed in EVY's folder"
+  },
+  "import": {
+    "python": ["--print-runtime-command"],
+    "source": ["--version"],
+    "source_prefix": "Install directory: "
+  }
+}

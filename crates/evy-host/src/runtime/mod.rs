@@ -9,15 +9,17 @@ pub(crate) mod commands;
 pub mod endpoints;
 #[cfg(feature = "test-support")]
 pub mod fake;
-pub(crate) mod files;
+#[cfg(test)]
+mod fake_home;
+mod features;
 pub mod hermes;
-pub mod install;
 pub mod marks;
 pub mod native_tools;
 pub mod pi;
 pub mod pi_session;
 pub mod process;
 pub mod profiles;
+mod programs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,13 +28,15 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::record::{ToolActivity, TurnBody, said};
-use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
+use evy_contracts::runtime_names::{Feature, Features, RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::log::LogSink;
-use crate::runtime::install::progress::ProgressSink;
 use crate::runtime::process::LeftRunning;
+pub(crate) use programs::ProgramsChanged;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
 fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
@@ -112,15 +116,34 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
-    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`:
-    /// other pins have another one.
+    /// The program EVY speaks ACP with, wherever it is on this computer (empty until it was looked
+    /// for).
     pub install: String,
-    /// The command a start runs (empty for the fake adapter).
+    /// The command a start runs (empty for the fake adapter, and while `install` is).
     pub command: String,
     /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
     pub session_cwd: String,
-    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "47dacdf9"}`.
+    /// The version of each part found, e.g. `{"pi": "1.11.0", "pi-acp": "0.0.36"}`.
     pub versions: BTreeMap<String, String>,
+    /// What EVY uses of the runtime: what the version found has (empty until one was found).
+    pub features: Features,
+}
+
+/// Closes a session the engine has dropped, when the agent can: it holds resources for it until
+/// then. A failure is logged.
+async fn close_session(
+    kind: RuntimeKind,
+    features: Features,
+    conn: &AcpConnection,
+    session_id: &str,
+    log: &LogSink,
+) {
+    if features.has(Feature::SessionClose)
+        && let Err(e) = conn.close_session(session_id).await
+    {
+        let line = format!("closing session {session_id} failed: {e:#}");
+        log.warn(kind.as_str(), line);
+    }
 }
 
 #[derive(Debug)]
@@ -152,15 +175,22 @@ pub trait RuntimeAdapter: Send + Sync {
     /// it prepares a switch, and before it starts the model, which is given the same settings.
     fn check_settings(&self) -> Result<()>;
 
-    /// Install the runtime if missing and write config files. Safe while another runtime is
-    /// serving.
+    /// Install the runtime if missing, work out which features its version has and write config
+    /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
+    /// also when that failed. The engine remembers which of them EVY installed.
+    fn programs(&self) -> Vec<Resolved>;
+
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
-    /// agent that `start` found to be no build EVY can use
-    /// ([`UnfitInstall`](crate::acp::UnfitInstall)).
+    /// agent that `prepare` or `start` found to be none EVY can use
+    /// ([`UnfitInstall`](crate::acp::UnfitInstall)), and only for one that EVY installed.
     async fn condemn_install(&self) -> Result<()>;
 
+    /// Runs the programs the last `prepare` found, once. Every later start looks for them again, and
+    /// fails when they are others, so that the engine prepares the runtime again.
+    ///
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
     async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
 
@@ -224,18 +254,13 @@ mod tests {
         .unwrap()
     });
 
-    /// `template` with `{install}` filled in.
-    pub(crate) fn in_install(template: &str, installed: &install::Installed) -> PathBuf {
-        let dir = installed.dir().to_str().unwrap();
-        PathBuf::from(fill(template, &[("install", dir)]))
-    }
-
     /// Kills the process group it holds when dropped, so a failed test leaves nothing running.
     pub(crate) struct KillsGroup(pub u32);
 
     impl Drop for KillsGroup {
         fn drop(&mut self) {
-            process::signal_group(self.0, rustix::process::Signal::KILL);
+            let ended = crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
+            assert_ne!(ended, crate::process_group::Signalled::Refused);
         }
     }
 

@@ -29,7 +29,7 @@ use agent_client_protocol_schema::v1::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use evy_contracts::record::ToolActivity;
-use evy_contracts::runtime_names::Feature;
+use evy_contracts::runtime_names::{Feature, Features};
 use evy_contracts::{ACP, RPC};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -114,8 +114,8 @@ pub struct AcpConnection {
     /// Cancelling it makes the waiter task kill the child.
     kill: CancellationToken,
     pid: Option<u32>,
-    /// What EVY needed of the agent, which it advertised.
-    features: Vec<Feature>,
+    /// What the version of the agent has.
+    features: Features,
     log: LogSink,
 }
 
@@ -354,9 +354,9 @@ impl LaunchedAgent {
         self.conn.pid()
     }
 
-    /// Runs `initialize` and checks that the agent speaks EVY's protocol version and advertises each
-    /// of `needs` ([`UnfitInstall`]).
-    pub(crate) async fn initialize(self, needs: &[Feature]) -> Result<(AcpConnection, AgentInfo)> {
+    /// Runs `initialize` and checks that the agent speaks EVY's protocol version ([`UnfitInstall`]).
+    /// Its version has `features`.
+    pub(crate) async fn initialize(self, features: Features) -> Result<(AcpConnection, AgentInfo)> {
         let LaunchedAgent { mut conn, program } = self;
         let timeout = conn.shared.settings.initialize_timeout;
         let request = initialize_request();
@@ -377,21 +377,8 @@ impl LaunchedAgent {
                 conn.id, info.name, info.version, info.protocol_version
             ),
         );
-        info.fits(needs, &program)?;
-        let unused: Vec<&str> = (info.unused(needs).into_iter())
-            .map(Feature::as_str)
-            .collect();
-        if !unused.is_empty() {
-            conn.log.info(
-                Component::Acp,
-                format!(
-                    "connection {}: advertised but not used by EVY: {}",
-                    conn.id,
-                    unused.join(", ")
-                ),
-            );
-        }
-        conn.features = needs.to_vec();
+        info.fits(&program)?;
+        conn.features = features;
         Ok((conn, info))
     }
 }
@@ -400,16 +387,16 @@ impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
     /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
     /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
-    /// fails or times out, and with [`UnfitInstall`] if the agent speaks another protocol version
-    /// or does not advertise one of `needs`. The connection refuses to use any other [`Feature`].
+    /// fails or times out, and with [`UnfitInstall`] if the agent speaks another protocol version.
+    /// The connection uses `features`, which the agent's version has, and refuses any other.
     pub async fn spawn(
         cmd: tokio::process::Command,
         log: LogSink,
         settings: &AcpSettings,
-        needs: &[Feature],
+        features: Features,
     ) -> Result<(AcpConnection, AgentInfo)> {
         AcpConnection::launch(cmd, log, settings)?
-            .initialize(needs)
+            .initialize(features)
             .await
     }
 
@@ -462,7 +449,7 @@ impl AcpConnection {
             closed_rx,
             kill,
             pid,
-            features: Vec::new(),
+            features: Features::default(),
             log,
         };
         Ok(LaunchedAgent { conn, program })
@@ -495,8 +482,8 @@ impl AcpConnection {
 
     /// `session/load`. Every `session/update` received before the response is replay and is
     /// dropped. Returns once the agent answered, with the number of replayed updates dropped.
-    /// Fails, sending nothing, while another load or a prompt is in flight, and on a connection
-    /// that did not need [`Feature::SessionLoad`].
+    /// Fails, sending nothing, while another load or a prompt is in flight, and to an agent
+    /// without [`Feature::SessionLoad`].
     pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<u64> {
         self.require(Feature::SessionLoad)?;
         let params = to_params(
@@ -538,8 +525,7 @@ impl AcpConnection {
         bail!("session/list kept returning more pages")
     }
 
-    /// `session/close`. Fails, sending nothing, on a connection that did not need
-    /// [`Feature::SessionClose`].
+    /// `session/close`. Fails, sending nothing, to an agent without [`Feature::SessionClose`].
     pub async fn close_session(&self, session_id: &str) -> Result<()> {
         self.require(Feature::SessionClose)?;
         self.call(

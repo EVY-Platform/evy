@@ -15,6 +15,7 @@ use super::limits::{
     SchedulerLimits, SteerLimits,
 };
 pub use super::timing::Timing;
+use super::timing::ToolUpdateTiming;
 use crate::config::defaults::{ConnectivityProbe, MemoryProbe, PowerProbe};
 
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
@@ -69,6 +70,7 @@ pub struct EngineSettings {
     pub intent: IntentSettings,
     pub page_subject: PageSubjectSettings,
     pub steer: SteerSettings,
+    pub tool_updates: ToolUpdateTiming,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,10 +179,29 @@ pub struct InstallSettings {
     pub step_timeout: Duration,
     /// A check that runs what was installed fails after this long.
     pub check_timeout: Duration,
-    /// Detaching an app's disk image fails after this long.
+    /// How long it may go on once it has printed what EVY asked.
+    pub check_settle: Duration,
+    /// Detaching an app's disk image fails after this long, and so does ending a command with all it
+    /// started.
     pub cleanup_timeout: Duration,
+    /// Between two looks at whether an ended command left something running.
+    pub cleanup_poll: Duration,
+    /// Between two tries to get the lock of the installs while another host holds it.
+    pub lock_poll: Duration,
     pub default_browser_timeout: Duration,
+    /// How long an installed server gets to start and settle.
+    pub server_timeout: Duration,
+    pub server_poll: Duration,
+    /// How long it has to keep answering: an app that updates itself as it first opens answers,
+    /// stops and starts again.
+    pub server_settle: Duration,
+    /// The wait after a program's first failed install. Each later one is
+    /// [`Self::retry_multiplier`] times the last, up to [`Self::retry_max`].
+    pub retry_min: Duration,
+    pub retry_max: Duration,
+    pub retry_multiplier: u32,
     pub output_tail_lines: usize,
+    pub output_max_bytes: usize,
     pub max_app_bytes: u64,
 }
 
@@ -282,6 +303,7 @@ impl Operational {
                     timeout: t.steer.timeout,
                     limits: l.steer,
                 },
+                tool_updates: t.tool_updates,
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,
@@ -315,9 +337,19 @@ impl Operational {
                 read_timeout: t.install.read_timeout,
                 step_timeout: t.install.step_timeout,
                 check_timeout: t.install.check_timeout,
+                check_settle: t.install.check_settle,
                 cleanup_timeout: t.install.cleanup_timeout,
+                cleanup_poll: t.install.cleanup_poll,
+                lock_poll: t.install.lock_poll,
                 default_browser_timeout: t.install.default_browser_timeout,
+                server_timeout: t.install.server_timeout,
+                server_poll: t.install.server_poll,
+                server_settle: t.install.server_settle,
+                retry_min: t.install.retry_min,
+                retry_max: t.install.retry_max,
+                retry_multiplier: t.install.retry_multiplier,
                 output_tail_lines: l.install.output_tail_lines,
+                output_max_bytes: l.install.output_max_bytes,
                 max_app_bytes: l.install.max_app_bytes,
             },
         }

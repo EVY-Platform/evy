@@ -6,12 +6,10 @@
       "EVY_OLLAMA": "/custom/ollama",
       "PATH": "/p1:/p2"
     },
-    "expected": [
-      "/custom/ollama",
-      "/p1/ollama",
-      "/p2/ollama",
-      "/opt/homebrew/bin/ollama",
-      "/usr/local/bin/ollama"
+    "named": "/custom/ollama",
+    "search_path": [
+      "/p1",
+      "/p2"
     ]
   },
   "real": {
@@ -190,11 +188,6 @@
   },
   "serve": {
     "binary": "ollama",
-    "missing": [
-      "nope/ollama",
-      "no/ollama",
-      "missing/ollama"
-    ],
     "spawned": "spawned",
     "spawned_tmp": "spawned.tmp",
     "mode": "755",

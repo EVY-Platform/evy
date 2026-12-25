@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The pre-push hook (.pre-commit-config.yaml): run the checks that are too slow for CI, those that
-# cover something the branch changes.
+# cover something the branch changes. The live tests take about 20 minutes, so only --live runs them.
 #
-#   scripts/pre-push.sh          run them, and stop at the first that fails
-#   scripts/pre-push.sh --print  say what it would run, and run nothing
+#   scripts/pre-push.sh          run them without the live tests, and stop at the first that fails
+#   scripts/pre-push.sh --live   run the live tests too
+#   scripts/pre-push.sh --print  say what it would run, and run nothing (with --live, of them too)
 #   scripts/pre-push.sh --list   print the name of every check it can run (rules B2 and T2 read it)
 #
 # scripts/lib/affected.sh says what the branch changes. A check that passed is not run again on the
@@ -49,16 +50,19 @@ key_of() {
         } | git hash-object --stdin
 }
 
-print=0
-case "$#:${1:-}" in
-    0:) ;;
-    1:--print) print=1 ;;
-    1:--list)
-        awk '{ for (i = 2; i <= NF; i++) if ($i !~ /=/) print $i }' <<<"$RUNS" | sort -u
-        exit 0
-        ;;
-    *) fail "usage: $0 [--print | --list]" ;;
-esac
+print=0 live=0
+usage="usage: $0 [--live] [--print] | --list"
+if [ "$*" = --list ]; then
+    awk '{ for (i = 2; i <= NF; i++) if ($i !~ /=/) print $i }' <<<"$RUNS" | sort -u
+    exit 0
+fi
+for option in "$@"; do
+    case "$option" in
+        --print) print=1 ;;
+        --live) live=1 ;;
+        *) fail "$usage" ;;
+    esac
+done
 
 # Git sets these for a hook. A test that makes a repository of its own would write to this one.
 while IFS= read -r name; do unset "$name"; done < <(git rev-parse --local-env-vars)
@@ -72,6 +76,10 @@ while read -r group run; do
     [ -n "$group" ] || continue
     if ! grep -qx -- "$group" <<<"$affected"; then
         echo "pre-push: $run: not run, as the branch changes nothing it covers"
+        continue
+    fi
+    if [ "$group" = live ] && [ "$live" = 0 ]; then
+        echo "pre-push: $run: not run without --live"
         continue
     fi
     key=$(key_of "$group" "$run")

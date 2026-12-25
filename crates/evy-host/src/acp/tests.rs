@@ -35,7 +35,7 @@ struct PermissionCases {
     prompt_done: Value,
     close_reason: String,
     /// A pending limit that lets two requests wait together.
-    raised_cap: usize,
+    small_cap: usize,
     tiny_preview_bytes: usize,
     tiny_budget_bytes: usize,
     small_request_bytes: usize,
@@ -237,7 +237,7 @@ fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire
             closed_rx,
             kill: CancellationToken::new(),
             pid: None,
-            features: Feature::ALL.to_vec(),
+            features: Feature::ALL.into_iter().collect(),
             log: log.clone(),
         },
         dispatcher: Dispatcher {
@@ -429,10 +429,11 @@ async fn permission_text_stays_out_of_debug_and_logs() {
     }
 }
 
+/// Two requests wait at once, as when Hermes runs two edits of one step together.
 #[tokio::test]
 async fn permission_ids_keep_their_type() {
     let p = &FX.permission;
-    let mut w = wire_with(|limits| limits.pending_permissions = p.raised_cap);
+    let mut w = wire();
     let (mut rx, _prompt) = w.prompt(&p.session);
     w.ask(&p.ids.number, &p.request);
     w.ask(&p.ids.text, &p.request);
@@ -605,7 +606,7 @@ async fn reused_wire_id_is_answered_once() {
 #[tokio::test]
 async fn overflow_is_signalled_before_withdrawal() {
     let p = &FX.permission;
-    let mut w = wire();
+    let mut w = wire_with(|limits| limits.pending_permissions = p.small_cap);
     let (mut rx, _) = w.prompt(&p.session);
     w.ask(&p.ids.number, &p.request);
     let first = asked(&mut rx);

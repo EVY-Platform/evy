@@ -44,7 +44,8 @@ VENV=$ROOT/training/permissions/artifacts/venv
 #   build     share Cargo's own target directory
 #   coverage  share target/llvm-cov-target, where the tests build instrumented
 #   ci        only CI and --only run them
-#   push      only the pre-push hook and --only run them
+#   push      only scripts/pre-push.sh and --only run them (the live ones with --live), but CI repeats the
+#             tests of live-install too
 # A need is a command on PATH, or one of these:
 #   @changed     it runs only with --changed
 #   @base        it compares with the base branch
@@ -74,6 +75,7 @@ screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
 diff-cover       coverage  cargo-llvm-cov @profiles @base @changed
 stress           coverage  cargo-nextest jq @classifier @base @changed
+live-install     ci        cargo-nextest @classifier
 live-smoke       ci        cargo-nextest @classifier
 live-scripted-1  push      cargo-nextest @classifier
 live-scripted-2  push      cargo-nextest @classifier
@@ -161,6 +163,7 @@ check_stress() { scripts/stress-changed.sh; }
 
 # The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
 # reads the command.
+check_live_install() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-install; }
 check_live_smoke() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-smoke; }
 check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
 check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }

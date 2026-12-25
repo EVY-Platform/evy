@@ -1,0 +1,81 @@
+{
+  "program": "pi-acp",
+  "pass": [
+    "HOME"
+  ],
+  "set": {
+    "PATH": "{needs}:{home}/.local/bin:/usr/bin:/bin",
+    "npm_config_cache": "{work}/npm-cache",
+    "npm_config_userconfig": "{work}/npmrc",
+    "npm_config_globalconfig": "{work}/npmrc-global",
+    "npm_config_update_notifier": "false"
+  },
+  "newest": {
+    "json": { "url": "https://registry.npmjs.org/pi-acp/latest", "pointer": "/version", "max_bytes": 1048576 }
+  },
+  "systems": {
+    "macos": {
+      "lookup": ["{home}/.local/bin", "{root}/opt/homebrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/pi-acp", "{home}/.local/lib/node_modules/pi-acp"],
+      "steps": [
+        {
+          "name": "downloading it from npm",
+          "failure": "npm could not install it",
+          "do": {
+            "run": {
+              "command": [
+                "npm",
+                "install",
+                "-g",
+                "--prefix",
+                "{home}/.local",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "pi-acp"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/pi-acp"]
+      },
+      "removable": true
+    },
+    "linux": {
+      "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/pi-acp", "{home}/.local/lib/node_modules/pi-acp"],
+      "steps": [
+        {
+          "name": "downloading it from npm",
+          "failure": "npm could not install it",
+          "do": {
+            "run": {
+              "command": [
+                "npm",
+                "install",
+                "-g",
+                "--prefix",
+                "{home}/.local",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "pi-acp"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/pi-acp"]
+      },
+      "removable": true
+    }
+  },
+  "check": {
+    "name": "checking it",
+    "failure": "its version cannot be read",
+    "by": { "package": { "path": "../package.json", "name": "pi-acp" } }
+  }
+}

@@ -168,9 +168,12 @@ pub(crate) fn refuse_approval_log(line: &LogLine) {
 pub(crate) struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
-    /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
-    /// downloaded and built once, not once per test.
-    pub installs_dir: String,
+    /// Below `target/tmp`: the folder that stands for this computer in those tests, where Pi, its
+    /// Node.js, the browser server and Hermes are installed once.
+    pub home_dir: String,
+    /// The variables that name a program, which would be used in the place of the installed one.
+    pub named_programs: Vec<String>,
+    pub hermes_dependencies: HermesDependencies,
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
@@ -183,6 +186,17 @@ pub(crate) struct Live {
     pub hosts: Hosts,
     /// Events shown when a wait on an engine times out.
     pub tail_events: usize,
+}
+
+/// The dependency environment `hermes pm install` makes in a `HERMES_HOME`: half a gigabyte, so
+/// every host of these tests uses the one the first of them made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HermesDependencies {
+    /// In `HERMES_HOME`: where Hermes keeps it.
+    pub of_a_host: String,
+    /// In `home_dir`, beside the Hermes it is for.
+    pub shared: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -413,7 +427,7 @@ impl SwitchHistory {
     }
 }
 
-/// Only approve the pinned Hermes edit card for a new file with this exact diff.
+/// Only approve the Hermes edit card for a new file with this exact diff.
 /// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
 pub(crate) fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
     use evy_host::api::{ApprovalKind, OwnerDecision};
@@ -461,26 +475,53 @@ pub(crate) struct Asked {
     pub called_a_tool: bool,
 }
 
-/// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
+/// Live tests run on the real environment, like the app: `EVY_*` overrides apply, except those of the
+/// programs, which are always the installed ones ([`on_installed_programs`]).
 pub(crate) fn live_settings() -> Settings {
-    Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
+    let environment = on_installed_programs(Environment::from_process());
+    Settings::resolve(&environment).expect("the EVY_* environment is invalid")
+}
+
+/// `environment` for a test on the programs of [`shared_installs`]: it names no other.
+pub(crate) fn on_installed_programs(environment: Environment) -> Environment {
+    (LIVE.named_programs.iter()).fold(environment, Environment::without)
 }
 
 /// A host whose browser tools attach to no browser: the owner's own is never a test's, and only
 /// `live_browser` names another, a throwaway one.
 fn isolated(name: &str, data_dir: &Path) -> HostConfig {
-    HostConfig::new(name, data_dir, idle_target(data_dir))
+    let mut config = HostConfig::new(name, data_dir, idle_target(data_dir));
+    // Nothing is installed on this computer: its installers' programs are not in this folder.
+    config.install_home = Some(data_dir.join(&LIVE.home_dir));
+    config
 }
 
-/// `config` with the runtime installs every live test shares (never the owner's data folder),
-/// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
+/// `config` with the programs every live test shares (never the owner's home), and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
 fn shared_installs(mut config: HostConfig) -> HostConfig {
-    config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    config.install_home = Some(shared.join(&LIVE.home_dir));
     config.classifier_library = Some(evy_host::engine::fetched_library_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         evy_test_support::environment::cargo_target_dir,
     ));
+    link_hermes_dependencies(&config);
     config
+}
+
+/// Hermes looks for its dependencies in its own data folder, and takes a link there; a copy it
+/// refuses, since what it wrote names absolute paths.
+fn link_hermes_dependencies(config: &HostConfig) {
+    let names = &LIVE.hermes_dependencies;
+    let computer = config.install_home.as_ref().unwrap();
+    let shared = computer.join(&names.shared);
+    std::fs::create_dir_all(&shared).unwrap();
+    let data = config.layout().hermes_data();
+    std::fs::create_dir_all(&data).unwrap();
+    let link = data.join(&names.of_a_host);
+    // A second host on the same folder finds the link of the first.
+    if !link.is_symlink() {
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+    }
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the

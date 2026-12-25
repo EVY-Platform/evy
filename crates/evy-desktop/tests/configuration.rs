@@ -132,6 +132,7 @@ fn an_invalid_override_fails_before_creating_anything() {
 }
 
 mod desktop_settings {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use evy_contracts::os::{Os, PerOs};
@@ -212,6 +213,18 @@ mod desktop_settings {
         let current = Os::current().unwrap();
         assert_eq!(&desktop().keybindings, bindings.get(current));
         assert_eq!(&desktop().theme.mono_font, fonts.get(current));
+    }
+
+    #[test]
+    fn the_tools_panel_has_a_text_for_each_purpose_of_a_tool() {
+        let dependencies: Value =
+            serde_json::from_str(include_str!("../../../config/dependencies.json")).unwrap();
+        let purposes = dependencies["purposes"].as_object().unwrap().keys();
+        let texts = desktop().tools_panel.purposes.keys();
+        assert_eq!(
+            texts.collect::<BTreeSet<_>>(),
+            purposes.collect::<BTreeSet<_>>()
+        );
     }
 
     fn with_first_binding(os: Os, keys: &str, action: &Value) -> Value {
@@ -300,6 +313,9 @@ mod desktop_settings {
             ("layout debug panel width", |d| {
                 d["layout"]["debug_panel"]["width"] = json!(0);
             }),
+            ("layout tools panel minimum width", |d| {
+                d["layout"]["tools_panel"]["min_width"] = json!(500);
+            }),
             ("chat composer lines", |d| {
                 d["chat"]["composer_lines"]["min"] = json!(11);
             }),
@@ -326,6 +342,18 @@ mod desktop_settings {
             }),
             ("debug panel copy feedback", |d| {
                 d["debug_panel"]["copy_feedback_ms"] = json!(0);
+            }),
+            ("side panels engine gone text is empty", |d| {
+                d["side_panels"]["engine_gone"] = json!("");
+            }),
+            ("tools panel title text is empty", |d| {
+                d["tools_panel"]["title"] = json!("");
+            }),
+            ("tools panel purpose agent_runtime text is empty", |d| {
+                d["tools_panel"]["purposes"]["agent_runtime"] = json!("");
+            }),
+            ("tools panel update not by EVY text", |d| {
+                d["tools_panel"]["updates"]["not_by_evy"] = json!("{latest}");
             }),
             ("formatting months", |d| {
                 d["formatting"]["months"] = json!([]);
@@ -376,6 +404,12 @@ mod desktop_settings {
                     .as_array_mut()
                     .unwrap()
                     .retain(|b| b["action"] != "toggle_debug_panel");
+            }),
+            ("ToggleToolsPanel has no key binding", |d| {
+                d["keybindings"]["macos"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|b| b["action"] != "toggle_tools_panel");
             }),
         ];
         for (named, adjust) in cases {

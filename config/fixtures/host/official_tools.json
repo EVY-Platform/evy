@@ -1,0 +1,103 @@
+{
+  "sites": ["https://nodejs.org", "https://pi.dev", "https://hermes-agent.nousresearch.com", "https://registry.npmjs.org", "https://github.com"],
+  "published": {
+    "/1/api/installer/releases/latest": { "version": "1.11.0" },
+    "/3/pi-acp/latest": { "name": "pi-acp", "version": "0.0.36" },
+    "/3/chrome-devtools-mcp/latest": { "name": "chrome-devtools-mcp", "version": "1.17.0" }
+  },
+  "redirects": {
+    "/4/NousResearch/hermes-agent/releases/latest": "/4/NousResearch/hermes-agent/releases/tag/v1.1.1"
+  },
+  "index": [
+    { "version": "v27.0.0-alpha.0.5.0", "lts": false },
+    { "version": "v27.1.0", "lts": false },
+    { "version": "v24.24.0", "lts": "Krypton" },
+    { "version": "v26.9.0", "lts": "Lithium" },
+    { "version": "v26.15.1", "lts": "Lithium" }
+  ],
+  "newest": "26.15.1",
+  "node_folder": ".local/share/pi-node/current/bin",
+  "node": {
+    "bin/node": [
+      "#!/bin/sh",
+      "echo v26.15.1"
+    ],
+    "bin/npm": [
+      "#!/bin/sh",
+      "echo \"npm $* with node $(command -v node)\" >> \"$HOME/calls\"",
+      "printf '%s\\n' \"$npm_config_userconfig\" \"$npm_config_globalconfig\" \"$npm_config_cache\" >> \"$HOME/npm-files\"",
+      "for name; do :; done",
+      "package=$4/lib/node_modules/$name",
+      "mkdir -p \"$package/dist\" \"$4/bin\"",
+      "echo \"{\\\"name\\\":\\\"$name\\\",\\\"version\\\":\\\"0.0.36\\\"}\" > \"$package/package.json\"",
+      "printf '#!/bin/sh\\necho 1.17.0\\n' > \"$package/dist/index.js\"",
+      "chmod +x \"$package/dist/index.js\"",
+      "ln -sfn \"../lib/node_modules/$name/dist/index.js\" \"$4/bin/$name\""
+    ]
+  },
+  "pi_installer": [
+    "echo \"pi $* with node $(command -v node)\" >> \"$HOME/calls\"",
+    "case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) exit 3 ;; esac",
+    "mkdir -p \"$HOME/.local/bin\"",
+    "printf '#!/bin/sh\\ncommand -v node > \"$HOME/checked-with\"\\necho 1.11.0\\n' > \"$HOME/.local/bin/pi\"",
+    "chmod +x \"$HOME/.local/bin/pi\""
+  ],
+  "hermes_installer": [
+    "echo \"hermes $*\" >> \"$HOME/calls\"",
+    "env > \"$HOME/environment\"",
+    "mkdir -p \"$HOME/.local/bin\"",
+    "printf '#!/bin/sh\\necho \"Hermes Agent v1.1.1 (2026.9.24) · stable · local 4f19896848cf\"\\necho \"Python 3.14\"\\n' > \"$HOME/.local/bin/hermes\"",
+    "chmod +x \"$HOME/.local/bin/hermes\""
+  ],
+  "managed_pi": "cat \"$HOME/.pi/agent/install/current-version\"",
+  "pi_updater": [
+    "echo \"updating $(command -v pi)\" >> \"$HOME/calls\"",
+    "agent=$HOME/.pi/agent",
+    "mkdir -p \"$agent/bin\" \"$agent/install/releases/{version}\"",
+    "echo {version} > \"$agent/install/current-version\"",
+    "[ -e \"$agent/bin/pi\" ] || rm -f \"$HOME/.local/bin/pi\"",
+    "printf '#!/bin/sh\\ncat \"$HOME/.pi/agent/install/current-version\"\\n' > \"$agent/bin/pi\"",
+    "chmod +x \"$agent/bin/pi\""
+  ],
+  "hermes_updater": [
+    "echo updating >> \"$HOME/calls\"",
+    "echo new > \"$HOME/.hermes/hermes-agent/source\"",
+    "touch \"$HOME/.hermes/hermes-agent/added\" \"$HOME/.local/bin/hermes-acp\"",
+    "printf '#!/bin/sh\\n{runs}\\n' > \"$HOME/.local/bin/hermes\""
+  ],
+  "homebrew": { "macos": "opt/homebrew", "linux": "home/linuxbrew/.linuxbrew" },
+  "brew": [
+    "echo \"brew $* keeps=$HOMEBREW_NO_INSTALL_CLEANUP\" >> \"$HOME/calls\"",
+    "cd \"$HOME/{prefix}/bin\" || exit 1",
+    "case \"$1\" in",
+    "upgrade)",
+    "  mkdir -p ../Cellar/node/26.15.1_1/bin",
+    "  for name in node npm; do",
+    "    printf '#!/bin/sh\\n{runs}\\n' > ../Cellar/node/26.15.1_1/bin/$name",
+    "    chmod +x ../Cellar/node/26.15.1_1/bin/$name",
+    "    ln -sfn ../Cellar/node/26.15.1_1/bin/$name $name",
+    "  done ;;",
+    "unlink) rm node npm ;;",
+    "link) for name in node npm; do ln -s ../Cellar/node/*/bin/$name $name; done ;;",
+    "esac"
+  ],
+  "waiting_installer": [
+    "echo $$ > \"$HOME/pid.new\"",
+    "mv \"$HOME/pid.new\" \"$HOME/pid\"",
+    "(read -r line < \"$HOME/go\") | cat"
+  ],
+  "step_limit_ms": 3000,
+  "check_settle_ms": 100,
+  "npm_flags": "--ignore-scripts --no-audit --no-fund",
+  "hermes_flags": "--skip-setup --skip-browser --skip-computer-use --no-gateway-service --dir {home}/.hermes/hermes-agent --hermes-home {home}/.local/share/evy-hermes",
+  "git": "#!/bin/sh\necho git version 2.55.0\n",
+  "owner": {
+    "GITHUB_TOKEN": "secret",
+    "PI_CODING_AGENT_DIR": "/elsewhere",
+    "HERMES_HOME": "/elsewhere",
+    "LANG": "en_US.UTF-8"
+  },
+  "passed": ["HOME", "LANG", "PATH", "PYTHONUNBUFFERED"],
+  "shell_adds": ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"],
+  "system_path": "/usr/bin:/bin"
+}

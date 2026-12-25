@@ -1,0 +1,143 @@
+{
+  "program": "hermes",
+  "pass": [
+    "HOME"
+  ],
+  "set": {
+    "PYTHONUNBUFFERED": "1"
+  },
+  "newest": {
+    "redirect": {
+      "url": "https://github.com/NousResearch/hermes-agent/releases/latest",
+      "prefix": "https://github.com/NousResearch/hermes-agent/releases/tag/v"
+    }
+  },
+  "systems": {
+    "macos": {
+      "lookup": [
+        "{home}/.local/bin",
+        "{home}/.hermes/hermes-agent/.hermes/bin",
+        "{root}/opt/homebrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "destinations": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
+      "steps": [
+        {
+          "name": "checking Git",
+          "failure": "it needs Git, which does not run on this computer. Install it with this command in a terminal: xcode-select --install",
+          "prepares": true,
+          "do": { "run": { "command": ["git", "--version"] } }
+        },
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "prepares": true,
+          "do": {
+            "download": {
+              "url": "https://hermes-agent.nousresearch.com/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer, which takes a few minutes",
+          "failure": "its installer failed",
+          "do": {
+            "run": {
+              "command": [
+                "/bin/bash",
+                "{work}/install.sh",
+                "--skip-setup",
+                "--skip-browser",
+                "--skip-computer-use",
+                "--no-gateway-service",
+                "--dir",
+                "{home}/.hermes/hermes-agent",
+                "--hermes-home",
+                "{home}/.local/share/evy-hermes"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "with": ["{home}/.hermes/hermes-agent/.git"],
+        "not_kept": ["{home}/.local/share/evy-hermes"],
+        "keep": ["{home}/.local/share/evy-hermes/installs", "{home}/.local/share/evy-hermes/tools"]
+      },
+      "removable": true,
+      "remove": [
+        "{home}/.local/bin/hermes-acp",
+        "{home}/.local/bin/hermes-agent",
+        "{home}/.local/share/evy-hermes"
+      ]
+    },
+    "linux": {
+      "lookup": [
+        "{home}/.local/bin",
+        "{home}/.hermes/hermes-agent/.hermes/bin",
+        "{root}/home/linuxbrew/.linuxbrew/bin",
+        "{root}/usr/local/bin"
+      ],
+      "destinations": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
+      "steps": [
+        {
+          "name": "checking Git",
+          "failure": "it needs Git, which does not run on this computer. Install the package git with your package manager",
+          "prepares": true,
+          "do": { "run": { "command": ["git", "--version"] } }
+        },
+        {
+          "name": "downloading its installer",
+          "failure": "the download of its installer stopped",
+          "prepares": true,
+          "do": {
+            "download": {
+              "url": "https://hermes-agent.nousresearch.com/install.sh",
+              "to": "{work}/install.sh",
+              "max_bytes": 4194304
+            }
+          }
+        },
+        {
+          "name": "running its installer, which takes a few minutes",
+          "failure": "its installer failed",
+          "do": {
+            "run": {
+              "command": [
+                "/bin/bash",
+                "{work}/install.sh",
+                "--skip-setup",
+                "--skip-browser",
+                "--skip-computer-use",
+                "--no-gateway-service",
+                "--dir",
+                "{home}/.hermes/hermes-agent",
+                "--hermes-home",
+                "{home}/.local/share/evy-hermes"
+              ]
+            }
+          }
+        }
+      ],
+      "update": {
+        "with": ["{home}/.hermes/hermes-agent/.git"],
+        "not_kept": ["{home}/.local/share/evy-hermes"],
+        "keep": ["{home}/.local/share/evy-hermes/installs", "{home}/.local/share/evy-hermes/tools"]
+      },
+      "removable": true,
+      "remove": [
+        "{home}/.local/bin/hermes-acp",
+        "{home}/.local/bin/hermes-agent",
+        "{home}/.local/share/evy-hermes"
+      ]
+    }
+  },
+  "reinstall": "in_place",
+  "check": {
+    "name": "checking it",
+    "failure": "it does not run",
+    "by": { "command": { "args": ["--version"], "prefix": "Hermes Agent v" } }
+  }
+}

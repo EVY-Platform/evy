@@ -19,7 +19,8 @@ use evy_host::engine::EngineHandle;
 use evy_host::store::Store;
 use gpui::{
     AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px,
 };
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -149,6 +150,9 @@ pub(crate) fn ready_snapshot() -> HostSnapshot {
     s.runtime.state = RuntimeState::Ready;
     s.refuses = None;
     s.model.state = ModelState::Ready;
+    s.features = [(RuntimeKind::Pi, "0.0.36"), (RuntimeKind::Hermes, "1.1.1")]
+        .map(|(kind, version)| (kind, kind.features_at(version).unwrap()))
+        .into();
     let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
     peer.state = PeerState::Connected;
@@ -462,6 +466,14 @@ pub(crate) fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Boun
         window.render_frame(cx);
         window.find(id).bounds()
     })
+}
+
+pub(crate) fn drag_divider(cx: &mut VisualTestContext, id: &'static str, to_x: f32) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find(id).bounds().center();
+        window.drag(from, point(px(to_x), from.y), cx);
+    });
 }
 
 pub(crate) fn disabled(cx: &mut VisualTestContext, id: &str) -> bool {

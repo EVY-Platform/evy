@@ -96,7 +96,7 @@ defect. The fix reports the failed write, and the doc on `queue` names both case
 longer needed.
 **Checked by:** Clippy `allow_attributes`.
 **Fix:** remove the cause. If the lint is wrong for this one place, expect it on the smallest item
-and give the reason, as `model.rs` does:
+and give the reason, as `process_group.rs` does:
 
 ```rust
 #[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]
@@ -263,7 +263,8 @@ that no hosted runner and not every developer's computer has. An entry fails whe
 something runs it. The limits: it sees the tests of the platform it runs on, and it proves that a
 command in a workflow or in `scripts/pre-push.sh` selects the test, not that it runs. An `if: false` or
 a `continue-on-error` passes it, and so does a hook that is taken out of `.pre-commit-config.yaml`;
-those files need the owner's label, so that part is review.
+those files need the owner's label, so that part is review. The hook leaves out the live tests on the
+scripted model, which take 20 minutes: `scripts/pre-push.sh --live` runs them, when someone asks for them.
 **Fix:** remove what keeps the test from running unattended, then add it to the profile of a job or of
 the hook.
 **Not:** an entry in the list for a test that a runner or the hook could run.
@@ -324,7 +325,7 @@ fails.
 
 **Why:** a test that fails at random teaches everyone to rerun, and can hide a real race.
 **Checked by:** `scripts/stress-changed.sh`, by the pre-push hook and by `scripts/check.sh --changed`; the
-hook repeats the live tests too. It runs the tests in the files and modules the branch changes 20 times, and those that share a
+hook repeats the live tests too, and `EVY Live install` those of `live_install`. It runs the tests in the files and modules the branch changes 20 times, and those that share a
 changed support file as well. When they are too many it runs them fewer times, or for live tests not
 again, and says so; the script's header has the limits. A changed test file that selects no test fails. It does not repeat the tests of code that
 changed without them.
@@ -506,9 +507,11 @@ it with whatever only it used.
 **Checked by:** `scripts/rules.sh`. The names `scripts/check.sh --list` prints have to be the ones the
 workflows run with `scripts/check.sh --only <name>`. `ONE_SIDED` in `scripts/rules.sh` names the
 exceptions, each with where it does run and why not in the others: a check too slow for CI runs in the
-pre-push hook, whose names `scripts/pre-push.sh --list` prints. An entry fails when the check runs
+pre-push hook, whose names `scripts/pre-push.sh --list` prints (the live ones run only with `--live`). An entry fails when the check runs
 anywhere else than it says. The limits: a step that `if: false` skips passes, and a step that
-runs a command of its own is not seen; `.github/` needs the owner's label, so both are review.
+runs a command of its own is not seen; `.github/` needs the owner's label, so both are review. The
+checks are the same, not the platform: CI runs them on Linux, and only `scripts/check.sh` and the
+pre-push hook, on the owner's Mac, check the macOS build.
 **Fix:** make it a check of `scripts/check.sh`, and run it in CI with `scripts/check.sh --only <name>` as
 the whole command.
 **Not:** the check's command written out in the workflow, or an entry in `ONE_SIDED` for a check that is

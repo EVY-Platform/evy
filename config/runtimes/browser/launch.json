@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "chrome-devtools": {
+      "program": "{chrome_server}",
+      "env": { "PATH": "{node_bin}:{owner_path}" }
+    }
+  }
+}

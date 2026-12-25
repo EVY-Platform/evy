@@ -12,16 +12,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use evy_contracts::runtime_names::RuntimeKind;
-use rustix::io::Errno;
-use rustix::process::{
-    Pid as UnixPid, Signal, getpgid, kill_process_group, test_kill_process_group,
-};
+use rustix::process::{Signal, getpgid};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::disk::remove_if_present;
+use crate::disk::{remove_if_present, write_atomic};
 use crate::log::LogSink;
-use crate::runtime::files::{path_text, write_atomic};
+use crate::process_group::{Signalled, group_alive, raw_pid, signal_group};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -60,57 +57,36 @@ impl LaunchSpec {
     }
 }
 
-/// `pid` for a system call: `None` for 0, which would name the caller's own group, and for a
-/// number no process can have.
-pub(crate) fn raw_pid(pid: u32) -> Option<UnixPid> {
-    i32::try_from(pid).ok().and_then(UnixPid::from_raw)
-}
-
-/// Sends `signal` to process group `group`. False if no process of it is left.
-pub(crate) fn signal_group(group: u32, signal: Signal) -> bool {
-    raw_pid(group).is_some_and(|group| kill_process_group(group, signal).is_ok())
-}
-
-/// Whether process group `group` has a process left, even one EVY may not signal.
-pub(crate) fn group_alive(group: u32) -> bool {
-    raw_pid(group)
-        .is_some_and(|group| matches!(test_kill_process_group(group), Ok(()) | Err(Errno::PERM)))
-}
-
 /// Asks group `group` to stop (SIGTERM), waits up to `grace`, then kills what is left. True if
 /// it stopped within the grace.
 pub async fn stop_group(group: u32, grace: Duration, poll: Duration) -> bool {
-    if !signal_group(group, Signal::TERM) {
+    if signal_group(group, Signal::TERM) == Signalled::Gone {
         return true;
     }
     if wait_gone(group, grace, poll).await {
         return true;
     }
-    signal_group(group, Signal::KILL);
-    wait_gone(group, grace, poll).await;
+    if signal_group(group, Signal::KILL) != Signalled::Gone {
+        wait_gone(group, grace, poll).await;
+    }
     false
 }
 
+/// Whether process group `group` is gone within `limit`. A process can join the group at any time, so
+/// no exit says that it is empty: it is looked at every `poll`.
 async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + limit;
-    loop {
-        if !group_alive(group) {
-            return true;
+    let gone = async {
+        let mut looks = tokio::time::interval(poll);
+        while group_alive(group) {
+            looks.tick().await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a process can join the group at any time, so no exit says that it is empty: it is looked at again"
-        )]
-        tokio::time::sleep(poll).await;
-    }
+    };
+    tokio::time::timeout(limit, gone).await.is_ok()
 }
 
 /// What identifies a running process beyond its pid: when it started, and a text its command
-/// line contains (the install folder it runs from). The text survives the `exec` a launcher
-/// script makes; the start time does not change with it.
+/// line contains. The text survives the `exec` a launcher script makes; the start time does not
+/// change with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProcessRecord {
@@ -154,7 +130,7 @@ fn inspect(pid: u32) -> Inspected {
     ))
 }
 
-fn leads_group(pid: u32) -> bool {
+pub(crate) fn leads_group(pid: u32) -> bool {
     raw_pid(pid).is_some_and(|pid| getpgid(Some(pid)) == Ok(pid))
 }
 
@@ -234,8 +210,8 @@ pub(crate) struct StartedGroup<'a> {
     /// What runs in it, for the log and errors.
     pub name: &'a str,
     pub group: u32,
-    /// The install folder it runs from.
-    pub install: &'a Path,
+    /// A text its command line names for as long as it runs.
+    pub marker: &'a str,
     /// Where it is recorded.
     pub record: &'a Path,
     pub log: &'a LogSink,
@@ -255,8 +231,7 @@ impl StartedGroup<'_> {
         self.log
             .info(component, format!("started {name} (process {group})"));
         let ready = async move {
-            path_text(self.install)
-                .and_then(|marker| ProcessRecord::new(group, marker))
+            ProcessRecord::new(group, self.marker)
                 .and_then(|record| record.write(self.record))
                 .with_context(|| format!("recording {name}"))?;
             steps.await

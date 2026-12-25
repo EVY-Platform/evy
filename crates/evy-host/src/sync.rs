@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use evy_contracts::record::{Record, short_id};
@@ -32,6 +32,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{PeerPath, PeerPathKind, PeerState, PeerStatus};
+use crate::config::timing::Backoff;
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::fresh::now_ms;
 use crate::host_rank::HostRank;
@@ -463,7 +464,11 @@ impl Shared {
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
         let Some(net) = &self.net else { return };
         let settings = &self.settings;
-        let mut backoff = Backoff::new(settings);
+        let mut backoff = Backoff::new(
+            settings.backoff_min,
+            settings.backoff_max,
+            settings.backoff_multiplier,
+        );
         loop {
             self.update(peer, epoch, |s| s.state = PeerState::Connecting);
             let t0 = Instant::now();
@@ -998,93 +1003,8 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
     })
 }
 
-#[derive(Clone, Debug)]
-struct Backoff {
-    next: Duration,
-    min: Duration,
-    max: Duration,
-    multiplier: u32,
-}
-
-impl Backoff {
-    fn new(settings: &SyncSettings) -> Self {
-        Self {
-            next: settings.backoff_min,
-            min: settings.backoff_min,
-            max: settings.backoff_max,
-            multiplier: settings.backoff_multiplier,
-        }
-    }
-
-    fn next(&mut self) -> Duration {
-        let delay = self.next;
-        self.next = delay
-            .checked_mul(self.multiplier)
-            .map_or(self.max, |grown| grown.min(self.max));
-        delay
-    }
-
-    fn reset(&mut self) {
-        self.next = self.min;
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[derive(serde::Deserialize)]
-    struct Reconnect {
-        sync_reconnect_delays_ms: Vec<u64>,
-        overflowing_sync_backoff: Overflowing,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct Overflowing {
-        backoff_multiplier: u32,
-        #[serde(
-            rename = "backoff_max_ms",
-            deserialize_with = "crate::config::timing::millis"
-        )]
-        backoff_max: Duration,
-        attempts: usize,
-    }
-
-    fn reconnect() -> Reconnect {
-        serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/operational.json"
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn reconnect_delays_grow_stay_capped_and_reset() {
-        let settings = Settings::defaults();
-        let want: Vec<Duration> = reconnect()
-            .sync_reconnect_delays_ms
-            .into_iter()
-            .map(Duration::from_millis)
-            .collect();
-        let mut backoff = Backoff::new(settings.sync());
-        let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
-        assert_eq!(got, want);
-        assert_eq!(backoff.next(), settings.sync().backoff_max);
-        backoff.reset();
-        assert_eq!(backoff.next(), settings.sync().backoff_min);
-    }
-
-    #[test]
-    fn reconnect_growth_saturates_at_the_cap() {
-        let o = reconnect().overflowing_sync_backoff;
-        let settings = Settings::defaults_with(|op| {
-            op.timing.sync.backoff_multiplier = o.backoff_multiplier;
-            op.timing.sync.backoff_max = o.backoff_max;
-        })
-        .unwrap();
-        let mut backoff = Backoff::new(settings.sync());
-        let last = (0..o.attempts).map(|_| backoff.next()).last();
-        assert_eq!(last, Some(o.backoff_max));
-        assert_eq!(backoff.next(), o.backoff_max);
-    }
-
     use super::*;
 
     #[test]

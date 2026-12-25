@@ -6,8 +6,9 @@
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
-//! `supervise.rs`, runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and permission
-//! history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! `supervise.rs`, runtime switches in `switch.rs`, updates of the installed tools in `tools.rs`,
+//! peers in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
+//! `approval.rs` and `hooks.rs`.
 
 mod admission;
 mod approval;
@@ -21,6 +22,7 @@ mod history;
 mod hooks;
 pub(crate) mod intent;
 mod launched;
+mod local_model;
 pub(crate) mod operations;
 mod parts;
 mod peers;
@@ -38,6 +40,8 @@ mod supervise;
 mod switch;
 mod switch_state;
 mod texts;
+mod tools;
+mod tools_state;
 mod turn;
 mod turn_state;
 mod waiting;
@@ -67,7 +71,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
-use evy_contracts::record::Record;
+use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
 use iroh::SecretKey;
@@ -79,17 +83,16 @@ use crate::acp::TurnEvent;
 use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
+use crate::deps;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
-use crate::runtime::install::HostEnvironment;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime, profiles};
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
-use evy_contracts::record::short_id;
 
 /// The embedded resources of the engine's private modules, for the test that loads them all.
 #[cfg(test)]
@@ -113,6 +116,7 @@ use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Preparation, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
+use tools_state::{ToolMsg, Tools};
 use turn::{SessionReady, Turn};
 use waiting_state::WaitingLine;
 
@@ -135,15 +139,15 @@ pub struct Engine;
 
 impl Engine {
     /// Start with the real parts: `PiAdapter::new(&config)`,
-    /// `HermesAdapter::new(&config)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
+    /// `HermesAdapter::new(&config)`, `OllamaManager::for_host(..)`,
     /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        let parts = |config: &HostConfig, tools: &ToolServer, _: &Arc<Store>| {
-            (Self::real_parts(config, tools), ())
+        let parts = |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
+            Ok((EngineParts::real(config, tools, store)?, ()))
         };
         start_inner(config, parts).map(|(handle, ())| handle)
     }
@@ -151,7 +155,7 @@ impl Engine {
     /// [`Self::start`], with what a test reads of the engine.
     #[cfg(feature = "test-support")]
     pub fn start_observed(config: HostConfig) -> Result<(EngineHandle, Observed)> {
-        observed(config, Self::real_parts)
+        observed(config, EngineParts::without_tools)
     }
 
     /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
@@ -161,31 +165,27 @@ impl Engine {
         config: HostConfig,
         wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools| {
-            let mut parts = Self::real_parts(config, tools);
+        observed(config, |config, tools, store| {
+            let mut parts = EngineParts::without_tools(config, tools, store)?;
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
-            parts
+            Ok(parts)
         })
     }
 
     #[cfg(feature = "test-support")]
     pub fn start_observed_as(
         config: HostConfig,
-        owner: &HostEnvironment,
+        owner: &deps::environment::HostEnvironment,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |config, tools| {
-            EngineParts::for_owner(config, tools, owner)
+        observed(config, |config, tools, store| {
+            EngineParts::for_owner(config, tools, store, owner)
         })
     }
 
-    fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
-        EngineParts::for_owner(config, tools, &HostEnvironment::from_process())
-    }
-
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _, _| (parts, ())).map(|(handle, ())| handle)
+        start_inner(config, |_, _, _| Ok((parts, ()))).map(|(handle, ())| handle)
     }
 
     /// [`Self::start_with`], with what a test reads of the engine.
@@ -194,20 +194,20 @@ impl Engine {
         config: HostConfig,
         parts: EngineParts,
     ) -> Result<(EngineHandle, Observed)> {
-        observed(config, |_, _| parts)
+        observed(config, |_, _, _| Ok(parts))
     }
 }
 
 #[cfg(feature = "test-support")]
 fn observed(
     config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed)> {
     start_inner(config, |config, tools, store| {
-        let mut parts = make_parts(config, tools);
+        let mut parts = make_parts(config, tools, store)?;
         let (projected, inputs) = mpsc::unbounded_channel();
         parts.hooks.projected = Some(projected);
-        (parts, Observed::of(store, tools, inputs))
+        Ok((parts, Observed::of(store, tools, inputs)))
     })
 }
 
@@ -249,13 +249,14 @@ fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Re
 /// reused. The rest of the start is [`Core::startup`], on the loop's task.
 fn start_inner<T>(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> (EngineParts, T),
+    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<(EngineParts, T)>,
 ) -> Result<(EngineHandle, T)> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
+    deps::registry()?;
     let layout = data_folder::create(&mut config)?;
     let lock = layout.lock()?;
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
@@ -266,7 +267,7 @@ fn start_inner<T>(
     let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings, log.clone())
             .context("starting the host tool server")?;
-    let (parts, extra) = make_parts(&config, &tool_server, &store);
+    let (parts, extra) = make_parts(&config, &tool_server, &store)?;
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -313,6 +314,9 @@ fn start_inner<T>(
     let gate = parts.hooks.history_gate.clone();
     let history = HistoryWorker::start(store.clone(), &permissions, gate, history_rx, log.clone());
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
+    let first_check = config.settings.engine().tool_updates.first_check_after;
+    let first_check = parts.clock.now() + first_check;
+    let tools = Tools::new(parts.tools, &store.tool_updates()?, first_check);
     let mut tasks = JoinSet::new();
     let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
         rank,
@@ -367,6 +371,7 @@ fn start_inner<T>(
         store_changed: false,
         context_warned: None,
         scheduler,
+        tools,
         tool_server,
         tool_requests,
         permission_requests,
@@ -394,6 +399,9 @@ enum TaskMsg {
     Prepared {
         op: u64,
     },
+    Tools(ToolMsg),
+    /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
+    Programs,
     Started {
         op: u64,
         result: Result<StartedRuntime>,
@@ -546,6 +554,7 @@ pub(crate) struct Core {
     context_warned: Option<u64>,
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
+    tools: Tools,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
@@ -577,6 +586,7 @@ impl Core {
             self.continue_switch();
             self.steer_next();
             self.start_waiting();
+            self.start_tool_work();
             if let Some(exit) = self.stop.take() {
                 break exit;
             }
@@ -656,26 +666,14 @@ impl Core {
         self.refresh_grants();
         self.start_classifier(&classifier);
 
-        // Ollama is given the runtime's context when it starts and EVY never stops it, so settings
-        // the runtime refuses must not reach it. The launch below fails on them and says why.
+        // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
+        // refuses must not reach it. The launch below fails on them and says why.
         if self.adapter(self.selected).check_settings().is_ok() {
             self.start_model();
         }
 
         self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         self.recover_schedules();
-    }
-
-    /// Starts the model manager, once: for the first runtime that accepts its settings.
-    fn start_model(&mut self) {
-        if self.model_rx.is_some() {
-            return;
-        }
-        self.model.start(self.log.clone());
-        let mut model = self.model.status();
-        self.snap.model = model.borrow_and_update().clone();
-        self.model_rx = Some(model);
-        self.check_model_context();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -746,6 +744,8 @@ impl Core {
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
+            Command::CheckTools => self.tools.ask_check(),
+            Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
@@ -767,7 +767,9 @@ impl Core {
     fn on_task(&mut self, msg: TaskMsg) {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
+            TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
+            TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
@@ -829,6 +831,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
+        (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing
             && deadline <= now
             && self.turn.is_some()
@@ -856,6 +859,7 @@ impl Core {
             closing,
             question,
             Some(self.scheduler.tick_at),
+            self.tools.check_at,
         ]
         .into_iter()
         .flatten()
@@ -932,6 +936,7 @@ impl Core {
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
+        self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;
         }
@@ -1003,26 +1008,6 @@ impl Core {
                     )));
                 }
             }
-        }
-    }
-
-    /// Logs a warning when the model serves less context than the selected runtime plans for: the
-    /// model manager does not know which runtime is selected.
-    fn check_model_context(&mut self) {
-        let expected = self.adapter(self.selected).context_window();
-        if let Some(len) = self.snap.model.context_length
-            && len < expected
-            && self.context_warned != Some(len)
-        {
-            self.context_warned = Some(len);
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "the model serves a {len}-token context but {} expects {expected}; \
-                     long chats may be cut short",
-                    self.selected.display_name()
-                ),
-            );
         }
     }
 
