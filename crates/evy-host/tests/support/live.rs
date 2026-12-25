@@ -425,7 +425,7 @@ impl SwitchHistory {
     }
 }
 
-/// Only approve the pinned Hermes edit card for a new file with this exact diff.
+/// Only approve the Hermes edit card for a new file with this exact diff.
 /// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
 pub(crate) fn expected_edit(q: &ApprovalView, path: &Path, expected: &str) -> bool {
     use evy_host::api::{ApprovalKind, OwnerDecision};

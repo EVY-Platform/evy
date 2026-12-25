@@ -395,7 +395,7 @@ async fn commands_run_as_the_owner_without_the_hook_token(kind: RuntimeKind) {
     );
     assert_eq!(
         written(&bench, &commands.home),
-        own_home(&bench.dir).display().to_string()
+        bench.home().display().to_string()
     );
     let env = written(&bench, &commands.env);
     assert!(!env.contains(&token), "the hook's token");
@@ -611,7 +611,7 @@ async fn hermes_relative_and_home_paths_are_refused() {
     bench.run("home_write", unasked).await.finished();
     assert!(bench.model.saw(&refusal) > refused);
     let name = home.path.strip_prefix("~/").unwrap();
-    assert!(!own_home(&bench.dir).join(name).exists());
+    assert!(!bench.home().join(name).exists());
     assert!(!bench.workspace().join("~").exists(), "a folder named ~");
     // Only the command that changed folder ran.
     assert_eq!(bench.count(AuditOutcome::Dispatched).await, 1);

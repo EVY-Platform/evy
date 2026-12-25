@@ -1,4 +1,4 @@
-//! The browser tools in the packaged runtimes: each browser's own MCP server, installed by EVY
+//! The browser tools in the real runtimes: each browser's own MCP server, installed by EVY
 //! and started by the runtime, attached to a throwaway Chrome on local fixture sites.
 //! Never the owner's own browser or profile, never a real website.
 //!

@@ -447,6 +447,15 @@ impl Bench {
             .unwrap_or_else(|| panic!("no {name} scenario for {}", self.kind))
     }
 
+    /// The home of a command with [`Launch::OwnHome`]. Hermes runs in the folder that stands for
+    /// this computer, where its program is.
+    pub(super) fn home(&self) -> PathBuf {
+        match self.kind {
+            RuntimeKind::Pi => own_home(&self.dir),
+            RuntimeKind::Hermes => self.config.install_home.clone().expect("an install home"),
+        }
+    }
+
     pub(super) fn workspace(&self) -> PathBuf {
         workspace(&self.config.layout(), self.kind)
     }

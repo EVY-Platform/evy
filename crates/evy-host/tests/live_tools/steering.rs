@@ -75,7 +75,7 @@ async fn pi_a_reply_is_steered() {
 /// EVY uses what the table gives a version and never asks the agent, so a feature that a release
 /// brings stays off until the table has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs the runtimes; CI job: EVY Live (scripted model)"]
 async fn the_newest_hermes_is_no_newer_than_the_feature_table() {
     in_the_table(Harness::new(PiAdapter::new).await).await;
     in_the_table(Harness::new(HermesAdapter::new).await).await;
