@@ -91,7 +91,7 @@ path = "tests/sync.rs"
 # target/tmp). Every one is #[ignore]. Run a binary with:
 # cargo nextest run -p evy-host --run-ignored only --test-threads 1 -E "binary(live_<name>)"
 # Only live_model needs Ollama and the real model; it never runs in CI. The others answer from a
-# scripted model and run before a push (scripts/pre-push.sh): live_engine here, and live_tools, live_approvals and
+# scripted model and run when asked for (scripts/pre-push.sh --live): live_engine here, and live_tools, live_approvals and
 # live_browser (which also needs Chrome), which Cargo finds by itself. So it does live_install, which runs
 # the official installers and runs in CI (EVY Live install).
 [[test]]

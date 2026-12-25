@@ -54,8 +54,8 @@ failure. (r) means no check exists: nothing will catch you.
 - `scripts/rules.sh --staged`: the structural rules on staged files. `--all` checks the repo. No build.
 - `scripts/check.sh --only fmt clippy tests-host tests-desktop`: the checks to run while you work, in half a minute. `--list` names the others.
 - `scripts/check.sh --changed`: every check CI runs that can run here, coverage of changed lines and repeats of changed tests.
-- `scripts/pre-push.sh`: the slow checks of what the branch changes, live tests included. The pre-push hook runs it; run
-  it by hand first, as it can take half an hour and does not repeat what passed.
+- `scripts/pre-push.sh`: the slow checks of what the branch changes. The pre-push hook runs it; run it by hand first, as
+  it does not repeat what passed. `--live` adds the live tests, which take 20 minutes and no hook or CI job runs.
 
 ## Lint to fix
 

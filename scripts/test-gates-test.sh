@@ -330,12 +330,12 @@ to_push() {
     echo '// changed' >>"$1"
     git add -A
 }
-# pushed <what> <exit status> <the runs of check.sh, one a line>
+# pushed <what> <exit status> <the runs of check.sh, one a line> [<option of pre-push.sh>]
 pushed() {
     local status=0
     tests=$((tests + 1))
     : >"$STUB/ran"
-    scripts/pre-push.sh >"$TMP/out" 2>&1 || status=$?
+    scripts/pre-push.sh ${4:+"$4"} >"$TMP/out" 2>&1 || status=$?
     [ "$status" = "$2" ] || flunk "$1: exit status $status: $(cat "$TMP/out")"
     [ "$(cat "$STUB/ran")" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
 }
@@ -374,12 +374,16 @@ pushed "the same change, committed" 0 ""
 git update-ref refs/remotes/origin/main HEAD~1
 pushed "another base" 0 "$rust"
 echo '// more' >>crates/a/src/lib.rs
-pushed "a change to the host" 0 "$rust
-$live"
+pushed "a change to the host" 0 "$rust"
+says "the live tests left out" 'pre-push: live-scripted-1: not run without --live'
+tests=$((tests + 1))
+scripts/pre-push.sh --live --print >"$TMP/out"
+[ "$(grep -c ': to run$' "$TMP/out")" = 6 ] || flunk "--live --print: $(cat "$TMP/out")"
+pushed "the live tests, asked for" 0 "$live" --live
+pushed "an option it does not have" 1 "" --all
 
 to_push config/classifier/a.json
 pushed "a change to the classifier" 0 "$rust
-$live
 --only classifier-cost"
 
 to_push crates/evy-desktop/src/a.rs

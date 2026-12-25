@@ -20,7 +20,7 @@ package(evy-host) & (
 test-threads = 1
 fail-fast = false
 
-# The pre-push hook: the scripted-model live tests in three parts of about six minutes each, where
+# `scripts/pre-push.sh --live`: the scripted-model live tests in three parts of about six minutes each, where
 # Hermes's approval tests alone take that long. The third filter leaves out what the
 # first selects, so a new test of live_approvals is in one part whatever its name. The tests share one
 # set of runtime installs and check that nothing goes to Ollama's default port: one at a time.

@@ -44,7 +44,8 @@ VENV=$ROOT/training/permissions/artifacts/venv
 #   build     share Cargo's own target directory
 #   coverage  share target/llvm-cov-target, where the tests build instrumented
 #   ci        only CI and --only run them
-#   push      only the pre-push hook and --only run them, but CI repeats the tests of live-install too
+#   push      only scripts/pre-push.sh and --only run them (the live ones with --live), but CI repeats the
+#             tests of live-install too
 # A need is a command on PATH, or one of these:
 #   @changed     it runs only with --changed
 #   @base        it compares with the base branch

@@ -182,10 +182,11 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 **The slow checks.** What is too slow for CI runs on your computer: [`scripts/pre-push.sh`](scripts/pre-push.sh), the last pre-push hook, runs each of these when your branch changes something it covers, and stops the push when one fails:
 
 - Clippy, then the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
-- The live tests on the scripted model (below), and the repeats of the changed ones: after a change to `config/`, `runtimes/`, `.github/` or `crates/` (but not only `crates/evy-desktop/`). They take about 20 minutes.
 - The cost of the classifier, after a change to what the classifier is made of.
 
-[`scripts/lib/affected.sh`](scripts/lib/affected.sh) has the exact paths, for this script and for the jobs in CI. A check that passed is not run again on the same files, so run `scripts/pre-push.sh` before you push: the push then has nothing left to run, and its connection to GitHub does not wait for the checks. `scripts/pre-push.sh --print` shows what it would run.
+`scripts/pre-push.sh --live` also runs the live tests on the scripted model (below), and the repeats of the changed ones: after a change to `config/`, `runtimes/`, `.github/` or `crates/` (but not only `crates/evy-desktop/`). They take about 20 minutes, so no push runs them: run them when you want them.
+
+[`scripts/lib/affected.sh`](scripts/lib/affected.sh) has the exact paths, for this script and for the jobs in CI. A check that passed is not run again on the same files, so run `scripts/pre-push.sh` before you push: the push then has nothing left to run, and its connection to GitHub does not wait for the checks. `scripts/pre-push.sh --print` shows what it would run, and with `--live` what of the live tests.
 
 **The rules.** [`docs/rules.md`](docs/rules.md) holds the repository's rules, how each is checked and when a change needs the owner's `rules-change` label; [`AGENTS.md`](AGENTS.md) lists them in one line each for coding agents. [`scripts/rules.sh`](scripts/rules.sh) checks the ones Clippy cannot see, without a build: `--staged` for what is staged, `--all` for every file and the comparison with the base branch, `--files <paths>` for a few. [`scripts/rules-test.sh`](scripts/rules-test.sh) tests that script. [`scripts/layers.sh`](scripts/layers.sh) checks L1 to L4 against [`scripts/layers.json`](scripts/layers.json), and [`scripts/layers-test.sh`](scripts/layers-test.sh) tests it. **EVY Rules** runs all four, with the test of the test gates (below), and **EVY Rules change** runs [`scripts/rules-change.sh`](scripts/rules-change.sh). In Claude Code, the hooks in [`.claude/hooks/`](.claude/hooks/) run the rules on each file the agent edits, and the rules and `cargo fmt --check` before it stops.
 
@@ -194,7 +195,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 - [`scripts/ignored-tests.sh`](scripts/ignored-tests.sh): a CI job or the pre-push hook runs every ignored test.
 - [`scripts/stress-changed.sh`](scripts/stress-changed.sh): the tests your branch changes pass again and again. `--print` shows what it would run, `--profile live-scripted-1` repeats the live tests of that part.
 
-`scripts/check.sh --changed` and the pre-push hook run both; only the hook repeats live tests, except those of `live_install`, which **EVY Live install** runs and repeats.
+`scripts/check.sh --changed` and the pre-push hook run both; only `scripts/pre-push.sh --live` repeats live tests, except those of `live_install`, which **EVY Live install** runs and repeats.
 
 **Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the prek hooks, the rules, the layers, the test gates, cargo-deny, the audit of the npm and Python packages, the Python type check and tests, the Pi hook check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs or the git hooks are not installed. `scripts/check.sh --changed` also checks what your branch changes: the coverage of its lines, with diff-cover, and its tests, run again and again. `scripts/check.sh --only <name>...` runs just the checks you name, with their output on the terminal, as the CI jobs do, and `scripts/check.sh --list` prints the names.
 
@@ -328,7 +329,7 @@ The other suites use a scripted model and need no Ollama; quit yours first, as s
 scripts/check.sh --only live-scripted-1 live-scripted-2 live-scripted-3
 ```
 
-**When the live tests run.** The pre-push hook runs `live_tools`, `live_approvals`, `live_engine` and
+**When the live tests run.** `scripts/pre-push.sh --live` runs `live_tools`, `live_approvals`, `live_engine` and
 `live_browser` in three parts (the `live-scripted-1` to `-3` profiles of
 [`.config/nextest.toml`](.config/nextest.toml)), when your branch changes something they cover. For the same
 changes, two jobs of [`ci.yml`](.github/workflows/ci.yml) run one after the other: **EVY Live install**, then
