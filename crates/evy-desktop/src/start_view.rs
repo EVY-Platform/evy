@@ -5,7 +5,7 @@
 //! the first try as it is built. The last result stands: a failure while EVY runs takes the
 //! [`AppView`] away again.
 //!
-//! It also keeps my drafts ([`Drafts`]): it saves the box when I stop typing, when a message comes
+//! It also keeps my drafts (`Drafts`): it saves the box when I stop typing, when a message comes
 //! back and when I quit, and fills it with what the last run left.
 
 use evy_contracts::fill;
