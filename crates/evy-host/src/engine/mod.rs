@@ -394,31 +394,8 @@ impl Core {
             folder.log_holds(&self.log);
         }
 
-        match SyncService::start(key, self.store.clone(), sync, self.log.clone()).await {
-            Ok(sync) => {
-                self.peers.open(&sync, &self.log);
-                let addrs = sync.bound_addrs();
-                if !addrs.is_empty() {
-                    let mut text = String::new();
-                    for a in &addrs {
-                        text.extend([a.to_string().as_str(), "\n"]);
-                    }
-                    let path = self.config.layout().sync_addr();
-                    if let Err(e) = std::fs::write(&path, text) {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("writing {}: {e}", path.display()),
-                        );
-                    }
-                }
-                let mut peers = sync.peers();
-                self.snap.peers.clone_from(&peers.borrow_and_update());
-                self.peers_rx = Some(peers);
-                self.sync = Some(sync);
-            }
-            Err(e) => self
-                .log
-                .error(Component::Engine, format!("sync could not start: {e:#}")),
+        if let Err(failure) = self.start_sync(key, sync).await {
+            return self.end(Exit::Failed(failure));
         }
 
         for kind in RuntimeKind::ALL {
@@ -453,6 +430,30 @@ impl Core {
 
         self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         self.recover_schedules();
+    }
+
+    async fn start_sync(&mut self, key: SecretKey, sync: SyncConfig) -> Result<(), StartFailure> {
+        let sync = SyncService::start(key, self.store.clone(), sync, self.log.clone())
+            .await
+            .map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
+        self.peers.open(&sync, &self.log);
+        let addrs = sync.bound_addrs();
+        let mut peers = (self.hooks.sync_status.clone()).unwrap_or_else(|| sync.peers());
+        self.snap.peers.clone_from(&peers.borrow_and_update());
+        self.peers_rx = Some(peers);
+        self.sync = Some(sync);
+        if addrs.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for addr in &addrs {
+            text.extend([addr.to_string().as_str(), "\n"]);
+        }
+        let path = self.config.layout().sync_addr();
+        std::fs::write(&path, text).map_err(|e| {
+            let error = anyhow::Error::new(e).context("writing the sync addresses");
+            StartFailure::at(StartPart::DataFolder, &path, &error)
+        })
     }
 
     async fn next_input(&mut self) -> Input {
@@ -501,11 +502,10 @@ impl Core {
                 self.schedule_refresh();
             }
             Input::Log(line) => self.on_log(line),
-            Input::Peers(ok) => {
-                if !ok {
-                    self.peers_rx = None;
-                }
-                self.schedule_refresh();
+            Input::Peers(true) => self.schedule_refresh(),
+            Input::Peers(false) => {
+                let error = anyhow!("sync stopped");
+                return Some(Exit::Failed(StartFailure::new(StartPart::Sync, &error)));
             }
             Input::Model(ok) => match &mut self.model_rx {
                 Some(rx) if ok => {

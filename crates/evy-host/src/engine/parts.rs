@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
-use tokio::sync::mpsc;
 #[cfg(feature = "test-support")]
 use tokio::sync::oneshot;
+use tokio::sync::{mpsc, watch};
 
 use super::clock::Clock;
 use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
+use crate::api::PeerStatus;
 #[cfg(feature = "test-support")]
 use crate::api::StartFailure;
 use crate::config::HostConfig;
@@ -187,6 +188,8 @@ pub struct EngineHooks {
     /// Each operation waits on this gate as it reaches the store to be recorded as dispatched, so
     /// a test can act before its file is looked at once more. It holds the engine loop.
     pub dispatch_gate: Option<Gate>,
+    /// What the engine reads as the status of my other computers, instead of what sync says.
+    pub sync_status: Option<watch::Receiver<Vec<PeerStatus>>>,
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,

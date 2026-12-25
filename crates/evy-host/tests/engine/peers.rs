@@ -90,34 +90,45 @@ async fn a_peer_set_at_launch_cannot_be_removed() {
     host.shutdown().await;
 }
 
+/// Its port is taken, or the file its addresses go to cannot be written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_peer_added_while_sync_is_down_is_saved() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let mut sync = SyncConfig::local_test(&FX.hosts.a);
-    let taken = std::net::UdpSocket::bind(sync.bind_addr.unwrap()).unwrap();
-    sync.bind_addr = Some(taken.local_addr().unwrap());
-    let mut host = Host::ready(
-        &dir,
-        &fakes,
-        Opts {
-            sync,
-            ..Opts::default()
-        },
-    )
-    .await;
-    host.wait_logged("sync could not start").await;
+async fn sync_that_cannot_start_stops_evy() {
+    for part in [StartPart::Sync, StartPart::DataFolder] {
+        let fixture = HostFixture::new();
+        let mut opts = Opts::synced(&FX.hosts.a);
+        let taken = std::net::UdpSocket::bind(opts.sync.bind_addr.unwrap()).unwrap();
+        let mut path = None;
+        if part == StartPart::Sync {
+            opts.sync.bind_addr = Some(taken.local_addr().unwrap());
+        } else {
+            std::fs::create_dir_all(&fixture.dir).unwrap();
+            let addresses = DataLayout::new(fixture.dir.canonicalize().unwrap()).sync_addr();
+            std::fs::create_dir(&addresses).unwrap();
+            path = Some(addresses);
+        }
+        let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+        let failure = host.failure().await;
+        assert_eq!((failure.part, &failure.path), (part, &path), "{failure}");
+        assert_eq!(fixture.fakes.pi.starts(), 0, "no runtime was started");
+    }
+}
 
-    host.send(Command::AddPeer(peer.clone()));
-    host.wait_logged("added").await;
-    assert!(
-        host.snap().peers.is_empty(),
-        "nothing connects without sync"
-    );
-    assert_eq!(host.store.peers().unwrap(), vec![peer.clone()]);
-    host.shutdown().await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_sync_status_stops_evy() {
+    let fixture = HostFixture::new();
+    let (status, read) = watch::channel(Vec::new());
+    let hooks = EngineHooks {
+        sync_status: Some(read),
+        ..EngineHooks::default()
+    };
+    let opts = Opts {
+        hooks,
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    drop(status);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::Sync, "{failure}");
 }
 
 /// `--peer` / `--peer-addr` merged with a peer saved earlier by `AddPeer`: each id once, and both
