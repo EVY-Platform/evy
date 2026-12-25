@@ -171,6 +171,8 @@ pub(crate) struct Live {
     /// Below `target/tmp`: the folder that stands for this computer in those tests, where Pi, its
     /// Node.js, the browser server and Hermes are installed once.
     pub home_dir: String,
+    /// The variables that name a program, which would be used in the place of the installed one.
+    pub named_programs: Vec<String>,
     pub hermes_dependencies: HermesDependencies,
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
@@ -473,9 +475,16 @@ pub(crate) struct Asked {
     pub called_a_tool: bool,
 }
 
-/// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
+/// Live tests run on the real environment, like the app: `EVY_*` overrides apply, except those of the
+/// programs, which are always the installed ones ([`on_installed_programs`]).
 pub(crate) fn live_settings() -> Settings {
-    Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
+    let environment = on_installed_programs(Environment::from_process());
+    Settings::resolve(&environment).expect("the EVY_* environment is invalid")
+}
+
+/// `environment` for a test on the programs of [`shared_installs`]: it names no other.
+pub(crate) fn on_installed_programs(environment: Environment) -> Environment {
+    (LIVE.named_programs.iter()).fold(environment, Environment::without)
 }
 
 /// A host whose browser tools attach to no browser: the owner's own is never a test's, and only

@@ -1,6 +1,7 @@
 {
   "data_dir": "host",
   "home_dir": "runtime-home",
+  "named_programs": ["EVY_PI", "EVY_PI_ACP", "EVY_HERMES"],
   "hermes_dependencies": {
     "of_a_host": "installs",
     "shared": "hermes-dependencies"

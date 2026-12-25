@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use evy_contracts::runtime_names::{Feature, RuntimeKind};
-use evy_host::config::HostConfig;
+use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::deps::progress::ProgressSink;
 use evy_host::log::LogSink;
 use evy_host::runtime::hermes::HermesAdapter;
@@ -22,7 +22,7 @@ use serde_json::Value;
 mod support;
 use evy_test_support::processes::RuntimeGuard;
 use evy_test_support::timing::TIMING;
-use support::live::{ADAPTERS, Dir, HookRoute, fixture, host_config};
+use support::live::{ADAPTERS, Dir, HookRoute, LIVE, fixture, host_config, on_installed_programs};
 use support::scripted_model::{ModelFixture, Remembers};
 
 /// The tool of `config/dependencies.json` that both runtimes start for the browser.
@@ -40,6 +40,19 @@ static INSTALLING: LazyLock<String> = LazyLock::new(|| {
         .unwrap();
     start.to_owned()
 });
+
+/// A developer may have them set.
+#[test]
+fn a_live_test_uses_no_program_the_environment_names() {
+    let with = |named: bool| {
+        let programs = LIVE.named_programs.iter().filter(|_| named);
+        let environment = programs.fold(Environment::empty(), |rest, name| {
+            rest.with(name, "/elsewhere/program")
+        });
+        Settings::resolve(&on_installed_programs(environment)).unwrap()
+    };
+    assert_eq!(with(true), with(false));
+}
 
 fn adapter(kind: RuntimeKind, config: &HostConfig) -> Box<dyn RuntimeAdapter> {
     match kind {

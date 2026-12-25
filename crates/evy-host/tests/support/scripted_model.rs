@@ -302,7 +302,7 @@ impl ModelFixture {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         // The real environment, minus anything that could point the runtimes elsewhere.
-        let mut env = Environment::from_process();
+        let mut env = super::live::on_installed_programs(Environment::from_process());
         for target in &SERVER.isolated_targets {
             env = env.without(env_name(target));
         }
