@@ -66,7 +66,8 @@ pub struct AcpLimits {
     /// Wire text longer than this is shortened in messages and logs.
     pub clip_bytes: usize,
     /// Permission requests one connection may have waiting for a reply at once. One more cancels
-    /// the prompt and answers all of them without granting.
+    /// the prompt and answers all of them without granting. More than [`ApprovalLimits::max_pending`]:
+    /// a runtime may ask about several calls together, and EVY itself answers for those it allowed.
     pub pending_permissions: usize,
     /// A larger `session/request_permission` message is refused without granting.
     pub permission_request_bytes: usize,

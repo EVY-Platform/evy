@@ -14,10 +14,10 @@
     "list_pages": 1000,
     "tool_payload_bytes": 32768,
     "clip_bytes": 300,
-    "pending_permissions": 1,
+    "pending_permissions": 16,
     "permission_request_bytes": 65536,
     "permission_preview_bytes": 16384,
-    "pending_permission_bytes": 32768
+    "pending_permission_bytes": 262144
   },
   "store": {
     "subscribe_capacity": 4096

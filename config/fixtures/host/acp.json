@@ -133,7 +133,7 @@
         "stopReason": "end_turn"
       },
       "close_reason": "agent exited with code 3",
-      "raised_cap": 2,
+      "small_cap": 1,
       "tiny_preview_bytes": 4,
       "tiny_budget_bytes": 4,
       "small_request_bytes": 64,
