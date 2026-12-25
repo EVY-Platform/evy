@@ -172,8 +172,9 @@ pub(crate) struct Live {
     /// downloaded and built once, not once per test.
     pub installs_dir: String,
     /// Below `target/tmp`: the folder that stands for this computer in those tests, where Pi, its
-    /// Node.js and the browser server are installed once.
+    /// Node.js, the browser server and Hermes are installed once.
     pub home_dir: String,
+    pub hermes_dependencies: HermesDependencies,
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
@@ -186,6 +187,17 @@ pub(crate) struct Live {
     pub hosts: Hosts,
     /// Events shown when a wait on an engine times out.
     pub tail_events: usize,
+}
+
+/// The dependency environment `hermes pm install` makes in a `HERMES_HOME`: half a gigabyte, so
+/// every host of these tests uses the one the first of them made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HermesDependencies {
+    /// In `HERMES_HOME`: where Hermes keeps it.
+    pub of_a_host: String,
+    /// In `home_dir`, beside the Hermes it is for.
+    pub shared: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -488,7 +500,24 @@ fn shared_installs(mut config: HostConfig) -> HostConfig {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         evy_test_support::environment::cargo_target_dir,
     ));
+    link_hermes_dependencies(&config);
     config
+}
+
+/// Hermes looks for its dependencies in its own data folder, and takes a link there; a copy it
+/// refuses, since what it wrote names absolute paths.
+fn link_hermes_dependencies(config: &HostConfig) {
+    let names = &LIVE.hermes_dependencies;
+    let computer = config.install_home.as_ref().unwrap();
+    let shared = computer.join(&names.shared);
+    std::fs::create_dir_all(&shared).unwrap();
+    let data = config.layout().hermes_data();
+    std::fs::create_dir_all(&data).unwrap();
+    let link = data.join(&names.of_a_host);
+    // A second host on the same folder finds the link of the first.
+    if !link.is_symlink() {
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+    }
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
