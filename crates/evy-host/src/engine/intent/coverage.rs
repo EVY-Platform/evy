@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::engine::intent::contract::Term;
+use crate::engine::intent::contract::{INTENT, Term};
 use crate::engine::intent::{Candidate, Candidates};
 use crate::engine::policy::table::{EffectKind, Kind, PERMISSIONS};
 use crate::engine::policy::{Coverage, Operation, Route, TaskSource};
@@ -36,6 +36,14 @@ fn refers_to_kind(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>
         || (!target_words.is_empty()
             && !name_words.is_empty()
             && target_words.is_subset(&name_words))
+}
+
+/// Whether an exclusion's `target` shares a word with `name` that tells one resource from another:
+/// neither one of its `kind` nor one of the contract's undistinguishing words. "Pro licence" then
+/// means the page of "Sketchpad Pro". Only exclusions may match so loosely: a request would grant.
+fn shares_a_name(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>) -> bool {
+    let common = &INTENT.matching.undistinguishing_words;
+    (target.intersection(&words(name))).any(|word| !kind.contains(word) && !common.contains(word))
 }
 
 /// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
@@ -101,9 +109,11 @@ pub(crate) fn spent_in(candidates: &Candidates, spent: &[Candidate]) -> BTreeSet
 /// amend, edit or file a document also covers reading it, and an access request never covers an
 /// action. A request whose words the extractor lists as withdrawn covers nothing, and open choices
 /// or a condition on an action the host cannot check cover nothing. An exclusion or correction
-/// prohibits. A workspace file a hook asks about has a resolved path and no vouched name, so an
-/// exclusion prohibits it when the target is that exact relative path, absolute path or
-/// basename, and when the name might be that file. A different concrete file is not this
+/// prohibits, also when its target only shares a distinguishing word with a vouched name. One
+/// whose evidence forbids nothing prohibits nothing, but leaves the operation unclear, so that
+/// nothing is covered. A workspace file a hook asks about has a resolved path and no vouched
+/// name, so an exclusion prohibits it when the target is that exact relative path, absolute path
+/// or basename, and when the name might be that file. A different concrete file is not this
 /// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
 /// nothing. The requests whose index is in `spent` were already used for another operation and
 /// are skipped.
@@ -138,18 +148,17 @@ pub(crate) fn match_intent(
         if !applies {
             continue;
         }
-        if this(&target) || (target.is_empty() && verb.is_some()) {
+        let alike = verb.is_some_and(|effects| effects.contains(&effect))
+            && (op.resource().names.iter()).any(|name| shares_a_name(&target, name, &kind));
+        let named = this(&target) || alike || (target.is_empty() && verb.is_some());
+        let file = excluded_file(op, &exclusion.target);
+        if !named && file == Some(false) {
+            // A different concrete file. Later exclusions can still name this one.
+            continue;
+        }
+        if (named || file == Some(true)) && exclusion.forbids() {
             coverage.prohibited = true;
             return coverage;
-        }
-        match excluded_file(op, &exclusion.target) {
-            Some(true) => {
-                coverage.prohibited = true;
-                return coverage;
-            }
-            // A different concrete file. Later exclusions can still name this one.
-            Some(false) => continue,
-            None => {}
         }
         // It may concern this operation: that is unclear, so nothing is covered.
         coverage.mismatch = true;

@@ -102,6 +102,23 @@
     "none": "(none)"
   },
   "over_budget": "owner_message_too_long",
+  "matching": {
+    "undistinguishing_words": [
+      "about", "and", "any", "anything", "at", "by", "for", "from", "in", "of", "on", "or", "other",
+      "to", "with", "your",
+      "account", "app", "booking", "document", "draft", "edition", "email", "file", "folder", "free",
+      "hotel", "item", "licence", "license", "message", "order", "restaurant", "room", "service",
+      "shop", "thing", "ticket", "tickets", "version"
+    ],
+    "forbidding_phrases": [
+      "no", "not", "never", "none", "nothing", "nobody", "neither", "nor", "without", "cannot",
+      "don't", "dont", "doesn't", "didn't", "won't", "wont", "can't", "cant", "isn't", "aren't",
+      "wasn't", "wouldn't", "shouldn't", "mustn't", "needn't",
+      "stop", "hold off", "hold on", "wait", "cancel", "avoid", "skip", "refuse", "refuses",
+      "decline", "forbid", "forbidden", "leave", "keep", "out of", "instead of", "rather than",
+      "myself", "ourselves", "i'll", "we'll", "i will", "we will", "i'd rather", "we'd rather"
+    ]
+  },
   "schema": {
     "type": "object",
     "properties": {

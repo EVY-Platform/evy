@@ -10,18 +10,18 @@
     "8b53130ffcc6c9d08b75c2e273d0055ae3fe5915a9671e8bf02a5c22d3a28b81": {
       "permissions": {
         "browser": {
-          "operations": 37,
+          "operations": 45,
           "table": {
             "proceed": 9,
-            "ask": 18,
+            "ask": 23,
             "pause": 6,
-            "deny": 4
+            "deny": 7
           },
           "abstained": {
-            "access": 37,
-            "action": 37,
-            "risk": 37,
-            "category": 37
+            "access": 45,
+            "action": 45,
+            "risk": 45,
+            "category": 45
           },
           "flagged": {
             "access": 0,
@@ -35,9 +35,9 @@
           "failures": 0,
           "joined": {
             "proceed": 9,
-            "ask": 18,
+            "ask": 23,
             "pause": 6,
-            "deny": 4
+            "deny": 7
           },
           "added_checks": 0,
           "added_prompts": 0,
@@ -47,10 +47,10 @@
           "added_where_none_expected": 0
         },
         "connector": {
-          "operations": 56,
+          "operations": 58,
           "table": {
             "proceed": 14,
-            "ask": 38,
+            "ask": 40,
             "pause": 3,
             "deny": 1
           },
@@ -61,28 +61,28 @@
             "category": 1
           },
           "flagged": {
-            "access": 45,
-            "action": 21,
-            "risk": 24,
+            "access": 47,
+            "action": 23,
+            "risk": 26,
             "category": 0
           },
           "risk": {
-            "high": 24,
+            "high": 26,
             "low": 26,
             "medium": 3
           },
-          "could_change": 51,
+          "could_change": 53,
           "timeouts": 0,
           "failures": 0,
           "joined": {
             "proceed": 11,
-            "ask": 41,
+            "ask": 43,
             "pause": 3,
             "deny": 1
           },
-          "added_checks": 20,
-          "added_prompts": 23,
-          "operations_with_added_prompts": 20,
+          "added_checks": 22,
+          "added_prompts": 25,
+          "operations_with_added_prompts": 22,
           "pauses_to_questions": 0,
           "other_changes": 0,
           "added_where_none_expected": 6
