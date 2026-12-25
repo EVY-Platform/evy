@@ -15,8 +15,8 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
-use evy_contracts::SESSIONS;
 use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
 use crate::config::defaults::EnvTarget;
@@ -25,6 +25,7 @@ use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
 use crate::runtime::endpoints::ToolEndpoint;
 use crate::runtime::native_tools;
+use crate::runtime::profile_files::FileRules;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
@@ -33,6 +34,34 @@ pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/p
 pub const PI_SYSTEM_MD: &str = include_str!("../../../../config/runtimes/pi/SYSTEM.md");
 pub(crate) const HERMES_CONFIG_YAML: &str =
     include_str!("../../../../config/runtimes/hermes/config.yaml");
+
+const PROFILE_RULES_JSON: &str = include_str!("../../../../config/runtimes/profile-rules.json");
+
+/// What EVY owns in each file of the profiles (`config/runtimes/profile-rules.json`).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRules {
+    pub pi: PiRules,
+    pub hermes: HermesRules,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiRules {
+    pub models: FileRules,
+    pub settings: FileRules,
+    pub mcp: FileRules,
+    pub system_prompt: FileRules,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HermesRules {
+    pub config: FileRules,
+}
+
+pub static PROFILE_RULES: LazyLock<ProfileRules> =
+    LazyLock::new(|| embedded("config/runtimes/profile-rules.json", PROFILE_RULES_JSON));
 
 /// A template parsed and checked once; a malformed template is a build defect (tested).
 struct Templates {

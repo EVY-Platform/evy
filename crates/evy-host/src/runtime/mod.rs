@@ -18,6 +18,7 @@ pub mod native_tools;
 pub mod pi;
 pub mod pi_session;
 pub mod process;
+pub mod profile_files;
 pub mod profiles;
 mod programs;
 

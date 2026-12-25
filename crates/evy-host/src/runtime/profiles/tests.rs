@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{Environment, Settings};
+use crate::runtime::profile_files::{Launches, Managed, Owns, apply};
 use evy_contracts::os::Os;
 use evy_contracts::runtime_names::ToolGroup;
 
@@ -360,5 +361,107 @@ fn both_profiles_request_the_shared_reasoning_effort() {
             hermes["agent"]["reasoning_effort"],
             json!(f.reasoning_effort)
         );
+    }
+}
+
+/// Each profile file with its rules, as EVY's copy of a launch has it.
+fn rendered(
+    tools: Option<&ToolEndpoint>,
+    groups: &[ToolGroup],
+    prefix: Option<&str>,
+) -> [(&'static FileRules, Value); 4] {
+    let settings = Settings::defaults();
+    let launch = launch(groups);
+    let pi = render_pi(settings.model(), tools, &launch, &fixture().hook, prefix).unwrap();
+    let hermes = render_hermes(settings.model(), tools, &launch, &settings.tools()).unwrap();
+    let json = |text: &str| serde_json::from_str(text).unwrap();
+    let rules = &*PROFILE_RULES;
+    [
+        (&rules.pi.models, json(&pi.models_json)),
+        (&rules.pi.settings, json(&pi.settings_json)),
+        (&rules.pi.mcp, json(&pi.mcp_json)),
+        (&rules.hermes.config, parse_yaml(&hermes)),
+    ]
+}
+
+const EVERY_GROUP: [ToolGroup; 3] = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
+
+/// The rules name every entry EVY can own, and no other: with every part of a launch there, EVY's
+/// lists and servers are exactly theirs.
+#[test]
+fn every_rule_path_is_one_a_render_can_produce() {
+    let hook = fixture().hook;
+    let tools = ToolEndpoint::fixture();
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    for (rules, evys) in rendered(Some(&tools), &EVERY_GROUP, Some("prefix")) {
+        for path in &rules.required {
+            assert!(path.get(&evys).is_some(), "{path:?}");
+        }
+        for Managed { path, owns, .. } in &rules.managed {
+            let value = path.get(&evys).unwrap_or_else(|| panic!("{path:?}"));
+            let (owned, there) = match owns {
+                Owns::Whole => continue,
+                Owns::Entries(owned) => {
+                    let list = value.as_array().unwrap().iter();
+                    let list = list.map(|entry| entry.as_str().unwrap().to_owned());
+                    (owned, list.collect())
+                }
+                Owns::Names(owned) => {
+                    let names = value.as_object().unwrap().keys();
+                    (owned, names.cloned().collect())
+                }
+            };
+            // The hook's folder is this computer's.
+            let owned = owned.iter().map(|entry| match entry.strip_prefix('*') {
+                Some(end) if hook.to_str().unwrap().ends_with(end) => hook.display().to_string(),
+                _ => entry.clone(),
+            });
+            assert_eq!(sorted(there), sorted(owned.collect()), "{path:?}");
+        }
+    }
+}
+
+/// `prepare` has no command prefix, and a host without the tool server no endpoint.
+#[test]
+fn the_rules_say_which_values_every_launch_has() {
+    for (rules, evys) in rendered(None, &[ToolGroup::Browser], None) {
+        for managed in rules.managed.iter().filter(|m| m.launches == Launches::All) {
+            assert!(managed.path.get(&evys).is_some(), "{:?}", managed.path);
+        }
+    }
+}
+
+/// Whatever the owner did to the values the hook relies on, the next launch has EVY's.
+#[test]
+fn the_managed_paths_cover_what_the_hook_relies_on() {
+    let tools = ToolEndpoint::fixture();
+    let hermes = native_tools::hermes();
+    let relied_on = [
+        &[][..],
+        &["/extensions", "/defaultTools", "/shellCommandPrefix"],
+        &["/mcpServers"],
+        &[
+            "/approvals/mode",
+            "/command_allowlist",
+            "/plugins/enabled",
+            "/plugins/hook_callback_timeout",
+            "/platform_toolsets/acp",
+            "/mcp_servers",
+        ],
+    ];
+    assert!(relied_on[3].contains(&format!("/{}", hermes.allowlist_key).as_str()));
+    let copies = rendered(Some(&tools), &EVERY_GROUP, Some("prefix"));
+    for ((rules, evys), relied_on) in copies.iter().zip(relied_on) {
+        for at in relied_on {
+            for broken in [json!("mine"), json!(null)] {
+                let mut mine = evys.clone();
+                *mine.pointer_mut(at).unwrap() = broken;
+                assert_eq!(&apply(Some(&mine), evys, rules), evys, "{at}");
+            }
+        }
+        assert_eq!(rules.managed.len(), relied_on.len());
     }
 }
