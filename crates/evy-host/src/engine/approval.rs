@@ -315,9 +315,9 @@ impl Core {
 
     fn audit(&self, op: &Operation, event: &Audit) {
         if let Err(e) = (self.approvals.store).record_decision(op, event, self.clock.now_ms()) {
-            self.log.warn(
-                Component::Engine,
-                format!("recording a permission decision for {}: {e}", op.id()),
+            self.permissions_failed(
+                format!("recording a permission decision for {}", op.id()),
+                e,
             );
         }
     }
@@ -884,15 +884,20 @@ impl Core {
         } else {
             super::operations::Outcome::Failed
         };
-        let recorded =
-            (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms());
-        if let Err(e) = &recorded {
-            self.log.warn(
-                Component::Engine,
-                format!("outcome of operation {operation} not recorded: {e}"),
-            );
+        let refusal =
+            match (self.approvals.store).record_outcome(operation, &outcome, self.clock.now_ms()) {
+                Ok(()) => return true,
+                Err(refusal) => refusal,
+            };
+        let doing = format!("recording the outcome of operation {operation}");
+        match refusal {
+            Refusal::Refused(code) => {
+                let line = format!("{doing} refused: {}", wire_name(&code));
+                self.log.warn(Component::Engine, line);
+            }
+            Refusal::Unavailable(e) => self.permissions_failed(doing, e),
         }
-        recorded.is_ok()
+        false
     }
 
     fn drop_questions_of(&mut self, id: &str) {

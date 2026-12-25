@@ -4,23 +4,22 @@ use super::NewGrant;
 use crate::api::{Event, RevokeOutcome};
 use crate::config::Component;
 use crate::engine::Core;
-use crate::engine::grants::GrantId;
+use crate::engine::grants::{GrantId, Refusal};
 use crate::engine::texts::TEXT;
 
 impl Core {
     pub(in crate::engine) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
         match (self.approvals.store).views(&owner, &self.host_id, self.clock.now_ms()) {
-            Ok(views) => self.snap.grants = views,
+            Ok(views) => {
+                self.snap.grants = views;
+                true
+            }
             Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("reading the saved permissions: {e}"),
-                );
-                return false;
+                self.permissions_failed("reading the saved permissions".to_owned(), e);
+                false
             }
         }
-        true
     }
 
     /// A report proves the runtime received the allow for this exact operation.
@@ -28,29 +27,34 @@ impl Core {
         if staged.is_empty() {
             return;
         }
-        if let Err(e) = (self.approvals.store).remember(staged, self.clock.now_ms()) {
-            self.log
-                .warn(Component::Engine, format!("permission not saved: {e}"));
-            return;
+        match (self.approvals.store).remember(staged, self.clock.now_ms()) {
+            Ok(_) => {
+                self.refresh_grants();
+            }
+            Err(Refusal::Unavailable(e)) => {
+                self.permissions_failed("saving a permission".to_owned(), e);
+            }
+            Err(refused @ Refusal::Refused(_)) => self.log.warn(
+                Component::Engine,
+                format!("permission not saved: {refused}"),
+            ),
         }
-        self.refresh_grants();
     }
 
     pub(in crate::engine) fn revoke_grant(&mut self, grant: String) {
-        let write = (self.approvals.store)
-            .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
-            .map_err(|e| {
-                self.log
-                    .warn(Component::Engine, format!("withdrawing permission: {e}"));
-            });
-        // A committed write confirms removal even if refreshing the other grants fails.
+        let write =
+            (self.approvals.store).revoke(&GrantId::from(grant.clone()), self.clock.now_ms());
+        // A committed write confirms removal even if reading the other grants fails.
         if write.is_ok() {
             self.snap.grants.retain(|g| g.id != grant);
         }
         let outcome = match write {
-            Err(()) => RevokeOutcome::Failed {
-                message: TEXT.revoke_failed.clone(),
-            },
+            Err(e) => {
+                self.permissions_failed("withdrawing a permission".to_owned(), e);
+                RevokeOutcome::Failed {
+                    message: TEXT.revoke_failed.clone(),
+                }
+            }
             Ok(false) => RevokeOutcome::Absent,
             Ok(true) if self.refresh_grants() => RevokeOutcome::Revoked,
             Ok(true) => RevokeOutcome::RefreshFailed {

@@ -163,7 +163,7 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
 
 #[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
-    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
     hook.list_pages("list").await;
     let form = call("mail_send");
@@ -205,40 +205,11 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
 
     let grants = host.snap().grants;
     let (first, second) = (&grants[0].id, &grants[1].id);
-    let fault = WriteFault::on(
-        &DataLayout::new(&fixture.dir).permissions_db(),
-        "grants",
-        &[Write::UpdateOf("revoked_at_ms")],
-    );
-    assert_eq!(
-        host.revoke(first).await,
-        RevokeOutcome::Failed {
-            message: APPROVAL_TEXT["revoke_failed"].as_str().unwrap().to_owned(),
-        }
-    );
-    assert_eq!(host.snap().grants, grants);
-    drop(fault);
-
-    // The write succeeds, but the other row cannot be decoded on refresh.
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
-    db.execute(
-        "UPDATE grants SET account_label=CAST(x'80' AS TEXT) WHERE id=?1",
-        [second],
-    )
-    .unwrap();
-    assert_eq!(
-        host.revoke(first).await,
-        RevokeOutcome::RefreshFailed {
-            message: APPROVAL_TEXT["refresh_failed"].as_str().unwrap().to_owned(),
-        }
-    );
-    host.wait_logged("reading the saved permissions: ").await;
-    host.wait_snap("only the confirmed withdrawal disappears", |s| {
+    assert_eq!(host.revoke(first).await, RevokeOutcome::Revoked);
+    host.wait_snap("only the withdrawn one disappears", |s| {
         s.grants == grants[1..]
     })
     .await;
-    db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
-        .unwrap();
     assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
     assert_eq!(host.revoke(second).await, RevokeOutcome::Revoked);
     host.wait_snap("no saved grants", |s| s.grants.is_empty())
@@ -250,6 +221,64 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
     host.shutdown().await;
+}
+
+/// A permission write that fails, or the read after one, stops EVY. I am never told that a permission
+/// is withdrawn when it is not.
+#[tokio::test]
+async fn a_permission_write_that_fails_stops_evy() {
+    for (at, doing) in [
+        ("audit", "recording a permission decision"),
+        ("outcome", "recording the outcome"),
+        ("save", "saving a permission"),
+        ("revoke", "withdrawing a permission"),
+        ("refresh", "reading the saved permissions"),
+    ] {
+        let (fixture, mut host) = approval_host(Opts::default()).await;
+        let (_chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        let path = store_file(&fixture, StartPart::PermissionStore);
+        let fault_at = |place: &str, table: &str, write| {
+            (at == place).then(|| WriteFault::on(&path, table, &[write]))
+        };
+        let on_audit = fault_at("audit", "audit", Write::Insert);
+        let waiting = hook.ask("step", call("mail_page"));
+        if at != "audit" {
+            let question = host.questions(1).await;
+            host.answer(&question, OwnerDecision::Remember);
+            let reply = waiting.await.unwrap().expect("an answer");
+            let _on_outcome = fault_at("outcome", "operations", Write::Update);
+            let _on_save = fault_at("save", "grants", Write::Insert);
+            hook.report(&reply).await;
+        }
+        if at == "revoke" || at == "refresh" {
+            let snap = host.wait_snap("one saved grant", |s| s.grants.len() == 1);
+            let grant = snap.await.grants.remove(0).id;
+            let _on_revoke = fault_at("revoke", "grants", Write::UpdateOf("revoked_at_ms"));
+            if at == "refresh" {
+                // Another grant, which cannot be decoded.
+                let copied = "owner, host, category, issued_at_ms, expires_at_ms";
+                let db = rusqlite::Connection::open(&path).unwrap();
+                db.execute_batch(&format!(
+                    "INSERT INTO grants (id, kind, {copied})
+                     SELECT 'other', '', {copied} FROM grants"
+                ))
+                .unwrap();
+            }
+            let message = |key: &str| APPROVAL_TEXT[key].as_str().unwrap().to_owned();
+            let told = if at == "revoke" {
+                let message = message("revoke_failed");
+                RevokeOutcome::Failed { message }
+            } else {
+                let message = message("refresh_failed");
+                RevokeOutcome::RefreshFailed { message }
+            };
+            assert_eq!(host.revoke(&grant).await, told);
+        }
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::PermissionStore, "{failure}");
+        assert!(failure.error.starts_with(doing), "{failure}");
+        drop(on_audit);
+    }
 }
 
 /// A saved grant EVY could not have written makes the store unreadable: no step runs after that, not
