@@ -36,7 +36,10 @@ impl Core {
         let refusal = match self.waiting.add(&prompt) {
             Ok(true) => return self.read_steer(prompt),
             Ok(false) => (PromptRefusal::LineFull, "the line is full".to_owned()),
-            Err(e) => (PromptRefusal::NotSaved, format!("{e:#}")),
+            Err(e) => {
+                self.store_failed(StoreName::Chat, &e);
+                (PromptRefusal::NotSaved, format!("{e:#}"))
+            }
         };
         let message_id = prompt.message_id;
         let origin = Origin::Owner { message_id };

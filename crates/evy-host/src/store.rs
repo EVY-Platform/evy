@@ -64,6 +64,13 @@ pub mod settings_keys {
     }
 }
 
+/// Whether `error` came from the database, and not from something the store refuses to do.
+pub(crate) fn database_failed(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error>::is::<rusqlite::Error>)
+}
+
 /// The native session a runtime holds for a conversation (local only, never synced).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSession {

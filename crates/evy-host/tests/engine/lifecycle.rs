@@ -172,6 +172,23 @@ async fn a_runtime_that_does_not_fit_is_reinstalled_once_then_fails() {
     fixture.assert_intact();
 }
 
+/// EVY saves that it reinstalls, and forgets it once the runtime runs. Without the record it would
+/// reinstall again and again, or never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reinstall_that_cannot_be_saved_stops_evy() {
+    for write in [Write::Insert, Write::Delete] {
+        let fixture = HostFixture::new();
+        let mut host = fixture.ready().await;
+        let db = store_file(&fixture, StartPart::ChatStore);
+        let _fault = WriteFault::on(&db, "settings", &[write]);
+        fixture.fakes.pi.speak_other_protocol_on_next_starts(1);
+        host.send(Command::RestartRuntime);
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{write:?}: {failure}");
+        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    }
+}
+
 /// A pi-acp from before `session/load`, and what EVY says of it.
 const OLD: &str = "0.0.8";
 const TOO_OLD: &str = "Pi's ACP adapter at /evy/bin/pi-acp is version 0.0.8, and EVY needs 0.0.9 or \

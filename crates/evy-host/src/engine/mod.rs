@@ -82,7 +82,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::TurnEvent;
-use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot, StartFailure, StartPart};
+use crate::api::{
+    Command, Commands, Event, HistoryRequest, HostSnapshot, StartFailure, StartPart, StoreName,
+};
 use crate::channel;
 use crate::config::{Component, HostConfig};
 use crate::host_rank::HostRankSample;
@@ -90,7 +92,7 @@ use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime};
-use crate::store::Store;
+use crate::store::{Store, database_failed};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{HookRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
@@ -216,6 +218,18 @@ enum TaskMsg {
         /// Why stopping the runtime failed.
         cleanup: Option<String>,
     },
+}
+
+impl TaskMsg {
+    /// Why work that uses the chat store failed.
+    fn error(&self) -> Option<&anyhow::Error> {
+        match self {
+            TaskMsg::Started { result, .. } => result.as_ref().err(),
+            TaskMsg::SwitchPrepared { result, .. } => result.as_ref().err(),
+            TaskMsg::Session { result, .. } => result.as_ref().err().map(|failed| &failed.error),
+            _ => None,
+        }
+    }
 }
 
 enum Input {
@@ -533,6 +547,9 @@ impl Core {
     }
 
     fn on_task(&mut self, msg: TaskMsg) {
+        if let Some(error) = msg.error().filter(|error| database_failed(error)) {
+            return self.store_failed(StoreName::Chat, error);
+        }
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),

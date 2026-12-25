@@ -36,7 +36,7 @@ use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime};
-use crate::store::{Store, settings_keys};
+use crate::store::{Store, database_failed, settings_keys};
 
 pub(super) enum Runtime {
     Stopped,
@@ -394,7 +394,12 @@ impl Core {
         };
         match why() {
             Ok(why) => why.map(anyhow::Error::msg),
-            Err(e) => Some(e.context(unfit.to_string())),
+            Err(e) => {
+                if database_failed(&e) {
+                    self.store_failed(StoreName::Chat, &e);
+                }
+                Some(e.context(unfit.to_string()))
+            }
         }
     }
 
@@ -707,7 +712,7 @@ pub(super) async fn prepare(
         .map(|_| channel::tell(tasks, TaskMsg::Programs))
         .and_then(|()| end_reinstall(target, store));
     match (prepared, saved) {
-        (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),
+        (Err(failed), Err(unsaved)) => Err(unsaved.context(format!("{failed:#}"))),
         (prepared, saved) => prepared.and(saved),
     }
 }

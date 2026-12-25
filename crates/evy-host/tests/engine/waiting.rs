@@ -495,15 +495,16 @@ async fn a_message_that_cannot_be_saved_comes_back() {
     };
     assert_eq!(event, refused);
     assert_eq!(host.snap().waiting, []);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
     drop(fault);
-    host.shutdown().await;
     fixture.assert_intact();
 }
 
 /// Going on would run a message twice, or one I took back: the host stops, and the next start has
 /// the line as it was saved.
 #[tokio::test]
-async fn a_line_that_cannot_be_saved_stops_the_host() {
+async fn a_waiting_line_that_cannot_be_saved_shows_the_start_screen() {
     for write in [Write::Update, Write::Delete] {
         let (fixture, mut host, chat) = working(Opts::default()).await;
         let next = message(&chat, &FX.prompts.probe);
@@ -517,8 +518,9 @@ async fn a_line_that_cannot_be_saved_stops_the_host() {
             },
             _ => Command::CancelTurn,
         });
-        host.wait_done().await;
-        host.wait_logged(faults::MESSAGE).await;
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
         assert_eq!(fixture.fakes.pi.prompted().len(), 1, "{write:?}");
         drop((fault, host));
 
