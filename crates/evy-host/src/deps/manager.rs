@@ -384,11 +384,8 @@ impl ManagedTool {
 impl Looked {
     /// A server that was found says no version, and `known` may have it.
     fn know(&mut self, known: &Resolved) {
-        if let Some(program) = &mut self.program
-            && program.program == known.program
-            && program.version.is_none()
-        {
-            program.version.clone_from(&known.version);
+        if let Some(program) = &mut self.program {
+            program.retain_known_version(known);
         }
     }
 

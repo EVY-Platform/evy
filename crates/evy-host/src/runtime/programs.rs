@@ -1,6 +1,7 @@
 //! The programs a runtime runs from, wherever they are on this computer: a tool of
 //! `config/dependencies.json` and what it needs, as the last look found them.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -71,10 +72,15 @@ impl ToolPrograms {
         self.kept().clone()
     }
 
-    /// The tool's own program, as the last look found it.
-    pub(super) fn program(&self) -> Option<PathBuf> {
-        let found = self.kept();
-        found.get(self.tool).ok().map(|found| found.program.clone())
+    /// Where the tool's own program is in `found` (empty without it), and the version of each
+    /// program that says one.
+    pub(super) fn described(&self, found: &Programs) -> (String, BTreeMap<String, String>) {
+        let install =
+            (found.get(self.tool).ok()).map_or_default(|found| found.program.display().to_string());
+        let versions = (found.all().iter())
+            .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
+            .collect();
+        (install, versions)
     }
 
     /// Finds the programs, and installs the missing ones.

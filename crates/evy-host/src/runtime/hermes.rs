@@ -560,15 +560,13 @@ impl RuntimeAdapter for HermesAdapter {
         let found = self.programs.found();
         // What the next start runs, from what was found (nothing is looked for or written).
         let command = (self.specs(&found, None)).map_or_default(|specs| specs.gateway.describe());
+        let (install, versions) = self.programs.described(&found);
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            install: (self.programs.program())
-                .map_or_default(|program| program.display().to_string()),
+            install,
             command,
             session_cwd: self.workspace().display().to_string(),
-            versions: (found.all().iter())
-                .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
-                .collect(),
+            versions,
             features: self.features.get(),
         }
     }

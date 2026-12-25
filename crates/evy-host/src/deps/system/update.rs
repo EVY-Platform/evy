@@ -420,6 +420,12 @@ impl SystemTool {
                 self.steps_in(back, &setting, progress).await?;
             }
         }
+        self.verify_restored(kept, needs).await
+    }
+
+    /// The version that was kept is the one there again, which then is EVY's if that one was.
+    async fn verify_restored(&self, kept: &Kept, needs: &[PathBuf]) -> Result<()> {
+        let before = &kept.program;
         let version = match (&self.spec.check.by, &kept.by) {
             (Evidence::Server { url, version }, KeptBy::Files(_)) => {
                 Some(self.server_version(url, version).await?)

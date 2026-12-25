@@ -1,7 +1,8 @@
 //! What the manager does while its server's program is updated.
 
 use super::*;
-use crate::process_group::group_alive;
+use crate::process_group::{Signalled, group_alive, signal_group};
+use rustix::process::Signal;
 
 /// The process id of the last server that was started in `dir`.
 fn server(dir: &Path) -> u32 {
@@ -78,7 +79,8 @@ async fn a_server_of_another_program_is_left_alone() {
     let mut command = tokio::process::Command::new(fake_binary(&theirs, &FX.serve.tails.long));
     command.args(&args).kill_on_drop(true);
     new_session(&mut command);
-    let child = command.spawn().unwrap();
+    let mut child = command.spawn().unwrap();
+    let theirs_pid = child.id().unwrap();
     waits::until("their server", TIMING.timeout(), || {
         theirs.join(&FX.serve.spawned).exists()
     })
@@ -86,5 +88,8 @@ async fn a_server_of_another_program_is_left_alone() {
     let own = fake_binary(tmp.path(), &FX.serve.tails.long);
     assert_eq!(servers::running_from(&own, &args).unwrap(), [0; 0]);
     let running = servers::running_from(&theirs.join(&FX.serve.binary), &args);
-    assert_eq!(running.unwrap(), [child.id().unwrap()]);
+    assert_eq!(running.unwrap(), [theirs_pid]);
+    // What their server started holds its output open after it: the whole group ends.
+    assert_eq!(signal_group(theirs_pid, Signal::KILL), Signalled::Sent);
+    child.wait().await.unwrap();
 }

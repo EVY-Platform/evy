@@ -566,6 +566,26 @@ async fn a_start_uses_what_the_version_of_pi_acp_has() {
     a.stop().await.unwrap();
 }
 
+/// Its site cannot be reached here, so the install of the adapter fails.
+#[tokio::test]
+async fn a_preparation_that_failed_describes_what_is_there_without_the_adapter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    std::fs::remove_file(a.programs.home().join(&HOME.pi_acp)).unwrap();
+    let failed = a.prepare(&ProgressSink::discard()).await;
+    assert!(failed.is_err());
+    let d = a.describe();
+    assert_eq!((d.install.as_str(), d.command.as_str()), ("", ""));
+    let versions: Vec<_> = d.versions.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    assert_eq!(
+        versions,
+        [
+            ("node", &HOME.versions["node"]),
+            ("pi", &HOME.versions["pi"])
+        ]
+    );
+}
+
 /// Nothing is started. It stays until the engine condemns it, which leaves Pi and Node.js.
 #[tokio::test]
 async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {

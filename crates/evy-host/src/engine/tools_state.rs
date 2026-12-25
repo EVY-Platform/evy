@@ -327,13 +327,15 @@ impl Tools {
         if self.shown.as_ref() == Some(&uses) {
             return None;
         }
+        let looked = self.looked();
         let tools = 0..self.entries.len();
-        let views = tools.map(|tool| self.view(tool, &uses)).collect();
+        let views = (tools.map(|tool| self.view(tool, &uses, looked))).collect();
         self.shown = Some(uses);
         Some(views)
     }
 
-    fn activity(&self, tool: usize) -> ToolActivity {
+    /// `looked`: [`Self::looked`].
+    fn activity(&self, tool: usize, looked: bool) -> ToolActivity {
         let of_it = |job: Job| match job {
             Job::Look | Job::Check => true,
             Job::Do(change) => change.tool == tool,
@@ -352,19 +354,19 @@ impl Tools {
         }
         match self.queue.iter().find(|job| of_it(**job)) {
             Some(Job::Do(_)) => ToolActivity::Waiting,
-            Some(Job::Look | Job::Check) if !self.looked() => ToolActivity::Checking,
+            Some(Job::Look | Job::Check) if !looked => ToolActivity::Checking,
             _ => ToolActivity::Idle,
         }
     }
 
     /// The tool as the app sees it.
-    fn view(&self, tool: usize, uses: &Uses) -> ToolView {
+    fn view(&self, tool: usize, uses: &Uses, looked: bool) -> ToolView {
         let managed = &self.all()[tool];
         let entry = &self.entries[tool];
         let program = entry.program();
-        let activity = self.activity(tool);
+        let activity = self.activity(tool, looked);
         let mut actions = Vec::new();
-        if self.looked() && activity == ToolActivity::Idle {
+        if looked && activity == ToolActivity::Idle {
             actions = [ToolAction::Install, ToolAction::Update, ToolAction::Remove].into();
             actions.retain(|action| self.answer(*action, tool, uses) == Answer::Does);
         }
@@ -454,5 +456,64 @@ impl Job {
 
     pub(super) fn is_asked(self) -> bool {
         matches!(self, Job::Do(change) if change.asked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::deps::fake::FakeTool;
+
+    fn running(job: Job) -> Running {
+        Running {
+            op: 0,
+            job,
+            step: String::new(),
+            going_back: false,
+            stops_runtime: false,
+            stops_model: false,
+        }
+    }
+
+    #[test]
+    fn a_tool_offers_what_can_be_done_once_all_were_looked_at_and_none_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = FakeTool::manager(dir.path(), &[FakeTool::new("hermes")]).unwrap();
+        let mut tools = Tools::new(Some(Arc::new(manager)), &[], Instant::now());
+        let shown = |tools: &mut Tools| {
+            let uses = Uses {
+                runtimes: [None; 3],
+                served: None,
+            };
+            let view = tools.new_views(uses).unwrap().remove(0);
+            (view.activity, view.actions)
+        };
+        // Nothing is known of it before the first look, which waits and then runs.
+        assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
+        assert_eq!(tools.next(true, true), Some(Job::Look));
+        tools.begin(running(Job::Look));
+        assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
+        tools.found(vec![Looked {
+            tool: "hermes".to_owned(),
+            program: Some(Resolved {
+                tool: "hermes".to_owned(),
+                program: PathBuf::from("/hermes"),
+                version: Some("1.0.0".to_owned()),
+                source: Source::InstalledByEvy,
+            }),
+            way: None,
+            failure: None,
+        }]);
+        tools.end();
+        let idle = (ToolActivity::Idle, vec![ToolAction::Remove]);
+        assert_eq!(shown(&mut tools), idle);
+        // A check that waits takes nothing away, and one that runs does.
+        tools.ask_check();
+        assert_eq!(shown(&mut tools), idle);
+        assert_eq!(tools.next(true, true), Some(Job::Check));
+        tools.begin(running(Job::Check));
+        assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
     }
 }

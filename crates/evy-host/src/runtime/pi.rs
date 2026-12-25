@@ -406,15 +406,13 @@ impl RuntimeAdapter for PiAdapter {
         let command = (self.owner_path())
             .and_then(|owner_path| self.spec(&found, &owner_path, None))
             .map_or_default(|spec| spec.describe());
+        let (install, versions) = self.programs.described(&found);
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            install: (self.programs.program())
-                .map_or_default(|program| program.display().to_string()),
+            install,
             command,
             session_cwd: self.workspace().display().to_string(),
-            versions: (found.all().iter())
-                .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
-                .collect(),
+            versions,
             features: self.features.get(),
         }
     }

@@ -46,11 +46,8 @@ impl Store {
 /// Saves `now`, unless that is what is saved already. One without a version keeps what is known of it.
 fn remember_in(conn: &rusqlite::Connection, now: &mut Resolved) -> Result<()> {
     let before = program_in(conn, &now.tool)?;
-    if let Some(before) = &before
-        && before.program == now.program
-        && now.version.is_none()
-    {
-        now.version.clone_from(&before.version);
+    if let Some(before) = &before {
+        now.retain_known_version(before);
     }
     if before.as_ref() == Some(now) {
         return Ok(());

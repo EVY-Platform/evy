@@ -21,6 +21,16 @@ pub struct Resolved {
     pub source: Source,
 }
 
+impl Resolved {
+    /// Takes the version `known` has of the program at the same place when this look says none, as
+    /// of a server that was found. Who installed it stays what this look says.
+    pub(crate) fn retain_known_version(&mut self, known: &Self) {
+        if self.program == known.program && self.version.is_none() {
+            self.version.clone_from(&known.version);
+        }
+    }
+}
+
 /// When the servers that run from a tool end for its update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,4 +142,32 @@ pub trait Maintained: Provider {
     /// Removes `program`, which EVY installed, with all its installer put there. The error says that
     /// EVY did not install it.
     async fn remove(&self, program: &Resolved) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_without_a_version_takes_the_one_known_of_its_place_and_nothing_else() {
+        let at = |program: &str, version: Option<&str>, source| Resolved {
+            tool: "ollama".to_owned(),
+            program: PathBuf::from(program),
+            version: version.map(str::to_owned),
+            source,
+        };
+        let known = at("/a/ollama", Some("1.0.0"), Source::InstalledByEvy);
+        let mut same_place = at("/a/ollama", None, Source::Found);
+        same_place.retain_known_version(&known);
+        assert_eq!(same_place, at("/a/ollama", Some("1.0.0"), Source::Found));
+        // A version that was measured stays, and so does none at another place.
+        for now in [
+            at("/a/ollama", Some("2.0.0"), Source::Found),
+            at("/b/ollama", None, Source::Found),
+        ] {
+            let mut kept = now.clone();
+            kept.retain_known_version(&known);
+            assert_eq!(kept, now);
+        }
+    }
 }

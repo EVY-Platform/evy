@@ -14,7 +14,6 @@ use evy_test_support::waits;
 
 use super::*;
 use crate::process_group::group_alive;
-use crate::store::Store;
 use site::{Computer, FX, lines};
 
 #[tokio::test]
@@ -545,23 +544,19 @@ async fn hermes_without_git_fails_and_says_what_to_install() {
 async fn evy_remembers_which_programs_it_installed() {
     let computer = Computer::new().await;
     computer.put_node(&FX.newest);
-    let busy = &computer.config.settings.engine().store;
-    let store = Store::open(&computer.path("evy.db"), busy).unwrap();
-    let remember = |programs: &Programs| -> Vec<Source> {
-        (programs.all().iter().cloned())
-            .map(|program| store.remember_program(program).unwrap().source)
-            .collect()
+    let sources = |programs: &Programs| -> Vec<Source> {
+        (programs.all().iter().map(|program| program.source)).collect()
     };
     let expected = [Source::Found, Source::InstalledByEvy];
     let first = computer.ensure("pi").await.unwrap();
-    assert_eq!(remember(&first), expected);
+    assert_eq!(sources(&first), expected);
     // The next start finds both, and Pi is still EVY's.
     let next = computer.ensure("pi").await.unwrap();
-    assert_eq!(remember(&next), expected);
+    assert_eq!(sources(&next), expected);
     // One the owner put in its place is not, of the same version as it is.
     computer.put(".local/bin/pi", "echo 1.11.0");
     let theirs = computer.ensure("pi").await.unwrap();
-    assert_eq!(remember(&theirs), [Source::Found; 2]);
+    assert_eq!(sources(&theirs), [Source::Found; 2]);
 
     // What was installed before another tool failed is reported too.
     let computer = Computer::new().await;
