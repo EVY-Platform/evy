@@ -155,7 +155,7 @@ pub(crate) struct ToolSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSettings {
     name: String,
-    data_dir: PathBuf,
+    data_dir: Option<PathBuf>,
     default_runtime: RuntimeKind,
     tool_bind: SocketAddr,
 }
@@ -167,9 +167,13 @@ impl HostSettings {
     }
 
     /// `EVY_DATA_DIR`, else on Linux an absolute `$XDG_DATA_HOME` plus the packaged suffix, else
-    /// `$HOME` plus the path for this operating system.
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
+    /// `$HOME` plus the path for this operating system. Fails when none of them is set: only
+    /// `--data-dir` names a folder then.
+    pub fn data_dir(&self) -> Result<&Path> {
+        (self.data_dir.as_deref()).context(
+            "This account has no home folder, so there is no place for EVY's data. Set \
+             EVY_DATA_DIR or use --data-dir to name a folder.",
+        )
     }
 
     /// The runtime used when neither `--runtime` nor a saved selection says otherwise.
@@ -460,10 +464,10 @@ impl Settings {
 
 /// `EVY_DATA_DIR` wins. On Linux an absolute `$XDG_DATA_HOME` is the next choice: a relative value
 /// is not a base directory under the XDG spec, so it is ignored. macOS never reads that variable.
-/// Otherwise `$HOME` (or the packaged fallback) plus the path for `os`.
-fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<PathBuf> {
+/// Otherwise `$HOME` plus the path for `os`, and no folder without `$HOME`.
+fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Option<PathBuf>> {
     if let Some(dir) = env.path(EnvTarget::DataDir)? {
-        return Ok(dir);
+        return Ok(Some(dir));
     }
     let data_home = match os {
         Os::Linux => env
@@ -472,13 +476,9 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
         Os::Macos => None,
     };
     if let Some(data_home) = data_home {
-        return Ok(data_home.join(&HOST.data_dir.relative_to_data_home));
+        return Ok(Some(data_home.join(&HOST.data_dir.relative_to_data_home)));
     }
-    let base = match home {
-        Some(dir) => dir.to_path_buf(),
-        None => PathBuf::from(&HOST.data_dir.home_fallback),
-    };
-    Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
+    Ok(home.map(|home| home.join(HOST.data_dir.relative_to_home.get(os))))
 }
 
 fn tool_settings(o: &Operational) -> ToolSettings {
@@ -640,7 +640,7 @@ mod tests {
         accepted.classifier = valid.clone();
         accepted.validate().unwrap();
         assert_eq!(accepted.classifier(), &valid);
-        let data_dir = defaults.host().data_dir();
+        let data_dir = Path::new("data");
         assert_eq!(valid.library_dir(data_dir), data_dir.join(&valid.library));
 
         for case in &cases.rejected {

@@ -1,7 +1,6 @@
 {
   "name": "EVY",
   "data_dir": {
-    "home_fallback": ".",
     "relative_to_home": {
       "macos": "Library/Application Support/EVY/default",
       "linux": ".local/share/EVY/default"

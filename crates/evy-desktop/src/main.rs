@@ -63,19 +63,19 @@ impl Cli {
     /// The configuration of this start: the flags over the environment over the packaged defaults.
     fn resolve(&self) -> Result<HostConfig> {
         let settings = Settings::resolve(&Environment::from_process());
-        Ok(self.host_config(settings.context("invalid configuration")?))
+        self.host_config(settings.context("invalid configuration")?)
     }
 
     /// Flags over `settings` (already the environment over the packaged defaults).
-    fn host_config(&self, settings: Settings) -> HostConfig {
+    fn host_config(&self, settings: Settings) -> Result<HostConfig> {
         let name = self
             .name
             .clone()
             .unwrap_or_else(|| settings.host().name().to_owned());
-        let data_dir = self
-            .data_dir
-            .clone()
-            .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
+        let data_dir = match &self.data_dir {
+            Some(dir) => dir.clone(),
+            None => settings.host().data_dir()?.to_path_buf(),
+        };
         let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
         let mut config =
             HostConfig::new(name, data_dir, BrowserTarget::Owners).with_settings(settings);
@@ -90,7 +90,7 @@ impl Cli {
         config.runtime = self.runtime;
         config.no_relay = self.no_relay;
         config.sync_bind = sync_bind;
-        config
+        Ok(config)
     }
 }
 
@@ -232,7 +232,7 @@ mod tests {
             &format!("{id}={}", case.peer_addr),
             "--no-relay",
         ]);
-        let config = cli.host_config(Settings::defaults());
+        let config = cli.host_config(Settings::defaults()).unwrap();
         assert_eq!(config.name, case.name);
         assert_eq!(config.data_dir, PathBuf::from(&case.data_dir));
         assert_eq!(config.runtime, Some(RuntimeKind::Hermes));
@@ -247,9 +247,29 @@ mod tests {
         );
         assert!(config.no_relay);
 
-        let plain = Cli::parse_from(["evy"]).host_config(Settings::defaults());
+        let at_home = Settings::resolve(&Environment::from_pairs([("HOME", "/home/me")])).unwrap();
+        let plain = Cli::parse_from(["evy"]).host_config(at_home).unwrap();
         assert_eq!(plain.sync_bind, None);
         assert!(plain.peers.is_empty());
         assert_eq!(plain.name, Settings::defaults().host().name());
+    }
+
+    #[test]
+    fn no_home_folder_fails_the_start_unless_a_data_folder_is_given() {
+        let start = |args: &[&str], env: &[(&str, &str)]| {
+            let settings = Settings::resolve(&Environment::from_pairs(env.iter().copied()));
+            Cli::parse_from(args).host_config(settings.unwrap())
+        };
+        let error = start(&["evy"], &[])
+            .expect_err("there is no folder")
+            .to_string();
+        assert!(error.contains("no home folder"), "{error}");
+        let dir = FX.cli.data_dir.as_str();
+        for given in [
+            start(&["evy", "--data-dir", dir], &[]),
+            start(&["evy"], &[("EVY_DATA_DIR", dir)]),
+        ] {
+            assert_eq!(given.unwrap().data_dir, PathBuf::from(dir));
+        }
     }
 }
