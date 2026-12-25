@@ -18,7 +18,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::disk::{remove_if_present, write_atomic};
 use crate::log::LogSink;
-use crate::process_group::{group_alive, raw_pid, signal_group};
+use crate::process_group::{Signalled, group_alive, raw_pid, signal_group};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -60,32 +60,28 @@ impl LaunchSpec {
 /// Asks group `group` to stop (SIGTERM), waits up to `grace`, then kills what is left. True if
 /// it stopped within the grace.
 pub async fn stop_group(group: u32, grace: Duration, poll: Duration) -> bool {
-    if !signal_group(group, Signal::TERM) {
+    if signal_group(group, Signal::TERM) == Signalled::Gone {
         return true;
     }
     if wait_gone(group, grace, poll).await {
         return true;
     }
-    signal_group(group, Signal::KILL);
-    wait_gone(group, grace, poll).await;
+    if signal_group(group, Signal::KILL) != Signalled::Gone {
+        wait_gone(group, grace, poll).await;
+    }
     false
 }
 
+/// Whether process group `group` is gone within `limit`. A process can join the group at any time, so
+/// no exit says that it is empty: it is looked at every `poll`.
 async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + limit;
-    loop {
-        if !group_alive(group) {
-            return true;
+    let gone = async {
+        let mut looks = tokio::time::interval(poll);
+        while group_alive(group) {
+            looks.tick().await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a process can join the group at any time, so no exit says that it is empty: it is looked at again"
-        )]
-        tokio::time::sleep(poll).await;
-    }
+    };
+    tokio::time::timeout(limit, gone).await.is_ok()
 }
 
 /// What identifies a running process beyond its pid: when it started, and a text its command

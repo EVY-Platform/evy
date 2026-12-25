@@ -370,7 +370,7 @@ async fn run_script(computer: &Computer) -> std::process::Output {
         ("INSTALLER".into(), "the installer".into()),
     ];
     let limit = quick().check_timeout;
-    (command::output(&argv, &computer.path(""), &env, limit).await).unwrap()
+    (command::output(&quick(), &argv, &computer.path(""), &env, limit).await).unwrap()
 }
 
 async fn script_computer(without: &[&str], installer: &str) -> Computer {

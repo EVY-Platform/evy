@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use evy_contracts::os::Os;
@@ -22,7 +21,7 @@ use evy_contracts::{embedded, load};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::HostConfig;
+use crate::config::{HostConfig, InstallSettings};
 use crate::deps::app_install::{AppInstaller, AppRecipe};
 use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
@@ -327,13 +326,15 @@ async fn ask(
     probe: &DefaultProbe,
     home: &str,
     owner: &HostEnvironment,
-    limit: Duration,
+    settings: &InstallSettings,
 ) -> Option<String> {
+    let limit = settings.default_browser_timeout;
     let program = probe.program.iter().find(|p| p.is_file())?;
     let mut argv = vec![path_text(program).ok()?.to_owned()];
     let home_value = [(CATALOG.placeholders.home.as_str(), home)];
     argv.extend((probe.args.iter()).map(|a| evy_contracts::fill(a, &home_value)));
-    let output = (command::output(&argv, Path::new(home), owner.vars(), limit).await).ok()?;
+    let output =
+        (command::output(settings, &argv, Path::new(home), owner.vars(), limit).await).ok()?;
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -346,8 +347,14 @@ async fn detect(programs: &ToolPrograms) -> Result<Option<BrowserChoice>> {
     let os = Os::current()?;
     let home = owner_home(programs.owner())?;
     let home = path_text(&home)?;
-    let limit = programs.install_settings().default_browser_timeout;
-    let default = (ask(&CATALOG.default_browser[&os], home, programs.owner(), limit).await)
+    let settings = programs.install_settings();
+    let default = (ask(
+        &CATALOG.default_browser[&os],
+        home,
+        programs.owner(),
+        settings,
+    )
+    .await)
         .and_then(|reply| default_id(os, &reply));
     Ok(choose(os, home, default.as_deref(), Path::exists))
 }

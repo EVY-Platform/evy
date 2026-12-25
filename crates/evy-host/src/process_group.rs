@@ -10,9 +10,25 @@ pub(crate) fn raw_pid(pid: u32) -> Option<Pid> {
     i32::try_from(pid).ok().and_then(Pid::from_raw)
 }
 
-/// Sends `signal` to process group `group`. False if no process of it is left.
-pub(crate) fn signal_group(group: u32, signal: Signal) -> bool {
-    raw_pid(group).is_some_and(|group| kill_process_group(group, signal).is_ok())
+/// What became of a signal to a process group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Signalled {
+    Sent,
+    /// No process of it is left.
+    Gone,
+    /// What is left of it is not EVY's to signal: a command that runs as root, or on macOS a process
+    /// that ended and was not waited for yet.
+    Refused,
+}
+
+/// Sends `signal` to process group `group`.
+pub(crate) fn signal_group(group: u32, signal: Signal) -> Signalled {
+    match raw_pid(group).map(|group| kill_process_group(group, signal)) {
+        Some(Ok(())) => Signalled::Sent,
+        Some(Err(Errno::PERM)) => Signalled::Refused,
+        Some(Err(_)) | None => Signalled::Gone,
+    }
 }
 
 /// Starts `command` in a new session: it leads a process group of its own and has no terminal, so

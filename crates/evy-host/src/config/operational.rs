@@ -179,8 +179,13 @@ pub struct InstallSettings {
     pub check_timeout: Duration,
     /// How long it may go on once it has printed what EVY asked.
     pub check_settle: Duration,
-    /// Detaching an app's disk image fails after this long.
+    /// Detaching an app's disk image fails after this long, and so does ending a command with all it
+    /// started.
     pub cleanup_timeout: Duration,
+    /// Between two looks at whether an ended command left something running.
+    pub cleanup_poll: Duration,
+    /// Between two tries to get the lock of the installs while another host holds it.
+    pub lock_poll: Duration,
     pub default_browser_timeout: Duration,
     /// How long an installed server gets to start and settle.
     pub server_timeout: Duration,
@@ -194,6 +199,7 @@ pub struct InstallSettings {
     pub retry_max: Duration,
     pub retry_multiplier: u32,
     pub output_tail_lines: usize,
+    pub output_max_bytes: usize,
     pub max_app_bytes: u64,
 }
 
@@ -330,6 +336,8 @@ impl Operational {
                 check_timeout: t.install.check_timeout,
                 check_settle: t.install.check_settle,
                 cleanup_timeout: t.install.cleanup_timeout,
+                cleanup_poll: t.install.cleanup_poll,
+                lock_poll: t.install.lock_poll,
                 default_browser_timeout: t.install.default_browser_timeout,
                 server_timeout: t.install.server_timeout,
                 server_poll: t.install.server_poll,
@@ -338,6 +346,7 @@ impl Operational {
                 retry_max: t.install.retry_max,
                 retry_multiplier: t.install.retry_multiplier,
                 output_tail_lines: l.install.output_tail_lines,
+                output_max_bytes: l.install.output_max_bytes,
                 max_app_bytes: l.install.max_app_bytes,
             },
         }

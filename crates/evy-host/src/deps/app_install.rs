@@ -23,7 +23,7 @@ use crate::config::InstallSettings;
 use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
 use crate::disk::{blocking, lock, path_text, remove_path};
-use crate::process_group::signal_group;
+use crate::process_group::{Signalled, signal_group};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,8 +151,11 @@ impl Machine for AppInstaller {
         });
         let limit = self.settings.cleanup_timeout;
         let Ok(status) = end.recv_timeout(limit) else {
-            signal_group(group, rustix::process::Signal::KILL);
-            bail!("{} took longer than {limit:?}", argv.join(" "));
+            let left = match signal_group(group, rustix::process::Signal::KILL) {
+                Signalled::Sent | Signalled::Gone => "",
+                Signalled::Refused => ", and is not EVY's to end",
+            };
+            bail!("{} took longer than {limit:?}{left}", argv.join(" "));
         };
         let status = status.with_context(|| format!("running {program}"))?;
         ensure!(status.success(), "{} failed ({status})", argv.join(" "));

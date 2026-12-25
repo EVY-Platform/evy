@@ -161,12 +161,18 @@ async fn a_default_browser_the_os_does_not_name_in_time_is_unknown() {
         args: vec!["-c".to_owned(), script.to_owned()],
         reply: ProbeReply::Line,
     };
-    let limit = Settings::defaults().install().default_browser_timeout;
-    let answer = ask(&probe(&case.answers), home, &owner, limit).await;
+    let mut settings = *Settings::defaults().install();
+    let answer = ask(&probe(&case.answers), home, &owner, &settings).await;
     assert_eq!(answer.as_deref(), Some(case.reply.as_str()));
-    assert_eq!(ask(&probe(&case.fails), home, &owner, limit).await, None);
-    let limit = Duration::from_millis(case.limit_ms);
-    assert_eq!(ask(&probe(&case.hangs), home, &owner, limit).await, None);
+    assert_eq!(
+        ask(&probe(&case.fails), home, &owner, &settings).await,
+        None
+    );
+    settings.default_browser_timeout = std::time::Duration::from_millis(case.limit_ms);
+    assert_eq!(
+        ask(&probe(&case.hangs), home, &owner, &settings).await,
+        None
+    );
 }
 
 #[test]

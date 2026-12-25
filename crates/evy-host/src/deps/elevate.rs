@@ -102,7 +102,7 @@ pub(super) async fn run(
         .map(|word| fill(word, &[("root", root)]))
         .chain(argv.iter().cloned())
         .collect();
-    let ended = match command::output(&asking, cwd, env, settings.step_timeout).await {
+    let ended = match command::output(settings, &asking, cwd, env, settings.step_timeout).await {
         Ok(ended) => ended,
         // The program that would ask is not installed.
         Err(error) if is_missing(&error) => return Err(error.context(unavailable())),

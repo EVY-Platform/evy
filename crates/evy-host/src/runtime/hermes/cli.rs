@@ -70,7 +70,7 @@ impl Cli<'_> {
     async fn printed(&self, args: &[String]) -> Result<String> {
         let argv = self.argv(args)?;
         let limit = self.settings.check_timeout;
-        let ended = command::output(&argv, &self.cwd, &self.env, limit).await?;
+        let ended = command::output(self.settings, &argv, &self.cwd, &self.env, limit).await?;
         command::succeeded(self.settings, &argv, &ended)?;
         Ok(String::from_utf8_lossy(&ended.stdout).into_owned())
     }

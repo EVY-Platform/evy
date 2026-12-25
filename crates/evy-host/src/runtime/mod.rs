@@ -238,7 +238,8 @@ mod tests {
 
     impl Drop for KillsGroup {
         fn drop(&mut self) {
-            crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
+            let ended = crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
+            assert_ne!(ended, crate::process_group::Signalled::Refused);
         }
     }
 

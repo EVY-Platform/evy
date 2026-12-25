@@ -72,6 +72,8 @@
     "check_timeout_ms": 60000,
     "check_settle_ms": 5000,
     "cleanup_timeout_ms": 30000,
+    "cleanup_poll_ms": 20,
+    "lock_poll_ms": 250,
     "default_browser_timeout_ms": 5000,
     "server_timeout_ms": 120000,
     "server_poll_ms": 500,

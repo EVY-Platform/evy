@@ -230,6 +230,10 @@ pub struct InstallTiming {
     pub check_settle: Duration,
     #[serde(rename = "cleanup_timeout_ms", with = "ms")]
     pub cleanup_timeout: Duration,
+    #[serde(rename = "cleanup_poll_ms", with = "ms")]
+    pub cleanup_poll: Duration,
+    #[serde(rename = "lock_poll_ms", with = "ms")]
+    pub lock_poll: Duration,
     #[serde(rename = "default_browser_timeout_ms", with = "ms")]
     pub default_browser_timeout: Duration,
     #[serde(rename = "server_timeout_ms", with = "ms")]

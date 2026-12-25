@@ -163,6 +163,8 @@ pub struct SteerLimits {
 pub struct InstallLimits {
     /// Lines of a failed install command's output kept for its error message.
     pub output_tail_lines: usize,
+    /// The end of each output of an install command that EVY keeps, and the longest line it reads.
+    pub output_max_bytes: usize,
     /// The largest app EVY downloads for the owner (a browser's disk image).
     pub max_app_bytes: u64,
 }
@@ -233,6 +235,7 @@ impl Limits {
             ("steer request limit", self.steer.max_request_bytes),
             ("steer response limit", self.steer.max_response_bytes),
             ("install output tail", self.install.output_tail_lines),
+            ("install output size", self.install.output_max_bytes),
             ("session id length", self.session_id_bytes),
         ];
         for (what, value) in counts {
