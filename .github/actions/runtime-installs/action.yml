@@ -77,7 +77,10 @@ runs:
         INSTALLS: ${{ steps.place.outputs.path }}
         INSTALLER: >-
           ${{ hashFiles('config/dependencies.json', 'config/install/**', 'config/runtimes/hermes/launch.json',
-          'config/fixtures/host/live.json', 'crates/evy-host/src/deps/**', 'crates/evy-host/tests/live_install.rs') }}
+          'config/runtimes/environment.json', 'config/fixtures/host/live.json', 'crates/evy-host/src/deps/**',
+          'crates/evy-host/src/runtime/hermes.rs', 'crates/evy-host/src/runtime/hermes/cli.rs',
+          'crates/evy-host/src/runtime/programs.rs', 'crates/evy-host/tests/support/live.rs',
+          'crates/evy-host/tests/live_install.rs') }}
       run: |
         if [ -z "$INSTALLER" ]; then
           echo "Nothing found that says how the runtimes are installed" >&2

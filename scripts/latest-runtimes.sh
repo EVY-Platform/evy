@@ -81,6 +81,26 @@ latest_chrome_server() {
     export CHROME_SERVER_VERSION
 }
 
+# The newest release with a long-term line in the index config/install/node.json names: the one EVY
+# installs (newest_long_term in crates/evy-host/src/deps/system/latest.rs).
+latest_node() {
+    local address index version
+    address=$(jq -er '[.. | .latest? | objects | .index] | unique
+        | if length == 1 then .[0] else error("not one index") end' \
+        "$LATEST_ROOT/config/install/node.json") || return 1
+    index=$(mktemp) || return 1
+    if ! fetch "$address" "$index" >/dev/null ||
+        ! version=$(jq -er 'map(select(.lts | type == "string") | .version | ltrimstr("v")
+            | split(".") | map(tonumber)) | max | map(tostring) | join(".")' "$index"); then
+        echo "the latest Node.js release with long-term support cannot be read" >&2
+        rm -f "$index"
+        return 1
+    fi
+    rm -f "$index"
+    NODE_VERSION=$(matching Node.js "$VERSION_PATTERN" "$version") || return 1
+    export NODE_VERSION
+}
+
 # By the address the release page leads to, which needs no token and has no request limit.
 latest_hermes() {
     local page refs
@@ -95,11 +115,12 @@ latest_hermes() {
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -euo pipefail
+    latest_node
     latest_pi
     latest_pi_acp
     latest_hermes
     latest_chrome_server
-    for name in PI_VERSION PI_ACP_VERSION HERMES_TAG HERMES_COMMIT CHROME_SERVER_VERSION; do
+    for name in NODE_VERSION PI_VERSION PI_ACP_VERSION HERMES_TAG HERMES_COMMIT CHROME_SERVER_VERSION; do
         echo "$name=${!name}"
     done
 fi
