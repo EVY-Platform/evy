@@ -18,6 +18,7 @@ use crate::engine::texts::TEXT;
 impl Core {
     /// The one way to refuse a step because a check of it could not be made. It ends the task: every
     /// call the turn holds is denied, those with their checks made included, so none runs afterwards.
+    /// When no part of EVY is at fault, all I asked for in the turn comes back with its end.
     pub(super) fn refuse_unchecked(&mut self, unmade: Unmade, cause: Cause) {
         self.log.warn(
             Component::Engine,
@@ -26,6 +27,12 @@ impl Core {
                 cause.words()
             ),
         );
+        if let Some(turn) = self.turn.as_mut()
+            && matches!(cause, Cause::Unusable)
+            && turn.scheduled.is_none()
+        {
+            turn.approvals.returned = Some(turn.said());
+        }
         self.stop_turn(unmade.told(), Denial::Unavailable, Denial::Unavailable);
     }
 

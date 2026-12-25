@@ -524,6 +524,28 @@ pub(crate) fn decide_check(
     rule(op, joined, coverage, grants)
 }
 
+/// The decision on a call of a tool EVY does not know, whose facts are all unknown. I am asked about
+/// that one call, whatever its score and the saved grants say, and no answer is remembered. My
+/// prohibition refuses it. So does a scheduled run, which has nobody to ask.
+pub(crate) fn decide_unknown_tool(op: &Operation, coverage: &Coverage) -> Ruling {
+    if op.source() == TaskSource::Scheduled {
+        return Decision::Deny(Reason::UnresolvedAction).into();
+    }
+    if coverage.operation == op.id() && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    Decision::Ask(vec![Check {
+        kind: Kind::Action,
+        category: Category::unknown(),
+        risk: Risk::High,
+        remember: false,
+        reason: Reason::UnresolvedAction,
+        source: CheckSource::Table,
+        wording: None,
+    }])
+    .into()
+}
+
 /// A file change, when the shared table is not the rule for it.
 ///
 /// `None` means the ordinary decision applies: another route, a file whose nature is not

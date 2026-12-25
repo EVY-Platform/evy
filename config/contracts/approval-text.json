@@ -22,6 +22,11 @@
       "explanation": "Nothing happens on this page until I approve. Approving covers this one step.",
       "approve": "Allow this step"
     },
+    "unknown_tool": {
+      "question": "{runtime} wants to use `{tool}`. EVY does not know this tool. Allow it this once?",
+      "explanation": "Nothing happens until I approve. Approving covers this one step.",
+      "approve": "Allow this once"
+    },
     "overwrite": {
       "question": "Can EVY overwrite {file}?",
       "explanation": "This replaces the file that is already there. Approving covers this one overwrite of {file}.",
@@ -118,6 +123,7 @@
     "inputs": "EVY has no way to check a step like this one, so the step didn’t run and EVY stopped this task.",
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
+    "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
     "failed_twice": "the step checker failed twice ({reason}). Start EVY again."
   },
   "own_stops": {

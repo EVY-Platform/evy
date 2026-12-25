@@ -343,6 +343,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
         conversation_id: chat,
         error: "Stopped.".into(),
         cancelled: true,
+        returned: None,
     });
     cx.run_until_parked();
     click(cx, "new-chat");
@@ -374,6 +375,7 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
         conversation_id: chat,
         error: "Stopped.".into(),
         cancelled: true,
+        returned: None,
     });
     cx.run_until_parked();
     assert!(!replying(&app, cx));
@@ -401,6 +403,7 @@ fn the_box_stays_open_however_a_send_ends_until_evy_closes(cx: &mut TestAppConte
         conversation_id: chat.clone(),
         error: "EVY is getting ready. Try again in a moment.".into(),
         cancelled: false,
+        returned: None,
     });
     cx.run_until_parked();
     assert_eq!(reason(&app, cx), None);
@@ -426,6 +429,7 @@ fn the_box_stays_open_however_a_send_ends_until_evy_closes(cx: &mut TestAppConte
         conversation_id: chat.clone(),
         error: "Stopped.".into(),
         cancelled: true,
+        returned: None,
     });
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Ready;
@@ -531,6 +535,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
         conversation_id: next,
         error: "the model stopped.".into(),
         cancelled: false,
+        returned: None,
     });
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Ready;

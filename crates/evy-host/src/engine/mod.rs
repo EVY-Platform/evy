@@ -421,8 +421,7 @@ enum TaskMsg {
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        /// An error is a failure's reason code only.
-        result: Result<(String, intent::Candidates), String>,
+        result: Result<(String, intent::Candidates), intent::Failure>,
     },
     /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
     SteerRead {

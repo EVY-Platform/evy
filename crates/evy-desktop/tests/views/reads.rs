@@ -403,6 +403,7 @@ fn a_failed_partial_outlives_refreshes_and_late_replies(cx: &mut TestAppContext)
         conversation_id: "c1".into(),
         error: "the model stopped.".into(),
         cancelled: false,
+        returned: None,
     });
     cx.run_until_parked();
     let failed = [

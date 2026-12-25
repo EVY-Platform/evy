@@ -128,6 +128,8 @@ pub(super) struct Approvals {
     pub interrupted: bool,
     /// Why the approval state stopped the turn (shown in the chat in place of "Stopped.").
     pub end_error: Option<String>,
+    /// What I asked for, to give back with that error.
+    pub returned: Option<String>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -454,11 +456,12 @@ impl Core {
         if facts::OWN_TOOLS.contains(&request.tool) {
             return self.allow_own(&request, reply);
         }
-        if !launched.enabled.contains(&request.tool) {
+        let paths = launched.paths.clone();
+        // Every tool of EVY's groups has a rule. One without is a tool EVY does not know.
+        let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
+        if rule.is_some() && !launched.enabled.contains(&request.tool) {
             return deny(reply, Denial::NotEnabled);
         }
-        let paths = launched.paths.clone();
-        let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
         let look = facts::Look::of(rule, &request.arguments);
         let check = PendingCheck {
             generation,
@@ -682,7 +685,10 @@ impl Core {
                 format!("the local permission model adds a check to operation {id}"),
             );
         }
-        let ruling = policy::decide_check(op, &joined, &coverage, &grants);
+        let ruling = match entry.rule {
+            Some(_) => policy::decide_check(op, &joined, &coverage, &grants),
+            None => policy::decide_unknown_tool(op, &coverage),
+        };
 
         let Ruling { decision, met } = ruling;
         let spends: Vec<usize> = (coverage.requests.iter())

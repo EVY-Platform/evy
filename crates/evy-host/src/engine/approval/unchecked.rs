@@ -18,6 +18,8 @@ pub(super) enum Unmade {
     Page,
     /// Its page's subject, before the step's deadline.
     PageInTime,
+    /// The reading of my request.
+    Request,
 }
 
 impl Unmade {
@@ -31,6 +33,7 @@ impl Unmade {
             Unmade::Inputs => &texts.inputs,
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
+            Unmade::Request => &texts.request,
         }
     }
 }
@@ -39,7 +42,7 @@ impl Unmade {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Part {
     Classifier,
-    /// The agent's own model, which names pages.
+    /// The agent's own model, which reads my request and names pages.
     Model,
 }
 

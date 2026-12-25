@@ -17,7 +17,7 @@ use crate::engine::policy::{self, Operation};
 use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
-use evy_contracts::{fill, wire_name};
+use evy_contracts::fill;
 use tokio::time::Instant;
 
 impl Core {
@@ -29,21 +29,11 @@ impl Core {
     /// with the turn would delay the agent's first reply by the whole extraction. A turn that
     /// uses no native tool needs no extraction at all.
     pub(in crate::engine) fn defer_intent(&mut self, text: String) {
-        let settings = &self.config.settings.engine().intent;
-        let intent = if text.len() > settings.limits.max_request_bytes {
-            self.log.info(
-                Component::Engine,
-                "this request is too long to read; ordinary permission checks apply",
-            );
-            Intent::None
-        } else {
-            Intent::Deferred(text)
-        };
         let turn = self
             .turn
             .as_mut()
             .expect("intent is kept for an admitted turn");
-        turn.approvals.intent = intent;
+        turn.approvals.intent = Intent::Deferred(text);
     }
 
     /// A message joined the turn, so `text` is all I asked for in it now. The earlier reading no
@@ -72,8 +62,9 @@ impl Core {
     /// steps find it started.
     ///
     /// The turn's steps wait until extraction answers or its timeout passes. A verified match
-    /// may cover a requested step once and a matched prohibition denies it; any failure leaves
-    /// ordinary policy in force. The call is cancelled when the turn is retired, and a result
+    /// may cover a requested step once and a matched prohibition denies it. A request that cannot be
+    /// built stops the task ([`Core::refuse_unchecked`]); any other failure leaves ordinary policy in
+    /// force. The call is cancelled when the turn is retired, and a result
     /// that arrives afterwards is ignored.
     pub(super) fn begin_intent(&mut self) {
         let conn_id = self.conn().map(|conn| conn.id());
@@ -97,12 +88,12 @@ impl Core {
                 let result =
                     match tokio::time::timeout(timeout, extractor.extract(text.clone())).await {
                         Ok(Ok(candidates)) => Ok((text, candidates)),
-                        Ok(Err(failure)) => Err(wire_name(&failure)),
-                        Err(_) => Err(wire_name(&Failure::Timeout)),
+                        Ok(Err(failure)) => Err(failure),
+                        Err(_) => Err(Failure::Timeout),
                     };
                 message(result)
             },
-            move |_| message(Err(wire_name(&Failure::Unreachable))),
+            move |_| message(Err(Failure::Unreachable)),
         );
         let turn = self
             .turn
@@ -116,7 +107,7 @@ impl Core {
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(String, Candidates), String>,
+        result: Result<(String, Candidates), Failure>,
     ) {
         let log = self.log.clone();
         let Some(turn) = self.turn_of(generation, conn_id) else {
@@ -127,12 +118,16 @@ impl Core {
         }
         let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
             Ok(()) => Ok((text, candidates)),
-            Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
+            Err(_) => Err(Failure::InvalidEvidence),
         });
         turn.approvals.intent = match checked {
             Ok((text, candidates)) => {
                 turn.approvals.consumed = coverage::spent_in(&candidates, &turn.approvals.spent);
                 Intent::Ready { text, candidates }
+            }
+            Err(failure @ Failure::OversizedRequest) => {
+                turn.approvals.intent = Intent::None;
+                return self.refuse_unchecked(Unmade::Request, failure.into());
             }
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.

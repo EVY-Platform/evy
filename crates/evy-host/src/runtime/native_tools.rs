@@ -3,8 +3,9 @@
 //!
 //! A hook is a small piece of code that runs *inside* a runtime and asks the host's permission
 //! route (`tools::permissions`) before every tool call. The runtime does the work; the hook only
-//! asks and obeys. It sends every call, whatever its group, and the engine refuses a tool no
-//! enabled group of `native_tools` in `config/host.json` lists.
+//! asks and obeys. It sends every call, whatever its group, and the engine refuses a tool of
+//! a group that `native_tools` in `config/host.json` leaves out. A tool in no group is one EVY does
+//! not know, which it asks me about at each call.
 //!
 //! A command runs as the owner, on the text the model wrote, so in Phase 1 it can still reach the
 //! owner's files, the network, the runtime's profile and, on macOS, the runtime's environment (`ps

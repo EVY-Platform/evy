@@ -538,3 +538,25 @@ async fn a_steered_turn_is_handed_to_the_other_agent_whole() {
     assert!(handed.starts_with(TASK) && handed.ends_with(CORRECTION));
     w.end().await;
 }
+
+/// With the task's text and the separator, the message is one byte over what EVY can check, and the
+/// one after it, which fits, still steers.
+#[tokio::test]
+async fn a_message_that_would_pass_the_limit_with_the_task_stays_in_the_line() {
+    let limit = usize::try_from(LIMITS["engine"]["max_message_bytes"].as_u64().unwrap()).unwrap();
+    let mut w = Working::steered(Opts::default()).await;
+    let room = limit - said(TASK, &[]).len() - "\n\n".len();
+    let long = w.send(&"a".repeat(room + 1));
+    let fits = w.send(CORRECTION);
+    assert_eq!(w.wait_steered().await.0, fits.message_id);
+    w.host.wait_line(&[&long]).await;
+    assert_eq!(w.fake().steered().unwrap(), [CORRECTION]);
+    w.finish().await;
+    w.host.echoes_next(&long).await;
+    w.end().await;
+
+    let mut w = Working::steered(Opts::default()).await;
+    w.steer(&"a".repeat(room)).await;
+    w.finish().await;
+    w.end().await;
+}

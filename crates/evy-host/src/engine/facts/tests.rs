@@ -562,3 +562,20 @@ mod properties {
         }
     }
 }
+
+/// A tool EVY has no rule for still gives the classifier its inputs, all of them unknown facts.
+#[test]
+fn an_unknown_operation_has_inputs_for_the_classifier() {
+    let case = (FX.cases.iter())
+        .find(|case| {
+            TOOL_FACTS
+                .rule(case.runtime, case.request["tool"].as_str().unwrap())
+                .is_none()
+        })
+        .expect("a case of a tool without a rule");
+    let derived = derived(case);
+    assert!(matches!(derived.shown, Shown::Tool), "{}", case.name);
+    let inputs = crate::engine::classifier::projection::project(&derived.facts).unwrap();
+    assert!(!inputs.is_empty());
+    assert!(!crate::engine::classifier::verified(&inputs));
+}

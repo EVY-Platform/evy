@@ -272,14 +272,14 @@ impl Host {
 
 /// The ways a classifier can give no score.
 #[derive(Clone, Copy, Debug)]
-enum NoScore {
+pub(super) enum NoScore {
     Silent,
     Failed,
     Malformed,
 }
 
 /// A classifier that fails every time, and how often it was asked.
-fn failing_classifier(how: NoScore) -> (TestClassifier, Arc<AtomicUsize>) {
+pub(super) fn failing_classifier(how: NoScore) -> (TestClassifier, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
     let script = TestClassifier::Scripted(Arc::new(move |_inputs| {
@@ -607,5 +607,41 @@ async fn classifier_packaged_loads_and_scores_ordinary_work() {
     hook.run("write", call("workspace_write")).await;
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// The request that asks what I allowed does not fit its budget: asking again cannot help, so the task
+/// ends at once and all I said in it comes back.
+#[tokio::test]
+async fn a_request_that_cannot_be_built_stops_the_task_and_returns_my_text() {
+    let (started, mut readings) = mpsc::unbounded_channel();
+    let opts = Opts {
+        intent: Arc::new(move |_| {
+            let (reply, answer) = oneshot::channel::<String>();
+            started.send(reply).unwrap();
+            Box::pin(async move { answer.await.ok() })
+        }),
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = ["one", "two"].map(|id| hook.ask(id, call("workspace_write")));
+    for _ in &held {
+        timeout(TIMING.timeout(), host.observed.next_projected())
+            .await
+            .expect("both steps are held in time")
+            .expect("the engine is running");
+    }
+    let reading = next_call(&mut readings).await;
+    reading.send("oversized_request".to_owned()).unwrap();
+    host.ended_unchecked(&fixture, &chat, "request", held.into(), next)
+        .await;
+    assert!(readings.try_recv().is_err(), "read again");
+    let returned = host.seen.iter().find_map(|e| match e {
+        Event::TurnFailed { returned, .. } => returned.clone(),
+        _ => None,
+    });
+    assert_eq!(returned.as_ref(), Some(&FX.approvals.prompt));
     host.shutdown().await;
 }

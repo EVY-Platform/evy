@@ -157,6 +157,9 @@ pub enum Event {
         conversation_id: String,
         error: String,
         cancelled: bool,
+        /// All I asked for in it, when what EVY read of it could not be used: nothing is wrong with
+        /// EVY, so another wording may do.
+        returned: Option<String>,
     },
     /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
@@ -177,6 +180,8 @@ pub enum Event {
 pub enum PromptRefusal {
     /// As many messages wait as the line holds (`engine.max_waiting`).
     LineFull,
+    /// Its text is over `engine.max_message_bytes`: too long to check what it asks for.
+    TooLong,
     Closing,
     Switching {
         to: RuntimeKind,

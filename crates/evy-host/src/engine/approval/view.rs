@@ -51,6 +51,7 @@ pub(super) struct Asked {
 /// facts shown beside it.
 fn wording(
     op: &Operation,
+    tool: &str,
     shown: &Shown,
     check: &Check,
 ) -> (
@@ -83,6 +84,11 @@ fn wording(
         );
     }
     match (shown, check.kind) {
+        (Shown::Tool, _) => {
+            let runtime = op.runtime().display_name().to_owned();
+            let named = vec![("runtime", runtime), ("tool", tool.to_owned())];
+            (&text.questions.unknown_tool, named, Vec::new())
+        }
         // A page names its subject and its site; the step itself is in the details.
         (Shown::Page { site, url }, kind) => (
             match kind {
@@ -139,7 +145,7 @@ pub(super) fn check_view(
     check: &Check,
 ) -> ApprovalView {
     let text = &*TEXT;
-    let (template, values, effect) = wording(op, shown, check);
+    let (template, values, effect) = wording(op, tool, shown, check);
     let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let arguments = format!("{:#}", op.parameters());
     let header = fill(

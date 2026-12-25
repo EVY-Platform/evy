@@ -41,6 +41,8 @@ pub(super) struct Questions {
     pub unknown_page: QuestionText,
     /// A step on a page EVY has no address of.
     pub unknown_address: QuestionText,
+    /// A call of a tool EVY does not know, with its `{runtime}` and `{tool}`.
+    pub unknown_tool: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -111,6 +113,8 @@ pub(super) struct Unchecked {
     pub inputs: String,
     pub page: String,
     pub page_in_time: String,
+    /// With the message given back.
+    pub request: String,
     /// Why no step can be checked any more, with `{reason}`.
     pub failed_twice: String,
 }

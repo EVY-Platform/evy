@@ -50,6 +50,8 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
+    /// A tool EVY does not know.
+    Tool,
     Unknown,
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn derive(
             };
             page_facts(*effect, target, subjects)
         }
-        None => unresolved(Route::Api, Shown::Unknown),
+        None => unresolved(Route::Api, Shown::Tool),
     }
 }
 

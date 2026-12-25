@@ -15,6 +15,7 @@ impl Core {
                 conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),
                 cancelled: true,
+                returned: None,
             });
         }
         // Abort in-flight work (a launch task drops its connection, which kills the child).

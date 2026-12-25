@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use anyhow::{Context, Result};
 use evy_contracts::record::{
-    ConversationBody, SteeringMessage, ToolActivity, TurnBody, title_from_prompt,
+    ConversationBody, SteeringMessage, ToolActivity, TurnBody, said, title_from_prompt,
 };
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 
@@ -93,6 +93,18 @@ impl Turn {
             reply_bytes: self.reply.len(),
             tool_calls: self.tool_activity.len(),
         }
+    }
+
+    /// All I asked for in this turn so far.
+    pub(super) fn said(&self) -> String {
+        said(&self.user_text, &self.steering.taken)
+    }
+
+    /// [`said`](Self::said), had the message `text` joined the turn.
+    pub(super) fn said_with(&self, text: &str) -> String {
+        let mut taken = self.steering.taken.clone();
+        taken.push(self.steering_message(text.to_owned()));
+        said(&self.user_text, &taken)
     }
 
     /// The chat this turn belongs to, as it is saved if this turn is the first to write there.
@@ -845,6 +857,7 @@ impl Core {
                     conversation_id,
                     error,
                     cancelled,
+                    returned: turn.approvals.returned,
                 });
             }
         }

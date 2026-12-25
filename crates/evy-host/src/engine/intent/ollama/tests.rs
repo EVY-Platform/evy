@@ -441,7 +441,7 @@ async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
 }
 
 #[tokio::test]
-async fn intent_a_message_over_budget_is_unresolved_and_never_sent() {
+async fn intent_a_message_over_budget_is_a_failure_and_never_sent() {
     let fake = Fake::new(Reply::Content(FX.replies.valid.to_string()));
     let endpoint = serve(fake.clone()).await;
     let settings = settings(&endpoint, None);
@@ -449,13 +449,41 @@ async fn intent_a_message_over_budget_is_unresolved_and_never_sent() {
     let filler = &FX.fake.filler;
     // The decisive request comes last, after the budget.
     let message = format!("{}{}", filler.repeat(limit / filler.len()), FX.input.text);
-    let candidates = OllamaExtractor::new(&settings).run(&message).await.unwrap();
-    assert!(candidates.requests.is_empty());
-    assert_eq!(
-        candidates.unresolved,
-        std::slice::from_ref(&INTENT.over_budget)
-    );
+    let result = OllamaExtractor::new(&settings).run(&message).await;
+    assert_eq!(result, Err(Failure::OversizedRequest));
     assert_eq!(fake.hits(), 0);
+}
+
+/// My text is counted as I wrote it, and the request with its prompt, schema and escapes. The same
+/// length is sent whole when it is plain and fails when each character takes six.
+#[tokio::test]
+async fn intent_the_encoded_budget_is_counted_apart_from_my_text() {
+    let limit = Settings::defaults().engine().limits.max_message_bytes;
+    let short = limit / 8;
+    for (character, bytes, sent) in [
+        ("a", limit, false),
+        ("\"", limit, false),
+        ("\u{1}", limit, false),
+        ("a", short, true),
+        ("\u{1}", short, false),
+    ] {
+        let fake = Fake::new(Reply::Content(FX.replies.malformed.clone()));
+        let endpoint = serve(fake.clone()).await;
+        let message = character.repeat(bytes);
+        let result = OllamaExtractor::new(&settings(&endpoint, None))
+            .run(&message)
+            .await;
+        let what = format!("{bytes} of {character:?}");
+        let chats = fake.chats.lock().unwrap();
+        if sent {
+            assert_eq!(result, Err(Failure::InvalidReply), "{what}");
+            let turn = chats[0]["messages"][1]["content"].as_str().unwrap();
+            assert!(turn.contains(&message), "{what}");
+        } else {
+            assert_eq!(result, Err(Failure::OversizedRequest), "{what}");
+            assert!(chats.is_empty(), "{what}");
+        }
+    }
 }
 
 #[tokio::test]

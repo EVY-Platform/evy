@@ -1,5 +1,7 @@
 //! Prompts, replies and what a chat keeps: commits, cancels, imports and synced turns.
 
+use evy_host::api::PromptRefusal;
+
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -398,6 +400,37 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     let mut host = Host::ready(&fixture.dir, fakes, opts()).await;
     host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+fn message_limit() -> usize {
+    let limit = LIMITS["engine"]["max_message_bytes"].as_u64().unwrap();
+    usize::try_from(limit).unwrap()
+}
+
+/// The limit is on the bytes of my own text, and counts nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_over_the_limit_is_refused_with_its_text() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let text = format!("{}a", "é".repeat(message_limit() / "é".len()));
+    assert_eq!(text.len(), message_limit() + 1);
+    host.refused(None, &text).await;
+    assert_eq!(host.refusal(), PromptRefusal::TooLong);
+    assert_eq!(fixture.fakes.pi.prompted(), Vec::<String>::new());
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_at_the_limit_is_taken() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let text = "\"".repeat(message_limit());
+    let reply = host.prompt(None, &text).await;
+    reply.ok();
+    assert_eq!(fixture.fakes.pi.prompted().len(), 1);
     host.shutdown().await;
     fixture.assert_intact();
 }
