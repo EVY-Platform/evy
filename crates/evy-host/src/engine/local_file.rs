@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Draft, StoreName};
+use crate::api::{Draft, StartFailure, StartPart, StoreName};
 use crate::disk::write_atomic_private;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,8 +76,9 @@ impl LocalFile {
         })
     }
 
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+    /// What stops EVY when this file cannot be used: it is the data folder that failed.
+    pub(super) fn failed(&self, error: &anyhow::Error) -> StartFailure {
+        StartFailure::at(StartPart::DataFolder, &self.path, error)
     }
 
     fn lock(&self) -> MutexGuard<'_, Content> {

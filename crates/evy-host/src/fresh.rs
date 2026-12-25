@@ -18,9 +18,9 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The time now for a file's name, in UTC to the second: `20261226T101500Z`.
-pub(crate) fn file_time() -> String {
-    let text = evy_contracts::utc::format_utc_ms(now_ms());
+/// The time `at_ms` for a file's name, in UTC to the second: `20261226T101500Z`.
+pub(crate) fn file_time(at_ms: i64) -> String {
+    let text = evy_contracts::utc::format_utc_ms(at_ms);
     let seconds = text.split('.').next().unwrap_or(&text);
     let mut name: String = seconds.chars().filter(|c| !"-:".contains(*c)).collect();
     name.push('Z');
@@ -42,13 +42,7 @@ mod tests {
 
     #[test]
     fn a_file_time_is_utc_to_the_second() {
-        let name = file_time();
-        let pattern = "00000000T000000Z";
-        assert_eq!(name.len(), pattern.len(), "{name}");
-        assert!(
-            (name.chars().zip(pattern.chars()))
-                .all(|(c, like)| c == like || (like == '0' && c.is_ascii_digit())),
-            "{name}"
-        );
+        // 26 December 2026, 10:15:07.999 UTC.
+        assert_eq!(file_time(1_798_280_107_999), "20261226T101507Z");
     }
 }

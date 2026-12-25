@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 
 use super::grants::store_files;
 use super::local_file::LocalFile;
-use crate::api::{StartFailure, StartPart, StoreName};
+use crate::api::{StartFailure, StoreName};
 use crate::config::{Component, DataLayout, HostConfig, HostLock};
 use crate::disk::sync_paths;
 use crate::fresh::{file_time, now_ms};
@@ -47,8 +47,7 @@ impl Folder {
             create(path)
         };
         let store = store.map_err(failed)?;
-        (self.local.record_set_up(name, now_ms()))
-            .map_err(|e| StartFailure::at(StartPart::DataFolder, self.local.path(), &e))?;
+        (self.local.record_set_up(name, now_ms())).map_err(|e| self.local.failed(&e))?;
         Ok(store)
     }
 
@@ -66,7 +65,7 @@ impl Folder {
             StoreName::Chat => (layout.db(), Some(layout.secret_key())),
             StoreName::Permissions => (layout.permissions_db(), None),
         };
-        let mark = format!(".broken-{}", file_time());
+        let mark = format!(".broken-{}", file_time(now_ms()));
         let mut moves: Vec<_> = (key.into_iter())
             .map(|key| (key.clone(), marked(&key, &mark)))
             .collect();
@@ -76,8 +75,7 @@ impl Folder {
                 .zip(store_files(&marked(&path, &mark))),
         );
         move_aside(&moves).map_err(|e| StartFailure::at(name.part(), &path, &e))?;
-        (self.local.forget_set_up(name))
-            .map_err(|e| StartFailure::at(StartPart::DataFolder, self.local.path(), &e))
+        (self.local.forget_set_up(name)).map_err(|e| self.local.failed(&e))
     }
 
     /// Says which stops of mine are still in force.
@@ -173,5 +171,33 @@ mod tests {
             hermes.session_cwd,
             layout.hermes_workspace().display().to_string()
         );
+    }
+
+    /// A second start fresh in the same second would give the files the names of the first.
+    #[test]
+    fn a_name_that_is_taken_moves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let read = |name: &str| std::fs::read_to_string(at(name)).unwrap();
+        for name in ["key", "db", "db.aside"] {
+            std::fs::write(at(name), name).unwrap();
+        }
+        let moves = ["key", "db", "db-wal"].map(|name| (at(name), at(&format!("{name}.aside"))));
+
+        let error = move_aside(&moves).unwrap_err();
+        assert!(format!("{error:#}").contains("db.aside"), "{error:#}");
+        assert_eq!(
+            [read("key"), read("db"), read("db.aside")],
+            ["key", "db", "db.aside"]
+        );
+        assert!(!at("key.aside").exists());
+
+        // What is not there is not moved, and what is keeps its bytes.
+        std::fs::remove_file(at("db.aside")).unwrap();
+        move_aside(&moves).unwrap();
+        assert_eq!([read("key.aside"), read("db.aside")], ["key", "db"]);
+        for gone in ["key", "db", "db-wal.aside"] {
+            assert!(!at(gone).exists(), "{gone}");
+        }
     }
 }

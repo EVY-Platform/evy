@@ -16,7 +16,7 @@ impl Core {
                 true
             }
             Err(e) => {
-                self.permissions_failed("reading the saved permissions".to_owned(), e);
+                self.permissions_failed("reading the saved permissions", e);
                 false
             }
         }
@@ -32,7 +32,7 @@ impl Core {
                 self.refresh_grants();
             }
             Err(Refusal::Unavailable(e)) => {
-                self.permissions_failed("saving a permission".to_owned(), e);
+                self.permissions_failed("saving a permission", e);
             }
             Err(refused @ Refusal::Refused(_)) => self.log.warn(
                 Component::Engine,
@@ -50,7 +50,7 @@ impl Core {
         }
         let outcome = match write {
             Err(e) => {
-                self.permissions_failed("withdrawing a permission".to_owned(), e);
+                self.permissions_failed("withdrawing a permission", e);
                 RevokeOutcome::Failed {
                     message: TEXT.revoke_failed.clone(),
                 }

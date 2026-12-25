@@ -215,7 +215,7 @@ impl Kept {
             return Ok(());
         };
         let local = &folder.local;
-        (local.save_drafts(&unsaved)).map_err(failed_at(StartPart::DataFolder, local.path()))?;
+        (local.save_drafts(&unsaved)).map_err(|e| local.failed(&e))?;
         unsaved.clear();
         self.saved.send_replace(local.drafts());
         Ok(())

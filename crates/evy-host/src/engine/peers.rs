@@ -54,7 +54,7 @@ impl PeerBook {
             (book.check(id)).map_err(|e| StartFailure::new(StartPart::Settings, &e))?;
         }
         for id in book.folder.local.computers() {
-            book.check(&id).map_err(|e| book.unusable(&e))?;
+            (book.check(&id)).map_err(|e| book.folder.local.failed(&e))?;
         }
         Ok(book)
     }
@@ -66,11 +66,6 @@ impl PeerBook {
             "{id} is this host's own ID"
         );
         Ok(())
-    }
-
-    /// The failure of the file the list is in.
-    fn unusable(&self, error: &anyhow::Error) -> StartFailure {
-        StartFailure::at(StartPart::DataFolder, self.folder.local.path(), error)
     }
 
     /// Allow every saved and pinned peer on a sync service that just started.
@@ -109,7 +104,8 @@ impl PeerBook {
     }
 
     fn save(&self, id: &str, listed: bool) -> Result<(), Unchanged> {
-        (self.folder.local.list_computer(id, listed))
-            .map_err(|e| Unchanged::Failed(self.unusable(&e.context("saving my computers"))))
+        let local = &self.folder.local;
+        (local.list_computer(id, listed))
+            .map_err(|e| Unchanged::Failed(local.failed(&e.context("saving my computers"))))
     }
 }
