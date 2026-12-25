@@ -51,29 +51,16 @@ impl Folder {
         Ok(store)
     }
 
-    /// Moves the files of the store `name` aside and forgets it, so that [`Self::open_store`] creates
-    /// it. EVY never opens or deletes what was moved.
-    ///
-    /// The number of a record is the next one of this computer's id. An empty history would give out
-    /// numbers that my other computers already hold, so this computer gets a new id with it.
+    /// Moves the files of the store `name` aside, marked with the time `at_ms`, and forgets it, so that
+    /// [`Self::open_store`] creates it. EVY never opens or deletes what was moved.
     pub(super) fn start_fresh(
         &self,
         layout: &DataLayout,
         name: StoreName,
+        at_ms: i64,
     ) -> Result<(), StartFailure> {
-        let (path, key) = match name {
-            StoreName::Chat => (layout.db(), Some(layout.secret_key())),
-            StoreName::Permissions => (layout.permissions_db(), None),
-        };
-        let mark = format!(".broken-{}", file_time(now_ms()));
-        let mut moves: Vec<_> = (key.into_iter())
-            .map(|key| (key.clone(), marked(&key, &mark)))
-            .collect();
-        moves.extend(
-            store_files(&path)
-                .into_iter()
-                .zip(store_files(&marked(&path, &mark))),
-        );
+        let path = store_path(layout, name);
+        let moves = fresh_moves(layout, name, at_ms);
         move_aside(&moves).map_err(|e| StartFailure::at(name.part(), &path, &e))?;
         (self.local.forget_set_up(name)).map_err(|e| self.local.failed(&e))
     }
@@ -85,6 +72,32 @@ impl Folder {
             log.info(Component::Engine, text);
         }
     }
+}
+
+fn store_path(layout: &DataLayout, name: StoreName) -> PathBuf {
+    match name {
+        StoreName::Chat => layout.db(),
+        StoreName::Permissions => layout.permissions_db(),
+    }
+}
+
+/// What a start without the store `name` renames, in this order.
+///
+/// The number of a record is the next one of this computer's id. An empty history would give out
+/// numbers that my other computers already hold, so this computer gets a new id with it. The store
+/// goes first and the key last: when only some were moved, the store is missing, which fails the next
+/// start, and never does the old history open under a new id.
+fn fresh_moves(layout: &DataLayout, name: StoreName, at_ms: i64) -> Vec<(PathBuf, PathBuf)> {
+    let mark = format!(".broken-{}", file_time(at_ms));
+    let path = store_path(layout, name);
+    let mut files = store_files(&path);
+    let mut moved = store_files(&marked(&path, &mark));
+    if name == StoreName::Chat {
+        let key = layout.secret_key();
+        moved.push(marked(&key, &mark));
+        files.push(key);
+    }
+    files.into_iter().zip(moved).collect()
 }
 
 fn marked(path: &Path, mark: &str) -> PathBuf {
@@ -132,6 +145,7 @@ mod tests {
     use crate::runtime::RuntimeAdapter as _;
     use crate::runtime::hermes::HermesAdapter;
     use crate::runtime::pi::PiAdapter;
+    use crate::store::Store;
 
     fn fixture() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -199,5 +213,101 @@ mod tests {
         for gone in ["key", "db", "db-wal.aside"] {
             assert!(!at(gone).exists(), "{gone}");
         }
+    }
+
+    /// The data folder of a computer that has a key and a chat store.
+    struct Computer {
+        layout: DataLayout,
+        folder: Folder,
+        root: tempfile::TempDir,
+    }
+
+    impl Computer {
+        fn set_up() -> Computer {
+            let tmp = tempfile::tempdir().unwrap();
+            let layout = DataLayout::new(tmp.path());
+            layout.create_dirs().unwrap();
+            let computer = Computer {
+                folder: Folder::take(&layout).unwrap(),
+                layout,
+                root: tmp,
+            };
+            computer.start().unwrap();
+            computer
+        }
+
+        /// Opens the chat store, and then the key, as a start does. Returns the key.
+        fn start(&self) -> Result<Vec<u8>, StartFailure> {
+            let settings = crate::config::Settings::defaults();
+            let settings = &settings.engine().store;
+            self.folder.open_store(
+                StoreName::Chat,
+                &self.layout.db(),
+                |path| Store::create(path, settings),
+                |path| Store::open_existing(path, settings),
+            )?;
+            self.layout.load_or_create_secret_key().unwrap();
+            Ok(std::fs::read(self.layout.secret_key()).unwrap())
+        }
+
+        fn start_fresh(&self, at_ms: i64) -> Result<(), StartFailure> {
+            self.folder
+                .start_fresh(&self.layout, StoreName::Chat, at_ms)
+        }
+
+        /// What was moved aside, by its name.
+        fn moved(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            (std::fs::read_dir(self.root.path()).unwrap())
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_str().unwrap().contains(".broken-"))
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect()
+        }
+    }
+
+    const SECOND: i64 = 1000;
+
+    /// Wherever the files stop being moved, the old history never opens under a new id: it opens as it
+    /// was, or not at all until the next press has moved the rest.
+    #[test]
+    fn a_half_failed_start_fresh_is_finished_by_the_next_press() {
+        let all = fresh_moves(&DataLayout::new("/data"), StoreName::Chat, 0).len();
+        for done in 0..=all {
+            let computer = Computer::set_up();
+            let key = computer.start().unwrap();
+            let moves = fresh_moves(&computer.layout, StoreName::Chat, 0);
+            move_aside(&moves[..done]).unwrap();
+
+            match computer.start() {
+                Ok(same) => assert_eq!((done, same), (0, key.clone())),
+                Err(failure) => assert_eq!(failure.part, StoreName::Chat.part(), "{failure}"),
+            }
+            computer.start_fresh(SECOND).unwrap();
+            assert_ne!(computer.start().unwrap(), key, "{done} files were moved");
+            assert!(computer.moved().values().any(|bytes| *bytes == key));
+        }
+    }
+
+    #[test]
+    fn a_second_press_never_overwrites_what_the_first_moved_aside() {
+        let computer = Computer::set_up();
+        computer.start_fresh(0).unwrap();
+        let first = computer.moved();
+        assert!(!first.is_empty());
+        let key = computer.start().unwrap();
+
+        // Within the same second the names are taken: nothing is moved, and EVY goes on as it was.
+        computer.start_fresh(SECOND - 1).unwrap_err();
+        assert_eq!(computer.moved(), first);
+        assert_eq!(computer.start().unwrap(), key);
+
+        computer.start_fresh(SECOND).unwrap();
+        let both = computer.moved();
+        assert!(both.len() > first.len());
+        assert!(
+            first
+                .iter()
+                .all(|(path, bytes)| both.get(path) == Some(bytes))
+        );
     }
 }

@@ -36,6 +36,7 @@ use crate::api::{
 use crate::channel;
 use crate::config::{Component, HostConfig, InUse, host_id as host_id_of};
 use crate::deps;
+use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::LogSink;
 #[cfg(feature = "test-support")]
@@ -258,7 +259,7 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
         kept.save(None)?;
         match before {
             Before::Nothing | Before::Choose(_) => {}
-            Before::MoveAside(store) => folder.start_fresh(&config.layout(), store)?,
+            Before::MoveAside(store) => folder.start_fresh(&config.layout(), store, now_ms())?,
         }
         let opened = open(config, folder, &make_parts)?;
         started = true;
