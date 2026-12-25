@@ -7,6 +7,8 @@
 //! [`desktop`] is the packaged snapshot. [`crate::init_with`] can install another one for an app, so
 //! the views read theirs through [`current`].
 
+pub mod tools_panel;
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -17,6 +19,8 @@ use gpui::{App, Global, Hsla, Keystroke, OperatingSystem, Pixels, Rems, rems};
 use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+
+use self::tools_panel::ToolsPanelSettings;
 
 pub const DESKTOP_JSON: &str = include_str!("../../../config/desktop.json");
 
@@ -59,6 +63,8 @@ pub struct DesktopSettings {
     pub sidebar: SidebarSettings,
     pub chat: ChatSettings,
     pub debug_panel: DebugPanelSettings,
+    pub side_panels: SidePanelSettings,
+    pub tools_panel: ToolsPanelSettings,
     pub formatting: FormattingSettings,
     pub shutdown: ShutdownSettings,
     pub engine_runtime: EngineRuntimeSettings,
@@ -125,6 +131,7 @@ pub struct ChromeSettings {
 #[serde(rename_all = "snake_case")]
 pub enum AppAction {
     ToggleDebugPanel,
+    ToggleToolsPanel,
     Quit,
     ToggleFullscreen,
     FitScreen,
@@ -132,9 +139,13 @@ pub enum AppAction {
 }
 
 impl AppAction {
-    /// Actions whose shortcut a control prints beside it: the "New chat" row, and the debug
-    /// toggle, the debug panel header and the failed-runtime notice.
-    pub const HINTED: [AppAction; 2] = [AppAction::NewChat, AppAction::ToggleDebugPanel];
+    /// Actions whose shortcut a control prints beside it: the "New chat" and "Tools" rows, the
+    /// debug toggle, the headers of both panels and the failed-runtime notice.
+    pub const HINTED: [AppAction; 3] = [
+        AppAction::NewChat,
+        AppAction::ToggleDebugPanel,
+        AppAction::ToggleToolsPanel,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -299,9 +310,10 @@ pub struct LayoutSettings {
     pub header_height: f32,
     pub sidebar: PanelWidth,
     pub debug_panel: PanelWidth,
+    pub tools_panel: PanelWidth,
     pub min_chat_width: f32,
-    /// The drag handle beside the sidebar, and the one beside the debug panel. Its visible line
-    /// is the theme's border width.
+    /// The drag handle beside the sidebar, and the one beside the panel on the right. Its visible
+    /// line is the theme's border width.
     pub divider_width: f32,
     pub content_max_width: f32,
 }
@@ -367,6 +379,14 @@ pub struct DebugPanelSettings {
     pub log_level_width: Pixels,
 }
 
+/// What the debug and Tools panels share.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SidePanelSettings {
+    /// The panel's last command found no engine.
+    pub engine_gone: String,
+}
+
 /// Text formats. Templates name their placeholders in braces; times are UTC.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -403,7 +423,7 @@ pub struct AgeUnit {
     pub secs: u64,
     /// Sidebar form; `{n}` is the count.
     pub compact: String,
-    /// Debug panel form; `{n}` is the count.
+    /// Form of the debug and Tools panels; `{n}` is the count.
     pub verbose: String,
 }
 
@@ -558,6 +578,11 @@ impl DesktopSettings {
         }
 
         ensure!(d.log_cap > 0, "the debug panel log cap must be positive");
+        ensure!(
+            !self.side_panels.engine_gone.is_empty(),
+            "the side panels engine gone text is empty"
+        );
+        self.tools_panel.validate()?;
         self.formatting.validate()?;
         let r = &self.engine_runtime;
         for (what, duration) in [
@@ -747,13 +772,22 @@ impl LayoutSettings {
                 "layout debug panel minimum width",
                 self.debug_panel.min_width,
             ),
+            ("layout tools panel width", self.tools_panel.width),
+            (
+                "layout tools panel minimum width",
+                self.tools_panel.min_width,
+            ),
             ("layout minimum chat width", self.min_chat_width),
             ("layout divider width", self.divider_width),
             ("layout content maximum width", self.content_max_width),
         ] {
             ensure!(positive(value), "the {what} must be positive");
         }
-        for (what, panel) in [("sidebar", self.sidebar), ("debug panel", self.debug_panel)] {
+        for (what, panel) in [
+            ("sidebar", self.sidebar),
+            ("debug panel", self.debug_panel),
+            ("tools panel", self.tools_panel),
+        ] {
             ensure!(
                 panel.min_width <= panel.width,
                 "the layout {what} minimum width must not exceed its width"

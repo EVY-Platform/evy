@@ -39,6 +39,13 @@ fn utc(ms: i64) -> Timestamp {
     Timestamp::from_millisecond(ms).unwrap_or_default()
 }
 
+/// `text` with a capital first letter, for a name that starts a line.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).collect()
+}
+
 /// Compact age for the sidebar ("now", "5m", "3h", "2d"), then the UTC date ("Dec 3").
 pub fn relative_time(ms: i64, now_ms: i64) -> String {
     let secs = age_secs(ms, now_ms);
@@ -59,7 +66,7 @@ pub fn short_date(ms: i64) -> String {
         .replace("{day}", &date.day().to_string())
 }
 
-/// Age for the debug panel: "12s ago", "5m ago", "3h ago", "2d ago".
+/// Age for the debug and Tools panels: "12s ago", "5m ago", "3h ago", "2d ago".
 pub fn ago(ms: i64, now_ms: i64) -> String {
     let (unit, n) = age_unit(age_secs(ms, now_ms));
     unit.verbose.replace("{n}", &n.to_string())

@@ -29,6 +29,8 @@ mod replies;
 mod runtime;
 #[path = "views/steering.rs"]
 mod steering;
+#[path = "views/tools_panel.rs"]
+mod tools_panel;
 #[path = "views/waiting.rs"]
 mod waiting;
 #[path = "views/window.rs"]

@@ -4,6 +4,7 @@ gpui::actions!(
     evy,
     [
         ToggleDebugPanel,
+        ToggleToolsPanel,
         /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
         Quit,
         ToggleFullscreen,

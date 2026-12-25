@@ -1,6 +1,6 @@
-//! The debug panel shows every `HostSnapshot` field, except that permissions appear as counts only:
-//! what a question would read or send and what a grant covers stay in the chat's trusted views.
-//! Jargon is fine here.
+//! The debug panel shows the `HostSnapshot`, except the tools, which have their own panel, and
+//! permissions, which appear as counts only: what a question would read or send and what a grant
+//! covers stay in the chat's trusted views. Jargon is fine here.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -28,9 +28,9 @@ use gpui_kit::component::{
     v_flex,
 };
 
-use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, thousands, timestamp};
 use crate::gone;
+use crate::panel;
 use crate::settings::{AppAction, DesktopSettings, current};
 
 #[derive(Debug)]
@@ -670,40 +670,15 @@ impl Render for DebugPanel {
             .size_full()
             .bg(t.palette.panel)
             .text_size(t.text.small)
-            .child(
-                h_flex()
-                    .id("debug-titlebar")
-                    .test_support()
-                    .titlebar_strip(window, cx)
-                    .px(t.spacing.xl)
-                    .justify_between()
-                    .border_b(t.border_width)
-                    .border_color(t.palette.border)
-                    .child(
-                        div()
-                            .block_mouse_except_scroll()
-                            .text_size(t.text.normal)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.palette.foreground)
-                            .child("Debug"),
-                    )
-                    .child(
-                        div()
-                            .block_mouse_except_scroll()
-                            .text_color(t.palette.subtle_foreground)
-                            .children(ui.shortcut_hint(AppAction::ToggleDebugPanel)),
-                    ),
-            )
+            .child(panel::titlebar(
+                "debug-titlebar",
+                "Debug",
+                AppAction::ToggleDebugPanel,
+                window,
+                cx,
+            ))
             .when(self.engine_gone, |el| {
-                el.child(
-                    div()
-                        .id("debug-engine-gone")
-                        .test_support()
-                        .px(t.spacing.xl)
-                        .py(t.spacing.xs)
-                        .text_color(t.palette.red)
-                        .child("EVY is not running."),
-                )
+                el.child(panel::engine_gone("debug-engine-gone", ui))
             })
             .child(
                 v_flex()

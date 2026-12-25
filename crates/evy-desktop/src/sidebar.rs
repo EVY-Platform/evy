@@ -1,5 +1,5 @@
-//! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
-//! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
+//! Sidebar: "New chat", "Tools" and the conversation list (title, relative time). The list is asked
+//! of the engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
 //! applied when it comes (see `crate::history`). A chat that is not saved yet, but where EVY replies
 //! or a message waits, comes first, from the snapshot. The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
@@ -15,6 +15,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::actions::ToggleToolsPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::{first_message_title, relative_time};
 use crate::history::{self, Requests};
@@ -60,6 +61,7 @@ pub struct Sidebar {
     conversations: Vec<ConversationSummary>,
     unsaved: Vec<UnsavedChat>,
     selected: Option<String>,
+    tools_open: bool,
     load_error: Option<String>,
     /// A list has arrived (until then "No chats yet" would be a guess).
     loaded: bool,
@@ -85,6 +87,7 @@ impl Sidebar {
             conversations: Vec::new(),
             unsaved: Vec::new(),
             selected: None,
+            tools_open: false,
             load_error: None,
             loaded: false,
             requests: Requests::new(true),
@@ -157,6 +160,11 @@ impl Sidebar {
             self.selected = id;
             cx.notify();
         }
+    }
+
+    pub fn set_tools_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.tools_open = open;
+        cx.notify();
     }
 
     /// Takes the chats of the running turn and of the waiting messages from `snapshot`. A chat whose
@@ -264,6 +272,39 @@ impl Sidebar {
                     .text_size(t.text.small)
                     .text_color(t.palette.subtle_foreground)
                     .child(when),
+            )
+    }
+
+    /// Opens and closes the Tools panel, and is painted as selected while it is open.
+    fn render_tools_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let settings = current(cx);
+        let t = &settings.theme;
+        h_flex()
+            .id("toggle-tools")
+            .test_support()
+            .mx(t.spacing.md)
+            .mt(t.spacing.xs)
+            .px(t.spacing.md)
+            .h(t.control.height)
+            .gap(t.spacing.md)
+            .rounded(t.radii.medium)
+            .text_size(t.text.normal)
+            .text_color(t.palette.secondary_foreground)
+            .when(self.tools_open, |el| {
+                el.bg(t.palette.selected).text_color(t.palette.foreground)
+            })
+            .when(!self.tools_open, |el| {
+                el.hover(|s| s.bg(t.palette.elevated))
+            })
+            .cursor_pointer()
+            .block_mouse_except_scroll()
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleToolsPanel), cx))
+            .child(div().flex_1().child(settings.tools_panel.title.as_str()))
+            .child(
+                div()
+                    .text_size(t.text.small)
+                    .text_color(t.palette.subtle_foreground)
+                    .children(settings.shortcut_hint(AppAction::ToggleToolsPanel)),
             )
     }
 }
@@ -390,6 +431,7 @@ impl Render for Sidebar {
                     ),
             )
             .child(new_chat)
+            .child(self.render_tools_toggle(cx))
             .child(list)
     }
 }

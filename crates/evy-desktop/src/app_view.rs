@@ -1,4 +1,4 @@
-//! Root layout: sidebar, a drag divider, chat, and the debug panel, and the engine pumps.
+//! Root layout: sidebar, a drag divider, chat, the debug or the Tools panel, and the engine pumps.
 //!
 //! Built from an [`EngineHandle`] (its fields are public channel ends, so tests fabricate one with
 //! a fake engine). Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and replies to
@@ -23,12 +23,31 @@ use tokio::sync::{mpsc, oneshot, watch};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::Enter;
 
-use crate::actions::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
+use crate::actions::{
+    FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen, ToggleToolsPanel,
+};
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::debug_panel::DebugPanel;
 use crate::gone;
-use crate::settings::{DesktopSettings, LayoutSettings, current, desktop};
+use crate::settings::{DesktopSettings, LayoutSettings, PanelWidth, current, desktop};
 use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::tools_panel::ToolsPanel;
+
+/// A panel at the window's right edge. At most one is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidePanel {
+    Debug,
+    Tools,
+}
+
+impl SidePanel {
+    fn width(self, l: &LayoutSettings) -> PanelWidth {
+        match self {
+            SidePanel::Debug => l.debug_panel,
+            SidePanel::Tools => l.tools_panel,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownState {
@@ -46,10 +65,12 @@ pub struct AppView {
     sidebar: Entity<Sidebar>,
     chat: Entity<ChatView>,
     debug: Entity<DebugPanel>,
-    debug_open: bool,
+    tools: Entity<ToolsPanel>,
+    side_panel: Option<SidePanel>,
     /// The widths I chose by dragging. [`Self::panel_widths`] is what the window has room for.
     sidebar_width: f32,
     debug_width: f32,
+    tools_width: f32,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
@@ -88,6 +109,7 @@ impl AppView {
         });
         let chat =
             cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
+        let tools = cx.new(|cx| ToolsPanel::new(commands.clone(), initial.tools.clone(), cx));
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -149,9 +171,11 @@ impl AppView {
             sidebar,
             chat,
             debug,
-            debug_open: false,
+            tools,
+            side_panel: None,
             sidebar_width: settings.layout.sidebar.width,
             debug_width: settings.layout.debug_panel.width,
+            tools_width: settings.layout.tools_panel.width,
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
@@ -224,7 +248,11 @@ impl AppView {
     }
 
     pub fn debug_open(&self) -> bool {
-        self.debug_open
+        self.side_panel == Some(SidePanel::Debug)
+    }
+
+    pub fn tools_open(&self) -> bool {
+        self.side_panel == Some(SidePanel::Tools)
     }
 
     pub fn shutdown_state(&self) -> ShutdownState {
@@ -253,6 +281,8 @@ impl AppView {
             s.set_host(&snapshot.host_id, &snapshot.name, cx);
             s.set_unsaved(&snapshot, cx);
         });
+        self.tools
+            .update(cx, |t, cx| t.set_tools(&snapshot.tools, cx));
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
         self.chat
@@ -260,9 +290,16 @@ impl AppView {
     }
 
     pub fn set_debug_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.debug_open = open;
+        self.show_side_panel(open.then_some(SidePanel::Debug), cx);
+    }
+
+    fn show_side_panel(&mut self, panel: Option<SidePanel>, cx: &mut Context<Self>) {
+        self.side_panel = panel;
+        let (debug, tools) = (self.debug_open(), self.tools_open());
         self.chat
-            .update(cx, |chat, cx| chat.set_debug_open(open, cx));
+            .update(cx, |chat, cx| chat.set_debug_open(debug, cx));
+        self.sidebar.update(cx, |s, cx| s.set_tools_open(tools, cx));
+        self.tools.update(cx, ToolsPanel::cancel_removal);
         cx.notify();
     }
 
@@ -296,7 +333,12 @@ impl AppView {
     }
 
     fn on_toggle_debug(&mut self, _: &ToggleDebugPanel, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_debug_open(!self.debug_open, cx);
+        self.set_debug_open(!self.debug_open(), cx);
+    }
+
+    fn on_toggle_tools(&mut self, _: &ToggleToolsPanel, _: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.tools_open();
+        self.show_side_panel(open.then_some(SidePanel::Tools), cx);
     }
 
     fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
@@ -322,21 +364,28 @@ impl AppView {
         }
     }
 
-    /// The sidebar's width and, while it is open, the debug panel's: the chosen widths, narrowed
-    /// so the chat keeps the layout's minimum chat width where the window allows. The debug panel
-    /// gets its room first.
-    fn panel_widths(&self, window: &Window) -> (f32, Option<f32>) {
+    /// The sidebar's width and the one of the panel on the right, if one is open: the chosen
+    /// widths, narrowed so the chat keeps the layout's minimum chat width where the window allows.
+    /// The panel on the right gets its room first.
+    fn panel_widths(&self, window: &Window) -> (f32, Option<(SidePanel, f32)>) {
         let l = &self.settings.layout;
         let divider = l.divider_width;
         let window_width = window.viewport_size().width.as_f32();
-        let debug = self.debug_open.then(|| {
+        let side = self.side_panel.map(|panel| {
             let room = window_width - l.sidebar.min_width - 2. * divider;
-            clamp_panel(l, self.debug_width, l.debug_panel.min_width, room)
+            let chosen = match panel {
+                SidePanel::Debug => self.debug_width,
+                SidePanel::Tools => self.tools_width,
+            };
+            (
+                panel,
+                clamp_panel(l, chosen, panel.width(l).min_width, room),
+            )
         });
-        let debug_space = debug.map_or(0., |width| width + divider);
-        let room = window_width - divider - debug_space;
+        let side_space = side.map_or(0., |(_, width)| width + divider);
+        let room = window_width - divider - side_space;
         let sidebar = clamp_panel(l, self.sidebar_width, l.sidebar.min_width, room);
-        (sidebar, debug)
+        (sidebar, side)
     }
 
     fn drag_sidebar(&mut self, pointer_x: f32, window: &Window) {
@@ -347,7 +396,10 @@ impl AppView {
         self.sidebar_width = self.panel_widths(window).0;
     }
 
-    fn drag_debug(&mut self, pointer_x: f32, window: &Window) {
+    fn drag_side_panel(&mut self, pointer_x: f32, window: &Window) {
+        let Some(panel) = self.side_panel else {
+            return;
+        };
         // The mirror image: the panel ends at the window's right edge. It stops where the chat
         // would get too narrow beside the sidebar as it is now.
         let l = &self.settings.layout;
@@ -355,7 +407,11 @@ impl AppView {
         let (sidebar, _) = self.panel_widths(window);
         let room = window_width - sidebar - 2. * l.divider_width;
         let width = window_width - pointer_x - l.divider_width / 2.;
-        self.debug_width = clamp_panel(l, width, l.debug_panel.min_width, room);
+        let width = clamp_panel(l, width, panel.width(l).min_width, room);
+        match panel {
+            SidePanel::Debug => self.debug_width = width,
+            SidePanel::Tools => self.tools_width = width,
+        }
     }
 
     /// A drag handle between two columns. `drag` tells its drags from the other divider's.
@@ -398,7 +454,7 @@ fn clamp_panel(l: &LayoutSettings, width: f32, min: f32, room: f32) -> f32 {
 
 struct SidebarResize;
 
-struct DebugResize;
+struct SidePanelResize;
 
 struct ResizeAffordance;
 
@@ -416,13 +472,14 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (sidebar_width, debug_width) = self.panel_widths(window);
+        let (sidebar_width, side_panel) = self.panel_widths(window);
         let palette = &self.settings.theme.palette;
         div()
             .id("app")
             .key_context("EvyApp")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_toggle_debug))
+            .on_action(cx.listener(Self::on_toggle_tools))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_fit_screen))
@@ -450,11 +507,15 @@ impl Render for AppView {
                 cx,
             ))
             .child(self.chat.clone())
-            .when_some(debug_width, |el, width| {
+            .when_some(side_panel, |el, (panel, width)| {
+                let (divider, view) = match panel {
+                    SidePanel::Debug => ("debug-divider", self.debug.clone().into_any_element()),
+                    SidePanel::Tools => ("tools-divider", self.tools.clone().into_any_element()),
+                };
                 el.child(Self::divider(
-                    "debug-divider",
-                    DebugResize,
-                    Self::drag_debug,
+                    divider,
+                    SidePanelResize,
+                    Self::drag_side_panel,
                     cx,
                 ))
                 .child(
@@ -462,7 +523,7 @@ impl Render for AppView {
                         .w(px(width))
                         .flex_none()
                         .h_full()
-                        .child(self.debug.clone()),
+                        .child(view),
                 )
             })
     }
