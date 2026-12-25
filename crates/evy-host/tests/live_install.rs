@@ -10,8 +10,13 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use evy_contracts::runtime_names::{Feature, RuntimeKind};
+use evy_contracts::version;
 use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::deps::environment::HostEnvironment;
+use evy_host::deps::manager::{ToolManager, WantedUpdate};
 use evy_host::deps::progress::ProgressSink;
+use evy_host::deps::provider::UpdateProgress;
+use evy_host::deps::registry;
 use evy_host::log::LogSink;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
@@ -100,6 +105,41 @@ fn assert_programs(runtime: &dyn RuntimeAdapter, computer: &Path) {
     }
 }
 
+/// Every tool of the host but the model server is at the latest version its makers publish, and an
+/// update to that version changes nothing.
+async fn assert_an_update_changes_nothing(config: &HostConfig) {
+    let owner = HostEnvironment::from_process();
+    let manager = ToolManager::for_host(registry().unwrap(), config, &owner, None).unwrap();
+    let found = manager.look().await.unwrap();
+    assert!(!found.is_empty());
+    for (found, (tool, latest)) in found.into_iter().zip(manager.newest().await) {
+        assert_eq!(found.tool, tool);
+        let latest = latest.unwrap();
+        let current = found
+            .program
+            .unwrap_or_else(|| panic!("{tool} is not there"));
+        let version = current.version.clone().unwrap();
+        assert!(
+            version::at_least(&version, &latest).unwrap(),
+            "{tool} is {version}, and {latest} is out: delete {} to install it again",
+            config.install_home.as_ref().unwrap().display()
+        );
+        let (updating, mut steps) = ProgressSink::channel();
+        let progress = UpdateProgress {
+            updating,
+            going_back: ProgressSink::discard(),
+        };
+        let wanted = WantedUpdate {
+            current: current.clone(),
+            latest,
+        };
+        let changed = manager.update(&wanted, &progress).await;
+        changed.result.unwrap();
+        assert_eq!(steps.try_recv().ok(), None, "{tool}");
+        assert_eq!(changed.now[0].program, Some(current));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs the official installers; CI job: EVY Live install"]
 async fn the_official_installers_leave_both_runtimes_ready() {
@@ -128,6 +168,10 @@ async fn the_official_installers_leave_both_runtimes_ready() {
         started.conn.shutdown(TIMING.short_timeout()).await;
         runtime.stop().await.unwrap();
         guard.assert_none_left().await;
+        // The last runtime's install leaves the tools of both.
+        if Some(&kind) == RuntimeKind::ALL.last() {
+            assert_an_update_changes_nothing(&config).await;
+        }
     }
 }
 

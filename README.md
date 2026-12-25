@@ -36,16 +36,16 @@ EVY uses the Ollama, Pi and Hermes this computer has and installs the ones it la
 
 ### How EVY installs Ollama
 
-EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program on your `PATH` and in the usual places, starts the first one it finds and never updates it. If you set `EVY_OLLAMA`, EVY uses that program and no other, and says so when it is not there. Only when there is none does EVY install it, the way Ollama's makers do:
+EVY uses the Ollama this computer has. A server that already answers is used as it is. Otherwise EVY looks for the program on your `PATH` and in the usual places, and starts the first one it finds. If you set `EVY_OLLAMA`, EVY uses that program and no other, and says so when it is not there. Only when there is none does EVY install it, the way Ollama's makers do:
 
 - **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size and address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
 - **Linux:** EVY runs [one script](config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size and address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
 
-EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY asks again only the next time it starts. The Tools section of the debug panel says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
+EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY asks again only the next time it starts. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
 
 ### How EVY runs Pi and Hermes
 
-EVY runs Pi and Hermes as ordinary programs on this computer. It looks for each program it needs, uses a copy it finds as it is and never updates it. What is missing, it installs with the official installer, at the latest release. No version is pinned.
+EVY runs Pi and Hermes as ordinary programs on this computer. It looks for each program it needs and uses the copy it finds. What is missing, it installs with the official installer, at the latest release. No version is pinned, and EVY [keeps them up to date](#the-tools-panel).
 
 | Program | Where EVY looks, after your `PATH` | When it is missing |
 | --- | --- | --- |
@@ -69,11 +69,21 @@ To choose a copy yourself, set `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` to its pat
 | Close a session EVY no longer needs | 0.0.36 | 1.0.8 |
 | Correct a task while it runs | 0.0.36 | No release yet |
 
-An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a session. One that cannot reopen a chat, such as a Hermes before 0.9.0, does not start, and the status line names the program, its version and the version EVY needs. EVY installs its own copy again once. It never replaces a copy you installed: update it, or remove it so that EVY can install one. The debug panel (⌘D) shows each version found and what EVY uses of it.
+An older copy runs without what it lacks: a Hermes before 1.0.8 never closes a session. One that cannot reopen a chat, such as a Hermes before 0.9.0, does not start, and the status line names the program, its version and the version EVY needs. EVY installs its own copy again once. It does not do that to a copy you installed: update it, in the [Tools panel](#the-tools-panel) or yourself, or remove it so that EVY can install one. The debug panel (⌘D) shows each version found and what EVY uses of it.
 
-**When a new release does not work.** EVY has no older version to go back to. The runtime does not start, and the status line says why. If the cause is not one both runtimes share, the other one still works. Install a version that works yourself, point `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` at it and restart EVY. Node.js and the browser server have no variable: put yours first on your `PATH`.
+**When a new release does not work.** An update that fails its check goes back to the version before it. A release that passes the check and then does not work with EVY stays: the runtime does not start, and the status line says why. If the cause is not one both runtimes share, the other one still works. Install a version that works yourself, point `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` at it and restart EVY. Node.js and the browser server have no variable: put yours first on your `PATH`.
 
 To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
+
+### The Tools panel
+
+**Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes and the browser server: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
+
+- **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, such as your own Ollama. That can ask for an administrator's password.
+- **When.** An update waits until no reply, switch or other install runs. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards, and you can't send messages in between.
+- **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update** or the next time it starts.
+- **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you.
+- **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
 
 ### Start the app
 

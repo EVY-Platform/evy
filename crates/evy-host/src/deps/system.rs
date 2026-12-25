@@ -1,5 +1,5 @@
-//! The `system` provider: a program in its official place on this computer. One that is already
-//! there is used as it is. A missing one is installed the way its makers do it, by the steps of its
+//! The `system` provider: a program on this computer. One that is already there is used, whoever
+//! put it there. A missing one is installed the way its makers do it, by the steps of its
 //! spec (`config/install/<tool>.json`), and then has to pass the spec's check. `update.rs` brings
 //! one that is there up to date, goes back to its earlier version, and removes it.
 
