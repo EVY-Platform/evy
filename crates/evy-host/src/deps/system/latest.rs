@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::InstallSettings;
-use crate::deps::{command, download};
+use crate::deps::command;
+use crate::deps::download::{self, Transport};
 use crate::disk::{blocking, path_text, remove_path};
 
 /// Its strings may also name `{version}`, the release's, and `{platform}`, this computer's.
@@ -29,8 +30,10 @@ pub(super) struct Latest {
     max_bytes: u64,
     /// Unpacks `{archive}` into the folder `{folder}`.
     unpack: Vec<String>,
-    /// The folder the release is in then.
+    /// The folder the release is in then. One that is there already is used when `program` in it is
+    /// the tool, and otherwise left alone.
     to: String,
+    program: String,
     /// The link to the folder of the release in use.
     link: String,
 }
@@ -59,72 +62,101 @@ impl Latest {
         platform.with_context(|| format!("{} has no {processor} archive", self.archive))
     }
 
-    /// Runs the step for `tool`, with its downloads in `work`. `fill_in` fills the values every spec
-    /// may name.
-    pub(super) async fn install(
-        &self,
-        tool: &str,
-        settings: &InstallSettings,
-        work: &Path,
-        env: &[(OsString, OsString)],
-        fill_in: impl Fn(&str) -> Result<String> + Send + Sync,
-    ) -> Result<()> {
-        let index = work.join("index");
-        let index = (self.fetch_text(tool, settings, &self.index, &index)).await?;
+    /// The newest release and its places. Installs nothing.
+    pub(super) async fn newest(&self, site: &Site<'_>) -> Result<Newest> {
+        let index = self.fetch_text(site, &self.index, "index").await?;
         let version = newest_long_term(&index)?;
         let named = [
             ("version", version.as_str()),
             ("platform", self.platform()?),
         ];
-        let filled = |template: &str| fill_in(&fill(template, &named));
+        let filled = |template: &str| (site.fill)(&fill(template, &named));
+        let to = PathBuf::from(filled(&self.to)?);
+        Ok(Newest {
+            program: to.join(&self.program),
+            to,
+            link: filled(&self.link)?.into(),
+            archive: filled(&self.archive)?,
+            sums: filled(&self.sums)?,
+            version,
+        })
+    }
 
-        let url = filled(&self.archive)?;
+    /// Downloads the release, checks it and puts it in its place.
+    pub(super) async fn install(&self, site: &Site<'_>, newest: &Newest) -> Result<()> {
+        let url = &newest.archive;
         let (_, name) = url.rsplit_once('/').context("the archive has no name")?;
-        let sums = filled(&self.sums)?;
-        let sums = (self.fetch_text(tool, settings, &sums, &work.join("sums"))).await?;
+        let sums = self.fetch_text(site, &newest.sums, "sums").await?;
         let published = published_sum(&sums, name)?;
-        let archive = work.join(name);
-        let actual = download::fetch(settings, name, &url, &archive, Some(self.max_bytes)).await?;
+        let archive = site.work.join(name);
+        let actual = self.fetch(site, name, url, &archive).await?;
         ensure!(
             actual.eq_ignore_ascii_case(published),
             "the download of {name} does not match the SHA-256 published beside it (expected \
              {published}, got {actual})"
         );
 
-        let to = PathBuf::from(filled(&self.to)?);
-        let partial = beside(&to);
-        let folder = partial.clone();
-        blocking("preparing the release's folder", move || {
-            remove_path(&folder)?;
-            std::fs::create_dir_all(&folder)
-                .with_context(|| format!("creating {}", folder.display()))
-        })
-        .await?;
+        let unpacked = beside(&newest.to);
+        std::fs::create_dir_all(&unpacked)
+            .with_context(|| format!("creating {}", unpacked.display()))?;
         let values = [
             ("archive", path_text(&archive)?),
-            ("folder", path_text(&partial)?),
+            ("folder", path_text(&unpacked)?),
         ];
         let argv: Vec<String> = (self.unpack.iter())
             .map(|word| fill(word, &values))
             .collect();
-        command::run(settings, &argv, work, env).await?;
-        let link = PathBuf::from(filled(&self.link)?);
-        blocking("putting the release in its place", move || {
-            publish(&partial, &to, &link)
-        })
-        .await
+        if let Err(error) = command::run(site.settings, &argv, site.work, site.env).await {
+            blocking("clearing the release's folder", move || {
+                remove_path(&unpacked)
+            })
+            .await
+            .context(error.to_string())?;
+            return Err(error);
+        }
+        publish(&unpacked, &newest.to, &newest.link)
     }
 
-    async fn fetch_text(
-        &self,
-        tool: &str,
-        settings: &InstallSettings,
-        url: &str,
-        to: &Path,
-    ) -> Result<String> {
-        download::fetch(settings, tool, url, to, Some(self.max_bytes)).await?;
-        let text = tokio::fs::read_to_string(to).await;
+    async fn fetch(&self, site: &Site<'_>, name: &str, url: &str, to: &Path) -> Result<String> {
+        let limit = Some(self.max_bytes);
+        download::fetch(site.transport, site.settings, name, url, to, limit).await
+    }
+
+    async fn fetch_text(&self, site: &Site<'_>, url: &str, name: &str) -> Result<String> {
+        let to = site.work.join(name);
+        self.fetch(site, site.tool, url, &to).await?;
+        let text = tokio::fs::read_to_string(&to).await;
         text.with_context(|| format!("reading what {url} gave"))
+    }
+}
+
+/// Where and with what the step runs.
+pub(super) struct Site<'a> {
+    pub(super) tool: &'a str,
+    pub(super) transport: Transport,
+    pub(super) settings: &'a InstallSettings,
+    /// The folder of the running install.
+    pub(super) work: &'a Path,
+    pub(super) env: &'a [(OsString, OsString)],
+    /// Puts the values of the tool's place into a string of the spec.
+    pub(super) fill: &'a (dyn Fn(&str) -> Result<String> + Send + Sync),
+}
+
+/// The newest long-term release and where it belongs.
+pub(super) struct Newest {
+    pub(super) version: String,
+    /// The tool, when the release is there already.
+    pub(super) program: PathBuf,
+    to: PathBuf,
+    link: PathBuf,
+    archive: String,
+    sums: String,
+}
+
+impl Newest {
+    /// Uses the release that is there.
+    pub(super) fn link(&self) -> Result<()> {
+        point(&self.link, &self.to)
     }
 }
 
@@ -149,20 +181,27 @@ fn published_sum<'a>(sums: &'a str, name: &str) -> Result<&'a str> {
         .with_context(|| format!("no SHA-256 is published for {name}"))
 }
 
-/// Where `path` is prepared: in the same folder, so that one rename puts it in its place.
+/// Where `path` is prepared: in the same folder, so that one rename puts it in its place, and under a
+/// name nothing else has.
 fn beside(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".partial");
+    name.push(format!(".{}", uuid::Uuid::new_v4().simple()));
     PathBuf::from(name)
 }
 
-/// Moves the unpacked release to `to` and points `link` at it. Until the last rename the link leads
-/// to the release that was in use before.
-fn publish(partial: &Path, to: &Path, link: &Path) -> Result<()> {
-    remove_path(to)?;
-    std::fs::rename(partial, to).with_context(|| format!("moving it to {}", to.display()))?;
+/// Moves the `unpacked` release to `to` and points `link` at it. A folder that is there already may be
+/// the owner's: the release then keeps its own.
+fn publish(unpacked: &Path, to: &Path, link: &Path) -> Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return point(link, unpacked);
+    }
+    std::fs::rename(unpacked, to).with_context(|| format!("moving it to {}", to.display()))?;
+    point(link, to)
+}
+
+/// Until the rename the link leads to the release that was in use before.
+fn point(link: &Path, to: &Path) -> Result<()> {
     let new_link = beside(link);
-    remove_path(&new_link)?;
     std::os::unix::fs::symlink(to, &new_link)
         .and_then(|()| std::fs::rename(&new_link, link))
         .with_context(|| format!("linking {}", link.display()))

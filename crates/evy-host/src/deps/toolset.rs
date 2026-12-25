@@ -9,19 +9,16 @@ use evy_contracts::fill;
 
 use super::Registry;
 use super::environment::HostEnvironment;
-use super::installs::{FailedInstall, Installs, Look, MESSAGES};
+use super::installs::{FailedInstall, InstallLock, Installs, Look, MESSAGES};
 use super::progress::ProgressSink;
 use super::provider::Resolved;
-use super::system::home;
 use crate::config::HostConfig;
-use crate::disk::lock;
 
 /// A tool and what it needs. Kept between starts, since it remembers how long to wait after a failed
 /// install.
 #[derive(Debug)]
 pub struct Toolset {
-    /// Held during an install. All of the owner's hosts share it, as they share the programs.
-    lock: PathBuf,
+    lock: InstallLock,
     /// Every tool after those it needs, so the tool itself is the last.
     members: Vec<Member>,
 }
@@ -110,9 +107,8 @@ impl Toolset {
                 })
             })
             .collect::<Result<_>>()?;
-        let home = home(config.install_home.as_deref(), owner)?;
         Ok(Toolset {
-            lock: fill(registry.lock()?, &[("home", &home)]).into(),
+            lock: registry.install_lock(config, owner)?,
             members,
         })
     }
@@ -120,8 +116,14 @@ impl Toolset {
     /// The tool and what it needs, installed where they were missing.
     pub async fn ensure(&mut self, progress: &ProgressSink) -> Result<Programs, FailedEnsure> {
         let mut programs = Programs::default();
+        let held = self.lock.hold(progress).await;
+        let _held = held.map_err(|error| FailedEnsure {
+            message: format!("{error:#}"),
+            error,
+            programs: Programs::default(),
+        })?;
         for member in &mut self.members {
-            match member.ensure(&self.lock, &programs, progress).await {
+            match member.ensure(&programs, progress).await {
                 Ok(program) => programs.0.push(program),
                 Err(FailedInstall {
                     error,
@@ -140,8 +142,10 @@ impl Toolset {
         Ok(programs)
     }
 
-    /// The tool and what it needs where they are now. Installs nothing, so a missing one is an error.
+    /// The tool and what it needs where they are now, once no host installs anything. Installs
+    /// nothing itself, so a missing one is an error.
     pub async fn locate(&mut self) -> Result<Programs> {
+        let _held = self.lock.hold(&ProgressSink::discard()).await?;
         let mut programs = Programs::default();
         for member in &mut self.members {
             let needs = member.needs(&programs)?;
@@ -158,7 +162,7 @@ impl Toolset {
     /// installed: what the tool needs stays.
     pub async fn condemn(&self, program: &Resolved) -> Result<()> {
         let tool = self.members.last().context("a toolset has its tool")?;
-        let _held = hold(&self.lock).await?;
+        let _held = self.lock.hold(&ProgressSink::discard()).await?;
         tool.installs.condemn(program).await
     }
 }
@@ -173,16 +177,10 @@ impl Member {
 
     async fn ensure(
         &mut self,
-        lock: &Path,
         programs: &Programs,
         progress: &ProgressSink,
     ) -> Result<Resolved, FailedInstall> {
         let needs = self.needs(programs).map_err(unrepaired)?;
-        if let Some(found) = self.look(&needs).await? {
-            return Ok(found);
-        }
-        let _held = hold(lock).await.map_err(unrepaired)?;
-        // Another host may have installed it while this one waited.
         if let Some(found) = self.look(&needs).await? {
             return Ok(found);
         }
@@ -215,13 +213,6 @@ fn unrepaired(error: anyhow::Error) -> FailedInstall {
         error,
         placed: None,
     }
-}
-
-async fn hold(file: &Path) -> Result<std::fs::File> {
-    let folder = file.parent().context("the lock is in no folder")?;
-    (tokio::fs::create_dir_all(folder).await)
-        .with_context(|| format!("creating {}", folder.display()))?;
-    lock(file).await
 }
 
 #[cfg(test)]

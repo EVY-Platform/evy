@@ -10,6 +10,7 @@ use crate::deps::installs::{Installs, Look};
 use crate::store::Store;
 
 const CONTEXT: &str = "OLLAMA_CONTEXT_LENGTH";
+const HOST: &str = "OLLAMA_HOST";
 
 async fn failed(tool: &SystemTool) -> anyhow::Error {
     tool.install(&[], &ProgressSink::discard())
@@ -29,9 +30,9 @@ fn refusal(error: &anyhow::Error) -> &Refused {
 async fn ollama_is_found_before_anything_is_installed() {
     for os in Os::ALL {
         let computer = Computer::new(os).await;
-        let listed = computer.put_file("usr/local/bin/ollama");
-        let on_path = computer.put_file("path/ollama");
-        let named = computer.put_file("named/my-ollama");
+        let listed = computer.put_program("usr/local/bin/ollama");
+        let on_path = computer.put_program("path/ollama");
+        let named = computer.put_program("named/my-ollama");
         // A folder with the program's name is not the program.
         std::fs::create_dir_all(computer.path("folder/ollama")).unwrap();
         let search_path = ["missing", "folder", "path"].map(|dir| computer.path(dir));
@@ -58,7 +59,7 @@ async fn ollama_is_found_before_anything_is_installed() {
 async fn ollama_is_found_inside_the_mac_app() {
     let computer = Computer::new(Os::Macos).await;
     assert_eq!(located(&computer.tool()).await, None);
-    let program = computer.put_file(&FX.mac_app);
+    let program = computer.put_program(&FX.mac_app);
     assert_eq!(located(&computer.tool()).await.unwrap().program, program);
 }
 
@@ -79,14 +80,18 @@ async fn a_missing_ollama_is_installed_from_the_official_source() {
                 let checked = computer.calls().remove(1);
                 assert!(checked.contains(&FX.signature["required"]), "{checked}");
             }
-            // The script given to `pkexec`, which gets that address.
+            // The words given to `pkexec`: no file but the shell, whose script has that address.
             Os::Linux => {
                 assert_eq!(text, SCRIPTS[0].1);
-                let [call] = &computer.calls()[..] else {
-                    panic!("{:?}", computer.calls());
-                };
-                assert!(call.contains("/work/evy-install-ollama http"), "{call}");
-                assert!(call.contains("/install.sh "), "{call}");
+                let calls = computer.calls().join("\n");
+                assert!(
+                    calls.starts_with("pkexec /bin/sh -c #!/bin/sh\n"),
+                    "{calls}"
+                );
+                let script_ends = " evy-install-ollama http";
+                assert_eq!(calls.matches(script_ends).count(), 1, "{calls}");
+                let work = computer.path("work").display().to_string();
+                assert!(!calls.contains(&work), "{calls}");
             }
         }
         let shown: Vec<String> = std::iter::from_fn(|| steps.try_recv().ok()).collect();
@@ -175,7 +180,7 @@ async fn an_account_that_may_not_write_to_applications_is_asked_for_a_password()
 }
 
 #[tokio::test]
-async fn an_ollama_evy_installs_serves_the_configured_context() {
+async fn an_ollama_evy_installs_serves_the_configured_context_at_the_configured_address() {
     for os in Os::ALL {
         let computer = Computer::new(os).await;
         computer
@@ -187,12 +192,14 @@ async fn an_ollama_evy_installs_serves_the_configured_context() {
         let at = |text: &str| calls.iter().position(|call| call.contains(text));
         match os {
             Os::Macos => {
-                let set = at(&format!("launchctl setenv {CONTEXT} {}", FX.context));
-                assert!(set.is_some() && set < at("open "), "{calls:?}");
+                for (name, value) in [(CONTEXT, &FX.context), (HOST, &FX.host)] {
+                    let set = at(&format!("launchctl setenv {name} {value}"));
+                    assert!(set.is_some() && set < at("open "), "{calls:?}");
+                }
             }
             Os::Linux => {
-                let given = format!("ollama.service.d {CONTEXT}={}", FX.context);
-                assert!(at(&given).is_some(), "{calls:?}");
+                let given = format!(" {CONTEXT}={} {HOST}={}", FX.context, FX.host);
+                assert!(calls.last().unwrap().ends_with(&given), "{calls:?}");
             }
         }
     }
@@ -241,17 +248,14 @@ async fn linux_without_a_password_prompt_fails_with_the_command_shown() {
         } else {
             std::fs::remove_file(computer.path("usr/bin/pkexec")).unwrap();
         }
-        let error = failed(&computer.tool()).await;
-        let script = computer.path("work/evy-install-ollama");
-        let command = format!("sudo {} http", script.display());
-        assert!(error.to_string().contains(&command), "{error}");
-        assert!(
-            error
-                .to_string()
-                .ends_with(&format!("{CONTEXT}={}", FX.context))
-        );
-        // It is still there for me to run.
-        assert_eq!(std::fs::read_to_string(&script).unwrap(), SCRIPTS[0].1);
+        let error = failed(&computer.tool()).await.to_string();
+        // What I paste holds the script itself, and names no file that could be exchanged.
+        let quoted = SCRIPTS[0].1.replace('\'', "'\\''");
+        let command = format!("sudo /bin/sh -c '{quoted}' evy-install-ollama http");
+        assert!(error.contains(&command), "{error}");
+        let end = format!(" {CONTEXT}={} {HOST}={}", FX.context, FX.host);
+        assert!(error.ends_with(&end), "{error}");
+        assert!(!computer.path("work").exists());
     }
 }
 
@@ -280,19 +284,49 @@ async fn evy_remembers_which_programs_it_installed() {
     assert_eq!(open().installed_program("ollama").unwrap(), None);
     open().remember_program(installed.clone()).unwrap();
 
-    // After a restart it is found like any other program, and is still EVY's.
-    let found = located(&tool).await.unwrap();
-    assert_eq!(found.source, Source::Found);
+    // After a restart it is still EVY's, whatever a look at a server leaves out.
+    let again = computer.tool();
+    let found = located(&again).await.unwrap();
+    assert_eq!(
+        (found.source, &found.version),
+        (Source::InstalledByEvy, &None)
+    );
     assert_eq!(open().remember_program(found).unwrap(), installed);
     assert_eq!(open().installed_program("ollama").unwrap(), Some(installed));
 
-    // One in another place is not.
-    let other = computer.put_file("mine/ollama");
+    // Another one in its place is the owner's.
+    let theirs = computer.put_program(&FX.mac_app);
+    let found = located(&again).await.unwrap();
+    assert_eq!((found.source, &found.program), (Source::Found, &theirs));
+    let saved = open().remember_program(found.clone()).unwrap();
+    assert_eq!(saved.source, Source::Found);
+    let error = again.condemn(&found).await.unwrap_err().to_string();
+    assert!(error.contains("was replaced"), "{error}");
+    assert!(theirs.exists());
+
+    // And so is one in another place.
+    let other = computer.put_program("mine/ollama");
     let renamed = computer.tool_with(Some(other.clone()), Vec::new(), quick());
     let found = located(&renamed).await.unwrap();
     let saved = open().remember_program(found).unwrap();
     assert_eq!((saved.source, saved.program), (Source::Found, other));
     assert_eq!(saved.version, None, "the version was the other program's");
+}
+
+/// A bundle without its server is no reason to move another one into it.
+#[tokio::test]
+async fn an_app_evy_did_not_install_is_never_installed_over() {
+    let computer = Computer::new(Os::Macos).await;
+    let theirs = computer.put_program("Applications/Ollama.app/Contents/MacOS/Ollama");
+    for _ in 0..2 {
+        let error = failed(&computer.tool()).await.to_string();
+        let app = computer.path("Applications/Ollama.app");
+        assert!(error.starts_with(app.to_str().unwrap()), "{error}");
+        assert!(error.contains("not complete"), "{error}");
+    }
+    assert!(theirs.exists());
+    assert_eq!(computer.calls(), [""; 0]);
+    assert!(computer.site.asked.lock().unwrap().is_empty());
 }
 
 /// The Mac app replaces itself with an update as it first opens, and its server stops meanwhile.
@@ -315,6 +349,8 @@ async fn a_server_that_never_answers_fails_the_install() {
     let error = failed(&computer.tool_with(None, Vec::new(), settings)).await;
     assert_eq!(error.to_string(), "it did not start");
     assert!(format!("{error:#}").contains("503"), "{error:#}");
+    let placed = located(&computer.tool()).await.unwrap();
+    assert_eq!(placed.source, Source::InstalledByEvy);
 }
 
 #[tokio::test]
@@ -338,6 +374,12 @@ fn a_spec_that_cannot_work_is_refused() {
             "[]",
             "linux has no lookup",
         ),
+        (
+            r#"["{root}/usr/local/bin/ollama"]"#,
+            "[]",
+            "linux has no destinations",
+        ),
+        (r#""{script}""#, r#""true""#, "or neither"),
     ] {
         let edited = text.replace(from, to);
         assert_ne!(edited, text);
@@ -346,10 +388,9 @@ fn a_spec_that_cannot_work_is_refused() {
     }
 }
 
-/// `evy-install-ollama` with stand-ins for everything it would change on the computer.
+/// The Linux script, started as `pkexec` starts it, with stand-ins for everything it would change on
+/// the computer.
 async fn run_script(computer: &Computer) -> std::process::Output {
-    let script = computer.put_file("evy-install-ollama");
-    write_atomic_executable(&script, SCRIPTS[0].1.as_bytes()).unwrap();
     let bin = computer.path("bin");
     for name in &FX.script.borrowed {
         let real = std::env::split_paths(&environment::search_path())
@@ -358,19 +399,32 @@ async fn run_script(computer: &Computer) -> std::process::Output {
             .unwrap();
         std::os::unix::fs::symlink(real, bin.join(name)).unwrap();
     }
-    let argv = [
-        path_text(&script).unwrap(),
-        "the installer",
-        path_text(&computer.path("settings")).unwrap(),
-        &format!("{CONTEXT}={}", FX.context),
-    ]
-    .map(str::to_owned);
+    let root = computer.path("");
+    let given = [("root", path_text(&root).unwrap().trim_end_matches('/'))];
+    let shell = ["/bin/sh", "-c", SCRIPTS[0].1, "evy-install-ollama"].map(str::to_owned);
+    let variables = [
+        format!("{CONTEXT}={}", FX.context),
+        format!("{HOST}={}", FX.host),
+    ];
+    let argv: Vec<String> = (shell.into_iter())
+        .chain(FX.script.arguments.iter().map(|word| fill(word, &given)))
+        .chain(variables)
+        .collect();
     let env = [
         ("PATH".into(), bin.into_os_string()),
-        ("INSTALLER".into(), "the installer".into()),
+        ("INSTALLER".into(), FX.script.arguments[0].clone().into()),
     ];
-    let limit = quick().check_timeout;
-    (command::output(&quick(), &argv, &computer.path(""), &env, limit).await).unwrap()
+    let settings = quick();
+    let limit = settings.check_timeout;
+    (command::output(&settings, &argv, &root, &env, limit).await).unwrap()
+}
+
+/// What the script ran, besides the limits it runs it under.
+fn ran(computer: &Computer) -> Vec<String> {
+    let limits = ["timeout ", "flock "];
+    let mut calls = computer.calls();
+    calls.retain(|call| !limits.iter().any(|limit| call.starts_with(limit)));
+    calls
 }
 
 async fn script_computer(without: &[&str], installer: &str) -> Computer {
@@ -392,7 +446,7 @@ async fn the_linux_script_sets_the_context_before_the_service_starts() {
     assert!(ended.status.success(), "{}", command::said(&ended));
     let seen = std::fs::read_to_string(computer.path("seen")).unwrap();
     assert_eq!(seen, FX.script.conf, "written before the installer ran");
-    let calls = computer.calls();
+    let calls = ran(&computer);
     let names: Vec<&str> = (calls.iter())
         .filter_map(|call| call.split(' ').next())
         .collect();
@@ -401,6 +455,40 @@ async fn the_linux_script_sets_the_context_before_the_service_starts() {
     assert_eq!(names, order, "{calls:?}");
     assert!(calls[2].ends_with(":/usr/local/bin"), "{}", calls[2]);
     assert_eq!(calls[4], "systemctl restart ollama");
+    let download = &FX.script.download;
+    assert!(calls[0].starts_with(download.as_str()), "{}", calls[0]);
+}
+
+/// Each command gets what is left of one limit, and only one install runs at a time.
+#[tokio::test]
+async fn the_linux_script_bounds_all_it_runs_and_runs_alone() {
+    let computer = script_computer(&["apt-get"], &FX.script.installer).await;
+    let ended = run_script(&computer).await;
+    assert!(ended.status.success(), "{}", command::said(&ended));
+    let calls = computer.calls();
+    assert_eq!(calls[0], "flock -n 9");
+    let limit: u64 = FX.script.arguments[3].parse().unwrap();
+    let grace = &FX.script.arguments[4];
+    let limited: Vec<&String> = (calls.iter())
+        .filter(|call| call.starts_with("timeout "))
+        .collect();
+    assert_eq!(limited.len(), 4, "{calls:?}");
+    for call in limited {
+        let words: Vec<&str> = call.split(' ').collect();
+        assert_eq!(words[1..3], ["-k", grace], "{call}");
+        let left: u64 = words[3].parse().unwrap();
+        assert!((1..=limit).contains(&left), "{call}");
+    }
+
+    let locked = script_computer(&[], &FX.script.installer).await;
+    locked.put_tool("bin/flock", "exit 1");
+    let unlimited = script_computer(&["timeout"], &FX.script.installer).await;
+    for (computer, says) in [(locked, "still running"), (unlimited, "timeout is missing")] {
+        let ended = run_script(&computer).await;
+        assert_eq!(ended.status.code(), Some(1));
+        assert!(command::said(&ended).contains(says));
+        assert_eq!(ran(&computer), [""; 0]);
+    }
 }
 
 #[tokio::test]
@@ -408,14 +496,14 @@ async fn the_linux_script_installs_a_missing_zstd_first() {
     let computer = script_computer(&["zstd"], &FX.script.installer).await;
     let ended = run_script(&computer).await;
     assert!(ended.status.success(), "{}", command::said(&ended));
-    let calls = computer.calls();
+    let calls = ran(&computer);
     assert_eq!(calls[..2], ["apt-get update", "apt-get install -y zstd"]);
 
     let computer = script_computer(&["zstd", "apt-get"], &FX.script.installer).await;
     let ended = run_script(&computer).await;
     assert_eq!(ended.status.code(), Some(1));
     assert!(command::said(&ended).contains("zstd is missing"));
-    assert_eq!(computer.calls(), [""; 0]);
+    assert_eq!(ran(&computer), [""; 0]);
 }
 
 /// `pkexec` ends with these codes itself when nothing ran.
@@ -424,6 +512,6 @@ async fn a_failure_in_the_linux_script_is_no_refused_password() {
     for code in [126, 127] {
         let computer = script_computer(&[], &format!("exit {code}")).await;
         assert_eq!(run_script(&computer).await.status.code(), Some(1));
-        assert!(!computer.calls().iter().any(|c| c.contains("systemctl")));
+        assert!(!ran(&computer).iter().any(|c| c.contains("systemctl")));
     }
 }

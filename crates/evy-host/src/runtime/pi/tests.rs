@@ -539,6 +539,7 @@ async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {
     let tmp = tempfile::tempdir().unwrap();
     let a = launching_fake(tmp.path(), &FX.launch.bare_program);
     fake_home::put_pi_acp_version(a.programs.home(), "0.0.8");
+    fake_home::installed_by_evy(&config_in(tmp.path()), PI_ACP, "0.0.8");
     let there = |place: &str| a.programs.home().join(place).exists();
     let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
     let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;

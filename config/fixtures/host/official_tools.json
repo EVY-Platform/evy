@@ -21,7 +21,7 @@
       "for name; do :; done",
       "package=$4/lib/node_modules/$name",
       "mkdir -p \"$package/dist\" \"$4/bin\"",
-      "echo '{\"version\":\"0.0.36\"}' > \"$package/package.json\"",
+      "echo \"{\\\"name\\\":\\\"$name\\\",\\\"version\\\":\\\"0.0.36\\\"}\" > \"$package/package.json\"",
       "printf '#!/bin/sh\\necho 1.17.0\\n' > \"$package/dist/index.js\"",
       "chmod +x \"$package/dist/index.js\"",
       "ln -s \"../lib/node_modules/$name/dist/index.js\" \"$4/bin/$name\""
@@ -49,7 +49,7 @@
   "step_limit_ms": 3000,
   "check_settle_ms": 100,
   "npm_flags": "--ignore-scripts --no-audit --no-fund",
-  "hermes_flags": "--skip-setup --skip-browser --skip-computer-use --no-gateway-service",
+  "hermes_flags": "--skip-setup --skip-browser --skip-computer-use --no-gateway-service --dir {home}/.hermes/hermes-agent --hermes-home {home}/.local/share/evy-hermes",
   "git": "#!/bin/sh\necho git version 2.55.0\n",
   "owner": {
     "GITHUB_TOKEN": "secret",

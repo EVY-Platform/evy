@@ -19,6 +19,8 @@ use serde::Deserialize;
 use super::*;
 use crate::config::Settings;
 use crate::config::timing::millis;
+use crate::deps::download::Transport;
+use crate::disk::write_atomic_executable;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +30,7 @@ pub(super) struct Fixture {
     downloads: PerOs<String>,
     pub(super) version: String,
     pub(super) context: String,
+    pub(super) host: String,
     pub(super) mac_app: String,
     #[serde(rename = "server_poll_ms", deserialize_with = "millis")]
     server_poll: Duration,
@@ -52,6 +55,10 @@ pub(super) struct Script {
     pub(super) borrowed: Vec<String>,
     pub(super) tools: BTreeMap<String, String>,
     pub(super) installer: String,
+    /// All but the variables of the service.
+    pub(super) arguments: Vec<String>,
+    /// How `curl` has to be called.
+    pub(super) download: String,
     pub(super) conf: String,
 }
 
@@ -149,10 +156,10 @@ impl Computer {
         write_atomic_executable(&file, script.as_bytes()).unwrap();
     }
 
-    pub(super) fn put_file(&self, path: &str) -> PathBuf {
+    /// A program that does nothing.
+    pub(super) fn put_program(&self, path: &str) -> PathBuf {
         let file = self.path(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "").unwrap();
+        write_atomic_executable(&file, b"").unwrap();
         file
     }
 
@@ -204,6 +211,11 @@ impl Computer {
                 ("server", self.server.as_str()),
                 ("version_path", evy_contracts::OLLAMA.paths.version),
                 ("context", &FX.context),
+                ("host", &FX.host),
+                (
+                    "host_variable",
+                    Settings::defaults().model().host_variable(),
+                ),
                 (
                     "context_variable",
                     Settings::defaults().model().context_variable(),
@@ -214,8 +226,9 @@ impl Computer {
             settings,
             host: HostEnvironment::from_vars([("PATH".into(), environment::search_path())]),
         };
-        let spec = Arc::new(SystemSpec::parse(&text).unwrap());
-        SystemTool::new(OLLAMA, spec, place)
+        let mut spec = SystemSpec::parse(&text).unwrap();
+        spec.transport = Transport::Plain;
+        SystemTool::new(OLLAMA, Arc::new(spec), place)
     }
 
     /// Ollama on this computer, found nowhere but in the spec's own places.

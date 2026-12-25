@@ -4,6 +4,10 @@
   "missing": "{tool} is not installed yet",
   "too_old": "{tool} at {program} is version {version}, and EVY needs {needed} or later",
   "owners": "{unfit}. EVY did not install {program}, so it does not replace it. Update it, or remove it so that EVY can install its own",
+  "occupied": "{place} is already there, and EVY neither put it there nor can use it ({reason}). Repair it, or remove it so that EVY can install its own",
+  "incomplete": "the installed program is not complete",
+  "replaced": "{program} was replaced since EVY installed it, so EVY does not remove it",
+  "waiting": "waiting for another EVY on this computer to finish installing",
   "failed": "{tool} could not be installed: {reason}. {next}",
   "retried": "EVY can try again in {minutes}.",
   "stopped": "EVY will ask again the next time it starts."

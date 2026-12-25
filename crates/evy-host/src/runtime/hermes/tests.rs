@@ -808,6 +808,7 @@ async fn a_condemned_hermes_stays_and_counts_as_missing() {
     let settings = crate::config::Settings::defaults;
     let a = hosted(tmp.path(), settings());
     seeded(&a, "", "");
+    fake_home::installed_by_evy(&config_in(tmp.path()), HERMES, &HOME.versions[HERMES]);
     a.prepare(&ProgressSink::discard()).await.unwrap();
     a.condemn_install().await.unwrap();
     let home = a.programs.home();

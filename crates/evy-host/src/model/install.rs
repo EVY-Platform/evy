@@ -8,11 +8,19 @@ use tokio::sync::watch;
 
 use crate::api::{ModelState, ModelStatus};
 use crate::config::Component;
-use crate::deps::installs::{Installs, Look};
+use crate::deps::installs::{InstallLock, Installs, Look};
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
 use crate::store::Store;
+
+/// Shows each step of an install in `status`.
+pub(super) fn installing(status: &watch::Sender<ModelStatus>) -> ProgressSink {
+    let shown = status.clone();
+    ProgressSink::new(move |step| {
+        shown.send_modify(|s| s.state = ModelState::Installing { step });
+    })
+}
 
 /// The tool that is the model server, and what EVY remembers of it.
 #[derive(Clone, Debug)]
@@ -20,6 +28,8 @@ pub(super) struct ServerTool {
     /// Its name in `config/dependencies.json`.
     pub(super) name: &'static str,
     pub(super) installs: Installs,
+    /// Held while the program is looked for and installed.
+    pub(super) lock: InstallLock,
     pub(super) store: Arc<Store>,
 }
 
@@ -28,7 +38,7 @@ impl ServerTool {
     /// is the `ModelState::Failed` text.
     pub(super) async fn program(
         &mut self,
-        status: &watch::Sender<ModelStatus>,
+        progress: &ProgressSink,
         log: &LogSink,
     ) -> Result<Resolved, String> {
         let looked = self.installs.look(&[]).await;
@@ -37,15 +47,11 @@ impl ServerTool {
             Look::Held(message) => return Err(message),
             Look::Missing => {}
         }
-        let shown = status.clone();
-        let progress = ProgressSink::new(move |step| {
-            shown.send_modify(|s| s.state = ModelState::Installing { step });
-        });
         log.info(
             Component::Model,
             format!("{} is not on this computer; installing it", self.name),
         );
-        match self.installs.install(&[], &progress).await {
+        match self.installs.install(&[], progress).await {
             Ok(installed) => Ok(installed),
             Err(failed) => {
                 log.warn(

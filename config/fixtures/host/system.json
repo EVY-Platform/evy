@@ -7,19 +7,20 @@
   },
   "version": "0.40.25",
   "context": "65536",
+  "host": "127.0.0.1:12345",
   "mac_app": "Applications/Ollama.app/Contents/Resources/ollama",
   "server_poll_ms": 10,
   "server_settle_ms": 150,
   "tools": {
     "macos": {
-      "usr/bin/ditto": "mkdir -p \"$4/Ollama.app/Contents/Resources\" && cp \"$3\" \"$4/Ollama.app/Contents/Resources/ollama\"",
+      "usr/bin/ditto": "mkdir -p \"$4/Ollama.app/Contents/Resources\" && cp \"$3\" \"$4/Ollama.app/Contents/Resources/ollama\" && chmod +x \"$4/Ollama.app/Contents/Resources/ollama\"",
       "usr/bin/codesign": "exit 0",
       "bin/mv": "exec mv \"$@\"",
       "bin/launchctl": "exit 0",
       "usr/bin/open": "touch '{root}/up'"
     },
     "linux": {
-      "usr/bin/pkexec": "mkdir -p '{root}/usr/local/bin' && cp \"$1\" '{root}/usr/local/bin/ollama' && touch '{root}/up'"
+      "usr/bin/pkexec": "mkdir -p '{root}/usr/local/bin' && printf '%s' \"$3\" > '{root}/usr/local/bin/ollama' && chmod +x '{root}/usr/local/bin/ollama' && touch '{root}/up'"
     }
   },
   "steps": {
@@ -29,11 +30,11 @@
       "checking its signature",
       "moving it to Applications",
       "setting its context size",
+      "setting its address",
       "opening it",
       "waiting for it to start"
     ],
     "linux": [
-      "preparing",
       "installing, once an administrator's password is entered",
       "waiting for it to start"
     ]
@@ -53,17 +54,21 @@
   "pkexec": {
     "closed": "echo 'Error executing command as another user: Request dismissed' >&2; exit 126",
     "unavailable": "echo 'Error getting authority' >&2; exit 127",
-    "reads_input": "cat > '{root}/input'; touch '{root}/up'; mkdir -p '{root}/usr/local/bin'; touch '{root}/usr/local/bin/ollama'"
+    "reads_input": "cat > '{root}/input'; touch '{root}/up'; mkdir -p '{root}/usr/local/bin'; touch '{root}/usr/local/bin/ollama'; chmod +x '{root}/usr/local/bin/ollama'"
   },
   "script": {
-    "borrowed": ["sh", "mktemp", "rm", "mkdir", "cp", "cat"],
+    "borrowed": ["sh", "mktemp", "rm", "mkdir", "cp", "cat", "date"],
     "tools": {
       "zstd": "exit 0",
-      "curl": "for last; do :; done; [ \"$5\" = \"--output\" ] && [ \"$last\" = \"$INSTALLER\" ] && cp '{root}/installer' \"$6\"",
+      "curl": "while [ $# -gt 1 ]; do [ \"$1\" != \"--output\" ] || to=$2; shift; done; [ \"$1\" = \"$INSTALLER\" ] && cp '{root}/installer' \"$to\"",
+      "timeout": "shift 3; exec \"$@\"",
+      "flock": "exit 0",
       "systemctl": "exit 0",
       "apt-get": "exit 0"
     },
     "installer": "echo \"installer $PATH\" >> '{root}/calls'; cat '{root}/settings/evy.conf' > '{root}/seen'",
-    "conf": "[Service]\nEnvironment=\"OLLAMA_CONTEXT_LENGTH=65536\"\n"
+    "arguments": ["the installer", "{root}/settings", "{root}/lock", "1500", "30", "4194304", "300"],
+    "download": "curl --proto =https --proto-redir =https --max-filesize 4194304 --max-time 300 ",
+    "conf": "[Service]\nEnvironment=\"OLLAMA_CONTEXT_LENGTH=65536\"\nEnvironment=\"OLLAMA_HOST=127.0.0.1:12345\"\n"
   }
 }

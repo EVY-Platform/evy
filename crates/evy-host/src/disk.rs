@@ -1,7 +1,7 @@
 //! Changes to files and folders whose failure has one meaning for every caller: writing a file all
 //! or nothing, making a folder's names durable, removing what may be gone, and holding a lock file.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -83,17 +83,33 @@ fn make_writable(dir: &Path) {
 pub(crate) async fn lock(path: &Path) -> Result<File> {
     let path = path.to_path_buf();
     blocking("waiting for a lock", move || {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
+        let file = lock_file(&path)?;
         file.lock()
             .with_context(|| format!("locking {}", path.display()))?;
         Ok(file)
     })
     .await
+}
+
+/// Holds the lock file `path` until dropped, unless there is another holder.
+pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
+    let file = lock_file(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
+}
+
+fn lock_file(path: &Path) -> Result<File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
 }
 
 pub(crate) fn path_text(path: &Path) -> Result<&str> {

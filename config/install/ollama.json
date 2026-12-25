@@ -8,6 +8,7 @@
         "{root}/opt/homebrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{root}/Applications/Ollama.app"],
       "steps": [
         {
           "name": "downloading",
@@ -48,6 +49,11 @@
           "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{context_variable}", "{context}"] } }
         },
         {
+          "name": "setting its address",
+          "failure": "its address could not be set",
+          "do": { "run": { "command": ["{root}/bin/launchctl", "setenv", "{host_variable}", "{host}"] } }
+        },
+        {
           "name": "opening it",
           "failure": "it could not be opened",
           "do": { "run": { "command": ["{root}/usr/bin/open", "-a", "{root}/Applications/Ollama.app", "--args", "hidden"] } }
@@ -56,23 +62,24 @@
     },
     "linux": {
       "lookup": ["{root}/usr/local/bin", "{root}/usr/bin"],
+      "destinations": ["{root}/usr/local/bin/ollama"],
       "steps": [
-        {
-          "name": "preparing",
-          "failure": "its installer could not be written",
-          "do": { "write": { "script": "config/install/evy-install-ollama.sh", "to": "{work}/evy-install-ollama" } }
-        },
         {
           "name": "installing, once an administrator's password is entered",
           "failure": "its installer failed",
           "do": {
             "run": {
               "command": [
-                "{work}/evy-install-ollama",
+                "/bin/sh", "-c", "{script}", "evy-install-ollama",
                 "https://ollama.com/install.sh",
                 "{root}/etc/systemd/system/ollama.service.d",
-                "{context_variable}={context}"
+                "/run/evy-install-ollama.lock",
+                "1500", "30",
+                "4194304", "300",
+                "{context_variable}={context}",
+                "{host_variable}={host}"
               ],
+              "script": "config/install/evy-install-ollama.sh",
               "admin": "always"
             }
           }

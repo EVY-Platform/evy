@@ -18,6 +18,7 @@ use super::*;
 use crate::config::timing::millis;
 use crate::config::{Environment, Settings};
 use crate::deps::DEPENDENCIES_JSON;
+use crate::deps::download::Transport;
 use crate::deps::system::SystemSpec;
 use crate::digest::sha256_hex;
 use crate::disk::write_atomic_executable;
@@ -267,25 +268,26 @@ impl Computer {
     /// `tool` for the host `config` is for.
     pub(super) fn toolset_of(&self, tool: &str, config: &HostConfig) -> Toolset {
         let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
-        Toolset::for_host(&self.registry, tool, config, &owner(&path)).unwrap()
+        Toolset::for_host(&self.registry, tool, config, &self.owner(&path)).unwrap()
     }
 
     /// `tool` for an owner whose `PATH` is `folder` alone.
     pub(super) fn toolset_on(&self, tool: &str, folder: &Path) -> Toolset {
-        let owner = owner(folder.to_str().unwrap());
+        let owner = self.owner(folder.to_str().unwrap());
         Toolset::for_host(&self.registry, tool, &self.config, &owner).unwrap()
+    }
+
+    /// The owner's environment. Its home is another folder than the computer's own.
+    fn owner(&self, path: &str) -> HostEnvironment {
+        let own = FX.owner.iter().map(|(k, v)| (k.into(), v.into()));
+        let home = self.path("owner").into_os_string();
+        let place = [("PATH".into(), path.into()), ("HOME".into(), home)];
+        HostEnvironment::from_vars(own.chain(place))
     }
 
     pub(super) async fn ensure(&self, tool: &str) -> Result<Programs, FailedEnsure> {
         (self.toolset(tool)).ensure(&ProgressSink::discard()).await
     }
-}
-
-/// The owner's environment. Its home is no folder, so that nothing here can reach a real one.
-fn owner(path: &str) -> HostEnvironment {
-    let own = FX.owner.iter().map(|(k, v)| (k.into(), v.into()));
-    let place = [("PATH", path), ("HOME", "/nonexistent")].map(|(k, v)| (k.into(), v.into()));
-    HostEnvironment::from_vars(own.chain(place))
 }
 
 /// The packaged registry, whose official installs come from `server`.
@@ -303,7 +305,9 @@ fn local_registry(server: &str) -> Registry {
             !text.contains("https://"),
             "a test may not leave this machine"
         );
-        tool.spec = Arc::new(SystemSpec::parse(&text).unwrap());
+        let mut spec = SystemSpec::parse(&text).unwrap();
+        spec.transport = Transport::Plain;
+        tool.spec = Arc::new(spec);
     }
     registry
 }

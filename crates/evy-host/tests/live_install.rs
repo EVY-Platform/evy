@@ -9,7 +9,6 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, RuntimeKind};
 use evy_host::config::HostConfig;
 use evy_host::deps::progress::ProgressSink;
@@ -138,9 +137,7 @@ async fn a_second_prepare_installs_nothing() {
         assert_eq!(installs, None, "{kind}: {steps:#?}");
         let programs = second.programs();
         assert!(!programs.is_empty(), "{kind} has no program");
-        for found in &programs {
-            assert_eq!(found.source, Source::Found, "{found:#?}");
-        }
+        assert_eq!(programs, first.programs());
         assert_eq!(second.describe().versions, first.describe().versions);
     }
 }

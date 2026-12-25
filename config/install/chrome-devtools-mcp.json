@@ -13,6 +13,7 @@
   "systems": {
     "macos": {
       "lookup": ["{home}/.local/bin", "{root}/opt/homebrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/chrome-devtools-mcp", "{home}/.local/lib/node_modules/chrome-devtools-mcp"],
       "steps": [
         {
           "name": "downloading it from npm",
@@ -37,6 +38,7 @@
     },
     "linux": {
       "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/chrome-devtools-mcp", "{home}/.local/lib/node_modules/chrome-devtools-mcp"],
       "steps": [
         {
           "name": "downloading it from npm",

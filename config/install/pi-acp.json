@@ -13,6 +13,7 @@
   "systems": {
     "macos": {
       "lookup": ["{home}/.local/bin", "{root}/opt/homebrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/pi-acp", "{home}/.local/lib/node_modules/pi-acp"],
       "steps": [
         {
           "name": "downloading it from npm",
@@ -37,6 +38,7 @@
     },
     "linux": {
       "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
+      "destinations": ["{home}/.local/bin/pi-acp", "{home}/.local/lib/node_modules/pi-acp"],
       "steps": [
         {
           "name": "downloading it from npm",
@@ -63,6 +65,6 @@
   "check": {
     "name": "checking it",
     "failure": "its version cannot be read",
-    "by": { "package": { "path": "../package.json" } }
+    "by": { "package": { "path": "../package.json", "name": "pi-acp" } }
   }
 }

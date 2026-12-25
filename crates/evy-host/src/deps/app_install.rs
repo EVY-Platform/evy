@@ -17,8 +17,9 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 use serde::Deserialize;
 
+use super::command;
+use super::download::{self, Transport};
 use super::environment::HostEnvironment;
-use super::{command, download};
 use crate::config::InstallSettings;
 use crate::deps::progress::ProgressSink;
 use crate::digest::sha256_hex;
@@ -114,13 +115,14 @@ pub(crate) struct AppInstaller {
     folder: PathBuf,
     settings: InstallSettings,
     host: HostEnvironment,
+    transport: Transport,
 }
 
 #[async_trait]
 impl Machine for AppInstaller {
     async fn download(&self, name: &str, url: &str, file: &Path) -> Result<()> {
         let limit = Some(self.settings.max_app_bytes);
-        (download::fetch(&self.settings, name, url, file, limit).await).map(drop)
+        (download::fetch(self.transport, &self.settings, name, url, file, limit).await).map(drop)
     }
 
     async fn run(&self, argv: &[String]) -> Result<()> {
@@ -309,6 +311,7 @@ impl AppInstaller {
             folder,
             settings,
             host,
+            transport: Transport::default(),
         }
     }
 

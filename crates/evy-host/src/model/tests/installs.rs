@@ -5,11 +5,13 @@ use evy_contracts::os::Os;
 use super::*;
 use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
+use crate::deps::installs::InstallLock;
 use crate::deps::installs::Look;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
+use crate::disk::write_atomic_executable;
 
 fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
     let busy = &defaults().engine().store.clone();
@@ -17,6 +19,7 @@ fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettin
     let name = registry.chosen(Purpose::ModelServer).unwrap();
     ServerTool {
         name,
+        lock: InstallLock::new(dir.join("install.lock"), settings),
         installs: Installs::new(registry.label(name).unwrap(), provider, settings),
         store: Arc::new(Store::open(&DataLayout::new(dir).db(), busy).unwrap()),
     }
@@ -163,6 +166,27 @@ async fn a_running_server_is_used_without_looking_for_a_program() {
     assert_eq!(provider.counts(), (0, 0));
 }
 
+/// Another host installs Ollama, and its server answers before the lock is free.
+#[tokio::test]
+async fn a_host_that_waited_for_anothers_install_uses_its_server() {
+    let fake = Arc::new(fake_with_model());
+    fake.up.store(false, Ordering::SeqCst);
+    let endpoint = serve(fake.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let provider = NoProgram::new(stopped);
+    let tool = server_tool(provider.clone(), tmp.path(), defaults().install());
+    let held = tool.lock.hold(&ProgressSink::discard()).await.unwrap();
+    let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
+    m.start(LogSink::discard());
+    let waits = |s: &ModelStatus| matches!(&s.state, ModelState::Installing { step } if step.contains("another EVY"));
+    wait_for(&m, "the wait for the other host", waits).await;
+    fake.up.store(true, Ordering::SeqCst);
+    drop(held);
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+    m.shutdown().await;
+    assert_eq!(provider.counts(), (0, 0));
+}
+
 #[tokio::test]
 async fn a_remote_address_installs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -237,7 +261,7 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
                 tool: "ollama".to_owned(),
                 program: self.0.clone(),
                 version: None,
-                source: Source::Found,
+                source: Source::InstalledByEvy,
             }))
         }
 
@@ -280,8 +304,7 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
     let mut m = OllamaManager::for_host(&config, &owner, Arc::new(store)).unwrap();
     assert_eq!(m.tool.installs.look(&[]).await.unwrap(), Look::Missing);
     let program = home.join("usr/local/bin/ollama");
-    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    std::fs::write(&program, "").unwrap();
+    write_atomic_executable(&program, b"").unwrap();
     let Look::Found(found) = m.tool.installs.look(&[]).await.unwrap() else {
         panic!("not found");
     };

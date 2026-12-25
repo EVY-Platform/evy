@@ -3,6 +3,7 @@
 //! by the steps of its spec (`config/install/<tool>.json`), and then has to pass the spec's check.
 
 mod latest;
+mod ownership;
 mod spec;
 
 use std::ffi::OsString;
@@ -15,7 +16,6 @@ use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
 use evy_contracts::version;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -26,11 +26,11 @@ use super::progress::ProgressSink;
 use super::provider::{Provider, Resolved};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
-use crate::disk::{
-    blocking, path_text, remove_if_present, remove_path, write_atomic, write_atomic_executable,
-};
+use crate::disk::{blocking, path_text, remove_if_present, remove_path};
+use latest::Site;
+use ownership::{Condemned, Installed};
 pub(crate) use spec::SystemSpec;
-use spec::{Action, Admin, Evidence, Reinstall, Steps, packaged_script};
+use spec::{Action, Admin, Evidence, Reinstall, SCRIPT, Steps, packaged_script};
 
 /// A program I name with an `EVY_*` variable.
 #[derive(Clone, Debug)]
@@ -113,24 +113,6 @@ pub(crate) struct SystemTool {
     tool: String,
     spec: Arc<SystemSpec>,
     place: Place,
-}
-
-/// A program that stays where it is and is installed again. Another version in its place is another
-/// program: the owner may have updated it.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Condemned {
-    program: PathBuf,
-    version: Option<String>,
-}
-
-impl Condemned {
-    fn of(program: &Resolved) -> Condemned {
-        Condemned {
-            program: program.program.clone(),
-            version: program.version.clone(),
-        }
-    }
 }
 
 /// What a look at every place gave.
@@ -252,9 +234,10 @@ impl SystemTool {
         env: &[(OsString, OsString)],
     ) -> Result<Option<String>> {
         ensure!(program.is_file(), "there is no such file");
+        ensure!(runnable(program), "it is not a program that may be run");
         for name in &self.spec.beside {
-            let there = program.with_file_name(name).is_file();
-            ensure!(there, "there is no {name} beside it");
+            let there = runnable(&program.with_file_name(name));
+            ensure!(there, "there is no {name} beside it that may be run");
         }
         let version = match &self.spec.check.by {
             Evidence::Server { .. } => return Ok(None),
@@ -262,7 +245,7 @@ impl SystemTool {
                 let prefix = prefix.as_deref().unwrap_or_default();
                 self.printed_version(program, args, prefix, env).await?
             }
-            Evidence::Package { path } => package_version(program, path)?,
+            Evidence::Package { path, name } => package_version(program, path, name)?,
         };
         // One number alone may be anything.
         let dotted = version::parts(&version).is_ok_and(|parts| parts.len() > 1);
@@ -303,14 +286,55 @@ impl SystemTool {
     }
 
     fn is_condemned(&self, program: &Resolved) -> Result<bool> {
-        let path = self.condemned_path();
-        if !path.exists() {
-            return Ok(false);
+        let condemned: Option<Condemned> = ownership::read(&self.condemned_path())?;
+        Ok(condemned == Some(Condemned::of(program)?))
+    }
+
+    /// Beside [`Self::condemned_path`]: what EVY installed.
+    fn installed_path(&self) -> PathBuf {
+        self.place.work.with_extension("installed.json")
+    }
+
+    fn installed(&self) -> Result<Installed> {
+        Ok(ownership::read(&self.installed_path())?.unwrap_or_default())
+    }
+
+    fn destinations(&self) -> Result<Vec<PathBuf>> {
+        (self.steps().destinations.iter())
+            .map(|place| Ok(self.fill(place, &[])?.into()))
+            .collect()
+    }
+
+    /// Fails when the installer would write over something EVY did not put there. It is there and EVY
+    /// cannot use it, or nothing would be installed.
+    async fn claim(&self, needs: &[PathBuf]) -> Result<()> {
+        let installed = self.installed()?;
+        for place in self.destinations()? {
+            if installed.may_write(&place)? {
+                continue;
+            }
+            let why = self.search(needs).await?.passed_over;
+            let why = if why.is_empty() {
+                MESSAGES.incomplete.clone()
+            } else {
+                why.join("; ")
+            };
+            let place = place.display().to_string();
+            bail!(fill(
+                &MESSAGES.occupied,
+                &[("place", &place), ("reason", &why)]
+            ));
         }
-        let reading = || format!("reading {}", path.display());
-        let text = std::fs::read_to_string(&path).with_context(reading)?;
-        let condemned: Condemned = serde_json::from_str(&text).with_context(reading)?;
-        Ok(condemned == Condemned::of(program))
+        ownership::write(&self.installed_path(), &Installed::begun())
+    }
+
+    /// Saves what the install that has ended left: the installed program is of `version`, or it failed.
+    fn settle(&self, version: Option<String>) -> Result<()> {
+        let mut places = self.destinations()?;
+        let written = |place: &PathBuf| places.iter().any(|written| place.starts_with(written));
+        let programs: Vec<PathBuf> = self.places()?.into_iter().filter(written).collect();
+        places.extend(programs);
+        ownership::write(&self.installed_path(), &Installed::at(&places, version)?)
     }
 
     async fn run_steps(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
@@ -355,27 +379,43 @@ impl SystemTool {
         match action {
             Action::Download { url, to, max_bytes } => {
                 let to = PathBuf::from(filled(to)?);
-                download::fetch(settings, &self.tool, &filled(url)?, &to, Some(*max_bytes))
-                    .await
-                    .map(drop)
+                let (transport, url) = (self.spec.transport, filled(url)?);
+                let limit = Some(*max_bytes);
+                (download::fetch(transport, settings, &self.tool, &url, &to, limit).await).map(drop)
             }
             Action::Latest(latest) => {
-                latest
-                    .install(&self.tool, settings, work, env, filled)
-                    .await
+                let site = Site {
+                    tool: &self.tool,
+                    transport: self.spec.transport,
+                    settings,
+                    work,
+                    env,
+                    fill: &filled,
+                };
+                let newest = latest.newest(&site).await?;
+                let there = self.version_of(&newest.program, env).await;
+                if there.is_ok_and(|there| there.as_ref() == Some(&newest.version)) {
+                    newest.link()
+                } else {
+                    latest.install(&site, &newest).await
+                }
             }
-            Action::Write { script, to } => {
-                let to = PathBuf::from(filled(to)?);
-                let text = packaged_script(script)?;
-                blocking("writing the installer", move || {
-                    write_atomic_executable(&to, text.as_bytes())
-                })
-                .await
-            }
-            Action::Run { command, admin } => {
-                let argv = (command.iter())
-                    .map(|word| filled(word))
+            Action::Run {
+                command,
+                script,
+                admin,
+            } => {
+                let mut argv = (command.iter())
+                    .map(|word| match script {
+                        Some(script) if word == SCRIPT => Ok(packaged_script(script)?.to_owned()),
+                        _ => filled(word),
+                    })
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(program) = (needs.iter().map(|folder| folder.join(&argv[0])))
+                    .find(|program| !argv[0].contains('/') && runnable(program))
+                {
+                    path_text(&program)?.clone_into(&mut argv[0]);
+                }
                 let elevated = match admin {
                     None => false,
                     Some(Admin::Always) => true,
@@ -436,13 +476,19 @@ async fn ask_version(client: &reqwest::Client, url: &str, field: &str) -> Result
     Ok(version.context("it gave no version")?.to_owned())
 }
 
-/// The `version` of the `package.json` at `path` from the folder of the file `program` leads to.
-fn package_version(program: &Path, path: &str) -> Result<String> {
+/// The `version` of the `package.json` at `path` from the folder of the file `program` leads to, which
+/// has to be of the package `name`.
+fn package_version(program: &Path, path: &str, name: &str) -> Result<String> {
     let file = std::fs::canonicalize(program)?;
     let package = file.parent().context("it is in no folder")?.join(path);
     let reading = || format!("reading {}", package.display());
     let text = std::fs::read_to_string(&package).with_context(reading)?;
     let package: Value = serde_json::from_str(&text).with_context(reading)?;
+    let found = package["name"].as_str();
+    ensure!(
+        found == Some(name),
+        "it belongs to the package {found:?} and not to {name}"
+    );
     let version = package["version"].as_str();
     Ok(version.context("it has no version")?.to_owned())
 }
@@ -450,14 +496,31 @@ fn package_version(program: &Path, path: &str) -> Result<String> {
 #[async_trait]
 impl Provider for SystemTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
-        let found = self.search(needs).await?.found;
-        match &found {
-            Some(program) if self.is_condemned(program)? => Ok(None),
-            _ => Ok(found),
+        let Some(found) = self.search(needs).await?.found else {
+            return Ok(None);
+        };
+        if self.is_condemned(&found)? {
+            return match &self.place.named {
+                Some(named) => bail!(named.unusable()),
+                None => Ok(None),
+            };
         }
+        let installed = self.installed()?;
+        if installed.unfinished() {
+            // Whoever completed it, a later install may not take it for its own.
+            remove_if_present(&self.installed_path())?;
+        } else if installed.is(&found)? {
+            let source = Source::InstalledByEvy;
+            return Ok(Some(Resolved { source, ..found }));
+        }
+        Ok(Some(found))
     }
 
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
+        if let Some(named) = &self.place.named {
+            bail!(named.unusable());
+        }
+        self.claim(needs).await?;
         let work = self.place.work.clone();
         blocking("preparing the install's folder", move || {
             remove_path(&work)?;
@@ -465,15 +528,12 @@ impl Provider for SystemTool {
         })
         .await?;
         let installed = self.run_steps(needs, progress).await;
-        // The command I am asked to run is in there.
-        if let Err(error) = &installed
-            && let Some(Refused::Unavailable { .. }) = error.downcast_ref()
-        {
-            return installed;
-        }
+        let version = installed.as_ref().ok();
+        let settled = self.settle(version.and_then(|installed| installed.version.clone()));
         let work = self.place.work.clone();
         let cleared = blocking("clearing the install's folder", move || remove_path(&work)).await;
         let installed = installed?;
+        settled?;
         cleared?;
         remove_if_present(&self.condemned_path())?;
         Ok(installed)
@@ -483,19 +543,19 @@ impl Provider for SystemTool {
         if let Some(named) = &self.place.named {
             bail!(named.unusable());
         }
+        // The caller found it a while ago.
+        let path = program.program.display().to_string();
+        ensure!(
+            self.installed()?.is(program)?,
+            fill(&MESSAGES.replaced, &[("program", &path)])
+        );
         match self.spec.reinstall {
             Reinstall::Removes => {
                 let program = program.program.clone();
                 blocking("removing a program", move || remove_if_present(&program)).await
             }
             Reinstall::InPlace => {
-                let condemned = serde_json::to_vec(&Condemned::of(program))
-                    .context("encoding a condemned program")?;
-                let path = self.condemned_path();
-                blocking("condemning a program", move || {
-                    write_atomic(&path, &condemned)
-                })
-                .await
+                ownership::write(&self.condemned_path(), &Condemned::of(program)?)
             }
         }
     }
@@ -510,8 +570,21 @@ fn explained(error: anyhow::Error, failure: &str) -> anyhow::Error {
     }
 }
 
+/// Whether `program` is a file this account may run.
+fn runnable(program: &Path) -> bool {
+    program.is_file() && rustix::fs::access(program, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
 fn writable(folder: &Path) -> bool {
     rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+#[cfg(test)]
+impl SystemTool {
+    /// Has what is in its places count as installed by EVY, of `version`.
+    pub(crate) fn pretend_installed(&self, version: &str) {
+        self.settle(Some(version.to_owned())).unwrap();
+    }
 }
 
 #[cfg(test)]

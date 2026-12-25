@@ -14,6 +14,7 @@
         "{root}/opt/homebrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
       "steps": [
         {
           "name": "checking Git",
@@ -42,7 +43,11 @@
                 "--skip-setup",
                 "--skip-browser",
                 "--skip-computer-use",
-                "--no-gateway-service"
+                "--no-gateway-service",
+                "--dir",
+                "{home}/.hermes/hermes-agent",
+                "--hermes-home",
+                "{home}/.local/share/evy-hermes"
               ]
             }
           }
@@ -56,6 +61,7 @@
         "{root}/home/linuxbrew/.linuxbrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
       "steps": [
         {
           "name": "checking Git",
@@ -84,7 +90,11 @@
                 "--skip-setup",
                 "--skip-browser",
                 "--skip-computer-use",
-                "--no-gateway-service"
+                "--no-gateway-service",
+                "--dir",
+                "{home}/.hermes/hermes-agent",
+                "--hermes-home",
+                "{home}/.local/share/evy-hermes"
               ]
             }
           }

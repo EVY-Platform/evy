@@ -339,9 +339,8 @@ async fn a_copy_the_owner_installed_is_never_reinstalled() {
     fixture.assert_intact();
 }
 
-/// A later look only finds the program: that EVY installed it is what the first host saved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_copy_evy_installed_is_remembered_shown_and_reinstalled_once() {
+async fn a_copy_evy_installed_is_shown_and_reinstalled_once_and_the_owners_in_its_place_never() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.run_from(pi_acp(Source::InstalledByEvy));
@@ -353,7 +352,6 @@ async fn a_copy_evy_installed_is_remembered_shown_and_reinstalled_once() {
     host.wait_snap("the program is shown", shown).await;
     host.shutdown().await;
 
-    pi.run_from(pi_acp(Source::Found));
     pi.speak_other_protocol_on_next_starts(1);
     let before = runs(pi);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
@@ -388,6 +386,19 @@ async fn a_switch_to_a_runtime_that_does_not_fit_reinstalls_it_once_then_goes_ba
 
     host.switch(RuntimeKind::Pi).await;
     assert_eq!(runs(pi), [1, 3, 3]);
+    host.shutdown().await;
+
+    // The same path and version, and a look that knows it is another file.
+    pi.run_from(pi_acp(Source::Found));
+    pi.speak_other_protocol_on_next_starts(1);
+    let before = runs(pi);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    host.wait_snap("failed", |s| {
+        matches!(&s.runtime.state, RuntimeState::Failed { error }
+            if error.contains("EVY did not install /home/.local/bin/pi-acp"))
+    })
+    .await;
+    assert_eq!(runs(pi)[0], before[0], "nothing was condemned");
     host.shutdown().await;
     fixture.assert_intact();
 }

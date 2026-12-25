@@ -9,8 +9,18 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::config::InstallSettings;
 
-/// Returns the SHA-256 of what arrived.
+/// What a download may come over. Only a test has another choice, since its site is on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Transport {
+    #[default]
+    Https,
+    #[cfg(test)]
+    Plain,
+}
+
+/// Returns the SHA-256 of what arrived. `transport` counts for the address and every redirect.
 pub(super) async fn fetch(
+    transport: Transport,
     settings: &InstallSettings,
     name: &str,
     url: &str,
@@ -23,6 +33,7 @@ pub(super) async fn fetch(
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let client = reqwest::Client::builder()
+        .https_only(transport == Transport::Https)
         .connect_timeout(settings.connect_timeout)
         .read_timeout(settings.read_timeout)
         .build()

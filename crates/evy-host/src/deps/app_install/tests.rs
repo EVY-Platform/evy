@@ -406,14 +406,25 @@ async fn a_download_over_its_limit_fails() {
     let file = dir.path().join("image.dmg");
     let mut settings = *Settings::defaults().install();
     settings.max_app_bytes = u64::try_from(image.len()).unwrap();
-    let whole = installer(dir.path(), settings);
+    let local = |settings| AppInstaller {
+        transport: Transport::Plain,
+        ..installer(dir.path(), settings)
+    };
+    let whole = local(settings);
     whole.download("Chrome", &url, &file).await.unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), image);
 
     settings.max_app_bytes -= 1;
-    let smaller = installer(dir.path(), settings);
+    let smaller = local(settings);
     let error = smaller.download("Chrome", &url, &file).await.unwrap_err();
     assert!(error.to_string().contains(&FX.too_large), "{error:#}");
+
+    let real = installer(dir.path(), settings);
+    let error = real.download("Chrome", &url, &file).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("URL scheme is not allowed"),
+        "{error:#}"
+    );
 }
 
 #[test]

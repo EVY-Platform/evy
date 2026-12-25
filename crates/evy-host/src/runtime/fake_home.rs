@@ -9,6 +9,8 @@ use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use serde::Deserialize;
 
+use crate::config::HostConfig;
+use crate::deps::environment::HostEnvironment;
 use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
 use crate::disk::{write_atomic, write_atomic_executable};
@@ -88,12 +90,20 @@ pub(super) fn put_pi(home: &Path, adapter: &str) {
 }
 
 pub(super) fn put_pi_acp_version(home: &Path, version: &str) {
-    let package = serde_json::json!({ "version": version });
+    let package = serde_json::json!({ "name": "pi-acp", "version": version });
     write_atomic(
         &home.join(&HOME.pi_acp_package),
         package.to_string().as_bytes(),
     )
     .unwrap();
+}
+
+/// Has `tool`, as it is in the home of the host `config` is for, count as installed by EVY.
+pub(super) fn installed_by_evy(config: &HostConfig, tool: &str, version: &str) {
+    let owner = HostEnvironment::from_vars([]);
+    let registry = crate::deps::registry().unwrap();
+    let tool = registry.system_tool(tool, config, &owner, Vec::new());
+    tool.unwrap().pretend_installed(version);
 }
 
 /// A Hermes of `version` whose `pm` runs `pm`, and which runs `rest` as everything else.

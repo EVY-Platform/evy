@@ -18,6 +18,7 @@
         "{root}/opt/homebrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.pi/agent/bin/pi", "{home}/.local/bin/pi"],
       "steps": [
         {
           "name": "downloading its installer",
@@ -44,6 +45,7 @@
         "{root}/home/linuxbrew/.linuxbrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.pi/agent/bin/pi", "{home}/.local/bin/pi"],
       "steps": [
         {
           "name": "downloading its installer",

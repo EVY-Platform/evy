@@ -9,8 +9,12 @@ use evy_contracts::version;
 use serde::Deserialize;
 
 use super::latest::Latest;
+use crate::deps::download::Transport;
 
-/// The scripts a step may write.
+/// The word of a command that stands for the whole text of its `script`.
+pub(super) const SCRIPT: &str = "{script}";
+
+/// The scripts a command may hold.
 pub(super) const SCRIPTS: [(&str, &str); 1] = [(
     "config/install/evy-install-ollama.sh",
     include_str!("../../../../../config/install/evy-install-ollama.sh"),
@@ -41,6 +45,8 @@ pub(crate) struct SystemSpec {
     /// What makes room for EVY's own copy to be installed again.
     #[serde(default)]
     pub(super) reinstall: Reinstall,
+    #[serde(skip)]
+    pub(crate) transport: Transport,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -59,6 +65,9 @@ pub(super) enum Reinstall {
 pub(super) struct Steps {
     /// The folders the program can be in, tried after those of `PATH`.
     pub(super) lookup: Vec<String>,
+    /// What the installer writes and replaces. It runs only when nothing is there but what EVY put
+    /// there itself.
+    pub(super) destinations: Vec<String>,
     pub(super) steps: Vec<Step>,
 }
 
@@ -84,10 +93,12 @@ pub(super) enum Action {
     },
     /// Downloads and unpacks the newest long-term release of a release index.
     Latest(Latest),
-    /// Writes one of [`SCRIPTS`] as a program.
-    Write { script: String, to: String },
+    /// A command by its name alone is that of a program the tool needs, if one has it beside it.
     Run {
         command: Vec<String>,
+        /// One of [`SCRIPTS`], whose text takes the place of the word [`SCRIPT`]. No file holds it, so
+        /// nothing can exchange it before an administrator's shell reads it.
+        script: Option<String>,
         admin: Option<Admin>,
     },
 }
@@ -122,9 +133,9 @@ pub(super) enum Evidence {
         args: Vec<String>,
         prefix: Option<String>,
     },
-    /// The `version` of a `package.json`, at `path` from the folder of the program's own file, which
-    /// is where the links to it lead.
-    Package { path: String },
+    /// The `version` of the `package.json` of the package `name`, at `path` from the folder of the
+    /// program's own file, which is where the links to it lead.
+    Package { path: String, name: String },
 }
 
 impl SystemSpec {
@@ -150,15 +161,29 @@ impl SystemSpec {
             version::parts(minimum).context("the minimum")?;
         }
         for os in Os::ALL {
-            let Steps { lookup, steps } = spec.systems.get(os);
+            let Steps {
+                lookup,
+                destinations,
+                steps,
+            } = spec.systems.get(os);
             ensure!(!lookup.is_empty(), "{} has no lookup", os.as_str());
+            ensure!(
+                !destinations.is_empty(),
+                "{} has no destinations",
+                os.as_str()
+            );
             for step in steps {
                 match &step.action {
-                    Action::Write { script, .. } => {
-                        packaged_script(script)?;
-                    }
-                    Action::Run { command, .. } => {
+                    Action::Run {
+                        command, script, ..
+                    } => {
                         ensure!(!command.is_empty(), "{:?} runs nothing", step.name);
+                        script.as_deref().map(packaged_script).transpose()?;
+                        ensure!(
+                            script.is_some() == command.iter().any(|word| word == SCRIPT),
+                            "{:?} needs a script and the word {SCRIPT}, or neither",
+                            step.name
+                        );
                     }
                     Action::Latest(latest) => latest.validate()?,
                     Action::Download { .. } => {}
@@ -178,7 +203,6 @@ impl Action {
             Action::Run { command, .. } => (command.iter().map(String::as_str))
                 .filter(|word| word.contains("://"))
                 .collect(),
-            Action::Write { .. } => Vec::new(),
         }
     }
 }

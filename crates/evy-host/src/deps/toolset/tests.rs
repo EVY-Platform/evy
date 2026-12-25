@@ -25,7 +25,7 @@ async fn a_found_program_reports_its_version() {
     );
     let adapter = computer.put("lib/pi-acp/dist/index.js", "exit 1");
     let package = computer.path("lib/pi-acp/package.json");
-    std::fs::write(package, r#"{"version":"0.0.35"}"#).unwrap();
+    std::fs::write(package, r#"{"name":"pi-acp","version":"0.0.35"}"#).unwrap();
     symlink(adapter, computer.path(".local/bin/pi-acp")).unwrap();
     for (tool, version) in [
         ("node", FX.newest.as_str()),
@@ -81,6 +81,116 @@ async fn a_program_that_prints_no_version_is_passed_over() {
         assert_eq!(version.as_deref(), Some("1.1.1"), "{other}");
     }
     assert_eq!(computer.site.asked(), [""; 0]);
+}
+
+/// The official installer would update it where it is.
+#[tokio::test]
+async fn a_broken_program_where_its_installer_writes_is_an_error_and_not_installed_over() {
+    let computer = Computer::new().await;
+    let broken = "echo 'no Python here' >&2; exit 1";
+    computer.put("usr/local/bin/hermes", broken);
+    let theirs = computer.put(".local/bin/hermes", broken);
+    let message = computer.ensure("hermes").await.unwrap_err().message;
+    for part in [theirs.to_str().unwrap(), "no Python here", "EVY neither"] {
+        assert!(message.contains(part), "{message}");
+    }
+    // A checkout without a launcher is one too.
+    computer.remove(".local/bin/hermes");
+    let checkout = computer.put(".hermes/hermes-agent/README.md", "");
+    let message = computer.ensure("hermes").await.unwrap_err().message;
+    assert!(
+        message.contains(".hermes/hermes-agent is already"),
+        "{message}"
+    );
+    assert!(checkout.exists());
+    assert_eq!(computer.site.asked(), [""; 0]);
+
+    // One where no installer writes is passed over.
+    std::fs::remove_dir_all(computer.path(".hermes")).unwrap();
+    computer.ensure("hermes").await.unwrap();
+}
+
+/// npm's own command, linked as Pi's adapter.
+#[tokio::test]
+async fn a_program_of_another_package_is_passed_over() {
+    let computer = Computer::new().await;
+    computer.put_node(&FX.newest);
+    computer.put(".local/bin/pi", "echo 1.11.0");
+    let mut genuine = PathBuf::new();
+    for (package, folder) in [("npm", ".local/bin"), ("pi-acp", "usr/local/bin")] {
+        let program = computer.put(&format!("lib/{package}/bin/cli.js"), "exit 1");
+        let file = computer.path(&format!("lib/{package}/package.json"));
+        let text = serde_json::json!({ "name": package, "version": "11.6.2" });
+        std::fs::write(file, text.to_string()).unwrap();
+        std::fs::create_dir_all(computer.path(folder)).unwrap();
+        genuine = computer.path(folder).join("pi-acp");
+        symlink(program, &genuine).unwrap();
+    }
+    let programs = computer.ensure("pi-acp").await.unwrap();
+    assert_eq!(programs.get("pi-acp").unwrap().program, genuine);
+}
+
+#[tokio::test]
+async fn a_program_or_its_companion_that_may_not_be_run_is_passed_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let computer = Computer::new().await;
+    let node = computer.put_node(&FX.newest);
+    for name in ["node", "npm"] {
+        computer.put(&format!("usr/local/bin/{name}"), "echo v24.0.0");
+    }
+    let run = std::fs::Permissions::from_mode;
+    for name in ["node", "npm"] {
+        let file = node.with_file_name(name);
+        std::fs::set_permissions(&file, run(0o600)).unwrap();
+        let programs = computer.ensure("node").await.unwrap();
+        let found = &programs.get("node").unwrap().program;
+        assert_eq!(found, &computer.path("usr/local/bin/node"), "{name}");
+        std::fs::set_permissions(&file, run(0o700)).unwrap();
+    }
+    let programs = computer.ensure("node").await.unwrap();
+    assert_eq!(programs.get("node").unwrap().program, node);
+}
+
+/// Another host installs meanwhile: what is there may be half of a program.
+#[tokio::test]
+async fn nothing_is_looked_for_while_another_host_installs() {
+    let computer = Computer::new().await;
+    computer.put(".local/bin/hermes", "echo 'Hermes Agent v1.1.0'");
+    let mut tools = computer.toolset("hermes");
+    let held = tools.lock.hold(&ProgressSink::discard()).await.unwrap();
+    let (progress, mut steps) = ProgressSink::channel();
+    let polls = computer.config.settings.install().lock_poll * 2;
+    tokio::time::timeout(polls, tools.locate())
+        .await
+        .unwrap_err();
+    let ensure = tools.ensure(&progress);
+    let release = async {
+        let step = steps.recv().await.unwrap();
+        assert!(step.contains("another EVY"), "{step}");
+        computer.put(".local/bin/hermes", "echo 'Hermes Agent v1.1.1'");
+        drop(held);
+    };
+    let (programs, ()) = tokio::join!(ensure, release);
+    let version = programs.unwrap().get("hermes").unwrap().version.clone();
+    assert_eq!(version.as_deref(), Some("1.1.1"));
+}
+
+/// Closing EVY drops the preparation. The next host may install only once nothing writes any more.
+#[tokio::test]
+async fn a_dropped_install_ends_its_installer_before_the_lock_is_free() {
+    let computer = Computer::new().await;
+    computer
+        .site
+        .replace("install.sh", lines(&FX.waiting_installer));
+    computer.make_fifo("go");
+    let mut tools = computer.toolset("hermes");
+    let progress = ProgressSink::discard();
+    let installer = tokio::select! {
+        ended = tools.ensure(&progress) => panic!("{ended:?}"),
+        installer = computer.installer() => installer,
+    };
+    assert!(!group_alive(installer.as_raw_pid().unsigned_abs()));
+    tools.lock.hold(&progress).await.unwrap();
 }
 
 #[tokio::test]
@@ -169,21 +279,81 @@ async fn the_newest_lts_is_taken_from_the_index() {
     assert!(!work.exists(), "the downloads are removed");
 }
 
-/// What Pi's own installer or an earlier install put there.
-#[tokio::test]
-async fn a_new_release_takes_over_the_link_and_leaves_the_old_one() {
-    let computer = Computer::new().await;
+/// The names in the folder of the releases, and where the link leads.
+fn releases(computer: &Computer) -> (Vec<String>, String) {
     let folder = computer.path(".local/share/pi-node");
-    computer.put(".local/share/pi-node/old/bin/node", "echo v20.0.0");
-    symlink(folder.join("old"), folder.join("current")).unwrap();
-    let programs = computer.ensure("node").await.unwrap();
-    assert_eq!(programs.all()[0].version.as_ref(), Some(&FX.newest));
     let mut names: Vec<String> = (std::fs::read_dir(&folder).unwrap())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort_unstable();
-    let release = computer.site.archive_name.trim_end_matches(".tar.gz");
-    assert_eq!(names, ["current", release, "old"]);
+    let link = std::fs::read_link(folder.join("current")).unwrap();
+    (
+        names,
+        link.file_name().unwrap().to_str().unwrap().to_owned(),
+    )
+}
+
+fn release(computer: &Computer) -> &str {
+    computer.site.archive_name.trim_end_matches(".tar.gz")
+}
+
+/// Whoever put the newest release there, it is used, and what else is in its folder stays.
+#[tokio::test]
+async fn a_release_that_is_there_is_linked_and_not_downloaded() {
+    let computer = Computer::new().await;
+    let name = release(&computer);
+    let folder = format!(".local/share/pi-node/{name}");
+    computer.put(
+        &format!("{folder}/bin/node"),
+        &format!("echo v{}", FX.newest),
+    );
+    computer.put(&format!("{folder}/bin/npm"), "");
+    let theirs = computer.put(&format!("{folder}/lib/theirs"), "");
+    let programs = computer.ensure("node").await.unwrap();
+    assert_eq!(programs.all()[0].version.as_ref(), Some(&FX.newest));
+    assert_eq!(
+        releases(&computer),
+        (vec!["current".to_owned(), name.to_owned()], name.to_owned())
+    );
+    assert!(theirs.exists());
+    assert_eq!(computer.site.asked(), ["/0/dist/index.json"]);
+}
+
+#[tokio::test]
+async fn a_release_that_does_not_work_is_left_alone_and_another_is_linked() {
+    let computer = Computer::new().await;
+    let name = release(&computer);
+    let theirs = computer.put(&format!(".local/share/pi-node/{name}/bin/node"), "exit 1");
+    let partial = computer.put(&format!(".local/share/pi-node/{name}.partial/theirs"), "");
+    let programs = computer.ensure("node").await.unwrap();
+    assert_eq!(programs.all()[0].version.as_ref(), Some(&FX.newest));
+    let (names, linked) = releases(&computer);
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.contains(&linked) && linked != name, "{linked}");
+    assert!(theirs.exists() && partial.exists());
+
+    // EVY's link moves on once its release does not work any more.
+    computer.remove(&format!("{}/npm", FX.node_folder));
+    computer.ensure("node").await.unwrap();
+    let (names, now) = releases(&computer);
+    assert!(names.contains(&linked) && now != linked, "{names:?}");
+}
+
+/// What Pi's own installer or the owner put there.
+#[tokio::test]
+async fn a_link_evy_did_not_make_is_never_moved() {
+    let computer = Computer::new().await;
+    let folder = computer.path(".local/share/pi-node");
+    computer.put(".local/share/pi-node/old/bin/node", "echo v20.0.0");
+    computer.put(".local/share/pi-node/old/bin/npm", "");
+    symlink(folder.join("old"), folder.join("current")).unwrap();
+    let message = computer.ensure("node").await.unwrap_err().message;
+    let current = folder.join("current").display().to_string();
+    for part in [current.as_str(), "it is version 20.0.0"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert_eq!(releases(&computer).1, "old");
+    assert_eq!(computer.site.asked(), [""; 0]);
 }
 
 #[tokio::test]
@@ -344,7 +514,9 @@ async fn hermes_is_installed_by_its_official_installer() {
     let hermes = programs.get("hermes").unwrap();
     assert_eq!(hermes.version.as_deref(), Some("1.1.1"));
     assert_eq!(hermes.source, Source::InstalledByEvy);
-    assert_eq!(computer.calls(), [format!("hermes {}", FX.hermes_flags)]);
+    let home = computer.path("").display().to_string();
+    let flags = fill(&FX.hermes_flags, &[("home", home.trim_end_matches('/'))]);
+    assert_eq!(computer.calls(), [format!("hermes {flags}")]);
 }
 
 #[tokio::test]
@@ -382,8 +554,11 @@ async fn evy_remembers_which_programs_it_installed() {
     assert_eq!(remember(&first), expected);
     // The next start finds both, and Pi is still EVY's.
     let next = computer.ensure("pi").await.unwrap();
-    assert_eq!(next.get("pi").unwrap().source, Source::Found);
     assert_eq!(remember(&next), expected);
+    // One the owner put in its place is not, of the same version as it is.
+    computer.put(".local/bin/pi", "echo 1.11.0");
+    let theirs = computer.ensure("pi").await.unwrap();
+    assert_eq!(remember(&theirs), [Source::Found; 2]);
 
     // What was installed before another tool failed is reported too.
     let computer = Computer::new().await;
@@ -429,10 +604,11 @@ async fn a_condemned_program_is_installed_again_and_what_it_needs_stays() {
     let missing = tools.locate().await.unwrap_err().to_string();
     assert_eq!(missing, "Pi's ACP adapter is not installed yet");
     let again = tools.ensure(&progress).await.unwrap();
-    let sources = again.all().iter().map(|program| program.source);
-    let expected = [Source::Found, Source::Found, Source::InstalledByEvy];
-    assert_eq!(sources.collect::<Vec<_>>(), expected);
-    assert_eq!(again.get("pi-acp").unwrap().program, adapter);
+    let installed = again.get("pi-acp").unwrap();
+    assert_eq!(installed.source, Source::InstalledByEvy);
+    assert_eq!(installed.program, adapter);
+    let calls = computer.calls();
+    assert_eq!(calls.len(), 3, "Pi, and its adapter twice: {calls:?}");
 
     // EVY installs nothing in the place of a program I name.
     computer.set("EVY_PI_ACP", &adapter);
@@ -440,6 +616,49 @@ async fn a_condemned_program_is_installed_again_and_what_it_needs_stays() {
     let error = named.unwrap_err().to_string();
     assert!(error.contains("EVY_PI_ACP"), "{error}");
     assert!(adapter.exists());
+}
+
+/// The owner replaced it after EVY had looked for it.
+#[tokio::test]
+async fn a_program_the_owner_put_in_the_place_of_evys_is_never_removed() {
+    let computer = Computer::new().await;
+    let mut tools = computer.toolset("pi-acp");
+    let programs = tools.ensure(&ProgressSink::discard()).await.unwrap();
+    let installed = programs.get("pi-acp").unwrap();
+    let theirs = computer.put("theirs/pi-acp/dist/index.js", "exit 1");
+    let package = computer.path("theirs/pi-acp/package.json");
+    std::fs::write(package, r#"{"name":"pi-acp","version":"0.0.36"}"#).unwrap();
+    computer.remove(".local/bin/pi-acp");
+    symlink(&theirs, &installed.program).unwrap();
+
+    let error = tools.condemn(installed).await.unwrap_err().to_string();
+    assert!(error.contains("was replaced"), "{error}");
+    assert_eq!(
+        installed.program.canonicalize().unwrap(),
+        theirs.canonicalize().unwrap()
+    );
+    let now = tools.locate().await.unwrap();
+    assert_eq!(now.get("pi-acp").unwrap().source, Source::Found);
+}
+
+/// A repair that never ended leaves the program condemned.
+#[tokio::test]
+async fn a_condemned_program_i_name_is_an_error_and_not_installed() {
+    let mut computer = Computer::new().await;
+    let progress = ProgressSink::discard();
+    let mut tools = computer.toolset("hermes");
+    let first = tools.ensure(&progress).await.unwrap();
+    let hermes = first.get("hermes").unwrap();
+    tools.condemn(hermes).await.unwrap();
+    computer.set("EVY_HERMES", &hermes.program);
+    let mut named = computer.toolset("hermes");
+    for error in [
+        named.locate().await.unwrap_err(),
+        named.ensure(&progress).await.unwrap_err().into_error(),
+    ] {
+        assert!(error.to_string().contains("EVY_HERMES"), "{error:#}");
+    }
+    assert_eq!(computer.calls().len(), 1);
 }
 
 /// The owner's own profile is in the folder of Hermes, which its installer updates where it is.

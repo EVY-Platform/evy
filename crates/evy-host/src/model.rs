@@ -37,7 +37,7 @@ use crate::deps::{self, Purpose};
 use crate::log::LogSink;
 use crate::process_group::new_session;
 use crate::store::Store;
-use install::ServerTool;
+use install::{ServerTool, installing};
 
 #[async_trait]
 pub trait ModelManager: Send + Sync {
@@ -99,6 +99,12 @@ impl OllamaConfig {
             ("version_path".to_owned(), OLLAMA.paths.version.to_owned()),
             ("context".to_owned(), self.context_length.to_string()),
             ("context_variable".to_owned(), self.context_variable.clone()),
+            // Nothing is installed for a server elsewhere.
+            (
+                "host".to_owned(),
+                self.origin.host_port().unwrap_or_default(),
+            ),
+            ("host_variable".to_owned(), self.host_variable.clone()),
         ]
     }
 }
@@ -119,6 +125,7 @@ impl ServerTool {
         Ok(ServerTool {
             name,
             installs: Installs::new(registry.label(name)?, provider, settings),
+            lock: registry.install_lock(config, owner)?,
             store,
         })
     }
@@ -365,7 +372,17 @@ impl Worker {
     /// Starts the Ollama of this computer, installed first when there is none, and returns its version
     /// and who installed it. `err` says why no server answers.
     async fn bring_server(&mut self, err: &anyhow::Error) -> Result<(String, Source), String> {
-        let program = self.tool.program(&self.tx, &self.log).await?;
+        let program = {
+            let progress = installing(&self.tx);
+            let held = self.tool.lock.hold(&progress).await;
+            let held = held.map_err(|e| format!("{e:#}"))?;
+            if held.waited
+                && let Ok(version) = self.version().await
+            {
+                return Ok((version, self.tool.running()?));
+            }
+            self.tool.program(&progress, &self.log).await?
+        };
         let version = match &program.version {
             Some(version) => {
                 let endpoint = self.config.endpoint();

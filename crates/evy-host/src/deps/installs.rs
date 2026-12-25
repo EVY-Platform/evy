@@ -1,10 +1,12 @@
 //! Looks for a tool and installs it, around any [`Provider`]. After a failed install no other is tried
 //! for a wait that grows with each, or until EVY starts again when I closed the password prompt.
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use evy_contracts::installs::Source;
 use evy_contracts::{embedded, fill};
 use serde::Deserialize;
@@ -15,6 +17,7 @@ use super::progress::ProgressSink;
 use super::provider::{Provider, Resolved};
 use crate::config::InstallSettings;
 use crate::config::timing::Backoff;
+use crate::disk::try_lock;
 
 const MESSAGES_JSON: &str = include_str!("../../../../config/install/messages.json");
 
@@ -35,6 +38,15 @@ pub(crate) struct Messages {
     pub(crate) too_old: String,
     /// Why the agent is `{unfit}`, and its `{program}`, which EVY did not install.
     pub(crate) owners: String,
+    /// Something is at `{place}`, where the tool's installer writes, that EVY did not put there and,
+    /// for `{reason}`, cannot use.
+    pub(super) occupied: String,
+    /// The reason when no check of the tool says one.
+    pub(super) incomplete: String,
+    /// `{program}` was EVY's when it was looked for, and is not any more.
+    pub(super) replaced: String,
+    /// Another host installs something.
+    waiting: String,
     /// `{tool}`, `{reason}`, and `{next}`: one of the two below.
     failed: String,
     /// `{minutes}` until the next attempt.
@@ -49,13 +61,13 @@ pub(crate) struct Installs {
     label: String,
     provider: Arc<dyn Provider>,
     backoff: Backoff,
-    held: Option<Held>,
+    pause: Option<Pause>,
 }
 
 /// After a failed install, until when no other is tried (`None`: until EVY starts again), and what
 /// I am told meanwhile.
 #[derive(Clone, Debug)]
-struct Held {
+struct Pause {
     until: Option<Instant>,
     message: String,
 }
@@ -80,6 +92,53 @@ pub(crate) struct FailedInstall {
     pub(crate) placed: Option<Resolved>,
 }
 
+/// What all of the owner's hosts lock, since they share the programs: while one installs, another
+/// neither installs nor takes what is half there for a program.
+#[derive(Clone, Debug)]
+pub(crate) struct InstallLock {
+    file: PathBuf,
+    poll: Duration,
+}
+
+/// The [`InstallLock`], until this is dropped.
+#[derive(Debug)]
+pub(crate) struct Held {
+    _file: File,
+    /// Another host had it first, and may have changed what is installed and what runs.
+    pub(crate) waited: bool,
+}
+
+impl InstallLock {
+    pub(crate) fn new(file: PathBuf, settings: &InstallSettings) -> InstallLock {
+        InstallLock {
+            file,
+            poll: settings.lock_poll,
+        }
+    }
+
+    /// `progress` says when another host has it first.
+    pub(crate) async fn hold(&self, progress: &ProgressSink) -> anyhow::Result<Held> {
+        let folder = self.file.parent().context("the lock is in no folder")?;
+        (tokio::fs::create_dir_all(folder).await)
+            .with_context(|| format!("creating {}", folder.display()))?;
+        let mut tries = tokio::time::interval(self.poll);
+        let mut waited = false;
+        loop {
+            tries.tick().await;
+            if let Some(file) = try_lock(&self.file)? {
+                return Ok(Held {
+                    _file: file,
+                    waited,
+                });
+            }
+            if !waited {
+                progress.report(&MESSAGES.waiting);
+                waited = true;
+            }
+        }
+    }
+}
+
 impl Installs {
     pub(crate) fn new(
         label: &str,
@@ -94,7 +153,7 @@ impl Installs {
                 settings.retry_max,
                 settings.retry_multiplier,
             ),
-            held: None,
+            pause: None,
         }
     }
 
@@ -105,9 +164,9 @@ impl Installs {
             self.release();
             return Ok(Look::Found(found));
         }
-        Ok(match &self.held {
-            Some(held) if held.until.is_none_or(|until| Instant::now() < until) => {
-                Look::Held(held.message.clone())
+        Ok(match &self.pause {
+            Some(pause) if pause.until.is_none_or(|until| Instant::now() < until) => {
+                Look::Held(pause.message.clone())
             }
             _ => Look::Missing,
         })
@@ -150,7 +209,7 @@ impl Installs {
     }
 
     fn release(&mut self) {
-        self.held = None;
+        self.pause = None;
         self.backoff.reset();
     }
 
@@ -168,7 +227,7 @@ impl Installs {
             &messages.failed,
             &[("tool", &self.label), ("reason", &reason), ("next", &next)],
         );
-        self.held = Some(Held {
+        self.pause = Some(Pause {
             until,
             message: message.clone(),
         });

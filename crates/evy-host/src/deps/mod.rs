@@ -24,6 +24,7 @@ use serde::Deserialize;
 use crate::config::HostConfig;
 use crate::config::environment::names_a_program;
 use environment::HostEnvironment;
+use installs::InstallLock;
 use system::{Place, SystemSpec, SystemTool};
 
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
@@ -221,8 +222,15 @@ impl Registry {
         Ok(SystemTool::new(tool, spec.clone(), place))
     }
 
-    fn lock(&self) -> Result<&str> {
-        Ok(self.lock.get(Os::current()?))
+    /// The lock of every install and lookup on the computer of the host `config` is for.
+    pub(crate) fn install_lock(
+        &self,
+        config: &HostConfig,
+        owner: &HostEnvironment,
+    ) -> Result<InstallLock> {
+        let home = system::home(config.install_home.as_deref(), owner)?;
+        let file = evy_contracts::fill(self.lock.get(Os::current()?), &[("home", &home)]);
+        Ok(InstallLock::new(file.into(), config.settings.install()))
     }
 
     /// `tool` after everything it needs, each once.

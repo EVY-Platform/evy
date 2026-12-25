@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use evy_contracts::installs::Source;
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
 use super::Store;
@@ -17,8 +16,8 @@ impl Store {
         program_in(&self.lock(), tool)
     }
 
-    /// Saves the program EVY uses as `tool` now, and returns what is saved: a program found where
-    /// EVY once installed it is still EVY's.
+    /// Saves the program EVY uses as `tool` now, and returns what is saved. Who installed it is what
+    /// the look at it says: the owner may have put another one where EVY's was.
     pub(crate) fn remember_program(&self, now: Resolved) -> Result<Resolved> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -27,9 +26,6 @@ impl Store {
             && before.program == now.program
         {
             now.version = now.version.or(before.version);
-            if before.source == Source::InstalledByEvy {
-                now.source = before.source;
-            }
         }
         tx.execute(
             "INSERT INTO installed_programs(tool, program, version, source) VALUES (?1, ?2, ?3, ?4)

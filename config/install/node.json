@@ -15,6 +15,7 @@
         "{root}/opt/homebrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.local/share/pi-node/current"],
       "steps": [
         {
           "name": "downloading and unpacking the newest release",
@@ -28,6 +29,7 @@
               "max_bytes": 268435456,
               "unpack": ["tar", "-xzf", "{archive}", "-C", "{folder}", "--strip-components=1"],
               "to": "{home}/.local/share/pi-node/node-v{version}-{platform}",
+              "program": "bin/node",
               "link": "{home}/.local/share/pi-node/current"
             }
           }
@@ -40,6 +42,7 @@
         "{root}/home/linuxbrew/.linuxbrew/bin",
         "{root}/usr/local/bin"
       ],
+      "destinations": ["{home}/.local/share/pi-node/current"],
       "steps": [
         {
           "name": "downloading and unpacking the newest release",
@@ -53,6 +56,7 @@
               "max_bytes": 268435456,
               "unpack": ["tar", "-xzf", "{archive}", "-C", "{folder}", "--strip-components=1"],
               "to": "{home}/.local/share/pi-node/node-v{version}-{platform}",
+              "program": "bin/node",
               "link": "{home}/.local/share/pi-node/current"
             }
           }
