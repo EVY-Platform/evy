@@ -12,7 +12,7 @@ use crate::disk::path_text;
 
 impl Store {
     /// The program EVY last used as `tool`.
-    pub(crate) fn installed_program(&self, tool: &str) -> Result<Option<Resolved>> {
+    pub fn installed_program(&self, tool: &str) -> Result<Option<Resolved>> {
         program_in(&self.lock(), tool)
     }
 

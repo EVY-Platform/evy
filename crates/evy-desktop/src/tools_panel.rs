@@ -68,14 +68,12 @@ impl ToolsPanel {
 
     /// Asks the engine for `action`, except a removal, which I confirm first.
     fn act(&mut self, action: ToolAction, tool: String, cx: &mut Context<Self>) {
-        self.removing = None;
-        match action {
-            ToolAction::Install => self.send(Command::InstallTool(tool), cx),
-            ToolAction::Update => self.send(Command::UpdateTool(tool), cx),
-            ToolAction::Remove => {
-                self.removing = Some(tool);
-                cx.notify();
-            }
+        if action == ToolAction::Remove {
+            self.removing = Some(tool);
+            cx.notify();
+        } else {
+            self.removing = None;
+            self.send(Command::ChangeTool { tool, action }, cx);
         }
     }
 
@@ -85,7 +83,8 @@ impl ToolsPanel {
             return;
         }
         if let Some(tool) = self.removing.take() {
-            self.send(Command::RemoveTool(tool), cx);
+            let action = ToolAction::Remove;
+            self.send(Command::ChangeTool { tool, action }, cx);
         }
     }
 

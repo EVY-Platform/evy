@@ -298,14 +298,7 @@ impl Core {
         }
     }
 
-    /// A preparation looked for these programs, whether or not it succeeded.
-    pub(super) fn on_programs(&mut self, programs: Vec<Resolved>) {
-        let programs = programs.into_iter();
-        (self.snap.programs).extend(programs.map(|program| (program.tool.clone(), program)));
-        self.describe_runtime();
-    }
-
-    fn describe_runtime(&mut self) {
+    pub(super) fn describe_runtime(&mut self) {
         self.snap.runtime.description = Some(self.adapter(self.kind).describe());
         self.snap.features = (RuntimeKind::ALL.into_iter())
             .map(|kind| (kind, self.adapter(kind).describe().features))
@@ -706,7 +699,7 @@ pub(super) async fn prepare(
     let prepared = target.prepare(&progress).await;
     let saved = store
         .remember_programs(target.programs())
-        .map(|programs| channel::tell(tasks, TaskMsg::Programs(programs)))
+        .map(|_| channel::tell(tasks, TaskMsg::Programs))
         .and_then(|()| end_reinstall(target, store));
     match (prepared, saved) {
         (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),

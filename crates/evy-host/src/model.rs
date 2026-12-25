@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
-use evy_contracts::installs::Source;
 use futures::StreamExt as _;
 use serde::Deserialize;
 use tokio::process::Child;
@@ -416,7 +415,7 @@ impl Worker {
         // anything below can fail.
         let managed = self.owns_ollama();
         self.update(|s| s.managed = managed);
-        let (version, source) = match self.version().await {
+        let version = match self.version().await {
             Ok(version) => {
                 if first {
                     self.log.info(
@@ -424,8 +423,7 @@ impl Worker {
                         format!("Ollama {version} is running at {}", self.config.endpoint()),
                     );
                 }
-                let here = !self.external();
-                (version, here.then(|| self.tool.running()).transpose()?)
+                version
             }
             // Never start or reconfigure a service EVY does not manage.
             Err(err) if self.external() => {
@@ -434,16 +432,12 @@ impl Worker {
                     self.config.endpoint()
                 ));
             }
-            Err(err) => {
-                let (version, source) = self.bring_server(&err).await?;
-                (version, Some(source))
-            }
+            Err(err) => self.bring_server(&err).await?,
         };
         let managed = self.owns_ollama();
         self.update(|s| {
             s.version = Some(version);
             s.managed = managed;
-            s.source = source;
         });
         self.ensure_model().await?;
         let runner = self.tag_runner.clone();
@@ -456,9 +450,9 @@ impl Worker {
         Ok(())
     }
 
-    /// Starts the Ollama of this computer, installed first when there is none, and returns its version
-    /// and who installed it. `err` says why no server answers.
-    async fn bring_server(&mut self, err: &anyhow::Error) -> Result<(String, Source), String> {
+    /// Starts the Ollama of this computer, installed first when there is none, and returns its
+    /// version. `err` says why no server answers.
+    async fn bring_server(&mut self, err: &anyhow::Error) -> Result<String, String> {
         let program = {
             let progress = installing(&self.tx);
             let held = self.tool.lock.hold(&progress).await;
@@ -466,7 +460,7 @@ impl Worker {
             if held.waited
                 && let Ok(version) = self.version().await
             {
-                return Ok((version, self.tool.running()?));
+                return Ok(version);
             }
             self.tool.program(&progress, &self.log).await?
         };
@@ -481,11 +475,11 @@ impl Worker {
             }
             None => self.serve(&program.program, err).await?,
         };
-        let source = self.tool.remember(Resolved {
+        self.tool.remember(Resolved {
             version: Some(version.clone()),
             ..program
         })?;
-        Ok((version, source))
+        Ok(version)
     }
 
     /// Starts `<binary> serve` and returns the version of the server that then answers.

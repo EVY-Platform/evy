@@ -99,21 +99,21 @@ impl Core {
         }
     }
 
-    fn begin_tool_job(&mut self, job: Job) -> u64 {
+    fn begin_tool_job(&mut self, job: Job, stops_runtime: bool, stops_model: bool) -> u64 {
         let op = self.next_op();
         self.tools.begin(Running {
             op,
             job,
             step: MESSAGES.beginning.clone(),
             going_back: false,
-            stops_runtime: false,
-            stops_model: false,
+            stops_runtime,
+            stops_model,
         });
         op
     }
 
     fn look_at_tools(&mut self, job: Job, manager: &Arc<ToolManager>) {
-        let op = self.begin_tool_job(job);
+        let op = self.begin_tool_job(job, false, false);
         let manager = manager.clone();
         let work = async move {
             let newest = async {
@@ -136,8 +136,11 @@ impl Core {
     }
 
     fn begin_tool_change(&mut self, change: Change, manager: &Arc<ToolManager>) {
-        let op = self.begin_tool_job(Job::Do(change));
         let managed = &manager.tools()[change.tool];
+        let updates = change.action == ToolAction::Update;
+        let stops_runtime = updates && managed.runtimes.contains(&self.kind);
+        let stops_model = updates && managed.serves_model;
+        let op = self.begin_tool_job(Job::Do(change), stops_runtime, stops_model);
         let (name, label) = (managed.name.clone(), &managed.label);
         let line = match change.action {
             ToolAction::Install => format!("installing {label}"),
@@ -158,11 +161,6 @@ impl Core {
                 self.change_tool(op, async move { work.remove(&name).await });
             }
             ToolAction::Update => {
-                let stops_runtime = managed.runtimes.contains(&self.kind);
-                if let Some(running) = self.tools.running_mut() {
-                    running.stops_runtime = stops_runtime;
-                    running.stops_model = managed.serves_model;
-                }
                 if stops_runtime {
                     let conn = self.take_conn();
                     self.stop(conn, self.kind, AfterStop::Update);
@@ -361,7 +359,6 @@ impl Core {
         if action == ToolAction::Remove && result.is_ok() {
             let name = self.tools.all()[tool].name.clone();
             self.save_tools(|core| core.store.forget_program(&name));
-            self.snap.programs.remove(&name);
         }
         self.found_tools(now);
         let entry = self.tools.entry_mut(tool);

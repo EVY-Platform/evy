@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use evy_contracts::installs::Source;
 use evy_contracts::record::{ConversationBody, RecordBody, RecordKind, SteeringMessage, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::Occurrence;
@@ -23,7 +22,6 @@ use evy_host::api::{
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
     PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
-use evy_host::deps::provider::Resolved;
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::HostRankSample;
@@ -352,19 +350,6 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
     s
 }
 
-fn programs_found() -> BTreeMap<String, Resolved> {
-    let found = |(tool, version): (&String, &String)| {
-        let program = Resolved {
-            tool: tool.clone(),
-            program: format!("/Users/me/.local/bin/{tool}").into(),
-            version: Some(version.clone()),
-            source: Source::InstalledByEvy,
-        };
-        (tool.clone(), program)
-    };
-    FX.versions_found.iter().map(found).collect()
-}
-
 fn rich_snapshot(store: &Store) -> HostSnapshot {
     let now = now_ms();
     let mut s = base_snapshot(store);
@@ -376,11 +361,10 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
         position: 1,
         eligible: 2,
     };
-    s.programs = programs_found();
-    let pi_acp = &s.programs[RuntimeKind::Pi.features_program()];
-    let command = pi_acp.program.display().to_string();
+    let pi_acp = RuntimeKind::Pi.features_program();
+    let command = format!("/Users/me/.local/bin/{pi_acp}");
     let features = (RuntimeKind::Pi)
-        .features_at(&FX.versions_found[&pi_acp.tool])
+        .features_at(&FX.versions_found[pi_acp])
         .unwrap();
     s.features = [(RuntimeKind::Pi, features.clone())].into();
     s.runtime.description = Some(RuntimeDescription {
@@ -409,7 +393,6 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     s.runtime.started_at_ms = Some(now - 14 * 60_000);
     s.model.managed = true;
     s.model.version = Some("0.40.21".into());
-    s.model.source = Some(Source::Found);
     s.model.loaded = true;
     s.model.runner = Some("mlx".into());
     s.model.context_length = Some(65_536);

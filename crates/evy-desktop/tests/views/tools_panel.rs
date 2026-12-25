@@ -75,6 +75,11 @@ fn busy(activity: ToolActivity) -> ToolView {
     }
 }
 
+fn change(tool: &str, action: ToolAction) -> Command {
+    let tool = tool.to_owned();
+    Command::ChangeTool { tool, action }
+}
+
 fn with(tools: Vec<ToolView>) -> HostSnapshot {
     let mut snapshot = ready_snapshot();
     snapshot.tools = tools;
@@ -290,9 +295,9 @@ fn install_and_update_send_their_command_at_once(cx: &mut TestAppContext) {
     let (_app, cx, mut fx) = open_app(cx, with(vec![outdated(), hermes]));
     toggle(cx);
     click(cx, "update-tool-pi");
-    assert_eq!(fx.commands(), vec![Command::UpdateTool("pi".into())]);
+    assert_eq!(fx.commands(), vec![change("pi", ToolAction::Update)]);
     click(cx, "install-tool-hermes");
-    assert_eq!(fx.commands(), vec![Command::InstallTool("hermes".into())]);
+    assert_eq!(fx.commands(), vec![change("hermes", ToolAction::Install)]);
 }
 
 #[gpui::test]
@@ -328,7 +333,7 @@ fn a_tool_is_removed_only_once_i_confirm(cx: &mut TestAppContext) {
     assert_eq!(buttons(cx, "pi"), asks);
     assert_eq!(fx.commands(), Vec::new());
     click(cx, "confirm-remove-tool-pi");
-    assert_eq!(fx.commands(), vec![Command::RemoveTool("pi".into())]);
+    assert_eq!(fx.commands(), vec![change("pi", ToolAction::Remove)]);
     assert_eq!(buttons(cx, "pi"), ["remove"]);
 }
 

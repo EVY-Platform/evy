@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use evy_contracts::installs::Source;
 use tokio::sync::watch;
 
 use crate::api::{ModelState, ModelStatus};
@@ -66,17 +65,9 @@ impl ServerTool {
         }
     }
 
-    /// Saves which program is used, and says who installed it.
-    pub(super) fn remember(&self, program: Resolved) -> Result<Source, String> {
+    /// Saves which program is used, and who installed it.
+    pub(super) fn remember(&self, program: Resolved) -> Result<(), String> {
         let saved = self.store.remember_program(program);
-        saved.map(|p| p.source).map_err(|e| format!("{e:#}"))
-    }
-
-    /// Who installed the server that already runs here. EVY looks for no program then, so one it did
-    /// not install itself was found.
-    pub(super) fn running(&self) -> Result<Source, String> {
-        let saved = self.store.installed_program(self.name);
-        let saved = saved.map_err(|e| format!("{e:#}"))?;
-        Ok(saved.map_or(Source::Found, |program| program.source))
+        saved.map(drop).map_err(|e| format!("{e:#}"))
     }
 }

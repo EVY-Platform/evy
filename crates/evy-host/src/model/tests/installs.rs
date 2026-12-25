@@ -1,5 +1,6 @@
 //! What the manager does about an Ollama that does not answer: finds it, installs it, or waits.
 
+use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
 
 use super::*;
@@ -14,15 +15,24 @@ use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 use crate::disk::write_atomic_executable;
 
+fn store(dir: &Path) -> Store {
+    Store::open(&DataLayout::new(dir).db(), &defaults().engine().store).unwrap()
+}
+
+/// Who installed the server, as the host in `dir` saved it.
+fn saved_source(dir: &Path) -> Option<Source> {
+    let saved = store(dir).installed_program("ollama").unwrap();
+    saved.map(|program| program.source)
+}
+
 fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
-    let busy = &defaults().engine().store.clone();
     let registry = deps::registry().unwrap();
     let name = registry.chosen(Purpose::ModelServer).unwrap();
     ServerTool {
         name,
         lock: InstallLock::new(dir.join("install.lock"), settings),
         installs: Installs::new(registry.label(name).unwrap(), provider, settings),
-        store: Arc::new(Store::open(&DataLayout::new(dir).db(), busy).unwrap()),
+        store: Arc::new(store(dir)),
     }
 }
 
@@ -134,7 +144,11 @@ async fn a_missing_ollama_is_installed_and_becomes_ready() {
         };
         let (m, states) = start();
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-        assert_eq!(s.source, Some(Source::InstalledByEvy), "{os:?}");
+        assert_eq!(
+            saved_source(tmp.path()),
+            Some(Source::InstalledByEvy),
+            "{os:?}"
+        );
         assert!(!s.managed, "its own app or service runs it");
         assert!(s.version.is_some());
         m.shutdown().await;
@@ -146,8 +160,8 @@ async fn a_missing_ollama_is_installed_and_becomes_ready() {
 
         // The next start finds its server, installs nothing and still knows whose it is.
         let (m, states) = start();
-        let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-        assert_eq!(s.source, Some(Source::InstalledByEvy));
+        wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+        assert_eq!(saved_source(tmp.path()), Some(Source::InstalledByEvy));
         m.shutdown().await;
         assert!(!states.lock().unwrap().iter().any(installing));
     }
@@ -161,8 +175,8 @@ async fn a_running_server_is_used_without_looking_for_a_program() {
     let tool = server_tool(provider.clone(), tmp.path(), defaults().install());
     let m = OllamaManager::new(test_config(&endpoint, tmp.path()), tool);
     m.start(LogSink::discard());
-    let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-    assert_eq!(s.source, Some(Source::Found));
+    wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+    assert_eq!(saved_source(tmp.path()), None);
     m.shutdown().await;
     assert_eq!(provider.counts(), (0, 0));
 }
@@ -198,7 +212,7 @@ async fn a_remote_address_installs_nothing() {
     m.start(LogSink::discard());
     let message = failure(&m).await;
     assert!(message.contains("unavailable"), "{message}");
-    assert_eq!(m.status().borrow().source, None);
+    assert_eq!(saved_source(tmp.path()), None);
     m.shutdown().await;
     assert_eq!(provider.counts(), (0, 0));
 }
@@ -289,7 +303,7 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
     m.start(LogSink::discard());
     let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
     assert!(s.managed, "this host started it");
-    assert_eq!(s.source, Some(Source::InstalledByEvy));
+    assert_eq!(saved_source(tmp.path()), Some(Source::InstalledByEvy));
     m.shutdown().await;
 }
 

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{fill, version};
 use futures::future::join_all;
@@ -407,11 +406,6 @@ impl Looked {
     fn is_at_least(&self, latest: &str) -> bool {
         let found = self.program.as_ref().and_then(|p| p.version.as_deref());
         found.is_some_and(|found| version::at_least(found, latest).unwrap_or(false))
-    }
-
-    /// Whether EVY installed the program.
-    pub fn is_evys(&self) -> bool {
-        (self.program.as_ref()).is_some_and(|found| found.source == Source::InstalledByEvy)
     }
 }
 

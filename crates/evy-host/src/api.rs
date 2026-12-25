@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
-use evy_contracts::installs::{self, Source};
+use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
@@ -21,7 +21,6 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::deps::provider::Resolved;
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
@@ -65,15 +64,16 @@ pub enum Command {
     /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
     /// those EVY can update, as its own check does.
     CheckTools,
-    /// Do one of [`ToolView::actions`] with the tool of that name. One EVY cannot do is not done, and
-    /// [`ToolView::failure`] says why a removal is not.
+    /// Do one of [`ToolView::actions`] with the tool of that name, an update also to a version whose
+    /// update failed. One EVY cannot do is not done, and [`ToolView::failure`] says why a removal is
+    /// not.
     ///
     /// [`ToolView::actions`]: installs::ToolView::actions
     /// [`ToolView::failure`]: installs::ToolView::failure
-    InstallTool(String),
-    /// Also to a version whose update failed.
-    UpdateTool(String),
-    RemoveTool(String),
+    ChangeTool {
+        tool: String,
+        action: ToolAction,
+    },
     /// Allowlist a peer host ID (saved in settings) and start syncing with it.
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
@@ -509,8 +509,6 @@ pub struct HostSnapshot {
     pub pending_approvals: Vec<ApprovalView>,
     pub grants: Vec<GrantView>,
     pub classifier: ClassifierStatus,
-    /// The programs outside EVY's own folder that the runtimes prepared so far run from, by tool.
-    pub programs: BTreeMap<String, Resolved>,
     /// The tools of `config/dependencies.json` on this computer, each after those it needs.
     pub tools: Vec<installs::ToolView>,
     /// What the version found of each runtime has. Empty until the runtime was prepared.
@@ -557,7 +555,6 @@ impl HostSnapshot {
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
-            programs: BTreeMap::new(),
             tools: Vec::new(),
             features: BTreeMap::new(),
         }
@@ -643,8 +640,6 @@ pub struct ModelStatus {
     pub runner: Option<String>,
     /// Served context length reported by `/api/ps`.
     pub context_length: Option<u64>,
-    /// Who installed the server on this machine, once EVY uses it.
-    pub source: Option<Source>,
     /// The origin is the Ollama on this machine that EVY manages. Only there does EVY read what
     /// I ask for in each message; my words never go anywhere else for that.
     pub local: bool,
@@ -662,7 +657,6 @@ impl ModelStatus {
             loaded: false,
             runner: None,
             context_length: None,
-            source: None,
         }
     }
 

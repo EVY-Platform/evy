@@ -27,13 +27,13 @@ use super::elevate::{self, Refused};
 use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
 use super::progress::ProgressSink;
-use super::provider::{FailedUpdate, Maintained, Provider, Resolved, UpdateProgress, UpdateWay};
+use super::provider::{Provider, Resolved};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
 use latest::Site;
 use ownership::{Condemned, Installed};
-use published::{Asking, ensure_version};
+use published::ensure_version;
 pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Change, Evidence, Reinstall, SCRIPT, Step, Steps, packaged_script};
 
@@ -624,36 +624,6 @@ impl Provider for SystemTool {
                 ownership::write(&self.condemned_path(), &Condemned::of(program)?)
             }
         }
-    }
-}
-
-#[async_trait]
-impl Maintained for SystemTool {
-    async fn newest(&self) -> Result<String> {
-        let asking = Asking {
-            tool: &self.tool,
-            transport: self.spec.transport,
-            settings: &self.place.settings,
-            index: self.steps().index(),
-        };
-        self.spec.newest.version(&asking).await
-    }
-
-    fn update_way(&self, current: &Resolved) -> Result<UpdateWay> {
-        self.way(current)
-    }
-
-    async fn update(
-        &self,
-        current: &Resolved,
-        needs: &[PathBuf],
-        progress: &UpdateProgress,
-    ) -> Result<Resolved, FailedUpdate> {
-        self.bring_up_to_date(current, needs, progress).await
-    }
-
-    async fn remove(&self, program: &Resolved) -> Result<()> {
-        self.take_away(program).await
     }
 }
 

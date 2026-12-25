@@ -1,7 +1,9 @@
 //! Updates of Ollama, whose files may be an administrator's and whose server runs by itself.
 
 use super::*;
-use crate::deps::provider::{AfterFailure, FailedUpdate, Servers, UpdateProgress, UpdateWay};
+use crate::deps::provider::{
+    AfterFailure, FailedUpdate, Maintained, Servers, UpdateProgress, UpdateWay,
+};
 
 const APP: &str = "Applications/Ollama.app";
 const OLD: &str = "0.40.1";

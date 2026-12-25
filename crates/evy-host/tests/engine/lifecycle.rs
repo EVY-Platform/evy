@@ -387,7 +387,7 @@ async fn a_copy_the_owner_installed_is_never_reinstalled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_copy_evy_installed_is_shown_and_reinstalled_once_and_the_owners_in_its_place_never() {
+async fn a_copy_evy_installed_is_saved_and_reinstalled_once_and_the_owners_in_its_place_never() {
     let fixture = HostFixture::new();
     let pi = &fixture.fakes.pi;
     pi.run_from(pi_acp(Source::InstalledByEvy));
@@ -395,15 +395,19 @@ async fn a_copy_evy_installed_is_shown_and_reinstalled_once_and_the_owners_in_it
     pi.fail_next_prepare();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
     let installed = pi_acp(Source::InstalledByEvy);
-    let shown = |s: &HostSnapshot| s.programs.get("pi-acp") == Some(&installed);
-    host.wait_snap("the program is shown", shown).await;
+    let saved = |host: &Host| host.store.installed_program("pi-acp").unwrap();
+    host.wait_snap("failed", |s| {
+        matches!(s.runtime.state, RuntimeState::Failed { .. })
+    })
+    .await;
+    assert_eq!(saved(&host).as_ref(), Some(&installed));
     host.shutdown().await;
 
     pi.speak_other_protocol_on_next_starts(1);
     let before = runs(pi);
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    let snap = host.wait_ready(RuntimeKind::Pi).await;
-    assert!(shown(&snap), "{:?}", snap.programs);
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(saved(&host), Some(installed));
     assert_eq!(runs(pi), [before[0] + 1, before[1] + 2, before[2] + 2]);
     host.shutdown().await;
 

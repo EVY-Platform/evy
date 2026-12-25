@@ -71,7 +71,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
-use evy_contracts::installs::ToolAction;
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
@@ -84,7 +83,7 @@ use crate::acp::TurnEvent;
 use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
-use crate::deps::{self, provider::Resolved};
+use crate::deps;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
@@ -401,8 +400,8 @@ enum TaskMsg {
         op: u64,
     },
     Tools(ToolMsg),
-    /// What a preparation found or installed, as it is saved.
-    Programs(Vec<Resolved>),
+    /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
+    Programs,
     Started {
         op: u64,
         result: Result<StartedRuntime>,
@@ -746,9 +745,7 @@ impl Core {
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
             Command::CheckTools => self.tools.ask_check(),
-            Command::InstallTool(tool) => self.tools.ask(&tool, ToolAction::Install),
-            Command::UpdateTool(tool) => self.tools.ask(&tool, ToolAction::Update),
-            Command::RemoveTool(tool) => self.tools.ask(&tool, ToolAction::Remove),
+            Command::ChangeTool { tool, action } => self.tools.ask(&tool, action),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
@@ -772,7 +769,7 @@ impl Core {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
-            TaskMsg::Programs(programs) => self.on_programs(programs),
+            TaskMsg::Programs => self.describe_runtime(),
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),

@@ -71,7 +71,11 @@ async fn an_install_brings_what_the_tool_needs_and_a_removal_leaves_it() {
     installed.result.unwrap();
     let versions_now = [("node", FX.newest.as_str()), ("pi", "1.11.0")];
     assert_eq!(versions(&installed.now), versions_now);
-    assert!(installed.now.iter().all(Looked::is_evys));
+    let mut programs = installed
+        .now
+        .iter()
+        .map(|now| now.program.as_ref().unwrap());
+    assert!(programs.all(|program| program.source == Source::InstalledByEvy));
     let first = steps.try_recv().unwrap();
     assert!(first.starts_with("installing Node.js: "), "{first}");
 

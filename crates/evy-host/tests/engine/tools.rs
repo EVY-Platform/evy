@@ -81,6 +81,11 @@ impl Host {
         view(&self.wait_snap(name, waited).await, name)
     }
 
+    fn change_tool(&self, name: &str, action: ToolAction) {
+        let tool = name.to_owned();
+        self.send(Command::ChangeTool { tool, action });
+    }
+
     /// EVY's first check of its own is due.
     fn first_check(&self) {
         let updates = Settings::defaults().engine().tool_updates;
@@ -215,7 +220,8 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
     let updated = host.updated("pi-acp").await;
     assert_eq!(updated.source, Some(Source::Found), "it stays the owner's");
     let snap = host.wait_ready(RuntimeKind::Pi).await;
-    assert_eq!(snap.programs["pi-acp"].version.as_deref(), Some(NEW));
+    let versions = snap.runtime.description.unwrap().versions;
+    assert_eq!(versions["pi-acp"], NEW);
     assert_eq!((fakes.pi.prepares(), fakes.pi.starts()), (2, 2));
     assert_eq!(computer.model.steps(), [], "the model was left alone");
     host.prompt(Some(&conv), &FX.prompts.probe).await.ok();
@@ -251,7 +257,7 @@ async fn a_failed_update_is_shown_and_only_i_have_it_tried_again() {
     assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
     assert_eq!(node.updates(), 1);
 
-    host.send(Command::UpdateTool("node".to_owned()));
+    host.change_tool("node", ToolAction::Update);
     waits::until("the update", TIMING.timeout(), || node.updates() == 2).await;
     host.failed("node").await;
     host.wait_ready(RuntimeKind::Pi).await;
@@ -281,7 +287,7 @@ async fn a_closed_password_prompt_is_not_shown_again_until_i_ask_or_evy_starts_a
     let snap = host.checked(Host::next_check).await;
     assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
     assert_eq!(node.updates(), 1);
-    host.send(Command::UpdateTool("node".to_owned()));
+    host.change_tool("node", ToolAction::Update);
     waits::until("the prompt", TIMING.timeout(), || node.updates() == 2).await;
     host.failed("node").await;
     host.wait_ready(RuntimeKind::Pi).await;
@@ -367,7 +373,7 @@ async fn only_an_unused_copy_that_evy_installed_is_removed() {
         ("node", "EVY uses Node.js, so it does not remove it."),
         ("hermes", "EVY did not install /fake/hermes"),
     ] {
-        host.send(Command::RemoveTool(name.to_owned()));
+        host.change_tool(name, ToolAction::Remove);
         let refused = host.failed(name).await;
         let failure = refused.failure.unwrap();
         assert!(failure.starts_with(says), "{failure}");
@@ -377,7 +383,7 @@ async fn only_an_unused_copy_that_evy_installed_is_removed() {
     host.shutdown().await;
     computer.hermes().put(OLD, Source::InstalledByEvy);
     let mut host = computer.start().await;
-    host.send(Command::RemoveTool("hermes".to_owned()));
+    host.change_tool("hermes", ToolAction::Remove);
     let gone = host.wait_tool("hermes", |t| t.program.is_none()).await;
     assert_eq!(gone.failure, None);
     let gone = host
@@ -387,7 +393,7 @@ async fn only_an_unused_copy_that_evy_installed_is_removed() {
     assert_eq!(computer.hermes().program(), None);
 
     // And it can come back, while Pi goes on.
-    host.send(Command::InstallTool("hermes".to_owned()));
+    host.change_tool("hermes", ToolAction::Install);
     let back = host.wait_tool("hermes", |t| t.program.is_some()).await;
     assert_eq!(back.source, Some(Source::InstalledByEvy));
     assert_eq!(computer.host.fakes.pi.starts(), 2, "one for each host");

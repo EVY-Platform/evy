@@ -1,20 +1,25 @@
-//! Brings a copy that is there up to date and goes back to its earlier version when the new one does
-//! not work, or when the host ended before it knew. Also removes a copy EVY installed.
+//! Looks up the latest version, brings a copy that is there up to date and goes back to its earlier
+//! version when the new one does not work, or when the host ended before it knew. Also removes a copy
+//! EVY installed.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use async_trait::async_trait;
 use evy_contracts::installs::Source;
 use evy_contracts::{fill, version};
 
 use super::kept::{self, Brew, Kept, KeptBy};
+use super::published::Asking;
 use super::spec::{Change, Evidence, HOMEBREW, Step};
 use super::{Setting, SystemTool, ask_version, ownership, runnable};
 use crate::deps::elevate::Refused;
 use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::{AfterFailure, FailedUpdate, Resolved, UpdateProgress, UpdateWay};
+use crate::deps::provider::{
+    AfterFailure, FailedUpdate, Maintained, Resolved, UpdateProgress, UpdateWay,
+};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
 
 /// What updates a copy.
@@ -45,6 +50,66 @@ fn about(message: &str, program: &Path) -> String {
     fill(message, &[("program", &program.display().to_string())])
 }
 
+#[async_trait]
+impl Maintained for SystemTool {
+    async fn newest(&self) -> Result<String> {
+        let asking = Asking {
+            tool: &self.tool,
+            transport: self.spec.transport,
+            settings: &self.place.settings,
+            index: self.steps().index(),
+        };
+        self.spec.newest.version(&asking).await
+    }
+
+    fn update_way(&self, current: &Resolved) -> Result<UpdateWay> {
+        Ok(match self.updater(&current.program)? {
+            Updater::Official => UpdateWay::Official(self.steps().update.servers),
+            Updater::Homebrew(_) => UpdateWay::Homebrew(HOMEBREW.servers),
+            Updater::Nobody(reason) => UpdateWay::NotByEvy(reason),
+        })
+    }
+
+    async fn update(
+        &self,
+        current: &Resolved,
+        needs: &[PathBuf],
+        progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        let (before, brew) = self.begin(current).await.map_err(unchanged)?;
+        self.prepare_work().await.map_err(unchanged)?;
+        match self.replace(before, brew, needs, progress).await {
+            Ok(updated) => Ok(updated),
+            Err(FailedUpdate { error, after }) => Err(FailedUpdate {
+                error: and_then(error, self.clear_work().await),
+                after,
+            }),
+        }
+    }
+
+    async fn remove(&self, program: &Resolved) -> Result<()> {
+        let named = self.place.named.is_some();
+        let installed = self.installed()?;
+        ensure!(
+            !named && installed.is(program)?,
+            about(&MESSAGES.not_removed, &program.program)
+        );
+        ensure!(
+            self.steps().removable,
+            about(&MESSAGES.not_removable, &program.program)
+        );
+        let mut places = self.filled(&self.steps().remove)?;
+        places.extend(installed.left()?);
+        self.forget().await?;
+        blocking("removing a tool", move || {
+            places.iter().try_for_each(|place| remove_path(place))
+        })
+        .await?;
+        remove_if_present(&self.condemned_path())?;
+        remove_if_present(&self.installed_path())
+    }
+}
+
 impl SystemTool {
     /// Holds a copy of the files an update replaces.
     fn kept_folder(&self) -> PathBuf {
@@ -54,14 +119,6 @@ impl SystemTool {
     /// Beside [`Self::kept_folder`]: a [`Kept`].
     fn kept_path(&self) -> PathBuf {
         self.place.work.with_extension("kept.json")
-    }
-
-    pub(super) fn way(&self, current: &Resolved) -> Result<UpdateWay> {
-        Ok(match self.updater(&current.program)? {
-            Updater::Official => UpdateWay::Official(self.steps().update.servers),
-            Updater::Homebrew(_) => UpdateWay::Homebrew(HOMEBREW.servers),
-            Updater::Nobody(reason) => UpdateWay::NotByEvy(reason),
-        })
     }
 
     fn updater(&self, program: &Path) -> Result<Updater> {
@@ -115,23 +172,6 @@ impl SystemTool {
             formula: formula.to_owned(),
             folder: folder.to_owned(),
         })
-    }
-
-    pub(super) async fn bring_up_to_date(
-        &self,
-        current: &Resolved,
-        needs: &[PathBuf],
-        progress: &UpdateProgress,
-    ) -> Result<Resolved, FailedUpdate> {
-        let (before, brew) = self.begin(current).await.map_err(unchanged)?;
-        self.prepare_work().await.map_err(unchanged)?;
-        match self.replace(before, brew, needs, progress).await {
-            Ok(updated) => Ok(updated),
-            Err(FailedUpdate { error, after }) => Err(FailedUpdate {
-                error: and_then(error, self.clear_work().await),
-                after,
-            }),
-        }
     }
 
     /// What is there, with its version as far as it is known, and the Homebrew that updates it. `None`:
@@ -434,28 +474,6 @@ impl SystemTool {
             return Ok(());
         }
         blocking("removing a kept version", move || remove_path(&folder)).await
-    }
-
-    pub(super) async fn take_away(&self, program: &Resolved) -> Result<()> {
-        let named = self.place.named.is_some();
-        let installed = self.installed()?;
-        ensure!(
-            !named && installed.is(program)?,
-            about(&MESSAGES.not_removed, &program.program)
-        );
-        ensure!(
-            self.steps().removable,
-            about(&MESSAGES.not_removable, &program.program)
-        );
-        let mut places = self.filled(&self.steps().remove)?;
-        places.extend(installed.left()?);
-        self.forget().await?;
-        blocking("removing a tool", move || {
-            places.iter().try_for_each(|place| remove_path(place))
-        })
-        .await?;
-        remove_if_present(&self.condemned_path())?;
-        remove_if_present(&self.installed_path())
     }
 }
 
