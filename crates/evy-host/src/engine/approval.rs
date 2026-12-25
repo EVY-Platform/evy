@@ -781,18 +781,16 @@ impl Core {
         self.approvals
             .store
             .dispatch(&entry.op, category, authority, &checks, self.clock.now_ms())
-            .map_err(|refusal| {
-                let (ended, why) = match refusal {
-                    Refusal::Refused(code) => {
-                        (format!("refused: {}", wire_name(&code)), code.into())
-                    }
-                    Refusal::Unavailable(e) => {
-                        (format!("failed: {e}"), Denial::StoreUnavailable.into())
-                    }
-                };
-                let line = format!("commit of operation {id} {ended}");
-                self.log.warn(Component::Engine, line);
-                why
+            .map_err(|refusal| match refusal {
+                Refusal::Refused(code) => {
+                    let line = format!("commit of operation {id} refused: {}", wire_name(&code));
+                    self.log.warn(Component::Engine, line);
+                    code.into()
+                }
+                Refusal::Unavailable(e) => {
+                    self.permissions_failed(format!("commit of operation {id}"), e);
+                    Denial::StoreUnavailable.into()
+                }
             })
     }
 

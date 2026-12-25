@@ -139,40 +139,46 @@ fn in_state(records: &PermissionRecords, state: &str) -> Vec<String> {
     records.operations_in(state).unwrap()
 }
 
-/// A commit that fails partway records nothing and its call does not run. A host that dies while
-/// an allowed call runs does not run it again. While recovery fails, the host does not start.
+/// A commit that fails partway records nothing. Its call is refused, and EVY stops.
+#[tokio::test]
+async fn a_dispatch_that_cannot_be_recorded_stops_evy() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (_, hook) = host.streaming(&FX.approvals.prompt).await;
+    let db = store_file(&fixture, StartPart::PermissionStore);
+    let fault = WriteFault::on(&db, "operations", &[Write::Insert]);
+    let refused = hook.check("refused", call("workspace_write")).await;
+    assert!(denied(&refused, reason("store_unavailable")), "{refused}");
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::PermissionStore, "{failure}");
+    assert_eq!(failure.path, Some(db.clone()));
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    drop((fault, host));
+    let stored = rusqlite::Connection::open(&db).unwrap();
+    let recorded = stored.query_row("SELECT COUNT(*) FROM operations", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    assert_eq!(recorded.unwrap(), 0);
+}
+
+/// A host that dies while an allowed call runs does not run it again. While recovery fails, the host
+/// does not start.
 #[tokio::test]
 async fn approval_a_failed_recovery_fails_the_start_until_it_succeeds() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (_, hook) = host.streaming(&FX.approvals.prompt).await;
-    let write = call("workspace_write");
     let db = DataLayout::new(&fixture.dir).permissions_db();
     // Allowed and never reported: the host dies while it runs.
-    let in_flight = hook.check("in-flight", write).await;
+    let in_flight = hook.check("in-flight", call("workspace_write")).await;
     assert!(allowed(&in_flight), "{in_flight}");
-    let fault = WriteFault::on(&db, "operations", &[Write::Insert]);
-    let failed = hook.check("failed", write).await;
-    assert!(denied(&failed, reason("store_unavailable")), "{failed}");
-    host.wait_logged(faults::MESSAGE).await;
-    let refused = (host.seen.iter())
-        .find_map(|event| match event {
-            Event::Log(line) => line.message.strip_prefix("commit of operation "),
-            _ => None,
-        })
-        .and_then(|rest| rest.split_once(" failed: "))
-        .map(|(id, _)| id.to_owned())
-        .expect("the failed commit's operation");
     let only_in_flight = |records: &PermissionRecords| {
         let [id] =
             (in_state(records, "dispatching").try_into()).expect("one dispatching operation");
         id
     };
     let records = permission_records(&fixture.dir);
-    assert_eq!(records.operation_state(&refused).unwrap(), None);
     let in_flight: String = only_in_flight(&records);
     host.kill().await;
     drop(host);
-    drop(fault);
 
     // Opening succeeds. Only the recovery transaction fails: it cannot read the operation.
     let stored = rusqlite::Connection::open(&db).unwrap();
