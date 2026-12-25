@@ -457,23 +457,29 @@ impl Shared {
     }
 
     /// Store work runs on the blocking pool (SQLite with `synchronous=FULL`). When the store itself
-    /// fails, the engine is told: it stops.
+    /// fails, the engine is told, also when the caller was dropped meanwhile: it stops.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let store = self.store.clone();
-        let done = tokio::task::spawn_blocking(move || f(&store)).await;
-        let panicked = done.is_err();
-        let result = done.context("store task failed").flatten();
-        if let Err(e) = &result
-            && (panicked || (database_failed(e) && !record_refused(e)))
-            && let Some(failures) = self.failures.get()
-        {
-            let failure = StartFailure::at(StartPart::ChatStore, self.store.path(), e);
-            channel::tell(failures, failure);
-        }
-        result
+        let path = store.path().to_owned();
+        let failures = self.failures.get().cloned();
+        // A task of its own, which goes on without the caller.
+        let work = tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || f(&store)).await;
+            let panicked = done.is_err();
+            let result = done.context("store task failed").flatten();
+            if let Err(e) = &result
+                && (panicked || (database_failed(e) && !record_refused(e)))
+                && let Some(failures) = failures
+            {
+                let failure = StartFailure::at(StartPart::ChatStore, &path, e);
+                channel::tell(&failures, failure);
+            }
+            result
+        });
+        work.await.context("store task failed").flatten()
     }
 
     /// Runs only on the host with the lower ID.
@@ -954,3 +960,6 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
         },
     })
 }
+
+#[cfg(test)]
+mod tests;
