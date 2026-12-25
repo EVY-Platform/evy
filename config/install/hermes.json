@@ -62,17 +62,11 @@
         }
       ],
       "update": {
-        "inside": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
         "with": ["{home}/.hermes/hermes-agent/.git"],
-        "keep": [
-          "{home}/.local/bin/hermes",
-          "{home}/.local/bin/hermes-acp",
-          "{home}/.local/bin/hermes-agent",
-          "{home}/.hermes/hermes-agent",
-          "{home}/.local/share/evy-hermes/installs",
-          "{home}/.local/share/evy-hermes/tools"
-        ]
+        "not_kept": ["{home}/.local/share/evy-hermes"],
+        "keep": ["{home}/.local/share/evy-hermes/installs", "{home}/.local/share/evy-hermes/tools"]
       },
+      "removable": true,
       "remove": [
         "{home}/.local/bin/hermes-acp",
         "{home}/.local/bin/hermes-agent",
@@ -128,17 +122,11 @@
         }
       ],
       "update": {
-        "inside": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
         "with": ["{home}/.hermes/hermes-agent/.git"],
-        "keep": [
-          "{home}/.local/bin/hermes",
-          "{home}/.local/bin/hermes-acp",
-          "{home}/.local/bin/hermes-agent",
-          "{home}/.hermes/hermes-agent",
-          "{home}/.local/share/evy-hermes/installs",
-          "{home}/.local/share/evy-hermes/tools"
-        ]
+        "not_kept": ["{home}/.local/share/evy-hermes"],
+        "keep": ["{home}/.local/share/evy-hermes/installs", "{home}/.local/share/evy-hermes/tools"]
       },
+      "removable": true,
       "remove": [
         "{home}/.local/bin/hermes-acp",
         "{home}/.local/bin/hermes-agent",

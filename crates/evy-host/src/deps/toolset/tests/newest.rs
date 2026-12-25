@@ -1,7 +1,7 @@
 //! The latest version of each tool, where its makers publish it.
 
 use super::site::{Computer, FX};
-use crate::deps::provider::Provider as _;
+use crate::deps::provider::Maintained as _;
 
 /// Where the packaged specs look, on the site of these tests.
 const PI: &str = "/1/api/installer/releases/latest";

@@ -13,7 +13,9 @@ use super::elevate::Refused;
 use super::installs::InstallLock;
 use super::manager::ToolManager;
 use super::progress::ProgressSink;
-use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved, UpdateProgress, UpdateWay};
+use super::provider::{
+    AfterFailure, FailedUpdate, Maintained, Provider, Resolved, Servers, UpdateProgress, UpdateWay,
+};
 use crate::config::Settings;
 
 /// How the updates of a [`FakeTool`] fail.
@@ -63,7 +65,7 @@ impl FakeTool {
                 found: None,
                 is_server: false,
                 newest: None,
-                way: UpdateWay::Official,
+                way: UpdateWay::Official(Some(Servers::EndBefore)),
                 fails: None,
                 held: None,
                 on_update: None,
@@ -81,7 +83,7 @@ impl FakeTool {
             let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
                 return Ok(None);
             };
-            let tool: Arc<dyn Provider> = tool.clone();
+            let tool: Arc<dyn Maintained> = tool.clone();
             Ok(Some(tool))
         })
     }
@@ -164,17 +166,24 @@ impl Provider for FakeTool {
         }))
     }
 
-    async fn newest(&self) -> Result<String> {
-        let mut state = self.state();
-        state.newest_asked += 1;
-        (state.newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
-    }
-
     async fn install(&self, _needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         progress.report("installing it");
         let newest = self.newest().await?;
         self.put(&newest, Source::InstalledByEvy);
         Ok(self.at(&newest, Source::InstalledByEvy))
+    }
+
+    async fn condemn(&self, _program: &Resolved) -> Result<()> {
+        bail!("nothing is condemned here")
+    }
+}
+
+#[async_trait]
+impl Maintained for FakeTool {
+    async fn newest(&self) -> Result<String> {
+        let mut state = self.state();
+        state.newest_asked += 1;
+        (state.newest.clone()).ok_or_else(|| anyhow!("nothing is published"))
     }
 
     fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
@@ -223,9 +232,5 @@ impl Provider for FakeTool {
     async fn remove(&self, _program: &Resolved) -> Result<()> {
         self.state().found = None;
         Ok(())
-    }
-
-    async fn condemn(&self, _program: &Resolved) -> Result<()> {
-        bail!("nothing is condemned here")
     }
 }

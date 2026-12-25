@@ -9,7 +9,7 @@ use evy_contracts::fill;
 
 use super::Registry;
 use super::environment::HostEnvironment;
-use super::installs::{FailedInstall, InstallLock, Installs, Look, MESSAGES};
+use super::installs::{FailedInstall, InstallLock, Installs, Look, MESSAGES, labelled};
 use super::progress::ProgressSink;
 use super::provider::Resolved;
 use crate::config::HostConfig;
@@ -80,7 +80,6 @@ impl Programs {
     }
 }
 
-#[cfg(test)]
 impl FromIterator<Resolved> for Programs {
     fn from_iter<T: IntoIterator<Item = Resolved>>(programs: T) -> Programs {
         Programs(programs.into_iter().collect())
@@ -184,11 +183,7 @@ impl Member {
         if let Some(found) = self.look(&needs).await? {
             return Ok(found);
         }
-        let (shown, label) = (progress.clone(), self.label.clone());
-        let progress = ProgressSink::new(move |step| {
-            let values = [("tool", label.as_str()), ("step", step.as_str())];
-            shown.report(fill(&MESSAGES.installing, &values));
-        });
+        let progress = labelled(progress, &self.label);
         self.installs.install(&needs, &progress).await
     }
 

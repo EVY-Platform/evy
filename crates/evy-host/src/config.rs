@@ -72,9 +72,6 @@ pub struct HostConfig {
     /// `None` is the computer itself. A test gives a throwaway one, where nothing can be installed
     /// but what the test puts there.
     pub install_home: Option<PathBuf>,
-    /// EVY shows its tools and keeps them up to date. A live test shares its programs with others,
-    /// so it turns this off.
-    pub manages_tools: bool,
 }
 
 impl HostConfig {
@@ -95,7 +92,6 @@ impl HostConfig {
             browser,
             classifier_library: None,
             install_home: None,
-            manages_tools: true,
         }
     }
 

@@ -12,18 +12,12 @@ use super::site::{Computer, FX, lines};
 use crate::deps::installs::{Installs, Look};
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::{
-    AfterFailure, FailedUpdate, Provider as _, Resolved, UpdateProgress, UpdateWay,
+    AfterFailure, FailedUpdate, Maintained as _, Provider as _, Resolved, Servers, UpdateProgress,
+    UpdateWay,
 };
 
 const LAUNCHER: &str = ".local/bin/hermes";
 const CHECKOUT: &str = ".hermes/hermes-agent";
-
-pub(super) fn quiet() -> UpdateProgress {
-    UpdateProgress {
-        updating: ProgressSink::discard(),
-        going_back: ProgressSink::discard(),
-    }
-}
 
 async fn located(computer: &Computer, tool: &str) -> Resolved {
     let found = computer.tool(tool).locate(&[]).await.unwrap();
@@ -33,7 +27,7 @@ async fn located(computer: &Computer, tool: &str) -> Resolved {
 async fn update(computer: &Computer, tool: &str) -> Result<Resolved, FailedUpdate> {
     let current = located(computer, tool).await;
     let tool = computer.tool(tool);
-    tool.update(&current, &[], &quiet()).await
+    tool.update(&current, &[], &UpdateProgress::discard()).await
 }
 
 /// `script`, with `value` as what it names `{name}`.
@@ -82,11 +76,11 @@ async fn an_official_copy_the_owner_installed_is_updated_and_stays_theirs() {
     let script = with(&FX.pi_updater, "version", "1.11.0");
     computer.site.serve("/1/install.sh", script);
     let (pi, before) = (computer.tool("pi"), located(&computer, "pi").await);
-    assert_eq!(pi.update_way(&before).unwrap(), UpdateWay::Official);
+    assert_eq!(pi.update_way(&before).unwrap(), UpdateWay::Official(None));
     let (updating, mut steps) = ProgressSink::channel();
     let progress = UpdateProgress {
         updating,
-        ..quiet()
+        ..UpdateProgress::discard()
     };
     let updated = pi.update(&before, &[], &progress).await.unwrap();
     assert_eq!(updated.version.as_deref(), Some("1.11.0"));
@@ -146,7 +140,9 @@ async fn a_copy_evy_installed_stays_evys_after_an_update_and_after_going_back() 
     for (published, after) in [("0.0.37", "0.0.37"), ("none", "0.0.37")] {
         put_npm(&computer, published);
         let before = located(&computer, "pi-acp").await;
-        let updated = adapter.update(&before, &needs, &quiet()).await;
+        let updated = adapter
+            .update(&before, &needs, &UpdateProgress::discard())
+            .await;
         assert_eq!(updated.is_ok(), published == after, "{updated:?}");
         let now = located(&computer, "pi-acp").await;
         assert_eq!(now.version.as_deref(), Some(after));
@@ -164,7 +160,7 @@ async fn an_update_that_does_not_work_goes_back_to_what_was_there() {
         let (going_back, mut steps) = ProgressSink::channel();
         let progress = UpdateProgress {
             going_back,
-            ..quiet()
+            ..UpdateProgress::discard()
         };
         let hermes = computer.tool("hermes");
         let failed = hermes.update(&before, &[], &progress).await.unwrap_err();
@@ -206,7 +202,7 @@ async fn an_update_that_never_ended_is_undone_at_the_next_look() {
     computer.site.serve("/2/install.sh", script);
     computer.make_fifo("go");
     let hermes = computer.tool("hermes");
-    let progress = quiet();
+    let progress = UpdateProgress::discard();
     tokio::select! {
         ended = hermes.update(&before, &[], &progress) => panic!("{ended:?}"),
         _ = computer.installer() => {}
@@ -257,7 +253,10 @@ async fn a_copy_evy_cannot_update_is_left_alone_with_the_reason() {
             panic!("{current:?} can be updated");
         };
         assert!(reason.contains(program.to_str().unwrap()), "{reason}");
-        let failed = provider.update(&current, &[], &quiet()).await.unwrap_err();
+        let failed = provider
+            .update(&current, &[], &UpdateProgress::discard())
+            .await
+            .unwrap_err();
         assert!(
             matches!(failed.after, AfterFailure::Unchanged),
             "{failed:?}"
@@ -319,7 +318,7 @@ async fn a_homebrew_copy_is_upgraded_by_homebrew() {
     let before = located(&computer, "node").await;
     assert_eq!(before.program, node);
     let way = computer.tool("node").update_way(&before).unwrap();
-    assert_eq!(way, UpdateWay::Homebrew);
+    assert_eq!(way, UpdateWay::Homebrew(Servers::EndAfter));
     let updated = update(&computer, "node").await.unwrap();
     assert_eq!(updated.version.as_deref(), Some("26.15.1"));
     assert_eq!((updated.program, updated.source), (node, Source::Found));

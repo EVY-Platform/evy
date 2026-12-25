@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::create_private_dir;
 use crate::deps::provider::Resolved;
-use crate::disk::{copy_path, remove_path};
+use crate::disk::{copy_path, remove_path, sync_paths};
 
 /// What a host that ends before the update does needs to go back. It is saved once everything is
 /// kept, and removed once the update or the way back ended well.
@@ -76,21 +76,24 @@ pub(super) fn keep(places: &[PathBuf], folder: &Path) -> Result<()> {
         }
     }
     // The record that says that all of it is there may not outlive it in a power loss.
-    rustix::fs::sync();
-    Ok(())
+    sync_paths(&[folder.to_owned()])
 }
 
 /// Puts back at `places` what [`keep`] found there, nothing included. It may be done again.
 pub(super) fn put_back(places: &[PathBuf], folder: &Path) -> Result<()> {
+    let mut changed = Vec::new();
     for place in places {
         remove_path(place)?;
+        // With the folders that are made for it.
+        let missing = |path: &&Path| path.symlink_metadata().is_err();
+        let first = place.ancestors().take_while(missing).last();
+        changed.push(first.unwrap_or(place).to_owned());
         let kept = aside(folder, place);
         if kept.symlink_metadata().is_ok() {
             copy_into_place(&kept, place)?;
         }
     }
-    rustix::fs::sync();
-    Ok(())
+    sync_paths(&changed)
 }
 
 fn copy_into_place(from: &Path, to: &Path) -> Result<()> {

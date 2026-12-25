@@ -21,14 +21,34 @@ pub struct Resolved {
     pub source: Source,
 }
 
+/// When the servers that run from a tool end for its update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Servers {
+    /// What updates it needs them gone, and starts the new version.
+    EndBefore,
+    /// It leaves the ones of the version before it running.
+    EndAfter,
+}
+
 /// How a copy that is on this computer can be updated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateWay {
-    /// With the official installer, in whose place it is.
-    Official,
-    Homebrew,
+    /// With the official installer, in whose place it is. `None`: no server runs from the tool.
+    Official(Option<Servers>),
+    Homebrew(Servers),
     /// Not by EVY, for this reason.
     NotByEvy(String),
+}
+
+impl UpdateWay {
+    pub fn servers(&self) -> Option<Servers> {
+        match self {
+            UpdateWay::Official(servers) => *servers,
+            UpdateWay::Homebrew(servers) => Some(*servers),
+            UpdateWay::NotByEvy(_) => None,
+        }
+    }
 }
 
 /// What an update shows while it runs.
@@ -37,6 +57,16 @@ pub struct UpdateProgress {
     pub updating: ProgressSink,
     /// Once the update failed: the steps back to the version before it.
     pub going_back: ProgressSink,
+}
+
+#[cfg(test)]
+impl UpdateProgress {
+    pub fn discard() -> UpdateProgress {
+        UpdateProgress {
+            updating: ProgressSink::discard(),
+            going_back: ProgressSink::discard(),
+        }
+    }
 }
 
 /// An update that failed, for which [`FailedUpdate::message`] is what to tell me.
@@ -68,20 +98,30 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// is not the tool.
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
 
-    /// The latest version its makers published. Asks them, and changes nothing.
-    async fn newest(&self) -> Result<String>;
-
     /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
     /// is what to tell me, and its chain what to log.
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;
+
+    /// Makes [`Provider::locate`] miss the tool's `program`, which EVY installed and cannot use, until
+    /// [`Provider::install`] installed it again. The error says that I named that program, since EVY
+    /// then installs none.
+    async fn condemn(&self, program: &Resolved) -> Result<()>;
+}
+
+/// Also keeps a tool that is there up to date, and removes it.
+#[async_trait]
+pub trait Maintained: Provider {
+    /// The latest version its makers published. Asks them, and changes nothing.
+    async fn newest(&self) -> Result<String>;
 
     /// Whether and how the copy `current`, which [`Provider::locate`] found, can be updated. Changes
     /// nothing.
     fn update_way(&self, current: &Resolved) -> Result<UpdateWay>;
 
-    /// Installs the latest version over the copy `current` and checks that it works, else puts
-    /// `current` back. Nothing may run from it meanwhile, except a server the tool's own spec
-    /// restarts. Whoever installed the copy stays its [`Source`].
+    /// Installs the latest version over the copy `current`, which [`Provider::locate`] just found, and
+    /// checks that it works, else puts `current` back. The caller adds the version of a server, which
+    /// the look does not say, when it knows it. Nothing may run from the copy meanwhile, except a
+    /// server the tool's own spec restarts. Whoever installed the copy stays its [`Source`].
     async fn update(
         &self,
         current: &Resolved,
@@ -92,9 +132,4 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// Removes `program`, which EVY installed, with all its installer put there. The error says that
     /// EVY did not install it.
     async fn remove(&self, program: &Resolved) -> Result<()>;
-
-    /// Makes [`Provider::locate`] miss the tool's `program`, which EVY installed and cannot use, until
-    /// [`Provider::install`] installed it again. The error says that I named that program, since EVY
-    /// then installs none.
-    async fn condemn(&self, program: &Resolved) -> Result<()>;
 }

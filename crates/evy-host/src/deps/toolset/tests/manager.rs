@@ -3,10 +3,10 @@
 use evy_contracts::installs::Source;
 
 use super::site::{Computer, FX, lines};
-use super::updates::{put_pi, quiet, with};
+use super::updates::{put_pi, with};
 use crate::deps::manager::{Looked, WantedUpdate};
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::{Resolved, UpdateWay};
+use crate::deps::provider::{Resolved, UpdateProgress, UpdateWay};
 
 /// The version of each tool that is there.
 fn versions(looked: &[Looked]) -> Vec<(&str, &str)> {
@@ -37,7 +37,7 @@ async fn a_look_finds_each_tool_after_those_it_needs_and_installs_nothing() {
         [("node", FX.newest.as_str()), ("pi", "1.10.0")]
     );
     let pi = looked.iter().find(|looked| looked.tool == "pi").unwrap();
-    assert_eq!(pi.way, Some(UpdateWay::Official));
+    assert_eq!(pi.way, Some(UpdateWay::Official(None)));
     assert_eq!(computer.site.asked(), [""; 0]);
 }
 
@@ -47,10 +47,15 @@ async fn one_tool_that_cannot_be_looked_up_leaves_the_others() {
     computer
         .site
         .serve("/1/api/installer/releases/latest", "{}");
-    let newest = computer.manager().newest().await;
-    let of = |name: &str| newest.iter().find(|(tool, _)| tool == name).unwrap();
-    assert_eq!(of("hermes").1.as_deref(), Ok("1.1.1"));
-    let error = of("pi").1.as_ref().unwrap_err();
+    let manager = computer.manager();
+    let newest = manager.newest().await;
+    assert_eq!(newest.len(), manager.tools().len());
+    let of = |name: &str| {
+        let at = manager.tools().iter().position(|tool| tool.name == name);
+        newest[at.unwrap()].as_deref()
+    };
+    assert_eq!(of("hermes"), Ok("1.1.1"));
+    let error = of("pi").unwrap_err();
     assert!(
         error.starts_with("The latest version of Pi could"),
         "{error}"
@@ -94,7 +99,7 @@ async fn an_update_another_host_made_meanwhile_is_not_made_again() {
         latest: "1.11.0".to_owned(),
     };
     for host in [one, other] {
-        let updated = host.update(&wanted, &quiet()).await;
+        let updated = host.update(&wanted, &UpdateProgress::discard()).await;
         updated.result.unwrap();
         assert_eq!(versions(&updated.now), [("pi", "1.11.0")]);
         let source = updated.now[0].program.as_ref().unwrap().source;
@@ -133,7 +138,7 @@ async fn a_failed_change_says_why_and_what_is_there() {
         current: gone,
         latest: "99.0.0".to_owned(),
     };
-    let failed = manager.update(&wanted, &quiet()).await;
+    let failed = manager.update(&wanted, &UpdateProgress::discard()).await;
     let message = failed.result.unwrap_err().message;
     assert!(message.ends_with("Nothing was changed."), "{message}");
 }

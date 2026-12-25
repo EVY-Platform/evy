@@ -8,6 +8,7 @@
     "agent_runtime": { "options": ["pi", "hermes"] },
     "browser_tools": { "use": "chrome-devtools-mcp", "options": ["chrome-devtools-mcp"] }
   },
+  "runtimes": { "pi": "pi-acp", "hermes": "hermes" },
   "tools": {
     "ollama": { "label": "Ollama", "provider": "system", "spec": "config/install/ollama.json", "named_by": "EVY_OLLAMA" },
     "node": { "label": "Node.js", "provider": "system", "spec": "config/install/node.json" },

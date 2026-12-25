@@ -156,7 +156,7 @@ impl Engine {
     /// [`Self::start`], with what a test reads of the engine.
     #[cfg(feature = "test-support")]
     pub fn start_observed(config: HostConfig) -> Result<(EngineHandle, Observed)> {
-        observed(config, EngineParts::real)
+        observed(config, EngineParts::without_tools)
     }
 
     /// [`Self::start_observed`], with each real adapter wrapped by `wrap`: for a test that stands
@@ -167,7 +167,7 @@ impl Engine {
         wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
     ) -> Result<(EngineHandle, Observed)> {
         observed(config, |config, tools, store| {
-            let mut parts = EngineParts::real(config, tools, store)?;
+            let mut parts = EngineParts::without_tools(config, tools, store)?;
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
@@ -939,7 +939,7 @@ impl Core {
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
-        self.snap.tools = self.tool_views();
+        self.show_tools();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;
         }

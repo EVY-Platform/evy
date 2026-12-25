@@ -26,6 +26,7 @@
         {
           "name": "downloading its installer",
           "failure": "the download of its installer stopped",
+          "prepares": true,
           "do": {
             "download": {
               "url": "https://pi.dev/install.sh",
@@ -37,64 +38,53 @@
         {
           "name": "running its installer",
           "failure": "its installer failed",
+          "on": ["install"],
           "do": { "run": { "command": ["/bin/sh", "{work}/install.sh"] } }
+        },
+        {
+          "name": "running its installer",
+          "failure": "its installer failed",
+          "on": ["update"],
+          "do": {
+            "run": {
+              "command": [
+                "/usr/bin/env",
+                "PATH={home}/.local/bin:{home}/.pi/agent/bin:{needs}:/usr/bin:/bin",
+                "/bin/sh",
+                "{work}/install.sh"
+              ]
+            }
+          }
+        },
+        {
+          "name": "keeping its command where it was",
+          "failure": "its command could not be put back where it was",
+          "on": ["update"],
+          "do": {
+            "run": {
+              "command": [
+                "/bin/sh",
+                "-c",
+                "[ ! -L \"$1\" ] || [ -L \"$3\" ] || ln -s \"$2\" \"$3\"",
+                "evy-link-pi",
+                "{kept}{home}/.local/bin/pi",
+                "{home}/.pi/agent/bin/pi",
+                "{home}/.local/bin/pi"
+              ]
+            }
+          }
         }
       ],
       "update": {
         "inside": ["{home}/.pi/agent/bin/pi", "{home}/.local/lib/node_modules/@earendil-works/pi-coding-agent"],
+        "not_kept": ["{home}/.pi/agent/install"],
         "keep": [
-          "{home}/.pi/agent/bin/pi",
-          "{home}/.local/bin/pi",
           "{home}/.pi/agent/install/current-version",
           "{home}/.pi/agent/install/managed-install.json",
           "{home}/.local/lib/node_modules/@earendil-works/pi-coding-agent"
-        ],
-        "steps": [
-          {
-            "name": "downloading its installer",
-            "failure": "the download of its installer stopped",
-            "prepares": true,
-            "do": {
-              "download": {
-                "url": "https://pi.dev/install.sh",
-                "to": "{work}/install.sh",
-                "max_bytes": 4194304
-              }
-            }
-          },
-          {
-            "name": "running its installer",
-            "failure": "its installer failed",
-            "do": {
-              "run": {
-                "command": [
-                  "/usr/bin/env",
-                  "PATH={home}/.local/bin:{home}/.pi/agent/bin:{needs}:/usr/bin:/bin",
-                  "/bin/sh",
-                  "{work}/install.sh"
-                ]
-              }
-            }
-          },
-          {
-            "name": "keeping its command where it was",
-            "failure": "its command could not be put back where it was",
-            "do": {
-              "run": {
-                "command": [
-                  "/bin/sh",
-                  "-c",
-                  "[ ! -L \"$1\" ] || [ -L \"$3\" ] || ln -s \"$2\" \"$3\"",
-                  "evy-link-pi",
-                  "{kept}{home}/.local/bin/pi",
-                  "{home}/.pi/agent/bin/pi",
-                  "{home}/.local/bin/pi"
-                ]
-              }
-            }
-          }
         ]
       },
+      "removable": true,
       "remove": ["{home}/.pi/agent/install"]
     },
     "linux": {
@@ -109,6 +99,7 @@
         {
           "name": "downloading its installer",
           "failure": "the download of its installer stopped",
+          "prepares": true,
           "do": {
             "download": {
               "url": "https://pi.dev/install.sh",
@@ -120,64 +111,53 @@
         {
           "name": "running its installer",
           "failure": "its installer failed",
+          "on": ["install"],
           "do": { "run": { "command": ["/bin/sh", "{work}/install.sh"] } }
+        },
+        {
+          "name": "running its installer",
+          "failure": "its installer failed",
+          "on": ["update"],
+          "do": {
+            "run": {
+              "command": [
+                "/usr/bin/env",
+                "PATH={home}/.local/bin:{home}/.pi/agent/bin:{needs}:/usr/bin:/bin",
+                "/bin/sh",
+                "{work}/install.sh"
+              ]
+            }
+          }
+        },
+        {
+          "name": "keeping its command where it was",
+          "failure": "its command could not be put back where it was",
+          "on": ["update"],
+          "do": {
+            "run": {
+              "command": [
+                "/bin/sh",
+                "-c",
+                "[ ! -L \"$1\" ] || [ -L \"$3\" ] || ln -s \"$2\" \"$3\"",
+                "evy-link-pi",
+                "{kept}{home}/.local/bin/pi",
+                "{home}/.pi/agent/bin/pi",
+                "{home}/.local/bin/pi"
+              ]
+            }
+          }
         }
       ],
       "update": {
         "inside": ["{home}/.pi/agent/bin/pi", "{home}/.local/lib/node_modules/@earendil-works/pi-coding-agent"],
+        "not_kept": ["{home}/.pi/agent/install"],
         "keep": [
-          "{home}/.pi/agent/bin/pi",
-          "{home}/.local/bin/pi",
           "{home}/.pi/agent/install/current-version",
           "{home}/.pi/agent/install/managed-install.json",
           "{home}/.local/lib/node_modules/@earendil-works/pi-coding-agent"
-        ],
-        "steps": [
-          {
-            "name": "downloading its installer",
-            "failure": "the download of its installer stopped",
-            "prepares": true,
-            "do": {
-              "download": {
-                "url": "https://pi.dev/install.sh",
-                "to": "{work}/install.sh",
-                "max_bytes": 4194304
-              }
-            }
-          },
-          {
-            "name": "running its installer",
-            "failure": "its installer failed",
-            "do": {
-              "run": {
-                "command": [
-                  "/usr/bin/env",
-                  "PATH={home}/.local/bin:{home}/.pi/agent/bin:{needs}:/usr/bin:/bin",
-                  "/bin/sh",
-                  "{work}/install.sh"
-                ]
-              }
-            }
-          },
-          {
-            "name": "keeping its command where it was",
-            "failure": "its command could not be put back where it was",
-            "do": {
-              "run": {
-                "command": [
-                  "/bin/sh",
-                  "-c",
-                  "[ ! -L \"$1\" ] || [ -L \"$3\" ] || ln -s \"$2\" \"$3\"",
-                  "evy-link-pi",
-                  "{kept}{home}/.local/bin/pi",
-                  "{home}/.pi/agent/bin/pi",
-                  "{home}/.local/bin/pi"
-                ]
-              }
-            }
-          }
         ]
       },
+      "removable": true,
       "remove": ["{home}/.pi/agent/install"]
     }
   },

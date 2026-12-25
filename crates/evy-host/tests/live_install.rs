@@ -112,8 +112,10 @@ async fn assert_an_update_changes_nothing(config: &HostConfig) {
     let manager = ToolManager::for_host(registry().unwrap(), config, &owner, None).unwrap();
     let found = manager.look().await.unwrap();
     assert!(!found.is_empty());
-    for (found, (tool, latest)) in found.into_iter().zip(manager.newest().await) {
-        assert_eq!(found.tool, tool);
+    let newest = manager.newest().await;
+    assert_eq!(found.len(), newest.len());
+    for (found, latest) in found.into_iter().zip(newest) {
+        let tool = found.tool;
         let latest = latest.unwrap();
         let current = found
             .program

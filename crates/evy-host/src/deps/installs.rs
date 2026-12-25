@@ -90,6 +90,16 @@ pub(super) struct NotUpdated {
     lost: String,
 }
 
+/// Shows the steps of an install in `shown` with the `label` of its tool, for one that shows among
+/// those of others.
+pub(super) fn labelled(shown: &ProgressSink, label: &str) -> ProgressSink {
+    let (shown, label) = (shown.clone(), label.to_owned());
+    ProgressSink::new(move |step| {
+        let values = [("tool", label.as_str()), ("step", step.as_str())];
+        shown.report(fill(&MESSAGES.installing, &values));
+    })
+}
+
 impl FailedUpdate {
     /// What to tell me. `label` is the name messages use for the tool.
     pub fn message(&self, label: &str) -> String {
@@ -300,12 +310,11 @@ fn minutes(wait: Duration) -> String {
 mod tests {
     use std::sync::Mutex;
 
-    use anyhow::{Result, anyhow, bail};
+    use anyhow::{Result, bail};
     use async_trait::async_trait;
 
     use super::*;
     use crate::config::Settings;
-    use crate::deps::provider::{UpdateProgress, UpdateWay};
 
     /// Every install fails, and `found` is what is there.
     #[derive(Debug, Default)]
@@ -319,32 +328,8 @@ mod tests {
             Ok(self.found.lock().unwrap().clone())
         }
 
-        async fn newest(&self) -> Result<String> {
-            bail!("nothing is published here")
-        }
-
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             bail!("it broke")
-        }
-
-        fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
-            bail!("nothing is updated here")
-        }
-
-        async fn update(
-            &self,
-            _current: &Resolved,
-            _needs: &[PathBuf],
-            _progress: &UpdateProgress,
-        ) -> Result<Resolved, FailedUpdate> {
-            Err(FailedUpdate {
-                error: anyhow!("nothing is updated here"),
-                after: AfterFailure::Unchanged,
-            })
-        }
-
-        async fn remove(&self, _program: &Resolved) -> Result<()> {
-            bail!("nothing is removed here")
         }
 
         async fn condemn(&self, _program: &Resolved) -> Result<()> {

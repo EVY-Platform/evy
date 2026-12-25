@@ -493,7 +493,6 @@ fn isolated(name: &str, data_dir: &Path) -> HostConfig {
     let mut config = HostConfig::new(name, data_dir, idle_target(data_dir));
     // Nothing is installed on this computer: its installers' programs are not in this folder.
     config.install_home = Some(data_dir.join(&LIVE.home_dir));
-    config.manages_tools = false;
     config
 }
 

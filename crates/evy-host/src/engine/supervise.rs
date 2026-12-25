@@ -21,7 +21,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::switch_state::Switch;
+use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::TurnEnd;
 use super::{Core, Exit, TaskMsg};
@@ -555,15 +555,12 @@ impl Core {
         if self.closing.is_some() {
             return;
         }
-        if self.switch.is_some() {
-            self.log.warn(
-                Component::Engine,
-                "restart refused: a runtime switch is running",
-            );
-            return;
-        }
-        if let Some(tool) = self.tools.holding() {
-            let line = format!("restart refused: EVY is updating {tool}");
+        let held = self.held_by().map(|held| match held {
+            Held::Switch(_) => "a runtime switch is running".to_owned(),
+            Held::Update(tool) => format!("EVY is updating {tool}"),
+        });
+        if let Some(why) = held {
+            let line = format!("restart refused: {why}");
             self.log.warn(Component::Engine, line);
             return;
         }
@@ -707,9 +704,8 @@ pub(super) async fn prepare(
         channel::tell(&progress_tasks, TaskMsg::Progress { op, step });
     });
     let prepared = target.prepare(&progress).await;
-    let saved = (target.programs().into_iter())
-        .map(|program| store.remember_program(program))
-        .collect::<Result<_>>()
+    let saved = store
+        .remember_programs(target.programs())
         .map(|programs| channel::tell(tasks, TaskMsg::Programs(programs)))
         .and_then(|()| end_reinstall(target, store));
     match (prepared, saved) {

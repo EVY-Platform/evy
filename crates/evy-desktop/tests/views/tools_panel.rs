@@ -29,7 +29,6 @@ fn pi() -> ToolView {
         program: Some("/opt/pi".into()),
         version: Some("1.8.0".into()),
         source: Some(Source::Found),
-        in_use: true,
         latest: Some("1.8.0".into()),
         checked_at_ms: None,
         update: UpdateState::UpToDate,
@@ -53,7 +52,6 @@ fn missing() -> ToolView {
         program: None,
         version: None,
         source: None,
-        in_use: false,
         update: UpdateState::Unknown,
         actions: vec![ToolAction::Install],
         ..pi()
@@ -64,7 +62,6 @@ fn missing() -> ToolView {
 fn removable() -> ToolView {
     ToolView {
         source: Some(Source::InstalledByEvy),
-        in_use: false,
         actions: vec![ToolAction::Update, ToolAction::Remove],
         ..outdated()
     }
@@ -73,6 +70,7 @@ fn removable() -> ToolView {
 fn busy(activity: ToolActivity) -> ToolView {
     ToolView {
         activity,
+        actions: Vec::new(),
         ..removable()
     }
 }

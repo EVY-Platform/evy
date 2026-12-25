@@ -130,7 +130,7 @@ fn inspect(pid: u32) -> Inspected {
     ))
 }
 
-fn leads_group(pid: u32) -> bool {
+pub(crate) fn leads_group(pid: u32) -> bool {
     raw_pid(pid).is_some_and(|pid| getpgid(Some(pid)) == Ok(pid))
 }
 

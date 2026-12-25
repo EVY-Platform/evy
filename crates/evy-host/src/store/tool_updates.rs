@@ -25,9 +25,12 @@ impl Store {
         (updates.collect::<rusqlite::Result<_>>()).context("reading the updates of the tools")
     }
 
-    pub fn save_tool_update(&self, update: &ToolUpdate) -> Result<()> {
-        self.lock()
-            .execute(
+    /// Saves all of `updates` or none.
+    pub fn save_tool_updates(&self, updates: &[ToolUpdate]) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        for update in updates {
+            tx.execute(
                 "INSERT INTO tool_updates(tool, latest, checked_at_ms, failed_version, failure)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(tool) DO UPDATE SET
@@ -42,7 +45,8 @@ impl Store {
                 ],
             )
             .with_context(|| format!("saving the updates of {}", update.tool))?;
-        Ok(())
+        }
+        tx.commit().context("committing")
     }
 }
 
@@ -67,7 +71,7 @@ mod tests {
             failed_version: Some("1.11.0".to_owned()),
             failure: Some("it broke".to_owned()),
         };
-        open().save_tool_update(&failed).unwrap();
+        (open().save_tool_updates(std::slice::from_ref(&failed))).unwrap();
         assert_eq!(
             open().tool_updates().unwrap(),
             std::slice::from_ref(&failed)
@@ -77,7 +81,7 @@ mod tests {
             failure: None,
             ..failed
         };
-        open().save_tool_update(&updated).unwrap();
+        (open().save_tool_updates(std::slice::from_ref(&updated))).unwrap();
         assert_eq!(open().tool_updates().unwrap(), [updated]);
 
         let program = Resolved {

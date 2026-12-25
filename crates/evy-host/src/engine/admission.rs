@@ -1,31 +1,37 @@
 //! Whether EVY takes a message now, and what happens to one it does not take.
 
+use super::switch_state::Held;
 use super::turn_state::Origin;
 use super::{AfterStop, Core, Runtime, TEXT};
 use crate::api::{Event, PromptRefusal, SwitchStep};
 use crate::config::Component;
 
 impl Core {
+    pub(super) fn held_by(&self) -> Option<Held<'_>> {
+        let switch = self.switch.as_ref().map(Held::Switch);
+        switch.or_else(|| self.tools.holding().map(Held::Update))
+    }
+
     /// Why EVY takes no message now, for the app and in words for the log. A running turn is no
     /// reason: a message sent meanwhile waits for it.
     pub(super) fn admission_error(&self) -> Option<(PromptRefusal, String)> {
         if self.closing.is_some() {
             return Some((PromptRefusal::Closing, "EVY is closing.".to_owned()));
         }
-        if let Some(s) = &self.switch
-            && s.admission_closed()
-        {
-            return Some(if s.step == SwitchStep::RollBack {
+        match self.held_by() {
+            Some(Held::Switch(s)) if s.step == SwitchStep::RollBack => {
                 let why = format!("EVY is going back to {}. Try again in a moment.", s.from);
-                (PromptRefusal::SwitchingBack { to: s.from }, why)
-            } else {
+                return Some((PromptRefusal::SwitchingBack { to: s.from }, why));
+            }
+            Some(Held::Switch(s)) if s.admission_closed() => {
                 let why = format!("EVY is switching to {}. Try again in a moment.", s.to);
-                (PromptRefusal::Switching { to: s.to }, why)
-            });
-        }
-        if let Some(tool) = self.tools.holding() {
-            let why = format!("EVY is updating {tool}. Try again in a moment.");
-            return Some((PromptRefusal::Updating, why));
+                return Some((PromptRefusal::Switching { to: s.to }, why));
+            }
+            Some(Held::Update(tool)) => {
+                let why = format!("EVY is updating {tool}. Try again in a moment.");
+                return Some((PromptRefusal::Updating, why));
+            }
+            Some(Held::Switch(_)) | None => {}
         }
         let failed = |why: &str| {
             let why = format!("EVY can't answer right now: {why}");

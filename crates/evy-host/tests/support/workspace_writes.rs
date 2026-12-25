@@ -316,7 +316,7 @@ async fn switch_and_write(source: RuntimeKind, destination: RuntimeKind, action:
     let source_file = source_dir.join(&fx.source.file.path);
     let expected_file = destination_dir.join(&fx.destination.file.path);
 
-    let mut host = Engine::start(config).unwrap();
+    let (mut host, _observed) = Engine::start_observed(config).unwrap();
     wait_until_ready(&mut host, source).await;
     let first = finish_write(
         &mut host,

@@ -83,6 +83,8 @@ struct Dependencies {
     /// The file a host locks while it runs an official installer. `{home}` is the owner's home.
     lock: PerOs<String>,
     purposes: BTreeMap<Purpose, Choice>,
+    /// The tool that runs as each runtime.
+    runtimes: BTreeMap<RuntimeKind, String>,
     tools: BTreeMap<String, ToolEntry>,
 }
 
@@ -135,6 +137,7 @@ struct Tool {
 pub struct Registry {
     lock: PerOs<String>,
     purposes: BTreeMap<Purpose, Choice>,
+    runtimes: BTreeMap<RuntimeKind, String>,
     tools: BTreeMap<String, Tool>,
 }
 
@@ -153,6 +156,7 @@ impl Registry {
         let Dependencies {
             lock,
             purposes,
+            runtimes,
             tools,
         } = serde_json::from_str(text)?;
         let tools = (tools.into_iter())
@@ -161,6 +165,7 @@ impl Registry {
         let registry = Registry {
             lock,
             purposes,
+            runtimes,
             tools,
         };
         registry.validate()?;
@@ -197,6 +202,10 @@ impl Registry {
                     ensure!(chosen.is_some(), "{name} must use a tool");
                 }
             }
+        }
+        for kind in RuntimeKind::ALL {
+            self.run_by(kind)
+                .with_context(|| format!("the tools of {kind}"))?;
         }
         Ok(())
     }
@@ -281,6 +290,17 @@ impl Registry {
         needing.pop();
         order.push(name);
         Ok(())
+    }
+
+    /// Every tool that runs while the runtime `kind` does: its own, the browser server's, and what they
+    /// need.
+    pub(crate) fn run_by(&self, kind: RuntimeKind) -> Result<Vec<&str>> {
+        let own = self.runtimes.get(&kind).context("none runs as it")?;
+        let mut tools = self.needed_first(own)?;
+        if let Some(browser) = self.chosen(Purpose::BrowserTools) {
+            tools.extend(self.needed_first(browser)?);
+        }
+        Ok(tools)
     }
 
     /// The text of `tool`'s spec file.
@@ -392,6 +412,7 @@ mod tests {
             ("/purposes/browser_tools/use", json!("lynx")),
             ("/purposes/browser_tools/options/0", json!("lynx")),
             ("/purposes/agent_runtime/options/1", json!("lynx")),
+            ("/runtimes/pi", json!("lynx")),
         ] {
             let error = refused(|file| *file.pointer_mut(at).unwrap() = value);
             assert!(error.contains("lynx"), "{at}: {error}");

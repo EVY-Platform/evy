@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
+use evy_contracts::runtime_names::RuntimeKind;
 use serde::Deserialize;
 
 use crate::config::HostConfig;
@@ -140,4 +141,17 @@ pub(super) fn programs(home: &Path) -> Programs {
             source: Source::Found,
         })
         .collect()
+}
+
+/// The adapter runs what the registry, and so an update, takes to run while `kind` does.
+pub(super) fn assert_programs_of(kind: RuntimeKind, programs: &[Resolved]) {
+    let registry = crate::deps::registry().unwrap();
+    let mut run = registry.run_by(kind).unwrap();
+    let mut found: Vec<&str> = programs.iter().map(|found| found.tool.as_str()).collect();
+    // The browser server needs Node.js too.
+    run.sort_unstable();
+    run.dedup();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found, run);
 }

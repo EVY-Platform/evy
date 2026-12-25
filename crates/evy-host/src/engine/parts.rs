@@ -39,8 +39,8 @@ pub struct EngineParts {
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
-    /// Every tool on this computer, or none.
-    pub tools: Arc<ToolManager>,
+    /// Every tool on this computer. `None`: the host shows none and keeps none up to date.
+    pub tools: Option<Arc<ToolManager>>,
     #[cfg(feature = "test-support")]
     pub hooks: EngineHooks,
     #[cfg(not(feature = "test-support"))]
@@ -74,7 +74,7 @@ impl EngineParts {
             adapters,
             model,
             sync,
-            tools: Arc::default(),
+            tools: None,
             hooks: EngineHooks::default(),
             clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
@@ -90,10 +90,26 @@ impl EngineParts {
         tools: &ToolServer,
         store: &Arc<Store>,
     ) -> Result<Self> {
+        let mut parts = Self::without_tools(config, tools, store)?;
+        let owner = HostEnvironment::from_process();
+        let server = OllamaConfig::for_host(&config.settings, &config.layout());
+        let server = server.local_install_values();
+        let manager = ToolManager::for_host(deps::registry()?, config, &owner, server.as_deref())?;
+        parts.tools = Some(Arc::new(manager));
+        Ok(parts)
+    }
+
+    /// The real parts, for a host that manages no tools: a live test shares its
+    /// programs with others.
+    pub(super) fn without_tools(
+        config: &HostConfig,
+        tools: &ToolServer,
+        store: &Arc<Store>,
+    ) -> Result<Self> {
         Self::for_owner(config, tools, store, &HostEnvironment::from_process())
     }
 
-    /// The real parts, whose adapters run the runtimes installed for `owner`.
+    /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
     pub(super) fn for_owner(
         config: &HostConfig,
         tools: &ToolServer,
@@ -115,17 +131,9 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; the steer reader once per message sent during a task.
         let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        let mut parts = EngineParts::new(adapters, Arc::new(model), sync)
+        Ok(EngineParts::new(adapters, Arc::new(model), sync)
             .with_local_model(local)
-            .with_packaged_classifier();
-        if config.manages_tools {
-            let server = OllamaConfig::for_host(&config.settings, &config.layout());
-            let server = server.local_install_values();
-            let manager =
-                ToolManager::for_host(deps::registry()?, config, owner, server.as_deref())?;
-            parts.tools = Arc::new(manager);
-        }
-        Ok(parts)
+            .with_packaged_classifier())
     }
 
     /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes

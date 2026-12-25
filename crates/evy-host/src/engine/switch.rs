@@ -12,7 +12,7 @@ use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 
 use super::supervise::{prepare, unfit_install};
-use super::switch_state::Switch;
+use super::switch_state::{Held, Switch};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::acp::UnfitInstall;
 use crate::api::SwitchStep;
@@ -31,14 +31,13 @@ impl Core {
             );
             return;
         }
-        if let Some(s) = &self.switch {
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "switch to {to} refused: a switch to {} is already running",
-                    s.to
-                ),
-            );
+        let held = self.held_by().map(|held| match held {
+            Held::Switch(s) => format!("a switch to {} is already running", s.to),
+            Held::Update(tool) => format!("EVY is updating {tool}"),
+        });
+        if let Some(why) = held {
+            let line = format!("switch to {to} refused: {why}");
+            self.log.warn(Component::Engine, line);
             return;
         }
         if to == self.selected {
@@ -56,11 +55,6 @@ impl Core {
                     self.kind
                 ),
             );
-            return;
-        }
-        if let Some(tool) = self.tools.holding() {
-            let line = format!("switch to {to} refused: EVY is updating {tool}");
-            self.log.warn(Component::Engine, line);
             return;
         }
         let from = self.selected;

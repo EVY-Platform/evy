@@ -39,13 +39,9 @@
         }
       ],
       "update": {
-        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"],
-        "keep": [
-          "{home}/.local/bin/chrome-devtools-mcp",
-          "{home}/.local/bin/chrome-devtools",
-          "{home}/.local/lib/node_modules/chrome-devtools-mcp"
-        ]
+        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"]
       },
+      "removable": true,
       "remove": ["{home}/.local/bin/chrome-devtools"]
     },
     "linux": {
@@ -73,13 +69,9 @@
         }
       ],
       "update": {
-        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"],
-        "keep": [
-          "{home}/.local/bin/chrome-devtools-mcp",
-          "{home}/.local/bin/chrome-devtools",
-          "{home}/.local/lib/node_modules/chrome-devtools-mcp"
-        ]
+        "inside": ["{home}/.local/lib/node_modules/chrome-devtools-mcp"]
       },
+      "removable": true,
       "remove": ["{home}/.local/bin/chrome-devtools"]
     }
   },

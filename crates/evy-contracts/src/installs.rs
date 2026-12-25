@@ -72,8 +72,6 @@ pub struct ToolView {
     pub program: Option<PathBuf>,
     pub version: Option<String>,
     pub source: Option<Source>,
-    /// EVY uses it now, or something it uses needs it.
-    pub in_use: bool,
     /// The latest version its makers published, as last looked up.
     pub latest: Option<String>,
     /// When that was looked up.

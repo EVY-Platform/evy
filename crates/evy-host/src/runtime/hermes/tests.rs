@@ -281,6 +281,7 @@ async fn a_hermes_i_installed_myself_is_run_as_it_is() {
     a.prepare(&ProgressSink::discard()).await.unwrap();
     let programs = a.programs();
     assert!(programs.iter().all(|found| found.source == Source::Found));
+    fake_home::assert_programs_of(RuntimeKind::Hermes, &programs);
     let desc = a.describe();
     assert_eq!(Path::new(&desc.install), program);
     let command = format!("{} {}", desc.install, FX.description.command_tail);

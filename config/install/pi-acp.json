@@ -41,7 +41,7 @@
       "update": {
         "inside": ["{home}/.local/lib/node_modules/pi-acp"]
       },
-      "remove": []
+      "removable": true
     },
     "linux": {
       "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
@@ -70,7 +70,7 @@
       "update": {
         "inside": ["{home}/.local/lib/node_modules/pi-acp"]
       },
-      "remove": []
+      "removable": true
     }
   },
   "check": {

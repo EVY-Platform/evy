@@ -304,6 +304,7 @@ async fn a_copy_i_installed_myself_is_run_as_it_is() {
     a.prepare(&ProgressSink::discard()).await.unwrap();
     let programs = a.programs();
     assert!(programs.iter().all(|found| found.source == Source::Found));
+    fake_home::assert_programs_of(RuntimeKind::Pi, &programs);
     let d = a.describe();
     assert_eq!(Path::new(&d.install), home.join(&HOME.pi_acp));
     assert_eq!(d.command, d.install);

@@ -1,7 +1,7 @@
 //! Updates of Ollama, whose files may be an administrator's and whose server runs by itself.
 
 use super::*;
-use crate::deps::provider::{AfterFailure, FailedUpdate, UpdateProgress, UpdateWay};
+use crate::deps::provider::{AfterFailure, FailedUpdate, Servers, UpdateProgress, UpdateWay};
 
 const APP: &str = "Applications/Ollama.app";
 const OLD: &str = "0.40.1";
@@ -17,11 +17,7 @@ async fn theirs(tool: &SystemTool, version: Option<&str>) -> Resolved {
 }
 
 async fn update(tool: &SystemTool, current: &Resolved) -> Result<Resolved, FailedUpdate> {
-    let progress = UpdateProgress {
-        updating: ProgressSink::discard(),
-        going_back: ProgressSink::discard(),
-    };
-    tool.update(current, &[], &progress).await
+    tool.update(current, &[], &UpdateProgress::discard()).await
 }
 
 fn asked_for_a_password(computer: &Computer) -> usize {
@@ -41,7 +37,8 @@ async fn the_owners_app_is_replaced_and_opened_again() {
     let tool = computer.tool_with(None, on_path, quick());
     let current = theirs(&tool, Some(OLD)).await;
     assert_eq!(current.program, command);
-    assert_eq!(tool.update_way(&current).unwrap(), UpdateWay::Official);
+    let way = UpdateWay::Official(Some(Servers::EndBefore));
+    assert_eq!(tool.update_way(&current).unwrap(), way);
 
     let updated = update(&tool, &current).await.unwrap();
     assert_eq!(updated.version.as_ref(), Some(&FX.version));
@@ -136,9 +133,11 @@ async fn a_linux_service_goes_back_by_its_version() {
         .filter(|call| call.contains(" evy-install-ollama http"))
         .collect();
     assert_eq!(given.len(), 2, "{calls:?}");
-    assert!(given[0].ends_with(" 300 "), "{}", given[0]);
-    let version = format!(" 300 {}", FX.version);
-    assert!(given[1].ends_with(&version), "{}", given[1]);
+    for (call, version) in given.iter().zip(["", &FX.version]) {
+        // No settings folder is given, so what the owner set for the service stays.
+        assert!(call.contains("/install.sh  /run/"), "{call}");
+        assert!(call.contains(&format!(" 300 {version} OLLAMA_")), "{call}");
+    }
 }
 
 /// What the owner set for the service is not EVY's to change in an update.

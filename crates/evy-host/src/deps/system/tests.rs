@@ -382,6 +382,25 @@ fn a_spec_that_cannot_work_is_refused() {
             "linux has no destinations",
         ),
         (r#""{script}""#, r#""true""#, "or neither"),
+        (r#""on": ["update", "back"]"#, r#""on": []"#, "no change"),
+        (r#""release": """#, r#""other": """#, "the same values"),
+        (
+            r#""on": ["update", "back"]"#,
+            r#""on": ["update"], "prepares": true"#,
+            "prepares after one",
+        ),
+        (
+            r#""update": { "homebrew""#,
+            r#""remove": ["{root}/x"], "update": { "homebrew""#,
+            "is not removable",
+        ),
+        (
+            r#""not_kept": ["{root}/usr"#,
+            r#""not_kept": ["{root}/x"#,
+            "does not write",
+        ),
+        (r#""not_kept""#, r#""keep""#, "kept without it"),
+        (r#", "servers": "end_before""#, "", "when to end it"),
     ] {
         let edited = text.replace(from, to);
         assert_ne!(edited, text);

@@ -5,7 +5,7 @@ use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, Update
 use evy_host::api::{ModelState, PromptRefusal};
 use evy_host::config::Settings;
 use evy_host::deps::fake::{FakeFailure, FakeTool};
-use evy_host::deps::provider::UpdateWay;
+use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
 use super::*;
@@ -61,7 +61,7 @@ impl Computer {
         let dir = self.host.dir.parent().unwrap();
         let opts = Opts {
             model: self.model.clone(),
-            tools: Arc::new(FakeTool::manager(dir, &self.tools).unwrap()),
+            tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
             ..Opts::default()
         };
         let mut host = Host::ready(&self.host.dir, &self.host.fakes, opts).await;
@@ -122,7 +122,9 @@ impl Host {
 async fn each_tool_shows_what_it_is_and_what_can_be_done_with_it() {
     let computer = Computer::new();
     computer.tool("pi").publish(NEW);
-    computer.tool("node").put(OLD, Source::InstalledByEvy);
+    for used in ["ollama", "node", "pi-acp"] {
+        computer.tool(used).put(OLD, Source::InstalledByEvy);
+    }
     computer.tool("chrome-devtools-mcp").publish(NEW);
     let reason = "it is npm's".to_owned();
     let theirs = UpdateWay::NotByEvy(reason.clone());
@@ -132,7 +134,6 @@ async fn each_tool_shows_what_it_is_and_what_can_be_done_with_it() {
     let mut host = computer.start().await;
     let hermes = view(&host.snap(), "hermes");
     assert_eq!((hermes.latest, hermes.update), (None, UpdateState::Unknown));
-    assert!(!hermes.in_use);
     assert_eq!(hermes.actions, [ToolAction::Remove]);
     assert_eq!(computer.hermes().checks(), 0, "a look asks nobody");
 
@@ -141,16 +142,17 @@ async fn each_tool_shows_what_it_is_and_what_can_be_done_with_it() {
     let pi = host.wait_tool("pi", |t| t.latest.is_some()).await;
     assert_eq!(pi.update, UpdateState::Available);
     assert_eq!(pi.activity, ToolActivity::Waiting, "a turn runs");
-    assert!(pi.in_use && pi.checked_at_ms.is_some());
+    assert!(pi.checked_at_ms.is_some());
     assert_eq!(pi.purposes, ["agent_runtime"]);
     let snap = host.snap();
     let server = view(&snap, "ollama");
     assert_eq!(server.version.as_deref(), Some(OLD), "its server says it");
-    assert!(server.in_use);
+    assert_eq!(server.actions, [], "EVY uses it");
+    assert_eq!(view(&snap, "pi-acp").actions, [], "Pi runs from it");
     let node = view(&snap, "node");
     assert_eq!(node.update, UpdateState::UpToDate);
     assert_eq!(node.source, Some(Source::InstalledByEvy));
-    assert!(node.in_use && node.purposes.is_empty());
+    assert!(node.purposes.is_empty());
     assert_eq!(node.actions, [], "Pi needs it");
     let browser = view(&snap, "chrome-devtools-mcp");
     assert_eq!(browser.update, UpdateState::NotByEvy { reason });
@@ -296,7 +298,11 @@ async fn a_closed_password_prompt_is_not_shown_again_until_i_ask_or_evy_starts_a
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
     let official = [ModelStep::Pause, ModelStep::EndServers, ModelStep::Resume];
-    for way in [UpdateWay::Official, UpdateWay::Homebrew] {
+    for (way, before) in [
+        (UpdateWay::Official(Some(Servers::EndBefore)), 2),
+        // Homebrew leaves the old server running, which then ends after the update.
+        (UpdateWay::Homebrew(Servers::EndAfter), 1),
+    ] {
         let computer = Computer::new();
         let ollama = computer.tool("ollama");
         ollama.publish(NEW);
@@ -326,8 +332,6 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
         })
         .await;
         assert_eq!(computer.model.steps(), official);
-        // Homebrew leaves the old server running, which then ends after the update.
-        let before = if way == UpdateWay::Official { 2 } else { 1 };
         assert_eq!(*ended.lock().unwrap(), official[..before], "{way:?}");
         assert_eq!(computer.host.fakes.pi.starts(), 1);
         host.shutdown().await;

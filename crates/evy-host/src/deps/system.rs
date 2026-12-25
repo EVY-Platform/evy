@@ -27,7 +27,7 @@ use super::elevate::{self, Refused};
 use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
 use super::progress::ProgressSink;
-use super::provider::{FailedUpdate, Provider, Resolved, UpdateProgress, UpdateWay};
+use super::provider::{FailedUpdate, Maintained, Provider, Resolved, UpdateProgress, UpdateWay};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
@@ -35,7 +35,7 @@ use latest::Site;
 use ownership::{Condemned, Installed};
 use published::{Asking, ensure_version};
 pub(crate) use spec::SystemSpec;
-use spec::{Action, Admin, Evidence, Reinstall, SCRIPT, Step, Steps, packaged_script};
+use spec::{Action, Admin, Change, Evidence, Reinstall, SCRIPT, Step, Steps, packaged_script};
 
 /// A program I name with an `EVY_*` variable.
 #[derive(Clone, Debug)]
@@ -120,8 +120,9 @@ pub(crate) struct SystemTool {
     place: Place,
 }
 
-/// What the commands of an install or an update run with.
+/// What the steps of a change run with.
 struct Setting<'a> {
+    change: Change,
     env: Vec<(OsString, OsString)>,
     /// The folders of the programs the tool needs.
     needs: &'a [PathBuf],
@@ -157,9 +158,7 @@ impl SystemTool {
     /// Every place the program can be in, in order.
     fn places(&self) -> Result<Vec<PathBuf>> {
         let mut folders = self.place.search_path.clone();
-        for folder in &self.steps().lookup {
-            folders.push(self.fill(folder, &[])?.into());
-        }
+        folders.extend(self.filled(&self.steps().lookup)?);
         let mut places = Vec::new();
         for folder in folders {
             // Its check runs in another folder than EVY does.
@@ -188,6 +187,13 @@ impl SystemTool {
         ];
         values.extend((self.place.values.iter()).map(|(k, v)| (k.as_str(), v.as_str())));
         Ok(fill(template, &values))
+    }
+
+    /// The places that `templates` name.
+    fn filled<'a>(&self, templates: impl IntoIterator<Item = &'a String>) -> Result<Vec<PathBuf>> {
+        (templates.into_iter())
+            .map(|place| Ok(self.fill(place, &[])?.into()))
+            .collect()
     }
 
     /// The environment of the commands and of the check. In a folder that stands for this computer,
@@ -312,9 +318,7 @@ impl SystemTool {
     }
 
     fn destinations(&self) -> Result<Vec<PathBuf>> {
-        (self.steps().destinations.iter())
-            .map(|place| Ok(self.fill(place, &[])?.into()))
-            .collect()
+        self.filled(&self.steps().destinations)
     }
 
     /// Fails when the installer would write over something EVY did not put there. It is there and EVY
@@ -365,18 +369,19 @@ impl SystemTool {
 
     async fn run_steps(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         let setting = Setting {
+            change: Change::Install,
             env: self.environment(needs)?,
             needs,
             values: Vec::new(),
         };
-        self.steps_in(&self.steps().steps, &setting, progress)
-            .await?;
+        let steps = self.steps().steps_of(setting.change);
+        self.steps_in(steps, &setting, progress).await?;
         self.checked(needs, progress).await
     }
 
-    async fn steps_in(
+    async fn steps_in<'a>(
         &self,
-        steps: &[Step],
+        steps: impl IntoIterator<Item = &'a Step, IntoIter: Send> + Send,
         setting: &Setting<'_>,
         progress: &ProgressSink,
     ) -> Result<()> {
@@ -392,9 +397,9 @@ impl SystemTool {
         setting: &Setting<'_>,
         progress: &ProgressSink,
     ) -> Result<()> {
-        progress.report(&step.name);
-        let ended = self.perform(&step.action, setting).await;
-        ended.map_err(|error| explained(error, &step.failure))
+        progress.report(step.fill(setting.change, &step.name));
+        let ended = self.perform(step, setting).await;
+        ended.map_err(|error| explained(error, &step.fill(setting.change, &step.failure)))
     }
 
     /// The program an installer left, once it passed the spec's check.
@@ -422,12 +427,18 @@ impl SystemTool {
         })
     }
 
-    async fn perform(&self, action: &Action, setting: &Setting<'_>) -> Result<()> {
+    async fn perform(&self, step: &Step, setting: &Setting<'_>) -> Result<()> {
         let Place { settings, work, .. } = &self.place;
-        let Setting { env, needs, values } = setting;
+        let Setting {
+            change,
+            env,
+            needs,
+            values,
+        } = setting;
         let values: Vec<(&str, &str)> = (values.iter()).map(|(k, v)| (*k, v.as_str())).collect();
-        let filled = |template: &str| self.fill(&fill(template, &values), needs);
-        match action {
+        let filled =
+            |template: &str| self.fill(&fill(&step.fill(*change, template), &values), needs);
+        match &step.action {
             Action::Download { url, to, max_bytes } => {
                 let to = PathBuf::from(filled(to)?);
                 let (transport, url) = (self.spec.transport, filled(url)?);
@@ -576,16 +587,6 @@ impl Provider for SystemTool {
         Ok(Some(found))
     }
 
-    async fn newest(&self) -> Result<String> {
-        let asking = Asking {
-            tool: &self.tool,
-            transport: self.spec.transport,
-            settings: &self.place.settings,
-            index: self.steps().index(),
-        };
-        self.spec.newest.version(&asking).await
-    }
-
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         if let Some(named) = &self.place.named {
             bail!(named.unusable());
@@ -602,23 +603,6 @@ impl Provider for SystemTool {
         cleared?;
         remove_if_present(&self.condemned_path())?;
         Ok(installed)
-    }
-
-    fn update_way(&self, current: &Resolved) -> Result<UpdateWay> {
-        self.way(current)
-    }
-
-    async fn update(
-        &self,
-        current: &Resolved,
-        needs: &[PathBuf],
-        progress: &UpdateProgress,
-    ) -> Result<Resolved, FailedUpdate> {
-        self.bring_up_to_date(current, needs, progress).await
-    }
-
-    async fn remove(&self, program: &Resolved) -> Result<()> {
-        self.take_away(program).await
     }
 
     async fn condemn(&self, program: &Resolved) -> Result<()> {
@@ -640,6 +624,36 @@ impl Provider for SystemTool {
                 ownership::write(&self.condemned_path(), &Condemned::of(program)?)
             }
         }
+    }
+}
+
+#[async_trait]
+impl Maintained for SystemTool {
+    async fn newest(&self) -> Result<String> {
+        let asking = Asking {
+            tool: &self.tool,
+            transport: self.spec.transport,
+            settings: &self.place.settings,
+            index: self.steps().index(),
+        };
+        self.spec.newest.version(&asking).await
+    }
+
+    fn update_way(&self, current: &Resolved) -> Result<UpdateWay> {
+        self.way(current)
+    }
+
+    async fn update(
+        &self,
+        current: &Resolved,
+        needs: &[PathBuf],
+        progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        self.bring_up_to_date(current, needs, progress).await
+    }
+
+    async fn remove(&self, program: &Resolved) -> Result<()> {
+        self.take_away(program).await
     }
 }
 

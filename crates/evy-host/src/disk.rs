@@ -1,5 +1,5 @@
 //! Changes to files and folders whose failure has one meaning for every caller: writing a file all
-//! or nothing, copying a tree, making a folder's names durable, removing what may be gone, and holding a lock file.
+//! or nothing, copying a tree, making a change durable, removing what may be gone, and holding a lock file.
 
 use std::fs::{File, FileTimes, TryLockError};
 use std::io::{ErrorKind, Write as _};
@@ -21,6 +21,50 @@ fn unless_unsupported(synced: std::io::Result<()>) -> std::io::Result<()> {
         Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
         synced => synced,
     }
+}
+
+/// Makes what is at `paths` now durable, whether something is there or nothing.
+pub(crate) fn sync_paths(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        let syncing = || format!("syncing {}", path.display());
+        let folder = path.parent().with_context(syncing)?;
+        let folder = File::open(folder).with_context(syncing)?;
+        sync_in(&folder, path).with_context(syncing)?;
+    }
+    Ok(())
+}
+
+/// Syncs what is at `path` and its name in `folder`: one call for all of their file system.
+#[cfg(target_os = "linux")]
+fn sync_in(folder: &File, _path: &Path) -> std::io::Result<()> {
+    Ok(rustix::fs::syncfs(folder)?)
+}
+
+/// Syncs what is at `path` and its name in `folder`. Each file goes to the drive on its own, and the
+/// drive then writes all it holds once.
+#[cfg(not(target_os = "linux"))]
+fn sync_in(folder: &File, path: &Path) -> std::io::Result<()> {
+    send_to_drive(path)?;
+    unless_unsupported(folder.sync_all())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_to_drive(path: &Path) -> std::io::Result<()> {
+    let kind = match path.symlink_metadata() {
+        Ok(meta) => meta.file_type(),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // The folder a link is in holds all of it.
+    if kind.is_symlink() {
+        return Ok(());
+    }
+    if kind.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            send_to_drive(&entry?.path())?;
+        }
+    }
+    unless_unsupported(rustix::fs::fsync(File::open(path)?).map_err(Into::into))
 }
 
 /// Runs `work`, which changes many files or syncs one, off the async threads. `what` names it if its
@@ -301,6 +345,18 @@ mod tests {
         }
         let full = unless_unsupported(Err(ErrorKind::StorageFull.into())).unwrap_err();
         assert_eq!(full.kind(), ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn what_is_at_a_path_is_synced_and_so_is_that_nothing_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(folder.join("inner/file"), "text").unwrap();
+        std::os::unix::fs::symlink("nowhere", folder.join("link")).unwrap();
+        sync_paths(&[folder.clone(), folder.join("link"), folder.join("missing")]).unwrap();
+        let nowhere = sync_paths(&[folder.join("missing/file")]).unwrap_err();
+        assert!(nowhere.to_string().starts_with("syncing "), "{nowhere:#}");
     }
 
     #[test]

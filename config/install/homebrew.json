@@ -5,6 +5,7 @@
     "HOMEBREW_NO_INSTALL_CLEANUP": "1",
     "HOMEBREW_NO_ENV_HINTS": "1"
   },
+  "servers": "end_after",
   "update": [
     {
       "name": "asking Homebrew for new versions",

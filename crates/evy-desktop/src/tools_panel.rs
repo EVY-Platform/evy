@@ -50,7 +50,7 @@ impl ToolsPanel {
         self.tools = tools.to_vec();
         let removable = |name: &String| {
             let tool = self.tools.iter().find(|tool| tool.tool == *name);
-            tool.is_some_and(|tool| offered(tool).contains(&ToolAction::Remove))
+            tool.is_some_and(|tool| tool.actions.contains(&ToolAction::Remove))
         };
         self.removing = self.removing.take().filter(removable);
         cx.notify();
@@ -249,8 +249,7 @@ impl ToolsPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx)));
             return Some(row.child(confirm).child(cancel).into_any_element());
         }
-        let actions = offered(tool);
-        let buttons = actions.iter().map(|action| {
+        let buttons = tool.actions.iter().map(|action| {
             let (action, name) = (*action, tool.tool.clone());
             let button = match action {
                 ToolAction::Install => id("install"),
@@ -262,16 +261,7 @@ impl ToolsPanel {
                 .label(texts.of(action))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(action, name.clone(), cx)))
         });
-        (!actions.is_empty()).then(|| row.children(buttons).into_any_element())
-    }
-}
-
-/// What I can have EVY do with `tool` now: nothing while it does something with it.
-fn offered(tool: &ToolView) -> &[ToolAction] {
-    if tool.activity == ToolActivity::Idle {
-        &tool.actions
-    } else {
-        &[]
+        (!tool.actions.is_empty()).then(|| row.children(buttons).into_any_element())
     }
 }
 

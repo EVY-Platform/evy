@@ -502,7 +502,7 @@ struct Opts {
     sync: SyncConfig,
     hooks: EngineHooks,
     model: Arc<dyn ModelManager>,
-    tools: Arc<ToolManager>,
+    tools: Option<Arc<ToolManager>>,
     /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
@@ -548,7 +548,7 @@ impl Default for Opts {
             sync: SyncConfig::disabled(),
             hooks: EngineHooks::default(),
             model: Arc::new(NoopModelManager::new()),
-            tools: Arc::default(),
+            tools: None,
             peers: Vec::new(),
             peer_addrs: BTreeMap::new(),
             settings: None,

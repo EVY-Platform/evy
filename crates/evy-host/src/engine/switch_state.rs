@@ -1,4 +1,5 @@
-//! The runtime switch in progress, as `switch` drives it and other steps ask about it.
+//! The runtime switch in progress, as `switch` drives it and other steps ask about it, and what
+//! keeps another from beginning.
 
 use evy_contracts::runtime_names::RuntimeKind;
 
@@ -12,6 +13,13 @@ pub(super) struct Switch {
     pub prepare_op: u64,
     /// Why the switch is rolling back; published by [`Switch::ended`].
     pub error: Option<String>,
+}
+
+/// What EVY does that no other start, stop or switch of a runtime may come between.
+pub(super) enum Held<'a> {
+    Switch(&'a Switch),
+    /// The update of the tool that messages name so. What runs from it is stopped.
+    Update(&'a str),
 }
 
 impl Switch {

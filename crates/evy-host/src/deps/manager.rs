@@ -2,10 +2,10 @@
 //! version, and installs, updates or removes one. A tool comes after those it needs. What the owner's
 //! hosts share is only touched while the lock of the installs is held.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{fill, version};
@@ -13,16 +13,19 @@ use futures::future::join_all;
 
 use super::elevate::Refused;
 use super::environment::HostEnvironment;
-use super::installs::{InstallLock, MESSAGES};
+use super::installs::{InstallLock, MESSAGES, labelled};
 use super::progress::ProgressSink;
-use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved, UpdateProgress, UpdateWay};
+use super::provider::{
+    AfterFailure, FailedUpdate, Maintained, Resolved, UpdateProgress, UpdateWay,
+};
+use super::toolset::Programs;
 use super::{Purpose, Registry};
 use crate::config::HostConfig;
 
-/// The tools of one host. The default manages none.
-#[derive(Debug, Default)]
+/// The tools of one host.
+#[derive(Debug)]
 pub struct ToolManager {
-    lock: Option<InstallLock>,
+    lock: InstallLock,
     /// Each after those it needs.
     tools: Vec<ManagedTool>,
 }
@@ -34,10 +37,14 @@ pub struct ManagedTool {
     pub label: String,
     /// What it is an option for.
     pub purposes: Vec<Purpose>,
-    /// `config/dependencies.json` chooses it for one of them.
-    chosen: bool,
+    /// The runtimes that run from it.
+    pub runtimes: Vec<RuntimeKind>,
+    /// The model server runs from it.
+    pub serves_model: bool,
     needs: Vec<String>,
-    provider: Arc<dyn Provider>,
+    /// It and all that it needs, each after those it needs itself.
+    chain: Vec<String>,
+    provider: Arc<dyn Maintained>,
 }
 
 /// What a look at a tool found.
@@ -118,101 +125,68 @@ impl ToolManager {
     pub(super) fn new(
         registry: &Registry,
         lock: InstallLock,
-        provider: impl Fn(&str) -> Result<Option<Arc<dyn Provider>>>,
+        provider: impl Fn(&str) -> Result<Option<Arc<dyn Maintained>>>,
     ) -> Result<ToolManager> {
+        let mut runs = Vec::new();
+        for kind in RuntimeKind::ALL {
+            runs.push((kind, registry.run_by(kind)?));
+        }
+        let server = registry.chosen(Purpose::ModelServer);
+        let server = server.map(|server| registry.needed_first(server));
+        let server = server.transpose()?.unwrap_or_default();
         let mut tools: Vec<ManagedTool> = Vec::new();
         for name in registry.all_needed_first()? {
             let Some(provider) = provider(name)? else {
                 continue;
             };
             let for_it = |purpose: &Purpose| registry.options(*purpose).iter().any(|o| o == name);
+            let from_it = runs.iter().filter(|(_, tools)| tools.contains(&name));
+            let chain = registry.needed_first(name)?;
             tools.push(ManagedTool {
                 name: name.to_owned(),
                 label: registry.label(name)?.to_owned(),
                 purposes: Purpose::ALL.into_iter().filter(for_it).collect(),
-                chosen: (Purpose::ALL.into_iter()).any(|p| registry.chosen(p) == Some(name)),
+                runtimes: from_it.map(|(kind, _)| *kind).collect(),
+                serves_model: server.contains(&name),
                 needs: registry.tool(name)?.needs.clone(),
+                chain: chain.into_iter().map(str::to_owned).collect(),
                 provider,
             });
         }
-        Ok(ToolManager {
-            lock: Some(lock),
-            tools,
-        })
+        Ok(ToolManager { lock, tools })
     }
 
     pub fn tools(&self) -> &[ManagedTool] {
         &self.tools
     }
 
-    /// Whether `tool` is one of `users`, or something one of them needs.
-    fn serves(&self, tool: &str, users: &[&str]) -> bool {
-        users.iter().any(|user| {
-            let needs = self.tool(user).map_or_default(|user| &user.needs[..]);
-            let needs: Vec<&str> = needs.iter().map(String::as_str).collect();
-            *user == tool || self.serves(tool, &needs)
-        })
+    /// `tool` after all that it needs.
+    fn chain(&self, tool: &ManagedTool) -> impl Iterator<Item = &ManagedTool> {
+        (self.tools.iter()).filter(|other| tool.chain.contains(&other.name))
     }
 
-    /// Whether the runtime `kind` runs from `tool`.
-    pub fn runs(&self, kind: RuntimeKind, tool: &str) -> bool {
-        let browser = self.chosen(Purpose::BrowserTools).into_iter();
-        let agent = [kind.as_str(), kind.features_program()];
-        self.serves(tool, &browser.chain(agent).collect::<Vec<_>>())
-    }
-
-    /// Whether the model server runs from `tool`.
-    pub fn serves_model(&self, tool: &str) -> bool {
-        let server = self.chosen(Purpose::ModelServer);
-        self.serves(tool, server.as_slice())
-    }
-
-    fn chosen(&self, purpose: Purpose) -> Option<&str> {
-        (self.tools.iter())
-            .find(|tool| tool.chosen && tool.purposes.contains(&purpose))
-            .map(|tool| tool.name.as_str())
-    }
-
-    /// The name messages use for `name`.
-    pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
-        self.tool(name).map_or(name, |tool| &tool.label)
-    }
-
-    fn tool(&self, name: &str) -> Option<&ManagedTool> {
-        self.tools.iter().find(|tool| tool.name == name)
-    }
-
-    /// The provider of `name`, once no other host changes a tool.
+    /// The tool named `name`, once no other host changes a tool.
     async fn begin(&self, name: &str, progress: &ProgressSink) -> Result<Held<'_>> {
-        let tool = self.tool(name);
+        let tool = self.tools.iter().find(|tool| tool.name == name);
         let tool = tool.with_context(|| format!("no tool is named {name}"))?;
-        let lock = self.lock.as_ref().context("there is no lock")?;
         Ok(Held {
             tool,
-            _lock: lock.hold(progress).await?,
+            _lock: self.lock.hold(progress).await?,
         })
     }
 
     /// Where every tool is now. Installs nothing.
     pub async fn look(&self) -> Result<Vec<Looked>> {
-        let Some(lock) = &self.lock else {
-            return Ok(Vec::new());
-        };
-        let _held = lock.hold(&ProgressSink::discard()).await?;
-        let mut all: Vec<Looked> = Vec::new();
-        for tool in &self.tools {
-            let looked = tool.look(&folders(tool, &all)).await;
-            all.push(looked);
-        }
-        Ok(all)
+        let _held = self.lock.hold(&ProgressSink::discard()).await?;
+        Ok(look_at(self.tools.iter()).await)
     }
 
-    /// The latest version of each tool, or what to tell me when it could not be looked up.
-    pub async fn newest(&self) -> Vec<(String, Result<String, String>)> {
+    /// The latest version of each of [`Self::tools`], or what to tell me when it could not be looked
+    /// up.
+    pub async fn newest(&self) -> Vec<Result<String, String>> {
         join_all(self.tools.iter().map(async |tool| {
             let newest = tool.provider.newest().await;
-            let newest = newest.map_err(|e| tool.says(&MESSAGES.not_checked, &e));
-            (tool.name.clone(), newest)
+            newest.map_err(|e| tool.says(&MESSAGES.not_checked, &e))
         }))
         .await
     }
@@ -224,28 +198,24 @@ impl ToolManager {
             Err(error) => return Changed::not_begun(error),
         };
         let mut now = Vec::new();
-        for tool in &self.tools {
-            if !self.serves(&tool.name, &[name]) {
-                continue;
-            }
-            let needs = folders(tool, &now);
-            let looked = tool.look(&needs).await;
+        for tool in self.chain(held.tool) {
+            let looked = tool.look(&now).await;
             if looked.program.is_some() {
                 now.push(looked);
                 continue;
             }
-            let installed = if let Some(failure) = looked.failure {
-                Err(anyhow!(failure))
-            } else {
-                let progress = tool.installing(progress, tool.name != name);
-                tool.provider.install(&needs, &progress).await.map(drop)
+            let installed = match looked.failure {
+                Some(failure) => Err(anyhow!(failure)),
+                None if tool.name == name => tool.install(&now, progress).await,
+                None => tool.install(&now, &labelled(progress, &tool.label)).await,
             };
-            now.push(tool.look(&needs).await);
+            let looked = tool.look(&now).await;
+            now.push(looked);
             if let Err(error) = installed {
                 let message = held.tool.says(&MESSAGES.not_installed, &error);
                 return Changed {
-                    result: Err(FailedChange::new(error, message)),
                     now,
+                    ..Changed::failed(error, message)
                 };
             }
         }
@@ -262,47 +232,51 @@ impl ToolManager {
             Ok(held) => held,
             Err(error) => return Changed::not_begun(error),
         };
-        let mut needed = Vec::new();
-        for other in self.tools.iter().filter(|other| other.name != *name) {
-            if self.serves(&other.name, &[name]) {
-                let looked = other.look(&folders(other, &needed)).await;
-                needed.push(looked);
-            }
-        }
         let tool = held.tool;
-        let needs = folders(tool, &needed);
-        let before = tool.look(&needs).await;
+        let mut there = look_at(self.chain(tool)).await;
+        let Some(mut before) = there.pop() else {
+            return Changed::not_begun(anyhow!("{name} was not looked at"));
+        };
         if before.is_at_least(&wanted.latest) {
             return Changed {
                 result: Ok(()),
                 now: vec![before],
             };
         }
-        let updated = (tool.provider)
-            .update(&wanted.current, &needs, progress)
-            .await;
-        let mut now = tool.look(&needs).await;
-        let result = match updated {
-            Ok(updated) => {
-                now.know(updated);
-                Ok(())
-            }
-            Err(failed) => {
-                let message = failed.message(&tool.label);
-                let FailedUpdate { error, after } = failed;
-                let error = match after {
-                    AfterFailure::Unchanged | AfterFailure::WentBack => {
-                        now.know(wanted.current.clone());
-                        error
-                    }
-                    AfterFailure::Lost(why) => error.context(format!("{why:#}")),
+        before.know(&wanted.current);
+        let current = match before.wanted(&wanted.current) {
+            Ok(current) => current,
+            Err(error) => {
+                return Changed {
+                    now: vec![before],
+                    ..Changed::not_updated(&tool.label, error)
                 };
-                Err(FailedChange::new(error, message))
             }
         };
+        let updated = tool.update(current, &there, progress).await;
+        let failed = match updated {
+            Ok(updated) => {
+                before.program = Some(updated);
+                return Changed {
+                    result: Ok(()),
+                    now: vec![before],
+                };
+            }
+            Err(failed) => failed,
+        };
+        let mut now = tool.look(&there).await;
+        let message = failed.message(&tool.label);
+        let FailedUpdate { error, after } = failed;
+        let error = match after {
+            AfterFailure::Unchanged | AfterFailure::WentBack => {
+                now.know(current);
+                error
+            }
+            AfterFailure::Lost(why) => error.context(format!("{why:#}")),
+        };
         Changed {
-            result,
             now: vec![now],
+            ..Changed::failed(error, message)
         }
     }
 
@@ -312,26 +286,38 @@ impl ToolManager {
             Ok(held) => held,
             Err(error) => return Changed::not_begun(error),
         };
-        let mut all: Vec<Looked> = Vec::new();
-        for tool in self.tools.iter().filter(|t| self.serves(&t.name, &[name])) {
-            let looked = tool.look(&folders(tool, &all)).await;
-            all.push(looked);
-        }
         let tool = held.tool;
-        let program = all.pop().and_then(|looked| looked.program);
+        let mut there = look_at(self.chain(tool)).await;
+        let program = there.pop().and_then(|looked| looked.program);
         let removed = match &program {
             Some(program) => tool.provider.remove(program).await,
             None => Ok(()),
         };
-        let result = removed.map_err(|error| {
-            let message = tool.says(&MESSAGES.not_taken_away, &error);
-            FailedChange::new(error, message)
-        });
-        Changed {
-            result,
-            now: vec![tool.look(&folders(tool, &all)).await],
+        let now = vec![tool.look(&there).await];
+        match removed {
+            Ok(()) => Changed {
+                result: Ok(()),
+                now,
+            },
+            Err(error) => {
+                let message = tool.says(&MESSAGES.not_taken_away, &error);
+                Changed {
+                    now,
+                    ..Changed::failed(error, message)
+                }
+            }
         }
     }
+}
+
+/// Looks at `tools`, each after those it needs.
+async fn look_at(tools: impl Iterator<Item = &ManagedTool>) -> Vec<Looked> {
+    let mut all = Vec::new();
+    for tool in tools {
+        let looked = tool.look(&all).await;
+        all.push(looked);
+    }
+    all
 }
 
 /// A tool while no other host changes one.
@@ -340,21 +326,22 @@ struct Held<'a> {
     _lock: super::installs::Held,
 }
 
-/// The folders of the programs `tool` needs that are in `looked`.
-fn folders(tool: &ManagedTool, looked: &[Looked]) -> Vec<PathBuf> {
-    let programs = (tool.needs.iter()).filter_map(|need| {
-        let looked = looked.iter().find(|looked| looked.tool == *need)?;
-        looked.program.as_ref()
-    });
-    programs
-        .filter_map(|found| Some(found.program.parent()?.to_owned()))
-        .collect()
-}
-
 impl ManagedTool {
-    async fn look(&self, needs: &[PathBuf]) -> Looked {
+    /// The folders of the programs it needs, of those in `there`. One that is not there is left out:
+    /// the tool is then looked at as it runs without it.
+    fn folders(&self, there: &[Looked]) -> Result<Vec<PathBuf>> {
+        let there: Programs = (there.iter())
+            .filter_map(|looked| looked.program.clone())
+            .collect();
+        (self.needs.iter())
+            .filter(|need| there.get(need).is_ok())
+            .map(|need| there.folder(need).map(Path::to_owned))
+            .collect()
+    }
+
+    async fn look(&self, there: &[Looked]) -> Looked {
         let looked = async {
-            let program = self.provider.locate(needs).await?;
+            let program = self.provider.locate(&self.folders(there)?).await?;
             let way = (program.as_ref()).map(|program| self.provider.update_way(program));
             anyhow::Ok((program, way.transpose()?))
         };
@@ -370,35 +357,51 @@ impl ManagedTool {
         }
     }
 
+    async fn install(&self, there: &[Looked], progress: &ProgressSink) -> Result<()> {
+        let needs = self.folders(there)?;
+        self.provider.install(&needs, progress).await.map(drop)
+    }
+
+    async fn update(
+        &self,
+        current: &Resolved,
+        there: &[Looked],
+        progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        let needs = self.folders(there).map_err(|error| FailedUpdate {
+            error,
+            after: AfterFailure::Unchanged,
+        })?;
+        self.provider.update(current, &needs, progress).await
+    }
+
     /// `message` about it, for the reason `error`.
     fn says(&self, message: &str, error: &anyhow::Error) -> String {
         let reason = error.to_string();
         fill(message, &[("tool", &self.label), ("reason", &reason)])
     }
-
-    /// Shows the steps of its install in `progress`, with its `named` label when another tool's
-    /// install shows there.
-    fn installing(&self, progress: &ProgressSink, named: bool) -> ProgressSink {
-        if !named {
-            return progress.clone();
-        }
-        let (shown, label) = (progress.clone(), self.label.clone());
-        ProgressSink::new(move |step| {
-            let values = [("tool", label.as_str()), ("step", step.as_str())];
-            shown.report(fill(&MESSAGES.installing, &values));
-        })
-    }
 }
 
 impl Looked {
-    /// A server that was found says no version, and what just ended knows it.
-    fn know(&mut self, known: Resolved) {
+    /// A server that was found says no version, and `known` may have it.
+    fn know(&mut self, known: &Resolved) {
         if let Some(program) = &mut self.program
             && program.program == known.program
             && program.version.is_none()
         {
-            program.version = known.version;
+            program.version.clone_from(&known.version);
         }
+    }
+
+    /// The program that was found, which has to be the one at the place of `current`.
+    fn wanted(&self, current: &Resolved) -> Result<&Resolved> {
+        if let Some(failure) = &self.failure {
+            bail!(failure.clone());
+        }
+        let found = self.program.as_ref();
+        let found = found.filter(|found| found.program == current.program);
+        let program = current.program.display().to_string();
+        found.with_context(|| fill(&MESSAGES.not_in_use, &[("program", &program)]))
     }
 
     fn is_at_least(&self, latest: &str) -> bool {
@@ -413,24 +416,29 @@ impl Looked {
 }
 
 impl Changed {
-    fn not_begun(error: anyhow::Error) -> Changed {
-        let message = format!("{error:#}");
+    /// It failed before any tool was looked at.
+    pub fn failed(error: anyhow::Error, message: String) -> Changed {
         Changed {
             result: Err(FailedChange::new(error, message)),
             now: Vec::new(),
         }
     }
+
+    fn not_begun(error: anyhow::Error) -> Changed {
+        let message = format!("{error:#}");
+        Changed::failed(error, message)
+    }
+
+    /// `error` kept an update of the tool that messages name `label` from beginning.
+    pub fn not_updated(label: &str, error: anyhow::Error) -> Changed {
+        let reason = format!("{error:#}");
+        let values = [("tool", label), ("reason", &reason)];
+        let message = fill(&MESSAGES.not_updated.unchanged, &values);
+        Changed::failed(error, message)
+    }
 }
 
 impl FailedChange {
-    /// What to tell me of an update that `error` kept from beginning.
-    pub fn not_updated(label: &str, error: &anyhow::Error) -> String {
-        fill(
-            &MESSAGES.not_updated.unchanged,
-            &[("tool", label), ("reason", &format!("{error:#}"))],
-        )
-    }
-
     pub fn new(error: anyhow::Error, message: String) -> FailedChange {
         FailedChange {
             closed: matches!(error.downcast_ref(), Some(Refused::Closed)),

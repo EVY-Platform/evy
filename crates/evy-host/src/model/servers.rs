@@ -6,10 +6,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use rustix::process::{geteuid, getpgid};
+use rustix::process::geteuid;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::process_group::raw_pid;
+use crate::runtime::process::leads_group;
 
 /// The process groups of the servers that run from `program` with `args`.
 pub(super) fn running_from(program: &Path, args: &[String]) -> Result<Vec<u32>> {
@@ -35,6 +35,6 @@ pub(super) fn running_from(program: &Path, args: &[String]) -> Result<Vec<u32>> 
                 })
         })
         .map(|process| process.pid().as_u32())
-        .filter(|pid| raw_pid(*pid).is_some_and(|pid| getpgid(Some(pid)) == Ok(pid)))
+        .filter(|pid| leads_group(*pid))
         .collect())
 }

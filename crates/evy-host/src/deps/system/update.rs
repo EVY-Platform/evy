@@ -1,6 +1,7 @@
 //! Brings a copy that is there up to date and goes back to its earlier version when the new one does
 //! not work, or when the host ended before it knew. Also removes a copy EVY installed.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -8,14 +9,12 @@ use evy_contracts::installs::Source;
 use evy_contracts::{fill, version};
 
 use super::kept::{self, Brew, Kept, KeptBy};
-use super::spec::{Evidence, HOMEBREW, Step};
+use super::spec::{Change, Evidence, HOMEBREW, Step};
 use super::{Setting, SystemTool, ask_version, ownership, runnable};
 use crate::deps::elevate::Refused;
 use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::{
-    AfterFailure, FailedUpdate, Provider as _, Resolved, UpdateProgress, UpdateWay,
-};
+use crate::deps::provider::{AfterFailure, FailedUpdate, Resolved, UpdateProgress, UpdateWay};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
 
 /// What updates a copy.
@@ -59,8 +58,8 @@ impl SystemTool {
 
     pub(super) fn way(&self, current: &Resolved) -> Result<UpdateWay> {
         Ok(match self.updater(&current.program)? {
-            Updater::Official => UpdateWay::Official,
-            Updater::Homebrew(_) => UpdateWay::Homebrew,
+            Updater::Official => UpdateWay::Official(self.steps().update.servers),
+            Updater::Homebrew(_) => UpdateWay::Homebrew(HOMEBREW.servers),
             Updater::Nobody(reason) => UpdateWay::NotByEvy(reason),
         })
     }
@@ -85,14 +84,11 @@ impl SystemTool {
     /// Whether the program's own `file` is where the official installer puts it. A link in that place
     /// to a file elsewhere is another installer's.
     fn is_official(&self, file: &Path) -> Result<bool> {
-        let update = &self.steps().update;
-        for path in &update.with {
-            if !Path::new(&self.fill(path, &[])?).exists() {
-                return Ok(false);
-            }
+        let beside = self.filled(&self.steps().update.with)?;
+        if !beside.iter().all(|path| path.exists()) {
+            return Ok(false);
         }
-        for place in &update.inside {
-            let place = PathBuf::from(self.fill(place, &[])?);
+        for place in self.filled(self.steps().inside())? {
             let (Some(folder), Some(name)) = (place.parent(), place.file_name()) else {
                 bail!("{} is in no folder", place.display());
             };
@@ -127,9 +123,9 @@ impl SystemTool {
         needs: &[PathBuf],
         progress: &UpdateProgress,
     ) -> Result<Resolved, FailedUpdate> {
-        let before = self.begin(current, needs).await.map_err(unchanged)?;
+        let (before, brew) = self.begin(current).await.map_err(unchanged)?;
         self.prepare_work().await.map_err(unchanged)?;
-        match self.replace(before, needs, progress).await {
+        match self.replace(before, brew, needs, progress).await {
             Ok(updated) => Ok(updated),
             Err(FailedUpdate { error, after }) => Err(FailedUpdate {
                 error: and_then(error, self.clear_work().await),
@@ -138,35 +134,31 @@ impl SystemTool {
         }
     }
 
-    /// What is there and what updates it. The error says why nothing does.
-    async fn begin(&self, current: &Resolved, needs: &[PathBuf]) -> Result<(Resolved, Updater)> {
-        let found = self.locate(needs).await?;
-        let found = found.filter(|found| found.program == current.program);
-        let mut before = found.with_context(|| about(&MESSAGES.not_in_use, &current.program))?;
-        let updater = self.updater(&before.program)?;
+    /// What is there, with its version as far as it is known, and the Homebrew that updates it. `None`:
+    /// the official installer does. The error says why nothing does.
+    async fn begin(&self, current: &Resolved) -> Result<(Resolved, Option<Brew>)> {
+        let brew = match self.updater(&current.program)? {
+            Updater::Official => None,
+            Updater::Homebrew(brew) => Some(brew),
+            Updater::Nobody(reason) => bail!(reason),
+        };
+        let mut before = current.clone();
         if let Evidence::Server { url, version } = &self.spec.check.by {
-            before.version = match &updater {
-                Updater::Homebrew(brew) => Some(self.brewed_version(brew, &before.program)?),
-                Updater::Official => {
-                    let url = self.fill(url, &[])?;
-                    match ask_version(&self.server_client()?, &url, version).await {
-                        Ok(version) => Some(version),
-                        // It need not run.
-                        Err(_) => current.version.clone(),
-                    }
+            if let Some(brew) = &brew {
+                before.version = Some(self.brewed_version(brew, &before.program)?);
+            } else {
+                let url = self.fill(url, &[])?;
+                // It need not run.
+                if let Ok(version) = ask_version(&self.server_client()?, &url, version).await {
+                    before.version = Some(version);
                 }
-                Updater::Nobody(_) => None,
-            };
+            }
         }
-        match &updater {
-            Updater::Nobody(reason) => bail!(reason.clone()),
-            Updater::Official => ensure!(
-                before.version.is_some() || !self.steps().update.goes_back_by_version(),
-                MESSAGES.version_unknown.clone()
-            ),
-            Updater::Homebrew(_) => {}
-        }
-        Ok((before, updater))
+        ensure!(
+            brew.is_some() || before.version.is_some() || !self.steps().goes_back_by_version(),
+            MESSAGES.version_unknown.clone()
+        );
+        Ok((before, brew))
     }
 
     fn brewed_version(&self, brew: &Brew, program: &Path) -> Result<String> {
@@ -174,51 +166,57 @@ impl SystemTool {
         brew.version_of(&program.canonicalize().with_context(reading)?)
     }
 
-    /// The values and the environment of the steps that update `kept`, or go back to it.
+    /// What the steps run with that update `before`, or go back to it.
     fn setting<'a>(
         &self,
+        change: Change,
         before: &Resolved,
-        updater: &Updater,
+        brew: Option<&Brew>,
         needs: &'a [PathBuf],
     ) -> Result<Setting<'a>> {
         let mut env = self.environment(needs)?;
-        let values = match updater {
-            Updater::Homebrew(brew) => {
+        let values = match brew {
+            Some(brew) => {
                 env.extend(HOMEBREW.set.iter().map(|(k, v)| (k.into(), v.into())));
                 vec![
                     ("brew", path_text(&brew.program)?.to_owned()),
                     ("formula", brew.formula.clone()),
                 ]
             }
-            Updater::Official | Updater::Nobody(_) => vec![
+            None => vec![
                 ("kept", path_text(&self.kept_folder())?.to_owned()),
                 ("version", before.version.clone().unwrap_or_default()),
             ],
         };
-        Ok(Setting { env, needs, values })
+        Ok(Setting {
+            change,
+            env,
+            needs,
+            values,
+        })
     }
 
     async fn replace(
         &self,
-        (before, updater): (Resolved, Updater),
+        before: Resolved,
+        brew: Option<Brew>,
         needs: &[PathBuf],
         progress: &UpdateProgress,
     ) -> Result<Resolved, FailedUpdate> {
-        let setting = self.setting(&before, &updater, needs).map_err(unchanged)?;
-        let steps: &[Step] = match &updater {
-            Updater::Homebrew(_) => &HOMEBREW.update,
-            Updater::Official | Updater::Nobody(_) => self.steps().update_steps(),
+        let setting = self.setting(Change::Update, &before, brew.as_ref(), needs);
+        let setting = setting.map_err(unchanged)?;
+        let steps = match &brew {
+            Some(_) => HOMEBREW.update.iter().collect(),
+            None => self.steps().steps_of(Change::Update),
         };
-        let first = steps.iter().take_while(|step| step.prepares).count();
-        let (preparing, changing) = steps.split_at(first);
-        let prepared = self.steps_in(preparing, &setting, &progress.updating).await;
+        let (preparing, changing): (Vec<&Step>, Vec<&Step>) =
+            steps.into_iter().partition(|step| step.prepares);
+        let updating = &progress.updating;
+        let prepared = self.steps_in(preparing, &setting, updating).await;
         prepared.map_err(unchanged)?;
-        let kept = self.keep(before, &updater, &progress.updating).await;
+        let kept = self.keep(before, brew, updating).await;
         let kept = kept.map_err(unchanged)?;
-        let error = match self
-            .change(&kept, changing, &setting, &progress.updating)
-            .await
-        {
+        let error = match self.change(&kept, &changing, &setting, updating).await {
             Ok(updated) => return Ok(updated),
             Err(Stopped::Refused(error)) => {
                 return Err(unchanged(and_then(error, self.forget().await)));
@@ -236,24 +234,18 @@ impl SystemTool {
     async fn keep(
         &self,
         program: Resolved,
-        updater: &Updater,
+        brew: Option<Brew>,
         progress: &ProgressSink,
     ) -> Result<Kept> {
-        let by = match updater {
-            Updater::Homebrew(brew) => KeptBy::Homebrew {
-                brew: brew.clone(),
-                versions: brew.versions()?,
-            },
-            Updater::Official | Updater::Nobody(_) => {
-                progress.report(&MESSAGES.keeping);
-                let places = self.steps().keep().iter();
-                let places: Vec<PathBuf> = places
-                    .map(|place| Ok(self.fill(place, &[])?.into()))
-                    .collect::<Result<_>>()?;
-                let (copied, folder) = (places.clone(), self.kept_folder());
-                blocking("keeping a version", move || kept::keep(&copied, &folder)).await?;
-                KeptBy::Files(places)
-            }
+        let by = if let Some(brew) = brew {
+            let versions = brew.versions()?;
+            KeptBy::Homebrew { versions, brew }
+        } else {
+            progress.report(&MESSAGES.keeping);
+            let places = self.filled(self.steps().keep())?;
+            let (copied, folder) = (places.clone(), self.kept_folder());
+            blocking("keeping a version", move || kept::keep(&copied, &folder)).await?;
+            KeptBy::Files(places)
         };
         let kept = Kept {
             program,
@@ -269,7 +261,7 @@ impl SystemTool {
     async fn change(
         &self,
         kept: &Kept,
-        steps: &[Step],
+        steps: &[&Step],
         setting: &Setting<'_>,
         progress: &ProgressSink,
     ) -> Result<Resolved, Stopped> {
@@ -364,10 +356,10 @@ impl SystemTool {
     ) -> Result<()> {
         progress.report(&MESSAGES.going_back);
         let before = &kept.program;
-        let back = &self.steps().update.back;
+        let back = self.steps().steps_of(Change::Back);
         match &kept.by {
             KeptBy::Homebrew { brew, versions } => {
-                let setting = self.setting(before, &Updater::Homebrew(brew.clone()), needs)?;
+                let setting = self.setting(Change::Back, before, Some(brew), needs)?;
                 self.steps_in(&HOMEBREW.unlink, &setting, progress).await?;
                 for version in brew.versions()? {
                     if !versions.contains(&version) {
@@ -384,7 +376,7 @@ impl SystemTool {
                 .await?;
             }
             KeptBy::Files(_) => {
-                let setting = self.setting(before, &Updater::Official, needs)?;
+                let setting = self.setting(Change::Back, before, None, needs)?;
                 self.steps_in(back, &setting, progress).await?;
             }
         }
@@ -434,6 +426,13 @@ impl SystemTool {
 
     async fn clear_kept(&self) -> Result<()> {
         let folder = self.kept_folder();
+        // Every look comes here, and there is almost never one.
+        if folder
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            return Ok(());
+        }
         blocking("removing a kept version", move || remove_path(&folder)).await
     }
 
@@ -444,11 +443,11 @@ impl SystemTool {
             !named && installed.is(program)?,
             about(&MESSAGES.not_removed, &program.program)
         );
-        let extra = (self.steps().remove.as_ref())
-            .with_context(|| about(&MESSAGES.not_removable, &program.program))?;
-        let mut places: Vec<PathBuf> = (extra.iter())
-            .map(|place| Ok(self.fill(place, &[])?.into()))
-            .collect::<Result<_>>()?;
+        ensure!(
+            self.steps().removable,
+            about(&MESSAGES.not_removable, &program.program)
+        );
+        let mut places = self.filled(&self.steps().remove)?;
         places.extend(installed.left()?);
         self.forget().await?;
         blocking("removing a tool", move || {

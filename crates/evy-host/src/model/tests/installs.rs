@@ -9,7 +9,7 @@ use crate::deps::installs::InstallLock;
 use crate::deps::installs::Look;
 use crate::deps::manager::ToolManager;
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::{AfterFailure, FailedUpdate, Provider, UpdateProgress, UpdateWay};
+use crate::deps::provider::Provider;
 use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 use crate::disk::write_atomic_executable;
@@ -79,33 +79,9 @@ impl Provider for NoProgram {
         Ok(None)
     }
 
-    async fn newest(&self) -> Result<String> {
-        bail!("nothing is published here")
-    }
-
     async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
-    }
-
-    fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
-        bail!("nothing is updated here")
-    }
-
-    async fn update(
-        &self,
-        _current: &Resolved,
-        _needs: &[PathBuf],
-        _progress: &UpdateProgress,
-    ) -> Result<Resolved, FailedUpdate> {
-        Err(FailedUpdate {
-            error: anyhow!("nothing is updated here"),
-            after: AfterFailure::Unchanged,
-        })
-    }
-
-    async fn remove(&self, _program: &Resolved) -> Result<()> {
-        bail!("nothing is removed here")
     }
 
     async fn condemn(&self, _program: &Resolved) -> Result<()> {
@@ -290,33 +266,9 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
             }))
         }
 
-        async fn newest(&self) -> Result<String> {
-            bail!("nothing is published here")
-        }
-
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             fake_binary(self.0.parent().unwrap(), &FX.serve.tails.long);
             bail!("it did not start")
-        }
-
-        fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
-            bail!("nothing is updated here")
-        }
-
-        async fn update(
-            &self,
-            _current: &Resolved,
-            _needs: &[PathBuf],
-            _progress: &UpdateProgress,
-        ) -> Result<Resolved, FailedUpdate> {
-            Err(FailedUpdate {
-                error: anyhow!("nothing is updated here"),
-                after: AfterFailure::Unchanged,
-            })
-        }
-
-        async fn remove(&self, _program: &Resolved) -> Result<()> {
-            bail!("nothing is removed here")
         }
 
         async fn condemn(&self, _program: &Resolved) -> Result<()> {
@@ -369,6 +321,6 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
         let server = looked.into_iter().find(|looked| looked.tool == "ollama");
         assert_eq!(server.is_some(), there);
         assert!(server.is_none_or(|server| server.program.unwrap().program == program));
-        assert_eq!(tools.serves_model("ollama"), there);
+        assert_eq!(tools.tools().iter().any(|tool| tool.serves_model), there);
     }
 }
