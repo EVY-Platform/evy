@@ -11,6 +11,7 @@ use crate::acp::{Unfit, UnfitInstall};
 use crate::disk::block_atomic_write;
 use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
+use crate::runtime::fake_home;
 use crate::runtime::process::ProcessRecord;
 use crate::runtime::tests::{KillsGroup, in_install, started};
 use evy_test_support::environment;
@@ -19,7 +20,7 @@ use evy_test_support::waits;
 
 impl HermesAdapter {
     fn launch_now(&self) -> LaunchGroups {
-        self.native.now(&self.installer)
+        self.native.now()
     }
 }
 
@@ -192,7 +193,9 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 fn config_in(root: &Path) -> HostConfig {
-    HostConfig::new(&FX.host.name, root, idle_target(root))
+    let mut config = HostConfig::new(&FX.host.name, root, idle_target(root));
+    config.install_home = Some(fake_home::home_of(root));
+    config
 }
 
 fn adapter(root: &Path) -> HermesAdapter {
@@ -212,18 +215,13 @@ fn hosted(root: &Path, settings: crate::config::Settings) -> HermesAdapter {
         .collect();
     vars.push(("PATH".into(), environment::search_path()));
     let config = config_in(root).with_settings(settings);
-    let installer = Installer::new(
-        config.layout().installs_dir(),
-        &config.settings,
-        HostEnvironment::from_vars(vars),
-    );
-    HermesAdapter::new(&config).with_installer(installer)
+    HermesAdapter::for_owner(&config, HostEnvironment::from_vars(vars))
 }
 
 fn seeded(a: &HermesAdapter, hermes: &str, python: &str) -> Installed {
     use std::os::unix::fs::PermissionsExt as _;
     let installed = a.installer.seed(plan().unwrap());
-    crate::runtime::browser::seed_server(&a.installer);
+    fake_home::put_browser_server(a.native.home());
     let bin = installed.path(&LAUNCH.bin, &[]).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let mode = u32::from_str_radix(&FX.fake_bin.mode, 8).unwrap();

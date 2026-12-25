@@ -21,6 +21,7 @@ use crate::acp::AgentInfo;
 use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::deps::provider::Resolved;
 use crate::deps::{self, Purpose};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
@@ -495,6 +496,8 @@ pub struct HostSnapshot {
     pub pending_approvals: Vec<ApprovalView>,
     pub grants: Vec<GrantView>,
     pub classifier: ClassifierStatus,
+    /// The programs outside EVY's own folder that the runtimes prepared so far run from, by tool.
+    pub programs: BTreeMap<String, Resolved>,
 }
 
 /// The local permission classifier, which can add a check to any native step and never remove
@@ -537,6 +540,7 @@ impl HostSnapshot {
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
+            programs: BTreeMap::new(),
         }
     }
 
@@ -552,6 +556,13 @@ impl HostSnapshot {
                         let version = self.model.version.iter();
                         let versions = version.map(|v| (tool.to_owned(), v.clone()));
                         (versions.collect(), self.model.source)
+                    }
+                    _ if registry.system(tool).is_ok() => {
+                        let program = self.programs.get(tool);
+                        let version = program.and_then(|program| program.version.clone());
+                        let versions = version.map(|version| (tool.to_owned(), version));
+                        let source = program.map(|program| program.source);
+                        (versions.into_iter().collect(), source)
                     }
                     Purpose::AgentRuntime | Purpose::BrowserTools => {
                         let versions = registry.plan(tool)?.versions().clone();
@@ -577,8 +588,8 @@ pub struct PurposeView {
     pub purpose: &'static str,
     /// e.g. `browser support`.
     pub tool: String,
-    /// The version of each part: what a server on this computer or elsewhere says of itself, or what
-    /// EVY's own recipe installs.
+    /// The version of each part: what a server on this computer or elsewhere says of itself, what a
+    /// program found here shows, or what EVY's own recipe installs.
     pub versions: BTreeMap<String, String>,
     /// Who installed it. `None` while EVY has not seen it on this computer.
     pub source: Option<Source>,
@@ -589,7 +600,7 @@ pub struct PurposeView {
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
     pub state: RuntimeState,
-    /// Install folder, launch command, session cwd and pinned versions (from
+    /// Program or install folder, launch command, session cwd and versions (from
     /// `RuntimeAdapter::describe`).
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
@@ -874,35 +885,51 @@ mod tests {
                 Purpose::ALL.map(Purpose::as_str)
             );
             for view in &purposes {
-                let server = view.purpose == Purpose::ModelServer.as_str();
-                assert_eq!(view.versions.is_empty(), server, "{view:?}");
-                assert_eq!(view.source, None, "nothing has started");
                 let agent = view.purpose == Purpose::AgentRuntime.as_str();
+                // Only a pinned version is known before EVY looked.
+                let pinned = agent && selected == RuntimeKind::Hermes;
+                assert_eq!(view.versions.is_empty(), !pinned, "{view:?}");
+                assert_eq!(view.source, None, "nothing has started");
                 assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
             }
         }
     }
 
     #[test]
-    fn each_purpose_shows_who_installed_its_tool() {
+    fn each_purpose_shows_its_version_and_who_installed_its_tool() {
         let mut host = HostSnapshot::new("", "", "", RuntimeKind::Pi);
-        host.runtime.state = RuntimeState::Ready;
         host.model.version = Some("0.40.25".to_owned());
         for source in Source::ALL {
             host.model.source = Some(source);
-            for view in host.purposes().unwrap() {
-                let server = view.purpose == Purpose::ModelServer.as_str();
-                let expected = if server {
-                    source
-                } else {
-                    Source::InstalledByEvy
+            for (tool, version) in [("pi", "1.11.0"), ("chrome-devtools-mcp", "1.17.0")] {
+                let program = Resolved {
+                    tool: tool.to_owned(),
+                    program: PathBuf::from(tool),
+                    version: Some(version.to_owned()),
+                    source,
                 };
-                assert_eq!(view.source, Some(expected), "{view:?}");
-                if server {
-                    assert_eq!(view.versions["ollama"], "0.40.25");
-                }
+                host.programs.insert(tool.to_owned(), program);
             }
+            let purposes = host.purposes().unwrap();
+            for view in &purposes {
+                assert_eq!(view.source, Some(source), "{view:?}");
+            }
+            let versions = purposes.into_iter().flat_map(|view| view.versions);
+            let versions: Vec<_> = versions.collect();
+            let expected = [
+                ("ollama", "0.40.25"),
+                ("pi", "1.11.0"),
+                ("chrome-devtools-mcp", "1.17.0"),
+            ];
+            assert_eq!(
+                versions,
+                expected.map(|(k, v)| (k.to_owned(), v.to_owned()))
+            );
         }
+        host.selected_runtime = RuntimeKind::Hermes;
+        host.runtime.state = RuntimeState::Ready;
+        let purposes = host.purposes().unwrap();
+        assert_eq!(purposes[1].source, Some(Source::InstalledByEvy));
     }
 
     #[test]

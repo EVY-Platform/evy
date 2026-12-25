@@ -79,7 +79,7 @@ use crate::acp::TurnEvent;
 use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
 use crate::channel;
 use crate::config::{Component, HostConfig, HostLock, host_id as host_id_of};
-use crate::deps;
+use crate::deps::{self, provider::Resolved};
 use crate::host_rank::{self, HostRankSample};
 use crate::log::{LogLine, LogSink};
 use crate::model::ModelManager;
@@ -390,6 +390,8 @@ enum TaskMsg {
     Prepared {
         op: u64,
     },
+    /// What a preparation found or installed, as it is saved.
+    Programs(Vec<Resolved>),
     Started {
         op: u64,
         result: Result<StartedRuntime>,
@@ -764,6 +766,7 @@ impl Core {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Prepared { op } => self.on_prepared(op),
+            TaskMsg::Programs(programs) => self.on_programs(programs),
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
@@ -24,7 +24,7 @@ use super::provider::{Provider, Resolved};
 use super::recipe::{HostEnvironment, remove_path};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
-use crate::disk::{blocking, path_text, write_atomic_executable};
+use crate::disk::{blocking, path_text, remove_if_present, write_atomic_executable};
 use crate::text::{version_at_least, version_parts};
 pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Evidence, Steps, packaged_script};
@@ -34,6 +34,15 @@ use spec::{Action, Admin, Evidence, Steps, packaged_script};
 pub(crate) struct NamedProgram {
     pub variable: String,
     pub program: PathBuf,
+}
+
+impl NamedProgram {
+    /// That it is not the tool, or not one EVY can use.
+    fn unusable(&self) -> String {
+        let program = self.program.display().to_string();
+        let values = [("variable", self.variable.as_str()), ("program", &program)];
+        fill(&MESSAGES.named, &values)
+    }
 }
 
 /// The computer a tool is installed on, and what EVY wants of the tool there.
@@ -181,13 +190,10 @@ impl SystemTool {
     async fn search(&self, needs: &[PathBuf]) -> Result<Search> {
         let env = self.environment(needs)?;
         let mut passed_over = Vec::new();
-        if let Some(NamedProgram { variable, program }) = &self.place.named {
-            let version = self.version_of(program, &env).await.with_context(|| {
-                let program = program.display().to_string();
-                let values = [("variable", variable.as_str()), ("program", &program)];
-                fill(&MESSAGES.named, &values)
-            })?;
-            let found = Some(self.found(std::path::absolute(program)?, version));
+        if let Some(named) = &self.place.named {
+            let version =
+                (self.version_of(&named.program, &env).await).with_context(|| named.unusable())?;
+            let found = Some(self.found(std::path::absolute(&named.program)?, version));
             return Ok(Search { found, passed_over });
         }
         for program in self.places()? {
@@ -431,6 +437,14 @@ impl Provider for SystemTool {
         let installed = installed?;
         cleared?;
         Ok(installed)
+    }
+
+    async fn remove(&self, program: &Path) -> Result<()> {
+        if let Some(named) = &self.place.named {
+            bail!(named.unusable());
+        }
+        let program = program.to_owned();
+        blocking("removing a program", move || remove_if_present(&program)).await
     }
 }
 

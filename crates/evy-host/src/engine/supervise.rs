@@ -10,12 +10,15 @@
 //! - **Repair:** a runtime whose agent is not the build EVY needs ([`UnfitInstall`]) is reinstalled
 //!   once, then fails ([`Core::repair`]).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::fill;
+use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::RuntimeKind;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::switch_state::Switch;
@@ -26,7 +29,9 @@ use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::RuntimeState;
 use crate::channel;
 use crate::config::{Component, EngineSettings};
+use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::runtime::process::LeftRunning;
 use crate::runtime::{RuntimeAdapter, StartedRuntime};
 use crate::store::{Store, settings_keys};
@@ -117,7 +122,7 @@ impl Core {
     fn show_starting(&mut self, kind: RuntimeKind) {
         if kind != self.kind {
             self.kind = kind;
-            self.snap.runtime.description = Some(self.adapter(kind).describe());
+            self.describe_runtime();
         }
         let status = &mut self.snap.runtime;
         status.agent = None;
@@ -243,11 +248,7 @@ impl Core {
                 return TaskMsg::Started { op, result };
             }
             if prepares {
-                let progress_tx = tx.clone();
-                let progress = ProgressSink::new(move |step| {
-                    channel::tell(&progress_tx, TaskMsg::Progress { op, step });
-                });
-                if let Err(e) = prepare(&*target, preparation, &store, &progress).await {
+                if let Err(e) = prepare(&*target, preparation, &store, &tx, op).await {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
@@ -288,6 +289,17 @@ impl Core {
         {
             *step = None;
         }
+    }
+
+    /// A preparation looked for these programs, whether or not it succeeded.
+    pub(super) fn on_programs(&mut self, programs: Vec<Resolved>) {
+        let programs = programs.into_iter();
+        (self.snap.programs).extend(programs.map(|program| (program.tool.clone(), program)));
+        self.describe_runtime();
+    }
+
+    fn describe_runtime(&mut self) {
+        self.snap.runtime.description = Some(self.adapter(self.kind).describe());
     }
 
     pub(super) fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
@@ -347,17 +359,43 @@ impl Core {
         }
     }
 
-    /// Why the runtime, whose agent is `unfit`, is not reinstalled: it was, and has not run since.
-    /// `None` when it can be.
+    /// Why the runtime, whose agent is `unfit`, is not reinstalled: it was, and has not run since, or
+    /// EVY did not install it. `None` when it can be.
     fn beyond_repair(&self, unfit: &UnfitInstall) -> Option<anyhow::Error> {
         let kind = self.kind;
-        match self.reinstalled(kind) {
-            Ok(false) => None,
-            Ok(true) => Some(anyhow!(
-                "{unfit}. EVY reinstalled {kind} and it still does not fit."
-            )),
+        let why = || -> Result<Option<String>> {
+            if self.reinstalled(kind)? {
+                let why = format!("{unfit}. EVY reinstalled {kind} and it still does not fit.");
+                return Ok(Some(why));
+            }
+            let owners = self.owners_program(kind)?;
+            Ok(owners.map(|program| {
+                let program = program.display().to_string();
+                let unfit = unfit.to_string();
+                let values = [("unfit", unfit.as_str()), ("program", &program)];
+                fill(&MESSAGES.owners, &values)
+            }))
+        };
+        match why() {
+            Ok(why) => why.map(anyhow::Error::msg),
             Err(e) => Some(e.context(unfit.to_string())),
         }
+    }
+
+    /// The program `kind`'s agent is, when EVY did not install it.
+    fn owners_program(&self, kind: RuntimeKind) -> Result<Option<PathBuf>> {
+        let adapter = self.adapter(kind);
+        let install = PathBuf::from(adapter.describe().install);
+        let programs = adapter.programs();
+        let Some(agent) = programs.iter().find(|found| found.program == install) else {
+            // It is in EVY's own folder.
+            return Ok(None);
+        };
+        let saved = self.store.installed_program(&agent.tool)?;
+        let evys = saved.is_some_and(|saved| {
+            saved.program == install && saved.source == Source::InstalledByEvy
+        });
+        Ok((!evys).then_some(install))
     }
 
     /// Reinstalls the runtime, whose agent is `unfit`, and starts it again, for `why`.
@@ -368,8 +406,8 @@ impl Core {
         self.launch(kind, why, Preparation::Reinstall);
     }
 
-    /// Whether EVY reinstalled `kind` because its agent did not fit, and it has not run since. An
-    /// install of other pins is another one.
+    /// Whether EVY reinstalled `kind` because its agent did not fit, and it has not run since. A
+    /// program elsewhere, or an install of other pins, is another one.
     fn reinstalled(&self, kind: RuntimeKind) -> Result<bool> {
         let saved = self.store.get_setting(&settings_keys::reinstalled(kind));
         let saved = saved.context("reading what EVY reinstalled")?;
@@ -394,6 +432,8 @@ impl Core {
 
     pub(super) fn set_running(&mut self, started: StartedRuntime) {
         self.forget_reinstall();
+        // A start that nothing prepared looked for the programs itself.
+        self.describe_runtime();
         let StartedRuntime {
             conn,
             info,
@@ -584,12 +624,14 @@ fn preparing(kind: RuntimeKind) -> String {
     format!("preparing {kind}…")
 }
 
-/// Does what `preparation` says for `target`, which is about to start.
-async fn prepare(
+/// Does what `preparation` says for `target`, in the operation `op`, and saves which programs it
+/// then has, also when it failed: one may have been installed before another failed.
+pub(super) async fn prepare(
     target: &dyn RuntimeAdapter,
     preparation: Preparation,
     store: &Store,
-    progress: &ProgressSink,
+    tasks: &mpsc::UnboundedSender<TaskMsg>,
+    op: u64,
 ) -> Result<()> {
     match preparation {
         Preparation::Skip => return Ok(()),
@@ -601,7 +643,19 @@ async fn prepare(
             store.set_setting(&key, &target.describe().install)?;
         }
     }
-    target.prepare(progress).await
+    let progress_tasks = tasks.clone();
+    let progress = ProgressSink::new(move |step| {
+        channel::tell(&progress_tasks, TaskMsg::Progress { op, step });
+    });
+    let prepared = target.prepare(&progress).await;
+    let saved = (target.programs().into_iter())
+        .map(|program| store.remember_program(program))
+        .collect::<Result<_>>()
+        .map(|programs| channel::tell(tasks, TaskMsg::Programs(programs)));
+    match (prepared, saved) {
+        (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),
+        (prepared, saved) => prepared.and(saved),
+    }
 }
 
 fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {

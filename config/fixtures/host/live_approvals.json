@@ -10,10 +10,6 @@
     }
   },
   "pins": {
-    "pi": {
-      "pi": "1.8.0",
-      "pi-acp": "47dacdf9"
-    },
     "hermes": {
       "hermes": "1.0.0",
       "commit": "2e0157dd"

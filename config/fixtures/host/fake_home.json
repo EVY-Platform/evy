@@ -1,0 +1,16 @@
+{
+  "node": ".local/share/pi-node/current/bin/node",
+  "npm": ".local/share/pi-node/current/bin/npm",
+  "pi": ".local/bin/pi",
+  "pi_acp": ".local/bin/pi-acp",
+  "pi_acp_package": ".local/package.json",
+  "chrome_server": ".local/bin/chrome-devtools-mcp",
+  "versions": { "node": "26.15.1", "pi": "1.11.0", "pi-acp": "0.0.36", "chrome-devtools-mcp": "1.17.0" },
+  "installing_npm": [
+    "#!/bin/sh",
+    "echo \"$* on $(command -v node)\" >> \"$HOME/npm-calls\"",
+    "printf '#!/bin/sh\\necho 1.17.0\\n' > \"$HOME/.local/bin/chrome-devtools-mcp\"",
+    "chmod +x \"$HOME/.local/bin/chrome-devtools-mcp\""
+  ],
+  "npm_call": "install -g --prefix {home}/.local --ignore-scripts --no-audit --no-fund chrome-devtools-mcp on {node}"
+}

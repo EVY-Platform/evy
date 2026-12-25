@@ -287,7 +287,7 @@ impl DebugPanel {
                 rows.push(kv_mono(ui, "install", or_dash(&d.install)));
                 rows.push(kv_mono(ui, "command", or_dash(&d.command)));
                 rows.push(kv_mono(ui, "session cwd", or_dash(&d.session_cwd)));
-                rows.push(kv(ui, "pinned", version_list(&d.versions)));
+                rows.push(kv(ui, "versions", version_list(&d.versions)));
             }
             None => rows.push(kv(ui, "install", "—")),
         }

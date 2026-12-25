@@ -33,7 +33,7 @@ toolchain=$ROOT/config/runtimes/toolchain.json
 
 # audit_npm <name> <install recipe> <package input> <version input>
 audit_npm() {
-    local name=$1 recipe=$ROOT/config/runtimes/$2 pkg ver
+    local name=$1 recipe=$ROOT/$2 pkg ver
     pkg=$(jq -er --arg key "$3" '.inputs[$key]' "$recipe")
     ver=$(jq -er --arg key "$4" '.inputs[$key]' "$recipe")
     echo "auditing $pkg@$ver"
@@ -146,8 +146,8 @@ audit_python() {
 }
 
 rm -f "$work"/*.found.json
-audit_npm pi pi/install.json PI_PACKAGE PI_VERSION
-audit_npm browser browser/install.json CHROME_SERVER_PACKAGE CHROME_SERVER_VERSION
+audit_npm pi config/runtimes/pi/install.json PI_PACKAGE PI_VERSION
+audit_npm browser config/runtimes/browser/install.json CHROME_SERVER_PACKAGE CHROME_SERVER_VERSION
 fetch_pinned pi-acp pi/install.json pi-acp PI_ACP_COMMIT package.json package-lock.json
 audit_npm_lock pi-acp pi-acp
 audit_hermes

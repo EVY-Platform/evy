@@ -102,7 +102,6 @@ struct VersionCase {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Packaged {
-    pi: PackagedCase,
     hermes: PackagedCase,
     unknown_platform: String,
 }
@@ -606,10 +605,7 @@ fn versions_compare_part_by_part() {
 
 #[test]
 fn the_packaged_recipes_resolve_on_every_listed_platform() {
-    let cases = [
-        (RuntimeKind::Pi, &F.packaged.pi),
-        (RuntimeKind::Hermes, &F.packaged.hermes),
-    ];
+    let cases = [(RuntimeKind::Hermes, &F.packaged.hermes)];
     let root = tempfile::tempdir().unwrap();
     for (kind, case) in cases {
         let text = deps::registry().unwrap().spec(kind.as_str()).unwrap();
@@ -650,7 +646,7 @@ fn the_packaged_recipes_resolve_on_every_listed_platform() {
 fn every_packaged_step_has_a_short_name() {
     let root = tempfile::tempdir().unwrap();
     let platform = TOOLCHAIN.platforms.keys().next().unwrap();
-    for kind in RuntimeKind::ALL {
+    for kind in [RuntimeKind::Hermes] {
         let name = kind.as_str();
         let plan = Plan::new(
             name,

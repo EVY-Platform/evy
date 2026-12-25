@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, Settings};
 use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
 use crate::runtime::endpoints::HookEndpoint;
@@ -475,6 +476,8 @@ struct Knobs {
     refuse_settings: bool,
     /// How often its pins changed.
     pins: usize,
+    /// The program its agent is, when it is outside EVY's folder.
+    program: Option<Resolved>,
     fail_condemn: usize,
     fail_prepare: usize,
     fail_start: usize,
@@ -568,6 +571,11 @@ impl FakeAdapter {
     /// The runtime has other pins from now on, so another install.
     pub fn change_pins(&self) {
         self.knobs().pins += 1;
+    }
+
+    /// The agent is `program` from the next `prepare` on, and no install of EVY's folder.
+    pub fn run_from(&self, program: Resolved) {
+        self.knobs().program = Some(program);
     }
 
     /// The next `condemn_install` fails (after counting it).
@@ -775,9 +783,14 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
+        let knobs = self.knobs();
+        let install = match &knobs.program {
+            Some(program) => program.program.display().to_string(),
+            None => format!("{}-{}", self.kind.as_str(), knobs.pins),
+        };
         RuntimeDescription {
             kind: self.kind,
-            install: format!("{}-{}", self.kind.as_str(), self.knobs().pins),
+            install,
             command: String::new(),
             session_cwd: self.state_dir.display().to_string(),
             versions: [(
@@ -804,6 +817,10 @@ impl RuntimeAdapter for FakeAdapter {
         std::fs::create_dir_all(&self.state_dir)
             .with_context(|| format!("creating {}", self.state_dir.display()))?;
         Ok(())
+    }
+
+    fn programs(&self) -> Vec<Resolved> {
+        self.knobs().program.iter().cloned().collect()
     }
 
     async fn condemn_install(&self) -> Result<()> {

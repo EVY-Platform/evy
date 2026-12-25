@@ -11,12 +11,11 @@
 use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 
+use super::supervise::prepare;
 use super::switch_state::Switch;
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
 use crate::api::SwitchStep;
-use crate::channel;
 use crate::config::Component;
-use crate::deps::progress::ProgressSink;
 use crate::runtime::StartedRuntime;
 use crate::store::settings_keys;
 
@@ -74,13 +73,11 @@ impl Core {
         });
         let adapter = self.adapter(to);
         let tx = self.tasks_tx.clone();
+        let store = self.store.clone();
         let work = async move {
-            let progress = ProgressSink::new(move |step| {
-                channel::tell(&tx, TaskMsg::Progress { op, step });
-            });
             // Before the current runtime is stopped for one that would refuse to start.
             let result = match adapter.check_settings() {
-                Ok(()) => adapter.prepare(&progress).await,
+                Ok(()) => prepare(&*adapter, Preparation::Ensure, &store, &tx, op).await,
                 Err(e) => Err(e),
             };
             TaskMsg::SwitchPrepared { op, result }

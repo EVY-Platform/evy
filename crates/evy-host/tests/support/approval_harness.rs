@@ -30,7 +30,8 @@ pub(super) struct Fixture {
     /// The probe's own settings, read by [`support::approval_probe`].
     #[serde(rename = "probe")]
     pub(super) _probe: IgnoredAny,
-    /// The versions the observations hold for, per runtime (must equal the install recipes).
+    /// The versions the observations hold for, per runtime with a pinned install (must equal its
+    /// recipe).
     pub(super) pins: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) answers: Answers,
     pub(super) files: Files,

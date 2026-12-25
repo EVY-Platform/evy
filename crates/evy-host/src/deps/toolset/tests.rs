@@ -394,6 +394,50 @@ async fn two_hosts_installing_at_once_install_once() {
 }
 
 #[tokio::test]
+async fn a_condemned_program_is_installed_again_and_what_it_needs_stays() {
+    let mut computer = Computer::new().await;
+    let mut tools = computer.toolset("pi-acp");
+    let progress = ProgressSink::discard();
+    let missing = tools.locate().await.unwrap_err().to_string();
+    assert_eq!(missing, "Node.js is not installed yet");
+    let first = tools.ensure(&progress).await.unwrap();
+    let adapter = first.get("pi-acp").unwrap().program.clone();
+    assert_eq!(tools.locate().await.unwrap().all().len(), 3);
+
+    tools.condemn(&adapter).await.unwrap();
+    let missing = tools.locate().await.unwrap_err().to_string();
+    assert_eq!(missing, "Pi's ACP adapter is not installed yet");
+    let again = tools.ensure(&progress).await.unwrap();
+    let sources = again.all().iter().map(|program| program.source);
+    let expected = [Source::Found, Source::Found, Source::InstalledByEvy];
+    assert_eq!(sources.collect::<Vec<_>>(), expected);
+    assert_eq!(again.get("pi-acp").unwrap().program, adapter);
+
+    // EVY installs nothing in the place of a program I name.
+    computer.set("EVY_PI_ACP", &adapter);
+    let named = computer.toolset("pi-acp").condemn(&adapter).await;
+    let error = named.unwrap_err().to_string();
+    assert!(error.contains("EVY_PI_ACP"), "{error}");
+    assert!(adapter.exists());
+}
+
+#[tokio::test]
+async fn a_failure_is_told_with_its_causes_once() {
+    let computer = Computer::new().await;
+    computer.site.gone.store(true, Ordering::SeqCst);
+    let mut tools = computer.toolset("hermes");
+    let progress = ProgressSink::discard();
+    let failed = tools.ensure(&progress).await.unwrap_err();
+    let message = failed.message.clone();
+    let told = format!("{:#}", failed.into_error());
+    let reason = "the download of its installer stopped";
+    assert!(told.starts_with(&format!("{message}: ")), "{told}");
+    assert_eq!(told.matches(reason).count(), 1, "{told}");
+    let held = tools.ensure(&progress).await.unwrap_err();
+    assert_eq!(format!("{:#}", held.into_error()), message);
+}
+
+#[tokio::test]
 async fn a_failed_install_is_held_back_until_the_tool_is_there() {
     let computer = Computer::new().await;
     computer.site.gone.store(true, Ordering::SeqCst);

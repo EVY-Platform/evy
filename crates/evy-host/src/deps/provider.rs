@@ -1,16 +1,17 @@
 //! What a tool is once it is on this computer, and who brings it there.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::installs::Source;
+use serde::Serialize;
 
 use super::progress::ProgressSink;
 
 /// A tool that is on this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Resolved {
     /// Its name in `config/dependencies.json`.
     pub tool: String,
@@ -31,4 +32,8 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
     /// is what to tell me, and its chain what to log.
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;
+
+    /// Removes the tool's `program`, which EVY installed, so that it can be installed again. The error
+    /// says that I named that program, since EVY then installs none.
+    async fn remove(&self, program: &Path) -> Result<()>;
 }

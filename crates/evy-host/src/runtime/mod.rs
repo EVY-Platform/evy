@@ -9,6 +9,8 @@ pub(crate) mod commands;
 pub mod endpoints;
 #[cfg(feature = "test-support")]
 pub mod fake;
+#[cfg(test)]
+mod fake_home;
 pub mod hermes;
 pub mod marks;
 pub mod native_tools;
@@ -16,6 +18,7 @@ pub mod pi;
 pub mod pi_session;
 pub mod process;
 pub mod profiles;
+mod programs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
 
@@ -110,14 +114,15 @@ fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
-    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`:
+    /// The program EVY speaks ACP with, wherever it is on this computer (empty until it was looked
+    /// for), or the install folder in the data folder, e.g. `…/runtimes/installs/hermes-1a2b3c4d5e6f7a8b`:
     /// other pins have another one.
     pub install: String,
-    /// The command a start runs (empty for the fake adapter).
+    /// The command a start runs (empty for the fake adapter, and while `install` is).
     pub command: String,
     /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
     pub session_cwd: String,
-    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "47dacdf9"}`.
+    /// The version of each part, found or pinned, e.g. `{"pi": "1.11.0", "pi-acp": "0.0.36"}`.
     pub versions: BTreeMap<String, String>,
 }
 
@@ -154,9 +159,13 @@ pub trait RuntimeAdapter: Send + Sync {
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
+    /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
+    /// also when that failed. The engine remembers which of them EVY installed.
+    fn programs(&self) -> Vec<Resolved>;
+
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
     /// agent that `start` found to be no build EVY can use
-    /// ([`UnfitInstall`](crate::acp::UnfitInstall)).
+    /// ([`UnfitInstall`](crate::acp::UnfitInstall)), and only for one that EVY installed.
     async fn condemn_install(&self) -> Result<()>;
 
     /// `hook` is where this launch's hook calls, with a token for this launch alone.

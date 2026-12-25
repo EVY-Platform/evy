@@ -89,7 +89,7 @@ async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
 }
 
 /// What identifies a running process beyond its pid: when it started, and a text its command
-/// line contains (the install folder it runs from). The text survives the `exec` a launcher
+/// line contains (the program or the install folder it runs from). The text survives the `exec` a launcher
 /// script makes; the start time does not change with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,7 +214,7 @@ pub(crate) struct StartedGroup<'a> {
     /// What runs in it, for the log and errors.
     pub name: &'a str,
     pub group: u32,
-    /// The install folder it runs from.
+    /// The program or the install folder it runs from, which its command line names.
     pub install: &'a Path,
     /// Where it is recorded.
     pub record: &'a Path,

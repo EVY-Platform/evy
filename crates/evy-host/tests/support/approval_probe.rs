@@ -32,6 +32,7 @@ use evy_host::acp::AcpConnection;
 use evy_host::config::HostConfig;
 use evy_host::config::endpoints::permission_url;
 use evy_host::deps::progress::ProgressSink;
+use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::endpoints::HookEndpoint;
 use evy_host::runtime::process::LeftRunning;
@@ -160,6 +161,10 @@ impl RuntimeAdapter for Hooked {
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         self.inner.prepare(progress).await
+    }
+
+    fn programs(&self) -> Vec<Resolved> {
+        self.inner.programs()
     }
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {

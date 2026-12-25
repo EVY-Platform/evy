@@ -1,7 +1,7 @@
 //! Looks for a tool and installs it, around any [`Provider`]. After a failed install no other is tried
 //! for a wait that grows with each, or until EVY starts again when I closed the password prompt.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -18,17 +18,21 @@ use crate::config::timing::Backoff;
 
 const MESSAGES_JSON: &str = include_str!("../../../../config/install/messages.json");
 
-pub(super) static MESSAGES: LazyLock<Messages> =
+pub(crate) static MESSAGES: LazyLock<Messages> =
     LazyLock::new(|| embedded("config/install/messages.json", MESSAGES_JSON));
 
 /// What I am told about an install.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Messages {
+pub(crate) struct Messages {
     /// `{tool}` and what its installer does now, as `{step}`.
     pub(super) installing: String,
     /// `{variable}` and the `{program}` it names, which is not the tool.
     pub(super) named: String,
+    /// `{tool}`, which is in none of its places.
+    pub(super) missing: String,
+    /// Why the agent is `{unfit}`, and its `{program}`, which EVY did not install.
+    pub(crate) owners: String,
     /// `{tool}`, `{reason}`, and `{next}`: one of the two below.
     failed: String,
     /// `{minutes}` until the next attempt.
@@ -138,6 +142,11 @@ impl Installs {
         }
     }
 
+    /// Removes `program`, which EVY installed ([`Provider::remove`]).
+    pub(crate) async fn remove(&self, program: &Path) -> anyhow::Result<()> {
+        self.provider.remove(program).await
+    }
+
     fn release(&mut self) {
         self.held = None;
         self.backoff.reset();
@@ -198,6 +207,10 @@ mod tests {
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             bail!("it broke")
         }
+
+        async fn remove(&self, _program: &Path) -> Result<()> {
+            bail!("nothing is removed here")
+        }
     }
 
     async fn failed(installs: &mut Installs) -> String {
@@ -212,7 +225,7 @@ mod tests {
         let mut installs = Installs::new("The tool", provider.clone(), &settings);
         let told = |wait| {
             let minutes = minutes(wait);
-            format!("The tool could not be installed: it broke. EVY will try again in {minutes}.")
+            format!("The tool could not be installed: it broke. EVY can try again in {minutes}.")
         };
         assert_eq!(installs.look(&[]).await.unwrap(), Look::Missing);
         for before in 0..3 {

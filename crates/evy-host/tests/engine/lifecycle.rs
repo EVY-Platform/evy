@@ -2,8 +2,10 @@
 
 use async_trait::async_trait;
 use evy_contracts::ACP;
+use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::Feature;
 use evy_host::api::{ModelState, ModelStatus};
+use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
@@ -213,6 +215,63 @@ async fn other_pins_allow_another_reinstall() {
     host.send(Command::RestartRuntime);
     wait_until("the reinstall", || runs(pi) == [2, 4, 4]).await;
     host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// pi-acp outside EVY's folder, as one look at this computer reports it.
+fn pi_acp(source: Source) -> Resolved {
+    Resolved {
+        tool: "pi-acp".to_owned(),
+        program: "/home/.local/bin/pi-acp".into(),
+        version: Some("0.0.36".to_owned()),
+        source,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_the_owner_installed_is_never_reinstalled() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.run_from(pi_acp(Source::Found));
+    pi.omit_on_next_starts(Feature::Steering, 1);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
+    let snap = host.wait_snap("failed", failed).await;
+    let RuntimeState::Failed { error } = &snap.runtime.state else {
+        unreachable!()
+    };
+    let says = "EVY did not install /home/.local/bin/pi-acp";
+    assert!(
+        error.contains(NO_STEERING) && error.contains(says),
+        "{error}"
+    );
+    assert_eq!(runs(pi), [0, 1, 1]);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// A later look only finds the program: that EVY installed it is what the first host saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_evy_installed_is_remembered_shown_and_reinstalled_once() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.run_from(pi_acp(Source::InstalledByEvy));
+    // What a failed preparation installed is saved too.
+    pi.fail_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let installed = pi_acp(Source::InstalledByEvy);
+    let shown = |s: &HostSnapshot| s.programs.get("pi-acp") == Some(&installed);
+    host.wait_snap("the program is shown", shown).await;
+    host.shutdown().await;
+
+    pi.run_from(pi_acp(Source::Found));
+    pi.omit_on_next_starts(Feature::Steering, 1);
+    let before = runs(pi);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let snap = host.wait_ready(RuntimeKind::Pi).await;
+    assert!(shown(&snap), "{:?}", snap.programs);
+    assert_eq!(runs(pi), [before[0] + 1, before[1] + 2, before[2] + 2]);
     host.shutdown().await;
     fixture.assert_intact();
 }

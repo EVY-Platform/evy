@@ -33,6 +33,7 @@ use crate::config::{
 };
 use crate::deps;
 use crate::deps::progress::ProgressSink;
+use crate::deps::provider::Resolved;
 use crate::deps::recipe::{HostEnvironment, Installed, Installer, Plan, launch_section};
 use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::log::LogSink;
@@ -138,13 +139,13 @@ impl HermesAdapter {
     pub fn for_owner(config: &HostConfig, host: HostEnvironment) -> Self {
         let layout = config.layout();
         HermesAdapter {
+            native: NativeLaunch::new(RuntimeKind::Hermes, config, host.clone()),
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
             model: config.settings.model().clone(),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.hermes().clone(),
             tools: None,
-            native: NativeLaunch::new(RuntimeKind::Hermes, config),
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
             log: std::sync::Mutex::new(LogSink::discard()),
@@ -153,12 +154,6 @@ impl HermesAdapter {
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_installer(mut self, installer: Installer) -> Self {
-        self.installer = installer;
         self
     }
 
@@ -558,9 +553,11 @@ impl RuntimeAdapter for HermesAdapter {
         self.installer.ensure(plan()?, progress).await?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
-        self.write_files(&groups)?;
-        self.native.keep(groups);
-        Ok(())
+        self.write_files(&groups)
+    }
+
+    fn programs(&self) -> Vec<Resolved> {
+        self.native.programs().all().to_vec()
     }
 
     async fn condemn_install(&self) -> Result<()> {

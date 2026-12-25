@@ -28,7 +28,7 @@ use system::{Place, SystemSpec, SystemTool};
 const DEPENDENCIES_JSON: &str = include_str!("../../../../config/dependencies.json");
 
 /// The spec files a tool may name.
-const SPECS: [(&str, &str); 9] = [
+const SPECS: [(&str, &str); 7] = [
     (
         "config/install/ollama.json",
         include_str!("../../../../config/install/ollama.json"),
@@ -58,16 +58,8 @@ const SPECS: [(&str, &str); 9] = [
         include_str!("../../../../config/install/chrome-devtools-mcp.json"),
     ),
     (
-        "config/runtimes/pi/install.json",
-        include_str!("../../../../config/runtimes/pi/install.json"),
-    ),
-    (
         "config/runtimes/hermes/install.json",
         include_str!("../../../../config/runtimes/hermes/install.json"),
-    ),
-    (
-        "config/runtimes/browser/install.json",
-        include_str!("../../../../config/runtimes/browser/install.json"),
     ),
 ];
 
@@ -108,8 +100,6 @@ struct Choice {
 struct ToolEntry {
     /// The name messages use.
     label: String,
-    /// The install folder's prefix, when it is not the tool's own name.
-    folder: Option<String>,
     provider: ProviderKind,
     /// One of [`SPECS`].
     spec: String,
@@ -234,11 +224,7 @@ impl Registry {
                             .eq(&RuntimeKind::ALL.map(RuntimeKind::as_str)),
                     "{name} must list every runtime and use none, since the app chooses it"
                 ),
-                Purpose::BrowserTools => {
-                    let tool = chosen.as_ref();
-                    self.plan(tool.with_context(|| format!("{name} must use a tool"))?)?;
-                }
-                Purpose::ModelServer => {
+                Purpose::ModelServer | Purpose::BrowserTools => {
                     let tool = chosen.as_ref();
                     self.system(tool.with_context(|| format!("{name} must use a tool"))?)?;
                 }
@@ -342,14 +328,13 @@ impl Registry {
 impl Tool {
     fn new(name: &str, entry: ToolEntry, platform: &str) -> Result<Tool> {
         let spec = packaged(name, &entry.spec)?;
-        let folder = entry.folder.as_deref().unwrap_or(name);
         let install = match entry.provider {
             ProviderKind::Recipe => {
                 ensure!(
                     entry.needs.is_empty() && entry.named_by.is_none(),
                     "{name} is installed by its recipe, which has no needs and no variable"
                 );
-                let plan = Plan::new(folder, &entry.label, spec, &TOOLCHAIN, platform)?;
+                let plan = Plan::new(name, &entry.label, spec, &TOOLCHAIN, platform)?;
                 let official = (entry.official)
                     .map(|entry| Official::new(name, entry))
                     .transpose()?;
@@ -429,13 +414,6 @@ mod tests {
     /// Why the packaged file does not load after `edit`.
     fn refused(edit: impl FnOnce(&mut Value)) -> String {
         format!("{:#}", edited(edit).unwrap_err())
-    }
-
-    /// The prefix of the folder `tool` is installed in: what stands before its identity.
-    fn folder(registry: &Registry, tool: &str) -> String {
-        let dir = registry.plan(tool).unwrap().dir(Path::new(""));
-        let (prefix, _) = dir.to_str().unwrap().rsplit_once('-').unwrap();
-        prefix.to_owned()
     }
 
     #[test]
@@ -557,17 +535,17 @@ mod tests {
     #[test]
     fn what_an_official_install_needs_is_checked_at_load() {
         for (at, value, says) in [
-            ("/tools/pi/official/needs/0", "lynx", "lynx"),
-            ("/tools/pi/official/needs/0", "pi-acp", "needs itself"),
-            ("/tools/pi/official/named_by", "EVY_MODEL", "EVY_MODEL"),
+            ("/tools/pi/needs/0", "lynx", "lynx"),
+            ("/tools/pi/needs/0", "pi-acp", "needs itself"),
+            ("/tools/hermes/official/named_by", "EVY_MODEL", "EVY_MODEL"),
             ("/tools/pi-acp/named_by", "EVY_LYNX", "EVY_LYNX"),
         ] {
             let error = refused(|file| *file.pointer_mut(at).unwrap() = json!(value));
             assert!(error.contains(says), "{at}: {error}");
         }
         for (tool, field, value) in [
-            ("pi", "needs", json!(["node"])),
-            ("pi", "named_by", json!("EVY_PI")),
+            ("hermes", "needs", json!(["node"])),
+            ("hermes", "named_by", json!("EVY_HERMES")),
             (
                 "node",
                 "official",
@@ -582,32 +560,17 @@ mod tests {
     #[test]
     fn each_purpose_takes_a_tool_of_its_provider() {
         let registry = registry().unwrap();
-        let server = registry.chosen(Purpose::ModelServer).unwrap();
-        registry.system(server).unwrap();
-        assert!(registry.plan(server).is_err());
-        assert!(registry.system("pi").is_err());
-        for (purpose, tool) in [("model_server", "pi"), ("browser_tools", "ollama")] {
+        for purpose in [Purpose::ModelServer, Purpose::BrowserTools] {
+            let tool = registry.chosen(purpose).unwrap();
+            registry.system(tool).unwrap();
+            assert!(registry.plan(tool).is_err());
+        }
+        assert!(registry.system("hermes").is_err());
+        for (purpose, tool) in [("model_server", "hermes"), ("browser_tools", "hermes")] {
             let other = refused(|file| {
                 file["purposes"][purpose] = json!({ "use": tool, "options": [tool] });
             });
             assert!(other.contains(tool), "{other}");
         }
-    }
-
-    #[test]
-    fn a_tools_folder_defaults_to_its_name() {
-        for kind in RuntimeKind::ALL {
-            assert_eq!(folder(registry().unwrap(), kind.as_str()), kind.as_str());
-        }
-        let moved = edited(|file| file["tools"]["pi"]["folder"] = json!("agent")).unwrap();
-        assert_eq!(folder(&moved, "pi"), "agent");
-    }
-
-    #[test]
-    fn browser_support_keeps_its_install_folder() {
-        let registry = registry().unwrap();
-        let tool = registry.chosen(Purpose::BrowserTools).unwrap();
-        assert_eq!(folder(registry, tool), "browser");
-        assert_eq!(registry.label(tool).unwrap(), "browser support");
     }
 }

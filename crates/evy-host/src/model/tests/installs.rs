@@ -78,6 +78,10 @@ impl Provider for NoProgram {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
     }
+
+    async fn remove(&self, _program: &Path) -> Result<()> {
+        bail!("nothing is removed here")
+    }
 }
 
 fn stopped() -> anyhow::Error {
@@ -200,7 +204,7 @@ async fn a_failed_install_is_not_retried_every_poll() {
     assert_eq!(installs, 1);
     assert_eq!(
         message,
-        "Ollama could not be installed: the download stopped. EVY will try again in 1 minute."
+        "Ollama could not be installed: the download stopped. EVY can try again in 1 minute."
     );
     // Once the wait is over, it is.
     let (installs, _) = polled(stopped, FX.timing.poll_interval / 2, 4).await;
@@ -239,6 +243,10 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             fake_binary(self.0.parent().unwrap(), &FX.serve.tails.long);
             bail!("it did not start")
+        }
+
+        async fn remove(&self, _program: &Path) -> Result<()> {
+            bail!("nothing is removed here")
         }
     }
 
