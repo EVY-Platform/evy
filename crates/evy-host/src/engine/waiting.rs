@@ -103,5 +103,8 @@ impl Core {
             None => self.waiting.withdraw(message_id),
         };
         self.line_saved(left);
+        if let Some(turn) = self.turn.as_mut() {
+            turn.from_line = true;
+        }
     }
 }

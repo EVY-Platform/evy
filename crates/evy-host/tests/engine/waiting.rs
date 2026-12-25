@@ -532,3 +532,38 @@ async fn a_waiting_line_that_cannot_be_saved_shows_the_start_screen() {
         fixture.assert_intact();
     }
 }
+
+/// Nothing of a turn that cannot be saved is kept. The message that started it comes back to me, unless
+/// the line still has it: then the next start runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_cannot_be_saved_stops_evy() {
+    for waited in [false, true] {
+        let (fixture, mut host, chat) = working(Opts::default()).await;
+        let mut waiting = Vec::new();
+        if waited {
+            let next = message(&chat, &FX.prompts.long);
+            host.send_message(&next);
+            host.wait_line(&[&next]).await;
+            assert!(host.stop(&chat).await.cancelled);
+            host.wait_started().await;
+            waiting.push(next);
+        }
+        let db = store_file(&fixture, StartPart::ChatStore);
+        let fault = WriteFault::on(&db, "turns", &[Write::Insert]);
+        fixture.fakes.pi.release_turns().unwrap();
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+        let back = (host.seen.iter()).filter_map(|event| match event {
+            Event::PromptRefused { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        let expected: &[&str] = if waited { &[] } else { &[&FX.prompts.long] };
+        assert_eq!(back.collect::<Vec<_>>(), expected);
+        assert!(host.turn_ids(&chat).is_empty());
+        drop((fault, host));
+
+        let host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+        assert_eq!(host.snap().waiting, waiting);
+    }
+}

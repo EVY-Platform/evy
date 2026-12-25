@@ -28,12 +28,12 @@ use super::texts::TEXT;
 use super::turn_state::{Origin, ScheduledTurn, TurnEnd, TurnPhase};
 use super::{Core, Exit, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, PromptStream, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, PromptRefusal, ToolView};
+use crate::api::{ChunkKind, Event, PromptRefusal, StoreName, ToolView};
 use crate::config::Component;
 use crate::fresh::new_id;
 use crate::log::LogSink;
 use crate::runtime::{HistoryTurn, RuntimeAdapter};
-use crate::store::{RuntimeSession, Store};
+use crate::store::{RuntimeSession, Store, database_failed};
 use crate::tools::Change;
 use crate::tools::permissions::CheckReply;
 
@@ -43,6 +43,8 @@ pub(super) struct Turn {
     pub turn_id: String,
     /// The message that started it. `None` for a scheduled turn.
     pub message_id: Option<String>,
+    /// It waited in line, which has it until the turn ends.
+    pub from_line: bool,
     pub user_text: String,
     /// The title a new conversation gets from this turn's prompt.
     pub title: String,
@@ -309,10 +311,7 @@ impl Core {
         let (history, row) = match read {
             Ok(read) => read,
             Err(e) => {
-                self.log.error(
-                    Component::Engine,
-                    format!("reading {conversation_id}: {e:#}"),
-                );
+                self.store_failed(StoreName::Chat, &e);
                 let why = format!("EVY couldn't read this chat: {e:#}");
                 let refusal = (PromptRefusal::ChatUnreadable, why);
                 return self.refuse_prompt(conversation_id, text, &origin, refusal);
@@ -392,6 +391,7 @@ impl Core {
             conversation_id,
             turn_id: new_id(),
             message_id: None,
+            from_line: false,
             title: title_from_prompt(&text, self.config.settings.engine().limits.title_chars),
             user_text: text,
             runtime: self.kind,
@@ -568,12 +568,7 @@ impl Core {
             .store
             .mark_runtime_session_dirty(&conversation_id, self.kind)
         {
-            self.log.error(
-                Component::Engine,
-                format!("marking the session dirty: {e:#}"),
-            );
-            self.fail_turn(format!("EVY couldn't save this chat: {e:#}"));
-            return;
+            return self.store_failed(StoreName::Chat, &e);
         }
         self.snap.runtime.session_id = Some(session_id.clone());
         self.tool_server
@@ -723,6 +718,10 @@ impl Core {
                     Some((body.completed_at_ms - body.started_at_ms) as u64);
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
             }
+            Err(e) if database_failed(&e) => {
+                self.store_failed(StoreName::Chat, &e.context("committing the turn"));
+            }
+            // The store refuses it, such as a reply that is too large.
             Err(e) => {
                 self.log
                     .error(Component::Engine, format!("committing the turn: {e:#}"));

@@ -4,7 +4,7 @@
 use super::grants::StoreUnavailable;
 use super::supervise::Runtime;
 use super::{Core, Exit};
-use crate::api::{Event, StartFailure, StoreName};
+use crate::api::{Event, PromptRefusal, StartFailure, StoreName};
 use crate::config::Component;
 
 impl Core {
@@ -46,11 +46,21 @@ impl Core {
     }
 
     /// Stops because of `failure`. Nothing more is saved: the turn and the line stay as the stores
-    /// have them, and the next start goes on from there.
+    /// have them, and the next start goes on from there. A message no store has goes back to me.
     pub(super) async fn fail(&mut self, failure: StartFailure) -> Option<StartFailure> {
         self.log
             .error(Component::Engine, format!("stopping: {failure}"));
-        self.turn = None;
+        if let Some(turn) = self.turn.take()
+            && !turn.from_line
+            && let Some(message_id) = turn.message_id
+        {
+            self.emit(Event::PromptRefused {
+                message_id,
+                conversation_id: turn.conversation_id,
+                text: turn.user_text,
+                reason: PromptRefusal::NotSaved,
+            });
+        }
         self.close().await;
         Some(failure)
     }
