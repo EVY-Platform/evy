@@ -18,12 +18,12 @@ use tokio::time::Instant;
 use super::switch_state::Switch;
 use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
-use crate::api::{MissedSchedule, ModelState, ScheduleRank};
+use crate::api::{MissedSchedule, ModelState, ScheduleRank, StoreName};
 use crate::channel;
-use crate::config::{Component, SchedulerSettings};
+use crate::config::SchedulerSettings;
 use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
-use crate::store::Store;
+use crate::store::{Store, database_failed};
 use crate::sync::{SchedulerOffer, SyncService};
 use crate::tools::{Change, Tool, ToolRequest};
 
@@ -48,8 +48,6 @@ pub(super) struct Scheduler {
     started: Instant,
     last_tick_ms: i64,
     open_since_ms: i64,
-    /// The failure of the latest scan, so a lasting one is logged once and not every tick.
-    scan_error: Option<String>,
     /// Per schedule version, the instant up to which every occurrence already has a run:
     /// one cursor for occurrences missed before `open_since`, one for those due since.
     missed_from: HashMap<String, i64>,
@@ -70,7 +68,6 @@ impl Scheduler {
             started: clock.now(),
             last_tick_ms: wall_time,
             open_since_ms: wall_time,
-            scan_error: None,
             missed_from: HashMap::new(),
             live_from: HashMap::new(),
             live_since: wall_time,
@@ -84,16 +81,13 @@ impl Core {
     /// A dispatch that was open when the host stopped may have reached the runtime. Close it
     /// as interrupted and never send it again.
     pub(super) fn recover_schedules(&mut self) {
-        let open = self
-            .store
-            .open_attempts(&self.host_id)
-            .unwrap_or_else(|error| {
-                self.log.error(
-                    Component::Scheduler,
-                    format!("reading runs for recovery: {error:#}"),
-                );
-                Vec::new()
-            });
+        let open = match self.store.open_attempts(&self.host_id) {
+            Ok(open) => open,
+            Err(error) => {
+                let error = error.context("reading runs for recovery");
+                return self.store_failed(StoreName::Chat, &error);
+            }
+        };
         for (occurrence, version) in open {
             let closed = self.store.finish_run(
                 &self.host_id,
@@ -102,7 +96,7 @@ impl Core {
                 None,
                 self.clock.now_ms(),
             );
-            self.log_run_error(&occurrence, closed);
+            self.run_recorded(&occurrence, closed);
         }
     }
 
@@ -118,15 +112,13 @@ impl Core {
             self.store
                 .decline_run(origin, occurrence, version, &run.superseded, failure, now)
         };
-        self.log_run_error(occurrence, recorded);
+        self.run_recorded(occurrence, recorded);
     }
 
-    fn log_run_error(&self, occurrence: &Occurrence, recorded: Result<bool>) {
+    fn run_recorded(&self, occurrence: &Occurrence, recorded: Result<bool>) {
         if let Err(error) = recorded {
-            self.log.error(
-                Component::Scheduler,
-                format!("recording a run for {}: {error:#}", occurrence.schedule_id),
-            );
+            let error = error.context(format!("recording a run for {}", occurrence.schedule_id));
+            self.store_failed(StoreName::Chat, &error);
         }
     }
 
@@ -215,17 +207,13 @@ impl Core {
         }
         self.scheduler.last_tick_ms = now;
         let election = self.elect_scheduler();
-        let (due, error) = match self.scan_schedules(now, &election) {
-            Ok(due) => (due, None),
-            Err(error) => (None, Some(format!("checking schedules: {error:#}"))),
-        };
-        if let Some(message) = &error
-            && self.scheduler.scan_error.as_ref() != Some(message)
-        {
-            self.log.error(Component::Scheduler, message.clone());
+        match self.scan_schedules(now, &election) {
+            Ok(due) => due,
+            Err(error) => {
+                self.store_failed(StoreName::Chat, &error.context("checking schedules"));
+                None
+            }
         }
-        self.scheduler.scan_error = error;
-        due
     }
 
     fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<Option<DueTurn>> {
@@ -375,10 +363,8 @@ impl Core {
             return;
         };
         if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
-            self.log.error(
-                Component::Scheduler,
-                format!("recording a missed-run decision: {error:#}"),
-            );
+            let error = error.context("recording a missed-run decision");
+            self.store_failed(StoreName::Chat, &error);
         }
     }
 
@@ -420,6 +406,11 @@ impl Core {
             reply,
         } = request;
         let result = self.call_tool(runtime, generation, tool, arguments);
+        if let Err(error) = &result
+            && database_failed(error)
+        {
+            self.store_failed(StoreName::Chat, error);
+        }
         channel::answer(reply, result.map_err(|error| format!("{error:#}")));
     }
 

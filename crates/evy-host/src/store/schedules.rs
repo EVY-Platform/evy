@@ -7,14 +7,14 @@ use evy_contracts::schedule::{Occurrence, Recurrence, Run, RunState, Schedule, S
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
 
-use super::Store;
 use super::log::{append_conversation_if_absent, append_in, append_run, finish_in};
 use super::projection::{SCHEDULE_QUERIES, STARTED};
+use super::{Store, stored};
 use crate::fresh::new_id;
 
 fn get_body<T: DeserializeOwned>(conn: &Connection, sql: &str, id: &str) -> Result<Option<T>> {
     let body: Option<String> = conn.query_row(sql, [id], |row| row.get(0)).optional()?;
-    Ok(body.map(|json| serde_json::from_str(&json)).transpose()?)
+    Ok(body.map(|json| stored(&json)).transpose()?)
 }
 
 fn bodies<T: DeserializeOwned>(
@@ -24,7 +24,7 @@ fn bodies<T: DeserializeOwned>(
 ) -> Result<Vec<T>> {
     let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map(params, |row| row.get::<_, String>(0))?;
-    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    rows.map(|row| Ok(stored(&row?)?)).collect()
 }
 
 fn schedule_in(conn: &Connection, id: &str) -> Result<Option<Schedule>> {
@@ -167,7 +167,7 @@ impl Store {
         })?;
         rows.map(|row| {
             let (occurrence, version) = row?;
-            Ok((serde_json::from_str(&occurrence)?, version))
+            Ok((stored(&occurrence)?, version))
         })
         .collect()
     }

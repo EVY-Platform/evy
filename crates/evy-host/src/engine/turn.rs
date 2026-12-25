@@ -555,8 +555,7 @@ impl Core {
                     return;
                 }
                 Err(error) => {
-                    self.fail_turn(format!("EVY couldn't record this scheduled run: {error:#}"));
-                    return;
+                    return self.store_failed(StoreName::Chat, &error);
                 }
             }
             occurrence.prompt_text(&text)

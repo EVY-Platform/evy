@@ -274,7 +274,8 @@ async fn a_switch_that_cannot_be_saved_stops_evy() {
     assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
     assert!(failure.error.contains("saving the selection"), "{failure}");
     assert_eq!(hermes.starts(), 1);
-    assert!(!alive(hermes.agent_pid().unwrap()));
+    let target = hermes.agent_pid().unwrap();
+    assert_exits(target, TIMING.timeout(), "the stop").await;
     assert_eq!(host.snap().selected_runtime, RuntimeKind::Pi);
     drop((fault, host));
 

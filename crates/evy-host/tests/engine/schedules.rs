@@ -69,6 +69,44 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     assert_intact(&dir_b);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_read_that_fails_stops_evy() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let now = now_ms();
+    schedule_for(
+        &host,
+        Frequency::Once,
+        now,
+        now + FX.history.scheduled_due_in_ms,
+    );
+    let path = store_file(&fixture, StartPart::ChatStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE schedules SET body = '{}'")
+        .unwrap();
+    host.pass_ms(FX.history.scheduled_due_in_ms);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.starts_with("checking schedules"), "{failure}");
+}
+
+/// The prompt is never sent: another start could not tell that it had been.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claim_that_cannot_be_saved_stops_evy() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let now = now_ms();
+    let due_in = FX.history.scheduled_due_in_ms;
+    schedule_for(&host, Frequency::Once, now, now + due_in);
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let _fault = WriteFault::on(&db, "schedule_runs", &[Write::Insert]);
+    host.pass_ms(due_in);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    assert!(fixture.fakes.pi.prompted().is_empty());
+}
+
 /// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
 /// peer never connects, the host runs a due schedule itself once the grace is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

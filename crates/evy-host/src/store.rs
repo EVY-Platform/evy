@@ -22,9 +22,11 @@ use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::RunState;
 use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
+use rusqlite::types::Type;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -62,6 +64,12 @@ pub mod settings_keys {
         let prefix = &STORAGE.settings_keys.reinstalled_prefix;
         format!("{prefix}{}", kind.as_str())
     }
+}
+
+/// Reads what a row holds as JSON. One that does not read is a failure of the database.
+fn stored<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(json)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e)))
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.
@@ -495,7 +503,7 @@ impl Store {
                 origin,
                 seq: seq as u64,
                 kind: kind.parse()?,
-                body: serde_json::from_str(&body)?,
+                body: stored(&body)?,
             });
         }
         Ok(out)
@@ -707,7 +715,7 @@ fn turn_rows_in(conn: &Connection, conversation_id: &str) -> Result<Vec<TurnRow>
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         out.push(TurnRow {
-            turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
+            turn: stored(&r.get::<_, String>(0)?)?,
             origin: r.get(1)?,
         });
     }
