@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::unchecked::{CLASSIFIER, Unmade};
-use super::{Classified, Intent, OpState, Score};
+use super::{Classified, Intent, Naming, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
@@ -18,6 +18,7 @@ use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::{fill, wire_name};
+use tokio::time::Instant;
 
 impl Core {
     /// Keep what the owner wrote in the interactive turn, to read when its first native step
@@ -162,9 +163,9 @@ impl Core {
         }
     }
 
-    /// Ask the local model what each site a held browser step waits for is about, once per
-    /// site, off the loop. Not while the owner's request is being read: both use the agent's
-    /// model, which answers one call at a time, so a naming would spend its short timeout
+    /// Ask the local model what each site a held browser step waits for is about, off the loop: once
+    /// per site, and once more after a failure. Not while the owner's request is being read: both use
+    /// the agent's model, which answers one call at a time, so a naming would spend its short timeout
     /// waiting.
     pub(super) fn start_naming(&mut self) {
         let Some(turn) = self.turn.as_ref() else {
@@ -173,69 +174,71 @@ impl Core {
         if matches!(turn.approvals.intent, Intent::Pending) {
             return;
         }
-        let wanted: Vec<PageQuery> = (turn.approvals.ops.iter())
-            .filter_map(|entry| entry.naming.clone())
+        let wanted: Vec<(PageQuery, Instant)> = (turn.approvals.ops.iter())
+            .filter_map(|entry| Some((entry.naming.clone()?, entry.deadline)))
             .collect();
         let timeout = self.config.settings.engine().page_subject.timeout;
-        for PageQuery { site, question } in wanted {
-            if !self.approvals.naming.insert(site.clone()) {
-                continue;
-            }
+        for (PageQuery { site, question }, deadline) in wanted {
+            let attempt = match self.approvals.naming.get(&site) {
+                None => 1,
+                Some(Naming { failed: None, .. }) => continue,
+                Some(Naming {
+                    attempt,
+                    failed: Some(failure),
+                }) => {
+                    if self.clock.now() + timeout > deadline {
+                        return self.refuse_unchecked(Unmade::PageInTime, (*failure).into());
+                    }
+                    attempt + 1
+                }
+            };
+            let naming = Naming {
+                attempt,
+                failed: None,
+            };
+            self.approvals.naming.insert(site.clone(), naming);
             let namer = self.approvals.page_namer.clone();
-            let answered = site.clone();
+            let answer = move |result| TaskMsg::PageSubject {
+                site,
+                attempt,
+                result,
+            };
+            let failed = answer.clone();
             self.spawn_task(
                 async move {
-                    let result = match tokio::time::timeout(timeout, namer.name(question)).await {
-                        Ok(Ok(subject)) => Ok(subject),
-                        Ok(Err(failure)) => Err(wire_name(&failure)),
-                        Err(_) => Err(wire_name(&Failure::Timeout)),
-                    };
-                    TaskMsg::PageSubject {
-                        site: answered,
-                        result,
-                    }
+                    let named = tokio::time::timeout(timeout, namer.name(question)).await;
+                    answer(named.unwrap_or(Err(Failure::Timeout)))
                 },
-                move |_| TaskMsg::PageSubject {
-                    site,
-                    result: Err(wire_name(&Failure::Unreachable)),
-                },
+                move |_| failed(Err(Failure::Unreachable)),
             );
         }
     }
 
-    /// The local model answered for `site`: a subject is kept for the life of the host process;
-    /// a failure is not, and the steps that waited go ahead with their page not established.
-    /// Only the reason code of a failure is logged, never the site, the address, the title or
-    /// the reply.
+    /// The local model answered for `site`, asked for the `attempt`th time. A subject, the unknown one
+    /// included, is kept for the life of the host process. After a failure it is asked once more, if a
+    /// step still waits for it; a second one refuses the step. Only the reason code of a failure is
+    /// logged, never the site, the address, the title or the reply.
     pub(in crate::engine) fn on_page_subject(
         &mut self,
         site: &str,
-        result: Result<String, String>,
+        attempt: u32,
+        result: Result<String, Failure>,
     ) {
+        let asked = self.approvals.naming.get(site);
+        if asked.is_none_or(|naming| naming.attempt != attempt || naming.failed.is_some()) {
+            return;
+        }
         self.approvals.naming.remove(site);
         let result = result.and_then(|subject| {
             (PERMISSIONS.vocabulary.subjects().contains(&subject))
                 .then_some(subject)
-                .ok_or_else(|| wire_name(&Failure::InvalidReply))
+                .ok_or(Failure::InvalidReply)
         });
         let subject = match result {
-            Ok(subject) => {
-                self.approvals
-                    .page_subjects
-                    .insert(site.to_owned(), subject.clone());
-                subject
-            }
-            Err(reason) => {
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "could not tell what a web page is about ({reason}); the step goes \
-                         ahead and is recorded as not established"
-                    ),
-                );
-                PERMISSIONS.vocabulary.unknown_category.clone()
-            }
+            Ok(subject) => subject,
+            Err(failure) => return self.page_not_named(site, attempt, failure),
         };
+        (self.approvals.page_subjects).insert(site.to_owned(), subject.clone());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -261,6 +264,30 @@ impl Core {
         for id in named {
             self.decide_if_ready(&id);
         }
+    }
+
+    fn page_not_named(&mut self, site: &str, attempt: u32, failure: Failure) {
+        self.log.info(
+            Component::Engine,
+            format!("could not tell what a web page is about ({failure})"),
+        );
+        let waits = self.turn.as_ref().is_some_and(|turn| {
+            (turn.approvals.ops.iter())
+                .filter_map(|entry| entry.naming.as_ref())
+                .any(|query| query.site == site)
+        });
+        if !waits {
+            return;
+        }
+        if attempt > 1 {
+            return self.refuse_unchecked(Unmade::Page, failure.into());
+        }
+        let failed = Naming {
+            attempt,
+            failed: Some(failure),
+        };
+        self.approvals.naming.insert(site.to_owned(), failed);
+        self.start_naming();
     }
 
     /// Load the classifier the engine was given, off the loop. Steps are held until it is ready, and

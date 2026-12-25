@@ -128,6 +128,8 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
+        // A name that failed once is not tried again for steps that are gone.
+        (self.approvals.naming).retain(|_, naming| naming.failed.is_none());
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;

@@ -119,7 +119,7 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
 }
 
 /// The reply handle of the next call a scripted model gets.
-async fn next_call(
+pub(super) async fn next_call(
     calls: &mut mpsc::UnboundedReceiver<oneshot::Sender<String>>,
 ) -> oneshot::Sender<String> {
     (timeout(TIMING.timeout(), calls.recv()).await)
@@ -343,7 +343,7 @@ async fn a_step_does_not_wait_past_its_deadline_for_the_classifier_to_start() {
     host.shutdown().await;
 }
 
-fn approval_timeout() -> Duration {
+pub(super) fn approval_timeout() -> Duration {
     evy_host::config::Settings::defaults()
         .engine()
         .approvals

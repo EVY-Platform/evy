@@ -298,6 +298,13 @@
           "uid": "2_3"
         }
       },
+      "lost_page_hover": {
+        "tool": "mcp__chrome_devtools__hover",
+        "arguments": {
+          "pageId": 9,
+          "uid": "9_1"
+        }
+      },
       "taxly_page": {
         "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {

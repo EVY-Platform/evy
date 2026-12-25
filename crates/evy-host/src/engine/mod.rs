@@ -431,10 +431,11 @@ enum TaskMsg {
         message_id: String,
         result: intent::steer::SteerReading,
     },
-    /// What the local model named a site's subject. An error is a failure's reason code only.
+    /// What the local model named a site's subject, asked for the `attempt`th time.
     PageSubject {
         site: String,
-        result: Result<String, String>,
+        attempt: u32,
+        result: Result<String, intent::Failure>,
     },
     /// The classifier loaded (with a line for the log) or why it could not.
     ClassifierStarted {
@@ -780,7 +781,11 @@ impl Core {
                 message_id,
                 result,
             } => self.on_steer_read(generation, conn_id, &message_id, result),
-            TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
+            TaskMsg::PageSubject {
+                site,
+                attempt,
+                result,
+            } => self.on_page_subject(&site, attempt, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {

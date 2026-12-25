@@ -37,6 +37,10 @@ pub(super) struct Questions {
     /// Reading a web page whose subject is protected.
     pub page: QuestionText,
     pub page_action: QuestionText,
+    /// A step on a page whose subject the model cannot tell, with its `{address}`.
+    pub unknown_page: QuestionText,
+    /// A step on a page EVY has no address of.
+    pub unknown_address: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -48,7 +52,9 @@ pub(super) struct QuestionText {
     pub question: String,
     pub explanation: String,
     pub approve: String,
-    pub remembers: String,
+    /// `None` for a question no answer to is ever saved.
+    #[serde(default)]
+    pub remembers: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +109,8 @@ pub(super) struct Unchecked {
     pub score_in_time: String,
     pub any_score: String,
     pub inputs: String,
+    pub page: String,
+    pub page_in_time: String,
     /// Why no step can be checked any more, with `{reason}`.
     pub failed_twice: String,
 }

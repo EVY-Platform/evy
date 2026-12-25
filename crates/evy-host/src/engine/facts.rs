@@ -161,6 +161,12 @@ pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
         || nature == Some(TOOL_FACTS.browser.unestablished.as_str())
 }
 
+/// Whether `op` acts on a web page EVY cannot tell the subject of. No saved permission is about it.
+pub(crate) fn unknown_page(op: &super::policy::Operation) -> bool {
+    op.route() == Route::Browser
+        && op.resource().nature.as_deref() == Some(TOOL_FACTS.browser.unestablished.as_str())
+}
+
 /// Nothing is established: assessed, it pauses.
 fn unresolved(route: Route, shown: Shown) -> Derived {
     let facts = Facts {
@@ -386,9 +392,9 @@ fn site(url: &url::Url) -> Option<String> {
     })
 }
 
-/// The address the local model is shown: scheme, host, port and path, without credentials,
-/// query or fragment.
-fn asked_address(url: &url::Url) -> String {
+/// The address the local model is shown, and I am asked about: scheme, host, port and path, without
+/// credentials, query or fragment.
+pub(crate) fn asked_address(url: &url::Url) -> String {
     format!("{}{}", url.origin().ascii_serialization(), url.path())
 }
 

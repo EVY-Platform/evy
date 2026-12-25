@@ -511,9 +511,9 @@ For ordinary tasks, including scheduled work, the rules below apply in full. Pha
 
 Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. Score every native operation. EVY’s own time and schedule tools do not require a classifier score. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
-The [current host](architecture.html#classifier) still has the fallback behaviour described below. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
+Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
-The current build can continue without either component. The Phase 1 target blocks ordinary dispatch during an outage. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. If naming fails twice, report it, check the model and proceed with an unestablished subject only if healthy. Keep independent protected-origin checks active.
+The [current host](architecture.html#classifier) refuses a step whose score or page name fails twice, and ends its task. It still applies the ordinary checks when it could not read my message. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. Keep independent protected-origin checks active.
 
 Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 

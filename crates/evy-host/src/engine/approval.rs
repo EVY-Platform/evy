@@ -9,7 +9,7 @@
 //! Arguments, previews, recipients and amounts are never logged or serialized; `Debug` shows ids
 //! and states only.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -22,7 +22,7 @@ use super::audit::{AuditReason, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidate, Candidates, IntentExtractor, PageNamer};
+use super::intent::{Candidate, Candidates, Failure, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
@@ -79,8 +79,8 @@ pub(super) struct Services {
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
     page_subjects: facts::Subjects,
-    /// The sites whose subject is being named.
-    naming: HashSet<String>,
+    /// The sites whose subject is not named yet, by where that is.
+    naming: HashMap<String, Naming>,
 }
 
 impl Services {
@@ -95,9 +95,16 @@ impl Services {
             page_namer,
             classifier: None,
             page_subjects: facts::Subjects::new(),
-            naming: HashSet::new(),
+            naming: HashMap::new(),
         }
     }
+}
+
+/// The model is asked what a site is about for the `attempt`th time, or was and failed.
+struct Naming {
+    attempt: u32,
+    /// Why it failed; asked once more when nothing else keeps the model busy.
+    failed: Option<Failure>,
 }
 
 #[derive(Default)]
@@ -660,8 +667,12 @@ impl Core {
                 (Vec::new(), false)
             }
         };
-        let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
-            saved.into_iter().map(|s| (s.id, s.grant)).unzip();
+        // No saved permission is about a page EVY does not know.
+        let unknown_page = facts::unknown_page(op);
+        let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) = (saved.into_iter())
+            .filter(|_| !unknown_page)
+            .map(|s| (s.id, s.grant))
+            .unzip();
         let category = entry.assessment.category.clone();
         let unestablished = facts::unestablished(op);
         let joined = policy::join(&entry.assessment, prediction);
@@ -719,7 +730,12 @@ impl Core {
             Decision::Ask(_) if !store_ok => {
                 self.close_operation(id, Denial::StoreUnavailable, None);
             }
-            Decision::Ask(checks) => self.ask_operation(id, checks, authority),
+            Decision::Ask(mut checks) => {
+                for check in &mut checks {
+                    check.remember &= !unknown_page;
+                }
+                self.ask_operation(id, checks, authority);
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 //! Which check of a held step could not be made, why, and what the chat says of the task it ends.
 
+use crate::engine::intent::Failure;
 use crate::engine::texts::TEXT;
 
 /// The check of a held step that could not be made.
@@ -13,6 +14,10 @@ pub(super) enum Unmade {
     AnyScore,
     /// Its score: its facts give the classifier no inputs.
     Inputs,
+    /// Its page's subject, after a second try.
+    Page,
+    /// Its page's subject, before the step's deadline.
+    PageInTime,
 }
 
 impl Unmade {
@@ -24,6 +29,8 @@ impl Unmade {
             Unmade::ScoreInTime => &texts.score_in_time,
             Unmade::AnyScore => &texts.any_score,
             Unmade::Inputs => &texts.inputs,
+            Unmade::Page => &texts.page,
+            Unmade::PageInTime => &texts.page_in_time,
         }
     }
 }
@@ -32,6 +39,8 @@ impl Unmade {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Part {
     Classifier,
+    /// The agent's own model, which names pages.
+    Model,
 }
 
 /// Why a check could not be made.
@@ -45,12 +54,30 @@ pub(super) enum Cause {
 
 pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(Part::Classifier);
 
+impl From<Failure> for Cause {
+    fn from(failure: Failure) -> Cause {
+        match failure {
+            Failure::NotLoopback
+            | Failure::Unreachable
+            | Failure::MissingWeights
+            | Failure::Unsupported
+            | Failure::Timeout => Cause::Prerequisite(Part::Model),
+            Failure::OversizedReply
+            | Failure::InvalidReply
+            | Failure::InvalidEvidence
+            | Failure::Truncated
+            | Failure::OversizedRequest => Cause::Unusable,
+        }
+    }
+}
+
 impl Cause {
     /// For the log.
     pub(super) fn words(self) -> &'static str {
         match self {
             Cause::Prerequisite(Part::Classifier) => "the classifier did not answer",
-            Cause::Unusable => "the check cannot be made for this step",
+            Cause::Prerequisite(Part::Model) => "the model did not answer",
+            Cause::Unusable => "what the check needs cannot be used",
         }
     }
 }
