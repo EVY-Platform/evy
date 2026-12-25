@@ -261,7 +261,7 @@ impl Core {
 
     /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
     /// if it fails, steps are decided by the decision table alone (see [`classifier`]).
-    pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
+    pub(in crate::engine) fn start_classifier(&mut self, source: ClassifierSource) {
         match source {
             ClassifierSource::Absent => {
                 self.snap.classifier =
@@ -269,8 +269,18 @@ impl Core {
             }
             #[cfg(feature = "test-support")]
             ClassifierSource::Ready(scorer) => {
-                self.approvals.classifier = Some(Arc::clone(scorer));
+                self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
+            }
+            #[cfg(feature = "test-support")]
+            ClassifierSource::Starting(start) => {
+                self.spawn_task(
+                    async move {
+                        let result = start.await.map(|scorer| (scorer, "scripted".to_owned()));
+                        TaskMsg::ClassifierStarted { result }
+                    },
+                    |panic| TaskMsg::ClassifierStarted { result: Err(panic) },
+                );
             }
             ClassifierSource::Packaged => {
                 let settings = self.config.settings.classifier().clone();

@@ -62,6 +62,11 @@ pub(super) enum ClassifierSource {
     Packaged,
     #[cfg(feature = "test-support")]
     Ready(Arc<dyn super::classifier::Score>),
+    /// Starts off the loop, like the packaged one, as a test scripts it.
+    #[cfg(feature = "test-support")]
+    Starting(
+        futures::future::BoxFuture<'static, Result<Arc<dyn super::classifier::Score>, String>>,
+    ),
 }
 
 impl EngineParts {

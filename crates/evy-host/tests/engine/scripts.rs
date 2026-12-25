@@ -1,6 +1,6 @@
 //! The answers of the scripted local models.
 
-use evy_host::engine::scripts::{IntentScript, PageScript};
+use evy_host::engine::scripts::{ClassifierScript, ClassifierStart, IntentScript, PageScript};
 
 use super::*;
 
@@ -24,6 +24,43 @@ pub(super) fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
         Box::pin(std::future::ready(answer))
     });
     (script, asked)
+}
+
+/// The classifier a test's host runs.
+pub(super) enum TestClassifier {
+    Scripted(ClassifierScript),
+    Starting(ClassifierStart),
+    /// The packaged one, with the native library from this folder.
+    Packaged(PathBuf),
+}
+
+impl TestClassifier {
+    pub(super) fn install(self, parts: EngineParts, config: &mut HostConfig) -> EngineParts {
+        match self {
+            TestClassifier::Scripted(script) => parts.with_classifier_script(script),
+            TestClassifier::Starting(start) => parts.with_classifier_start(start),
+            TestClassifier::Packaged(library) => {
+                config.classifier_library = Some(library);
+                parts.with_packaged_classifier()
+            }
+        }
+    }
+}
+
+/// A classifier that gives every step the fixture's prediction `answer`.
+pub(super) fn scripted_classifier(answer: &'static str) -> TestClassifier {
+    TestClassifier::Scripted(Arc::new(move |_inputs| {
+        let json = FX.approvals.predictions[answer].to_string();
+        Box::pin(std::future::ready(Some(json)))
+    }))
+}
+
+/// A valid reading of any message that finds nothing in it: no request and no prohibition.
+pub(super) fn neutral_intent() -> IntentScript {
+    let nothing = json!({
+        "withdrawn": [], "requests": [], "constraints": [], "exclusions": [], "unresolved": [],
+    });
+    Arc::new(move |_text| Box::pin(std::future::ready(Some(nothing.to_string()))))
 }
 
 pub(super) fn scripted_intent() -> IntentScript {

@@ -32,7 +32,7 @@ use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::deps::manager::ToolManager;
-use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript, SteerScript};
+use evy_host::engine::scripts::{IntentScript, PageScript, SteerScript};
 use evy_host::engine::{
     Clock, ClockHand, Engine, EngineHooks, EngineParts, Observed, PermissionRecords,
 };
@@ -90,7 +90,10 @@ mod tools;
 mod turns;
 #[path = "engine/waiting.rs"]
 mod waiting;
-use scripts::{counted_intent, scripted_intent, scripted_pages};
+use scripts::{
+    TestClassifier, counted_intent, neutral_intent, scripted_classifier, scripted_intent,
+    scripted_pages,
+};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -508,17 +511,15 @@ struct Opts {
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// Resolved configuration (packaged defaults when `None`).
     settings: Option<evy_host::config::Settings>,
-    /// Answers intent extraction (none: the packaged extractor, which proposes nothing).
-    intent: Option<IntentScript>,
+    /// Answers intent extraction: [`neutral_intent`] unless a test brings its own.
+    intent: IntentScript,
     /// Names each page's subject: [`scripted_pages`] unless a test brings its own (none: no
     /// namer, so no page is established).
     pages: Option<PageScript>,
-    /// Answers the classifier (none: no classifier, so the decision table alone decides).
-    classifier: Option<ClassifierScript>,
+    /// Scores each step: one that clears it unless a test brings its own.
+    classifier: TestClassifier,
     /// Reads what a message sent during a task is about (none: no reader, so none steers).
     steer: Option<SteerScript>,
-    /// Load the packaged classifier with the native library from this folder instead.
-    packaged_classifier: Option<PathBuf>,
 }
 
 impl Opts {
@@ -552,11 +553,10 @@ impl Default for Opts {
             peers: Vec::new(),
             peer_addrs: BTreeMap::new(),
             settings: None,
-            intent: None,
+            intent: neutral_intent(),
             pages: Some(scripted_pages().0),
-            classifier: None,
+            classifier: scripted_classifier("clears"),
             steer: None,
-            packaged_classifier: None,
         }
     }
 }
@@ -593,22 +593,14 @@ impl Host {
         config.runtime = opts.runtime;
         config.peers = opts.peers;
         config.peer_addrs = opts.peer_addrs;
-        let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
-        if let Some(script) = opts.intent {
-            parts = parts.with_intent_script(script);
-        }
+        let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync)
+            .with_intent_script(opts.intent);
+        parts = opts.classifier.install(parts, &mut config);
         if let Some(script) = opts.pages {
             parts = parts.with_page_script(script);
         }
-        if let Some(script) = opts.classifier {
-            parts = parts.with_classifier_script(script);
-        }
         if let Some(script) = opts.steer {
             parts = parts.with_steer_script(script);
-        }
-        if let Some(library) = opts.packaged_classifier {
-            config.classifier_library = Some(library);
-            parts = parts.with_packaged_classifier();
         }
         parts.hooks = opts.hooks;
         parts.tools = opts.tools;

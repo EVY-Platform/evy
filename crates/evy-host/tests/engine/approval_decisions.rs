@@ -542,7 +542,7 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
 #[tokio::test]
 async fn approval_a_bank_page_asks_even_when_requested() {
     let opts = Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -590,7 +590,7 @@ async fn approval_a_bank_page_asks_even_when_requested() {
 #[tokio::test]
 async fn approval_a_request_naming_the_site_covers_its_page() {
     let opts = Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;

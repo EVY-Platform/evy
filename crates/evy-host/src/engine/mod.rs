@@ -664,7 +664,7 @@ impl Core {
         }
 
         self.refresh_grants();
-        self.start_classifier(&classifier);
+        self.start_classifier(classifier);
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
         // refuses must not reach it. The launch below fails on them and says why.

@@ -10,7 +10,7 @@ async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step
     let scripted = scripted_intent();
     let (script, calls) = counted_intent(move |text| futures::executor::block_on(scripted(text)));
     let opts = Opts {
-        intent: Some(script),
+        intent: script,
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -57,7 +57,7 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
     ];
     for (why, script) in failures {
         let opts = Opts {
-            intent: Some(script),
+            intent: script,
             ..short_approvals()
         };
         let (_fixture, mut host) = approval_host(opts).await;
@@ -87,11 +87,11 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
 async fn approval_stop_cancels_an_unfinished_extraction() {
     let (started, mut calls) = mpsc::unbounded_channel();
     let opts = Opts {
-        intent: Some(Arc::new(move |_| {
+        intent: Arc::new(move |_| {
             let (reply, pending) = oneshot::channel();
             started.send(reply).unwrap();
             Box::pin(async move { pending.await.ok() })
-        })),
+        }),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -117,13 +117,6 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
     host.shutdown().await;
 }
 
-fn scripted_classifier(answer: &'static str) -> ClassifierScript {
-    Arc::new(move |_inputs| {
-        let json = FX.approvals.predictions[answer].to_string();
-        Box::pin(std::future::ready(Some(json)))
-    })
-}
-
 /// The reply handle of the next call a scripted model gets.
 async fn next_call(
     calls: &mut mpsc::UnboundedReceiver<oneshot::Sender<String>>,
@@ -135,16 +128,16 @@ async fn next_call(
 
 /// A classifier whose every answer the test gives through the reply handle it receives.
 fn held_classifier() -> (
-    ClassifierScript,
+    TestClassifier,
     mpsc::UnboundedReceiver<oneshot::Sender<String>>,
 ) {
     let (started, calls) = mpsc::unbounded_channel();
-    let script: ClassifierScript = Arc::new(move |_inputs| {
+    let held = TestClassifier::Scripted(Arc::new(move |_inputs| {
         let (reply, answer) = oneshot::channel();
         started.send(reply).unwrap();
         Box::pin(async move { answer.await.ok() })
-    });
-    (script, calls)
+    }));
+    (held, calls)
 }
 
 /// A step the table lets go ahead asks when the classifier flags it; the history says EVY added
@@ -152,7 +145,7 @@ fn held_classifier() -> (
 #[tokio::test]
 async fn classifier_adds_a_check_the_table_did_not_need() {
     let opts = Opts {
-        classifier: Some(scripted_classifier("flags_action")),
+        classifier: scripted_classifier("flags_action"),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -173,7 +166,7 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
     host.shutdown().await;
 
     let opts = Opts {
-        classifier: Some(scripted_classifier("clears")),
+        classifier: scripted_classifier("clears"),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -191,9 +184,9 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
 
 #[tokio::test]
 async fn classifier_timeout_and_late_answers_leave_the_table() {
-    let (script, mut calls) = held_classifier();
+    let (classifier, mut calls) = held_classifier();
     let opts = Opts {
-        classifier: Some(script),
+        classifier,
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -221,9 +214,9 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
 /// earlier scoring is cancelled with its turn, and the new operation waits for its own.
 #[tokio::test]
 async fn classifier_answers_are_matched_by_operation() {
-    let (script, mut calls) = held_classifier();
+    let (classifier, mut calls) = held_classifier();
     let opts = Opts {
-        classifier: Some(script),
+        classifier,
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -260,9 +253,13 @@ async fn classifier_answers_are_matched_by_operation() {
 #[tokio::test]
 async fn classifier_unavailable_leaves_the_table_in_charge() {
     let missing = tempfile::tempdir().unwrap();
-    for packaged in [None, Some(missing.path().to_owned())] {
+    let scripted = std::future::ready(Err("scripted".to_owned()));
+    for (classifier, packaged) in [
+        (TestClassifier::Starting(Box::pin(scripted)), false),
+        (TestClassifier::Packaged(missing.path().to_owned()), true),
+    ] {
         let opts = Opts {
-            packaged_classifier: packaged.clone(),
+            classifier,
             ..Opts::default()
         };
         let (_fixture, mut host) = approval_host(opts).await;
@@ -271,7 +268,7 @@ async fn classifier_unavailable_leaves_the_table_in_charge() {
                 matches!(s.classifier, ClassifierStatus::Unavailable(_))
             })
             .await;
-        if packaged.is_some() {
+        if packaged {
             let ClassifierStatus::Unavailable(why) = snap.classifier else {
                 unreachable!()
             };
@@ -296,7 +293,7 @@ async fn classifier_packaged_loads_and_scores_ordinary_work() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let library = fetched_library_dir(&root, evy_test_support::environment::cargo_target_dir);
     let opts = Opts {
-        packaged_classifier: Some(library.clone()),
+        classifier: TestClassifier::Packaged(library.clone()),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;

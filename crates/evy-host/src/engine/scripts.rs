@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
@@ -11,23 +13,23 @@ use super::policy::Prediction;
 use super::{ClassifierSource, EngineParts};
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
-pub type IntentScript =
-    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+pub type IntentScript = Arc<dyn Fn(&str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
 /// fails).
 pub type ClassifierScript =
-    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+    Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// What a classifier that starts answers with, or why it did not start.
+pub type ClassifierStart = BoxFuture<'static, Result<ClassifierScript, String>>;
 
 /// A page's address and title in, a subject word out (`None`: the naming fails).
-pub type PageScript = Arc<
-    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
->;
+pub type PageScript =
+    Arc<dyn Fn(&str, Option<&str>) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// The message that started the task and the new message in, a word of `config/contracts/steer.json`
 /// out (`None`: the reading fails).
-pub type SteerScript =
-    Arc<dyn Fn(&str, &str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
@@ -37,6 +39,23 @@ impl EngineParts {
     pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
         self.classifier = ClassifierSource::Ready(Arc::new(ScriptedClassifier(script)));
         self
+    }
+
+    /// Start the classifier as `start` says, off the loop, for tests: until it resolves the
+    /// classifier is starting.
+    #[must_use]
+    pub fn with_classifier_start(mut self, start: ClassifierStart) -> Self {
+        let started = start.map(|script| -> Result<Arc<dyn Score>, String> {
+            Ok(Arc::new(ScriptedClassifier(script?)))
+        });
+        self.classifier = ClassifierSource::Starting(started.boxed());
+        self
+    }
+
+    /// A classifier that does not start, for the reason `why`, for tests.
+    #[must_use]
+    pub fn with_classifier_start_failure(self, why: &str) -> Self {
+        self.with_classifier_start(std::future::ready(Err(why.to_owned())).boxed())
     }
 
     /// Answer what each web page is about from a script instead of a model, for tests: the

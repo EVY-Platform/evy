@@ -417,7 +417,7 @@ async fn what_i_asked_for_is_read_again_after_a_steer() {
         Box::pin(async move { answer.await.ok().and(None) })
     });
     let mut w = Working::steered(Opts {
-        intent: Some(intent),
+        intent,
         ..Opts::default()
     })
     .await;
@@ -452,7 +452,7 @@ async fn steered_request(after: &str) -> (HostFixture, Host, Hook, String) {
     let all = &FX.approvals.intents[after].text;
     let correction = all.strip_prefix(&taxes.text).unwrap().trim();
     let (fixture, mut host) = approval_host(Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         steer: reader("now").0,
         ..Opts::default()
     })

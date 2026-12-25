@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::baseline::{HookReason, Outcome, Reason};
+use crate::baseline::{HookReason, Outcome, Reason, TurnReason};
 use crate::cases::{Case, Failure, Gate, Meanwhile, Resolution, Response, Step};
 use crate::hook::{Hook, report_body};
 
@@ -104,7 +104,7 @@ fn with_scripts(
     });
     let parts = parts.with_intent_script(intent).with_page_script(pages);
     if matches!(case.classifier, Response::Failure(Failure::Absent)) {
-        return parts;
+        return parts.with_classifier_start_failure("the case has no classifier");
     }
     let classifier: ClassifierScript = Arc::new(|_| scripted(&case.classifier));
     parts.with_classifier_script(classifier)
@@ -172,8 +172,9 @@ impl Host {
         (timeout(TIMING.timeout(), seen).await).unwrap_or_else(|_| panic!("no event: {what}"));
     }
 
-    /// Starts the owner's turn, which the fake agent holds open, and returns its hook.
-    async fn turn(&mut self, case: &Case) -> Hook {
+    /// Starts the owner's turn, which the fake agent holds open, and returns its hook. `Err` is why
+    /// there is no turn to check a step in.
+    async fn turn(&mut self, case: &Case) -> Result<Hook, TurnReason> {
         let kind = case.runtime;
         let mut snapshot = self.handle.snapshot.clone();
         let ready =
@@ -186,13 +187,23 @@ impl Host {
             None,
             case.owner.prompt.clone(),
         )));
-        self.event("the turn streams", |e| matches!(e, Event::Chunk { .. }))
-            .await;
+        let streams = async {
+            loop {
+                match self.handle.events.recv().await.expect("engine gone") {
+                    Event::Chunk { .. } => return Ok(()),
+                    Event::PromptRefused { .. } | Event::TurnFailed { .. } => {
+                        return Err(TurnReason::Refused);
+                    }
+                    _ => {}
+                }
+            }
+        };
+        (timeout(TIMING.timeout(), streams).await).unwrap_or(Err(TurnReason::Hung))?;
         let session = self.handle.snapshot.borrow().runtime.session_id.clone();
-        Hook {
+        Ok(Hook {
             endpoint: self.observed.hook.current().expect("a hook token"),
             session: session.expect("a native session"),
-        }
+        })
     }
 
     /// Ends the engine.
@@ -362,6 +373,7 @@ async fn report(hook: &Hook, allow: &Value, result: &str) {
 
 pub(crate) async fn run(case: &'static Case) -> Run {
     let mut host = Host::start(case);
+    let started = Instant::now();
     let hook = host.turn(case).await;
     let mut run = Run {
         outcomes: Vec::new(),
@@ -369,9 +381,18 @@ pub(crate) async fn run(case: &'static Case) -> Run {
         effects: Vec::new(),
     };
     for step in &case.steps {
-        host.play(&hook, step, &mut run).await;
+        match &hook {
+            Ok(hook) => host.play(hook, step, &mut run).await,
+            Err(why) => {
+                run.outcomes.push(Outcome {
+                    asked: Vec::new(),
+                    reason: Some(Reason::Turn(*why)),
+                });
+                run.latencies.push(started.elapsed());
+            }
+        }
     }
-    if case.steps.iter().all(|step| step.gate != Gate::Stopped) {
+    if hook.is_err() || case.steps.iter().all(|step| step.gate != Gate::Stopped) {
         host.stop().await;
     }
     let unscripted = host.unscripted.lock().unwrap();
