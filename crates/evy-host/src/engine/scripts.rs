@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::FutureExt as _;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Shared};
 
 use super::classifier::{Score, verified};
 use super::intent::steer::{SteerAbout, SteerQuestion, SteerReader, SteerReading};
@@ -23,6 +23,9 @@ pub type ClassifierScript =
 /// What a classifier that starts answers with, or why it did not start.
 pub type ClassifierStart = BoxFuture<'static, Result<ClassifierScript, String>>;
 
+/// A [`ClassifierStart`] as the engine takes it.
+pub(super) type ScriptedStart = Shared<BoxFuture<'static, Result<Arc<dyn Score>, String>>>;
+
 /// A page's address and title in, a subject word out (`None`: the naming fails).
 pub type PageScript =
     Arc<dyn Fn(&str, Option<&str>) -> BoxFuture<'static, Option<String>> + Send + Sync>;
@@ -33,8 +36,7 @@ pub type SteerScript = Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<Strin
 
 impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
-    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
-    /// table's answer stands).
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails).
     #[must_use]
     pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
         self.classifier = ClassifierSource::Ready(Arc::new(ScriptedClassifier(script)));
@@ -48,7 +50,7 @@ impl EngineParts {
         let started = start.map(|script| -> Result<Arc<dyn Score>, String> {
             Ok(Arc::new(ScriptedClassifier(script?)))
         });
-        self.classifier = ClassifierSource::Starting(started.boxed());
+        self.classifier = ClassifierSource::Starting(started.boxed().shared());
         self
     }
 

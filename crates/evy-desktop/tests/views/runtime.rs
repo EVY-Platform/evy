@@ -103,7 +103,7 @@ fn the_status_line_says_what_an_ollama_install_does(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut TestAppContext) {
+fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
@@ -111,14 +111,13 @@ fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut Test
     };
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
-    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Unavailable("no library".into()));
+    let why = "the step checker’s library is missing. Run `fetch` and start EVY again.";
+    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Failed(why.into()));
     cx.run_until_parked();
-    let text = status(&app, cx);
     assert_eq!(
-        text,
-        format!("Ready · {model} · EVY is checking each step with its rules alone")
+        status(&app, cx),
+        format!("EVY can’t check steps, so no task can use a tool: {why}")
     );
-    assert!(!text.contains("library"), "{text}");
     fx.set_snapshot(|s| s.classifier = ClassifierStatus::Ready);
     cx.run_until_parked();
     assert_eq!(status(&app, cx), format!("Ready · {model}"));

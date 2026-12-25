@@ -3,6 +3,7 @@
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
+use super::waiting::message;
 use super::*;
 
 #[tokio::test]
@@ -182,34 +183,6 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn classifier_timeout_and_late_answers_leave_the_table() {
-    let (classifier, mut calls) = held_classifier();
-    let opts = Opts {
-        classifier,
-        ..Opts::default()
-    };
-    let (_fixture, mut host) = approval_host(opts).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = hook.ask("write", call("workspace_write"));
-    let late = next_call(&mut calls).await;
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(allowed(&reply), "{reply}");
-    host.wait_logged("no answer from the local permission model")
-        .await;
-    // The scoring was given up: its answer has nowhere to go.
-    assert!(late.is_closed());
-    late.send(FX.approvals.predictions["flags_action"].to_string())
-        .unwrap_err();
-    assert!(host.snap().pending_approvals.is_empty());
-    assert!(
-        !(host.seen.iter())
-            .any(|e| matches!(e, Event::Log(l) if l.message.contains("adds a check")))
-    );
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
 /// An answer for an operation of an earlier turn never decides one of the next turn: the
 /// earlier scoring is cancelled with its turn, and the new operation waits for its own.
 #[tokio::test]
@@ -250,41 +223,361 @@ async fn classifier_answers_are_matched_by_operation() {
     host.shutdown().await;
 }
 
+/// How the chat says a task ended because a check could not be made.
+pub(super) fn unchecked(why: &str) -> &'static str {
+    APPROVAL_TEXT["unchecked"][why].as_str().unwrap()
+}
+
+impl Host {
+    /// A message that waits for the running turn.
+    pub(super) async fn queue_next(&mut self) -> WaitingPrompt {
+        let next = message(&new_id(), &FX.prompts.greeting);
+        self.send_message(&next);
+        self.wait_line(&[&next]).await;
+        next
+    }
+
+    /// The task in `chat` ended because a check of a step could not be made: every call it `held` is
+    /// refused, the chat says `why`, nothing ran or was saved, and `next` starts. Stops that one.
+    pub(super) async fn ended_unchecked(
+        &mut self,
+        fixture: &HostFixture,
+        chat: &str,
+        why: &str,
+        held: Vec<tokio::task::JoinHandle<Option<Value>>>,
+        next: WaitingPrompt,
+    ) {
+        for call in held {
+            let reply = call.await.unwrap().expect("an answer");
+            assert!(denied(&reply, reason("unavailable")), "{reply}");
+        }
+        let ended = self.finish(chat).await;
+        assert_eq!(ended.error.as_deref(), Some(unchecked(why)));
+        assert!(!ended.cancelled, "I did not stop it");
+        assert!(self.turn_ids(chat).is_empty());
+        let dispatched = permission_records(&fixture.dir)
+            .operations_in(&FX.rollback.states.interrupted)
+            .unwrap();
+        assert_eq!(dispatched, Vec::<String>::new());
+        self.wait_started().await;
+        let running = self.wait_snap("the next message runs", |s| {
+            s.active_turn.is_some() && s.waiting.is_empty()
+        });
+        let running = running.await.active_turn.unwrap();
+        assert_eq!(running.message_id, Some(next.message_id));
+        assert!(self.stop(&next.conversation_id).await.cancelled);
+        self.wait_snap("no turn", |s| s.active_turn.is_none()).await;
+    }
+}
+
+/// The ways a classifier can give no score.
+#[derive(Clone, Copy, Debug)]
+enum NoScore {
+    Silent,
+    Failed,
+    Malformed,
+}
+
+/// A classifier that fails every time, and how often it was asked.
+fn failing_classifier(how: NoScore) -> (TestClassifier, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let script = TestClassifier::Scripted(Arc::new(move |_inputs| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        match how {
+            NoScore::Silent => Box::pin(std::future::pending()),
+            NoScore::Failed => Box::pin(std::future::ready(None)),
+            NoScore::Malformed => {
+                let answer = json!({"access": "maybe"}).to_string();
+                Box::pin(std::future::ready(Some(answer)))
+            }
+        }
+    }));
+    (script, calls)
+}
+
 #[tokio::test]
-async fn classifier_unavailable_leaves_the_table_in_charge() {
+async fn every_step_waits_while_the_classifier_starts() {
+    let (ready, start) = oneshot::channel();
+    let opts = Opts {
+        classifier: TestClassifier::Starting(Box::pin(async move { start.await.unwrap() })),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let held = [
+        hook.ask("write", call("workspace_write")),
+        hook.ask("page", call("public_page")),
+    ];
+    for _ in &held {
+        host.observed.next_projected().await.expect("a held step");
+    }
+    assert_eq!(host.snap().classifier, ClassifierStatus::Starting);
+    assert!(held.iter().all(|call| !call.is_finished()));
+    let TestClassifier::Scripted(clears) = scripted_classifier("clears") else {
+        unreachable!()
+    };
+    assert!(ready.send(Ok(clears)).is_ok());
+    for call in held {
+        let reply = call.await.unwrap().unwrap();
+        assert!(allowed(&reply), "{reply}");
+    }
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_step_does_not_wait_past_its_deadline_for_the_classifier_to_start() {
+    let opts = Opts {
+        classifier: TestClassifier::Starting(Box::pin(std::future::pending())),
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("write", call("workspace_write"));
+    host.observed.next_projected().await.expect("a held step");
+    host.clock.advance(approval_timeout());
+    host.ended_unchecked(&fixture, &chat, "score_in_time", vec![held], next)
+        .await;
+    host.shutdown().await;
+}
+
+fn approval_timeout() -> Duration {
+    evy_host::config::Settings::defaults()
+        .engine()
+        .approvals
+        .timeout
+}
+
+#[tokio::test]
+async fn a_classifier_that_did_not_start_refuses_every_step() {
     let missing = tempfile::tempdir().unwrap();
     let scripted = std::future::ready(Err("scripted".to_owned()));
-    for (classifier, packaged) in [
-        (TestClassifier::Starting(Box::pin(scripted)), false),
-        (TestClassifier::Packaged(missing.path().to_owned()), true),
+    let folder = missing.path().display().to_string();
+    for (classifier, says) in [
+        (TestClassifier::Starting(Box::pin(scripted)), "scripted"),
+        (
+            TestClassifier::Packaged(missing.path().to_owned()),
+            &format!("Run `scripts/fetch-classifier.sh \"{folder}\"` and start EVY again."),
+        ),
     ] {
         let opts = Opts {
             classifier,
             ..Opts::default()
         };
-        let (_fixture, mut host) = approval_host(opts).await;
+        let (fixture, mut host) = approval_host(opts).await;
         let snap = host
-            .wait_snap("the classifier unavailable", |s| {
-                matches!(s.classifier, ClassifierStatus::Unavailable(_))
+            .wait_snap("the classifier failed", |s| {
+                matches!(s.classifier, ClassifierStatus::Failed(_))
             })
             .await;
-        if packaged {
-            let ClassifierStatus::Unavailable(why) = snap.classifier else {
-                unreachable!()
-            };
-            assert!(why.contains("fetch-classifier.sh"), "{why}");
-            host.wait_logged("the decision table alone decides").await;
+        let ClassifierStatus::Failed(why) = snap.classifier else {
+            unreachable!()
+        };
+        assert!(why.contains(says), "{why}");
+        for step in ["workspace_write", "workspace_read", "mail_page", "command"] {
+            let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+            let next = host.queue_next().await;
+            let refused = hook.ask(step, call(step));
+            host.ended_unchecked(&fixture, &chat, "any_score", vec![refused], next)
+                .await;
         }
-        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-        hook.run("write", call("workspace_write")).await;
-        let waiting = hook.ask("page", call("mail_page"));
-        let question = host.questions(1).await;
-        assert_eq!(question.kind, ApprovalKind::Access);
-        host.answer(&question, OwnerDecision::Decline);
-        assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
-        assert!(host.stop(&chat).await.cancelled);
         host.shutdown().await;
     }
+}
+
+/// No answer in time, no answer at all and one the contract refuses are each no score.
+#[tokio::test]
+async fn a_classifier_timeout_is_retried_then_stops_the_task() {
+    for how in [NoScore::Silent, NoScore::Failed, NoScore::Malformed] {
+        let (classifier, calls) = failing_classifier(how);
+        let opts = Opts {
+            classifier,
+            ..Opts::default()
+        };
+        let (fixture, mut host) = approval_host(opts).await;
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        let next = host.queue_next().await;
+        let refused = hook.ask("write", call("workspace_write"));
+        host.ended_unchecked(&fixture, &chat, "score", vec![refused], next)
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{how:?}");
+        let status = host.snap().classifier;
+        assert!(
+            matches!(&status, ClassifierStatus::Failed(why) if why.contains("failed twice")),
+            "{how:?}: {status:?}"
+        );
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_late_score_cannot_run_a_refused_step() {
+    let (classifier, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("write", call("workspace_write"));
+    let late = [next_call(&mut calls).await, next_call(&mut calls).await];
+    // Each was given up: its answer has nowhere to go.
+    for mut score in late {
+        timeout(TIMING.timeout(), score.closed())
+            .await
+            .expect("still scoring");
+        score
+            .send(FX.approvals.predictions["clears"].to_string())
+            .unwrap_err();
+    }
+    host.ended_unchecked(&fixture, &chat, "score", vec![held], next)
+        .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_step_with_no_inputs_for_the_classifier_is_refused() {
+    let opts = Opts {
+        hooks: EngineHooks {
+            no_classifier_inputs: Arc::new(true.into()),
+            ..EngineHooks::default()
+        },
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let refused = hook.ask("write", call("workspace_write"));
+    host.ended_unchecked(&fixture, &chat, "inputs", vec![refused], next)
+        .await;
+    // Nothing is wrong with the classifier.
+    assert_eq!(host.snap().classifier, ClassifierStatus::Ready);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_successful_retry_shows_no_failure() {
+    let (classifier, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier,
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("write", call("workspace_write"));
+    drop(next_call(&mut calls).await);
+    next_call(&mut calls)
+        .await
+        .send(FX.approvals.predictions["clears"].to_string())
+        .unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(allowed(&reply), "{reply}");
+    let snap = host.snap();
+    assert_eq!(snap.classifier, ClassifierStatus::Ready);
+    assert!(snap.active_turn.is_some() && snap.pending_approvals.is_empty());
+    // The step had its score: the next one starts again with its first try.
+    let waiting = hook.ask("again", call("workspace_read"));
+    drop(next_call(&mut calls).await);
+    next_call(&mut calls)
+        .await
+        .send(FX.approvals.predictions["clears"].to_string())
+        .unwrap();
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_call_with_its_score_is_not_allowed_after_the_classifier_failed() {
+    let (classifier, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let scored = hook.ask("page", call("mail_page"));
+    next_call(&mut calls)
+        .await
+        .send(FX.approvals.predictions["clears"].to_string())
+        .unwrap();
+    let question = host.questions(1).await;
+    let unscored = hook.ask("write", call("workspace_write"));
+    for _ in 0..2 {
+        drop(next_call(&mut calls).await);
+    }
+    host.wait_snap("the classifier failed", |s| {
+        matches!(s.classifier, ClassifierStatus::Failed(_))
+    })
+    .await;
+    host.answer(&question, OwnerDecision::Approve);
+    host.ended_unchecked(&fixture, &chat, "score", vec![scored, unscored], next)
+        .await;
+    assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_retry_that_cannot_end_in_time_is_not_started() {
+    let (classifier, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("write", call("workspace_write"));
+    let first = next_call(&mut calls).await;
+    // Less time is left than one try may take.
+    let left = FX.approvals.short.page_subject_timeout_ms;
+    host.clock
+        .advance(approval_timeout().checked_sub(left).unwrap());
+    drop(first);
+    host.ended_unchecked(&fixture, &chat, "score_in_time", vec![held], next)
+        .await;
+    assert!(calls.try_recv().is_err(), "asked again");
+    assert_eq!(host.snap().classifier, ClassifierStatus::Ready);
+    host.shutdown().await;
+}
+
+/// The loop is held as it records one step, so the check that arrives next waits in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn time_spent_queued_counts_against_the_call() {
+    let held = Gate::new();
+    let opts = Opts {
+        hooks: EngineHooks {
+            dispatch_gate: Some(held.gate.clone()),
+            ..EngineHooks::default()
+        },
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let first = hook.ask("write", call("workspace_write"));
+    held.wait_held().await;
+    let queued = hook.ask("read", call("workspace_read"));
+    wait_until("the second check to arrive", || {
+        host.observed.hook.queued() == 1
+    })
+    .await;
+    host.clock.advance(approval_timeout());
+    held.release_one();
+    for late in [first, queued] {
+        let reply = late.await.unwrap().unwrap();
+        assert!(denied(&reply, reason("expired")), "{reply}");
+    }
+    // A check that arrives now has all its time.
+    let waiting = hook.ask("after", call("workspace_read"));
+    held.wait_held().await;
+    held.release_one();
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
 }
 
 /// The packaged bundle and the pinned library load at startup, off the engine loop.

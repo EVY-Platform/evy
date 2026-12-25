@@ -26,6 +26,7 @@ pub(super) struct ApprovalText {
     pub revoke_failed: String,
     pub refresh_failed: String,
     pub turn_errors: TurnErrors,
+    pub unchecked: Unchecked,
     pub own_stops: OwnStops,
     pub runtime_stops: RuntimeStops,
 }
@@ -92,6 +93,18 @@ pub(super) struct FactLabels {
 pub(super) struct TurnErrors {
     pub expired: String,
     pub too_many_questions: String,
+}
+
+/// How a turn ended because a check of one of its steps could not be made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Unchecked {
+    pub score: String,
+    pub score_in_time: String,
+    pub any_score: String,
+    pub inputs: String,
+    /// Why no step can be checked any more, with `{reason}`.
+    pub failed_twice: String,
 }
 
 /// Why EVY stopped a runtime itself.

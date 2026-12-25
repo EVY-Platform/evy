@@ -1,6 +1,7 @@
 //! The four heads, what scores them, and why they may not load.
 
 use std::fmt;
+use std::path::PathBuf;
 
 evy_contracts::wire_enum! {
     /// The four heads, in bundle order.
@@ -32,7 +33,7 @@ pub(crate) enum Contract {
     Policy,
 }
 
-/// Why the classifier is not active. Every variant blocks activation; none affects the rules.
+/// Why the classifier did not start. The app shows it after "EVY can't check steps".
 #[derive(Debug)]
 pub(crate) enum LoadError {
     /// The bundle has no file of this name.
@@ -59,8 +60,13 @@ pub(crate) enum LoadError {
     Checksum(Head),
     /// A value outside this field's vocabulary.
     UnknownValue(String),
-    /// The native library is missing, not the pinned build, or lacks a symbol.
+    /// The native library is not the pinned build, cannot be read or lacks a symbol.
     Library(String),
+    /// There is no native library; `script` downloads it into `folder`.
+    NoLibrary {
+        script: String,
+        folder: PathBuf,
+    },
     /// The native library refused a model.
     Native(Head, String),
     /// Native probabilities drifted beyond the contract's tolerance from the exported ones.
@@ -111,6 +117,11 @@ impl fmt::Display for LoadError {
                 write!(f, "{field} has a value outside its vocabulary")
             }
             LoadError::Library(e) => write!(f, "native classifier library: {e}"),
+            LoadError::NoLibrary { script, folder } => write!(
+                f,
+                "the step checker’s library is missing. Run `{script} \"{}\"` and start EVY again.",
+                folder.display()
+            ),
             LoadError::Native(head, e) => write!(f, "the {head} model did not load: {e}"),
             LoadError::Parity { head, drift } => {
                 write!(

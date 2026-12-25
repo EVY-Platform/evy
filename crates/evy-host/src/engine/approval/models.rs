@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use super::{Intent, OpState};
+use super::unchecked::{CLASSIFIER, Unmade};
+use super::{Classified, Intent, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
@@ -13,9 +14,10 @@ use crate::engine::facts::{self, PageQuery};
 use crate::engine::intent::{Candidates, Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
+use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
-use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier};
-use evy_contracts::wire_name;
+use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
+use evy_contracts::{fill, wire_name};
 
 impl Core {
     /// Keep what the owner wrote in the interactive turn, to read when its first native step
@@ -65,7 +67,8 @@ impl Core {
         }
     }
 
-    /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
+    /// Start extracting what the owner asked for, off the loop, at the turn's first native step. Later
+    /// steps find it started.
     ///
     /// The turn's steps wait until extraction answers or its timeout passes. A verified match
     /// may cover a requested step once and a matched prohibition denies it; any failure leaves
@@ -78,9 +81,10 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Intent::Deferred(text) = std::mem::take(&mut turn.approvals.intent) else {
+        let Intent::Deferred(text) = &turn.approvals.intent else {
             return;
         };
+        let text = text.clone();
         let generation = turn.generation;
         let message = move |result| TaskMsg::Intent {
             generation,
@@ -259,21 +263,18 @@ impl Core {
         }
     }
 
-    /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
-    /// if it fails, steps are decided by the decision table alone (see [`classifier`]).
-    pub(in crate::engine) fn start_classifier(&mut self, source: ClassifierSource) {
+    /// Load the classifier the engine was given, off the loop. Steps are held until it is ready, and
+    /// refused if it fails (see [`classifier`]).
+    pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
         match source {
-            ClassifierSource::Absent => {
-                self.snap.classifier =
-                    ClassifierStatus::Unavailable(String::from("this host was started without it"));
-            }
             #[cfg(feature = "test-support")]
             ClassifierSource::Ready(scorer) => {
-                self.approvals.classifier = Some(scorer);
+                self.approvals.classifier = Some(Arc::clone(scorer));
                 self.snap.classifier = ClassifierStatus::Ready;
             }
             #[cfg(feature = "test-support")]
             ClassifierSource::Starting(start) => {
+                let start = start.clone();
                 self.spawn_task(
                     async move {
                         let result = start.await.map(|scorer| (scorer, "scripted".to_owned()));
@@ -325,36 +326,37 @@ impl Core {
                 self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
             }
-            Err(reason) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!(
-                        "the local permission model is unavailable, so the decision table alone \
-                         decides: {reason}"
-                    ),
-                );
-                self.snap.classifier = ClassifierStatus::Unavailable(reason);
-            }
+            Err(reason) => self.classifier_failed(reason),
+        }
+        let held: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
+            (turn.approvals.ops.iter())
+                .map(|entry| entry.op.id().to_owned())
+                .collect()
+        });
+        for id in held {
+            self.start_scoring(&id, 1);
         }
     }
 
-    /// Score `op`'s projected inputs off the loop, if the classifier is ready. The operation
-    /// waits for the answer, the classifier's timeout or the end of its turn.
-    pub(super) fn start_scoring(
-        &mut self,
-        op: &Operation,
-        tool: &str,
-        generation: u64,
-    ) -> Option<AbortOnDrop> {
-        // Contract words only: never a path, an address, a page's subject or the owner's words.
-        let vector = match classifier::projection::project(op.facts()) {
-            Ok(vector) => vector,
-            Err(e) => {
+    fn classifier_failed(&mut self, reason: String) {
+        self.log.warn(
+            Component::Engine,
+            format!("the local permission model failed, so no step can run: {reason}"),
+        );
+        self.approvals.classifier = None;
+        self.snap.classifier = ClassifierStatus::Failed(reason);
+    }
+
+    /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
+    pub(super) fn classifier_inputs(&self, op: &Operation, tool: &str) -> Option<Vec<String>> {
+        let inputs = match classifier::projection::project(op.facts()) {
+            Ok(inputs) if !hook_set(&self.hooks.no_classifier_inputs) => inputs,
+            ended => {
+                let why = ended.err().map_or_default(|e| format!(": {e:#}"));
                 self.log.warn(
                     Component::Engine,
                     format!(
-                        "operation {} has no inputs for the local permission model, so the \
-                         decision table alone decides: {e:#}",
+                        "operation {} has no inputs for the local permission model{why}",
                         op.id()
                     ),
                 );
@@ -370,62 +372,100 @@ impl Core {
                 },
             );
         }
-        let scorer = self.approvals.classifier.clone()?;
-        let timeout = self.config.settings.classifier().timeout;
-        let operation = op.id().to_owned();
-        let failed = operation.clone();
-        let task = self.spawn_task(
-            async move {
-                let result = match tokio::time::timeout(timeout, scorer.score(vector)).await {
-                    Ok(result) => result,
-                    Err(_) => Err(String::from("no answer in time")),
-                };
-                TaskMsg::Classified {
-                    generation,
-                    operation,
-                    result,
-                }
-            },
-            move |panic| TaskMsg::Classified {
-                generation,
-                operation: failed,
-                result: Err(format!("scoring panicked: {panic}")),
-            },
-        );
-        Some(AbortOnDrop(task))
+        Some(inputs)
     }
 
-    /// The classifier answered for operation `id` of turn `generation`. An answer for another
-    /// turn, for an operation already decided or after its timeout is dropped. A failure leaves
-    /// the table's answer.
-    pub(in crate::engine) fn on_classified(
-        &mut self,
-        generation: u64,
-        id: &str,
-        result: Result<policy::Prediction, String>,
-    ) {
+    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. While
+    /// the classifier starts the step waits; if it failed the step is refused.
+    pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
+        let scorer = match &self.snap.classifier {
+            ClassifierStatus::Starting => return,
+            ClassifierStatus::Ready => self.approvals.classifier.clone(),
+            ClassifierStatus::Failed(_) => None,
+        };
+        let Some(scorer) = scorer else {
+            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        };
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
+        let Some(entry) = turn.approvals.op(id) else {
+            return;
+        };
+        let generation = turn.generation;
+        let inputs = entry.inputs.clone();
+        let timeout = self.config.settings.classifier().timeout;
+        let operation = id.to_owned();
+        let answer = move |result| {
+            TaskMsg::Classified(Classified {
+                generation,
+                operation,
+                attempt,
+                result,
+            })
+        };
+        let failed = answer.clone();
+        let task = self.spawn_task(
+            async move {
+                answer(
+                    match tokio::time::timeout(timeout, scorer.score(inputs)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(String::from("no answer in time")),
+                    },
+                )
+            },
+            move |panic| failed(Err(format!("scoring panicked: {panic}"))),
+        );
+        if let Some(entry) = (self.turn.as_mut()).and_then(|turn| turn.approvals.op_mut(id)) {
+            entry.score = Score::Asked {
+                attempt,
+                _scoring: AbortOnDrop(task),
+            };
+        }
+    }
+
+    /// The classifier answered. An answer for another turn or an earlier attempt, or for an operation
+    /// already decided, is dropped. A failure is asked once more, if that can end before the step's
+    /// deadline. A second one means the classifier does not work, and no step runs without it.
+    pub(in crate::engine) fn on_classified(&mut self, answer: Classified) {
+        let Classified {
+            generation,
+            operation: id,
+            attempt,
+            result,
+        } = answer;
+        let retry_ends = self.clock.now() + self.config.settings.classifier().timeout;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         if turn.generation != generation {
             return;
         }
-        let Some(entry) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(&id) else {
             return;
         };
-        if entry.scoring.take().is_none() || !matches!(entry.state, OpState::Held) {
+        if !matches!(entry.score, Score::Asked { attempt: asked, .. } if asked == attempt) {
             return;
         }
-        match result {
-            Ok(prediction) => entry.prediction = Some(prediction),
-            Err(reason) => self.log.info(
-                Component::Engine,
-                format!(
-                    "no answer from the local permission model for operation {id} ({reason}), \
-                     so the decision table alone decides"
-                ),
-            ),
+        let reason = match result {
+            Ok(prediction) => {
+                entry.score = Score::Known(prediction);
+                return self.decide_if_ready(&id);
+            }
+            Err(reason) => reason,
+        };
+        let in_time = retry_ends <= entry.deadline;
+        self.log.info(
+            Component::Engine,
+            format!("no answer from the local permission model for operation {id} ({reason})"),
+        );
+        if attempt > 1 {
+            self.classifier_failed(fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
+            self.refuse_unchecked(Unmade::Score, CLASSIFIER);
+        } else if in_time {
+            self.start_scoring(&id, attempt + 1);
+        } else {
+            self.refuse_unchecked(Unmade::ScoreInTime, CLASSIFIER);
         }
-        self.decide_if_ready(id);
     }
 }

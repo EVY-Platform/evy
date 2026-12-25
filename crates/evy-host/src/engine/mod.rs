@@ -268,6 +268,8 @@ fn start_inner<T>(
         ToolServer::start(&config.settings, log.clone())
             .context("starting the host tool server")?;
     let (parts, extra) = make_parts(&config, &tool_server, &store)?;
+    let clock = parts.clock.clone();
+    tool_server.keep_time(move || clock.now());
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -438,13 +440,7 @@ enum TaskMsg {
     ClassifierStarted {
         result: Result<(Arc<dyn classifier::Score>, String), String>,
     },
-    /// The classifier's answer about operation `operation` of turn `generation`. An error is
-    /// the reason there is none, for the log only.
-    Classified {
-        generation: u64,
-        operation: String,
-        result: Result<policy::Prediction, String>,
-    },
+    Classified(approval::Classified),
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
     /// end within `tools.observe_wait`.
     Observed {
@@ -664,7 +660,7 @@ impl Core {
         }
 
         self.refresh_grants();
-        self.start_classifier(classifier);
+        self.start_classifier(&classifier);
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
         // refuses must not reach it. The launch below fails on them and says why.
@@ -786,11 +782,7 @@ impl Core {
             } => self.on_steer_read(generation, conn_id, &message_id, result),
             TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
-            TaskMsg::Classified {
-                generation,
-                operation,
-                result,
-            } => self.on_classified(generation, &operation, result),
+            TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {
                 generation,
                 key,

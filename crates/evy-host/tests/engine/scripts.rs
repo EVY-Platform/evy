@@ -41,7 +41,7 @@ impl TestClassifier {
             TestClassifier::Starting(start) => parts.with_classifier_start(start),
             TestClassifier::Packaged(library) => {
                 config.classifier_library = Some(library);
-                parts.with_packaged_classifier()
+                parts
             }
         }
     }

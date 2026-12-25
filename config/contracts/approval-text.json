@@ -101,6 +101,13 @@
     "expired": "A permission question was not answered in time, so EVY stopped this reply.",
     "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."
   },
+  "unchecked": {
+    "score": "EVY tried twice to check this step and couldn’t, so the step didn’t run and EVY stopped this task. I can try again.",
+    "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",
+    "any_score": "EVY can’t check steps, so the step didn’t run and EVY stopped this task.",
+    "inputs": "EVY has no way to check a step like this one, so the step didn’t run and EVY stopped this task.",
+    "failed_twice": "the step checker failed twice ({reason}). Start EVY again."
+  },
   "own_stops": {
     "unchecked": {
       "turn": "{runtime} ran a step EVY did not check, so EVY stopped it and this reply.",

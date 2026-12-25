@@ -223,9 +223,9 @@ pub(crate) enum EnvTarget {
 }
 
 /// The `classifier` section of `config/host.json`: the `CatBoost` permission classifier, which
-/// scores every native operation. Relative paths are inside the data directory. A missing native
-/// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
-/// turns the classifier off.
+/// scores every native operation. Relative paths are inside the data directory. No native step runs
+/// without a missing library or with a bundle that fails its checks; nothing turns the classifier
+/// off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClassifierSettings {
