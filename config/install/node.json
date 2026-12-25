@@ -35,7 +35,11 @@
             }
           }
         }
-      ]
+      ],
+      "update": {
+        "inside": ["{home}/.local/share/pi-node"],
+        "homebrew": "node"
+      }
     },
     "linux": {
       "lookup": [
@@ -62,7 +66,11 @@
             }
           }
         }
-      ]
+      ],
+      "update": {
+        "inside": ["{home}/.local/share/pi-node"],
+        "homebrew": "node"
+      }
     }
   },
   "check": {

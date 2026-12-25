@@ -68,7 +68,7 @@
       "apt-get": "exit 0"
     },
     "installer": "echo \"installer $PATH\" >> '{root}/calls'; cat '{root}/settings/evy.conf' > '{root}/seen'",
-    "arguments": ["the installer", "{root}/settings", "{root}/lock", "1500", "30", "4194304", "300"],
+    "arguments": ["the installer", "{root}/settings", "{root}/lock", "1500", "30", "4194304", "300", ""],
     "download": "curl --proto =https --proto-redir =https --max-filesize 4194304 --max-time 300 ",
     "conf": "[Service]\nEnvironment=\"OLLAMA_CONTEXT_LENGTH=65536\"\nEnvironment=\"OLLAMA_HOST=127.0.0.1:12345\"\n"
   }

@@ -5,13 +5,15 @@
 #
 #   sh -c <this text> evy-install-ollama <address of the official installer> <settings folder of the
 #   service> <lock file> <seconds for all of it> <seconds from asking a command to end to killing it>
-#   <largest installer in bytes> <seconds for its download> <NAME=value>...
+#   <largest installer in bytes> <seconds for its download> <version> <NAME=value>...
+#
+# An empty version is the latest. With an empty settings folder the service keeps the settings it has.
 set -eu
 # A command that asks something would wait until its limit.
 exec </dev/null
 
-installer=$1 settings=$2 lock=$3 limit=$4 grace=$5 max_bytes=$6 max_download=$7
-shift 7
+installer=$1 settings=$2 lock=$3 limit=$4 grace=$5 max_bytes=$6 max_download=$7 version=$8
+shift 8
 
 work=
 # pkexec says with 126 and 127 that this never ran, so whatever fails in here ends with 1.
@@ -68,13 +70,15 @@ fi
 # First, so that the service has its settings from its first start, and also when the installer fails
 # after it: the graphics drivers it installs last are optional.
 umask 022
-mkdir -p "$settings"
-{
-    echo '[Service]'
-    for variable; do
-        printf 'Environment="%s"\n' "$variable"
-    done
-} >"$settings/evy.conf"
+if [ -n "$settings" ]; then
+    mkdir -p "$settings"
+    {
+        echo '[Service]'
+        for variable; do
+            printf 'Environment="%s"\n' "$variable"
+        done
+    } >"$settings/evy.conf"
+fi
 
 # curl knows the size of some downloads only as they arrive, so the largest file is limited too.
 (
@@ -86,6 +90,7 @@ mkdir -p "$settings"
 # The installer uses the first of its folders that is on PATH, and pkexec leaves /usr/local/bin out.
 (
     PATH=$PATH:/usr/local/bin
+    [ -z "$version" ] || export OLLAMA_VERSION="$version"
     within sh "$work/install.sh"
 )
 

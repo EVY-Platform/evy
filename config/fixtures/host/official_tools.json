@@ -32,7 +32,7 @@
       "echo \"{\\\"name\\\":\\\"$name\\\",\\\"version\\\":\\\"0.0.36\\\"}\" > \"$package/package.json\"",
       "printf '#!/bin/sh\\necho 1.17.0\\n' > \"$package/dist/index.js\"",
       "chmod +x \"$package/dist/index.js\"",
-      "ln -s \"../lib/node_modules/$name/dist/index.js\" \"$4/bin/$name\""
+      "ln -sfn \"../lib/node_modules/$name/dist/index.js\" \"$4/bin/$name\""
     ]
   },
   "pi_installer": [
@@ -48,6 +48,37 @@
     "mkdir -p \"$HOME/.local/bin\"",
     "printf '#!/bin/sh\\necho \"Hermes Agent v1.1.1 (2026.9.24) · stable · local 4f19896848cf\"\\necho \"Python 3.14\"\\n' > \"$HOME/.local/bin/hermes\"",
     "chmod +x \"$HOME/.local/bin/hermes\""
+  ],
+  "managed_pi": "cat \"$HOME/.pi/agent/install/current-version\"",
+  "pi_updater": [
+    "echo \"updating $(command -v pi)\" >> \"$HOME/calls\"",
+    "agent=$HOME/.pi/agent",
+    "mkdir -p \"$agent/bin\" \"$agent/install/releases/{version}\"",
+    "echo {version} > \"$agent/install/current-version\"",
+    "[ -e \"$agent/bin/pi\" ] || rm -f \"$HOME/.local/bin/pi\"",
+    "printf '#!/bin/sh\\ncat \"$HOME/.pi/agent/install/current-version\"\\n' > \"$agent/bin/pi\"",
+    "chmod +x \"$agent/bin/pi\""
+  ],
+  "hermes_updater": [
+    "echo updating >> \"$HOME/calls\"",
+    "echo new > \"$HOME/.hermes/hermes-agent/source\"",
+    "touch \"$HOME/.hermes/hermes-agent/added\" \"$HOME/.local/bin/hermes-acp\"",
+    "printf '#!/bin/sh\\n{runs}\\n' > \"$HOME/.local/bin/hermes\""
+  ],
+  "brew": [
+    "echo \"brew $* keeps=$HOMEBREW_NO_INSTALL_CLEANUP\" >> \"$HOME/calls\"",
+    "cd \"$HOME/opt/homebrew/bin\" || exit 1",
+    "case \"$1\" in",
+    "upgrade)",
+    "  mkdir -p ../Cellar/node/26.15.1_1/bin",
+    "  for name in node npm; do",
+    "    printf '#!/bin/sh\\n{runs}\\n' > ../Cellar/node/26.15.1_1/bin/$name",
+    "    chmod +x ../Cellar/node/26.15.1_1/bin/$name",
+    "    ln -sfn ../Cellar/node/26.15.1_1/bin/$name $name",
+    "  done ;;",
+    "unlink) rm node npm ;;",
+    "link) for name in node npm; do ln -s ../Cellar/node/*/bin/$name $name; done ;;",
+    "esac"
   ],
   "waiting_installer": [
     "echo $$ > \"$HOME/pid.new\"",

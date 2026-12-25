@@ -2,6 +2,7 @@
 
 mod newest;
 mod site;
+mod updates;
 
 use std::os::unix::fs::symlink;
 use std::sync::atomic::Ordering;

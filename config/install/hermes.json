@@ -25,11 +25,13 @@
         {
           "name": "checking Git",
           "failure": "it needs Git, which does not run on this computer. Install it with this command in a terminal: xcode-select --install",
+          "prepares": true,
           "do": { "run": { "command": ["git", "--version"] } }
         },
         {
           "name": "downloading its installer",
           "failure": "the download of its installer stopped",
+          "prepares": true,
           "do": {
             "download": {
               "url": "https://hermes-agent.nousresearch.com/install.sh",
@@ -58,6 +60,23 @@
             }
           }
         }
+      ],
+      "update": {
+        "inside": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
+        "with": ["{home}/.hermes/hermes-agent/.git"],
+        "keep": [
+          "{home}/.local/bin/hermes",
+          "{home}/.local/bin/hermes-acp",
+          "{home}/.local/bin/hermes-agent",
+          "{home}/.hermes/hermes-agent",
+          "{home}/.local/share/evy-hermes/installs",
+          "{home}/.local/share/evy-hermes/tools"
+        ]
+      },
+      "remove": [
+        "{home}/.local/bin/hermes-acp",
+        "{home}/.local/bin/hermes-agent",
+        "{home}/.local/share/evy-hermes"
       ]
     },
     "linux": {
@@ -72,11 +91,13 @@
         {
           "name": "checking Git",
           "failure": "it needs Git, which does not run on this computer. Install the package git with your package manager",
+          "prepares": true,
           "do": { "run": { "command": ["git", "--version"] } }
         },
         {
           "name": "downloading its installer",
           "failure": "the download of its installer stopped",
+          "prepares": true,
           "do": {
             "download": {
               "url": "https://hermes-agent.nousresearch.com/install.sh",
@@ -105,6 +126,23 @@
             }
           }
         }
+      ],
+      "update": {
+        "inside": ["{home}/.local/bin/hermes", "{home}/.hermes/hermes-agent"],
+        "with": ["{home}/.hermes/hermes-agent/.git"],
+        "keep": [
+          "{home}/.local/bin/hermes",
+          "{home}/.local/bin/hermes-acp",
+          "{home}/.local/bin/hermes-agent",
+          "{home}/.hermes/hermes-agent",
+          "{home}/.local/share/evy-hermes/installs",
+          "{home}/.local/share/evy-hermes/tools"
+        ]
+      },
+      "remove": [
+        "{home}/.local/bin/hermes-acp",
+        "{home}/.local/bin/hermes-agent",
+        "{home}/.local/share/evy-hermes"
       ]
     }
   },

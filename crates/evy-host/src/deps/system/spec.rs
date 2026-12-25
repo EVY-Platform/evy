@@ -2,8 +2,10 @@
 //! and how EVY sees that a program is the tool.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, ensure};
+use evy_contracts::embedded;
 use evy_contracts::os::{Os, PerOs};
 use evy_contracts::version;
 use serde::Deserialize;
@@ -15,11 +17,47 @@ use crate::deps::download::Transport;
 /// The word of a command that stands for the whole text of its `script`.
 pub(super) const SCRIPT: &str = "{script}";
 
+/// How the strings of an [`Update`] name the version that was there.
+const VERSION: &str = "{version}";
+
 /// The scripts a command may hold.
-pub(super) const SCRIPTS: [(&str, &str); 1] = [(
-    "config/install/evy-install-ollama.sh",
-    include_str!("../../../../../config/install/evy-install-ollama.sh"),
-)];
+pub(super) const SCRIPTS: [(&str, &str); 3] = [
+    (
+        "config/install/evy-install-ollama.sh",
+        include_str!("../../../../../config/install/evy-install-ollama.sh"),
+    ),
+    (
+        "config/install/evy-replace-app.sh",
+        include_str!("../../../../../config/install/evy-replace-app.sh"),
+    ),
+    (
+        "config/install/evy-stop-app.sh",
+        include_str!("../../../../../config/install/evy-stop-app.sh"),
+    ),
+];
+
+const HOMEBREW_JSON: &str = include_str!("../../../../../config/install/homebrew.json");
+
+pub(super) static HOMEBREW: LazyLock<Homebrew> =
+    LazyLock::new(|| embedded("config/install/homebrew.json", HOMEBREW_JSON));
+
+/// How Homebrew updates one of its formulas, and what puts the version before it back. Its commands
+/// name `{brew}`, the program, and `{formula}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Homebrew {
+    /// The folder that holds a folder for each formula, with one for each version in it. It is in the
+    /// same folder as `program` is.
+    pub(super) cellar: String,
+    pub(super) program: String,
+    /// Variables of its commands. An update may not delete the version before it.
+    pub(super) set: BTreeMap<String, String>,
+    pub(super) update: Vec<Step>,
+    /// Before the new version is deleted.
+    pub(super) unlink: Vec<Step>,
+    /// After it.
+    pub(super) link: Vec<Step>,
+}
 
 /// A tool's spec. Its strings name values as `{name}`: `{root}` is the folder that stands for this
 /// computer (empty for the computer itself), `{home}` the home in it, `{work}` the folder of the
@@ -71,9 +109,60 @@ pub(super) struct Steps {
     /// there itself.
     pub(super) destinations: Vec<String>,
     pub(super) steps: Vec<Step>,
+    pub(super) update: Update,
+    /// What the installer leaves besides its destinations, which goes with them. EVY cannot remove a
+    /// tool without it.
+    pub(super) remove: Option<Vec<String>>,
+}
+
+/// How a copy that is there is brought up to date, whoever installed it. Its strings may also name
+/// `{version}`, the version that was there, and `{kept}`, under which each path of `keep` is.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Update {
+    /// Where the official installer puts the program's own file, or folders it is in. EVY updates with
+    /// it only a copy whose file is there.
+    pub(super) inside: Vec<String>,
+    /// What has to be there too.
+    #[serde(default)]
+    pub(super) with: Vec<String>,
+    /// All that the update changes and that the version before it needs. When not given, it is the
+    /// destinations.
+    keep: Option<Vec<String>>,
+    /// When not given, they are those of the install.
+    steps: Option<Vec<Step>>,
+    /// What brings the version before the update back. Without them EVY puts back what it kept.
+    #[serde(default)]
+    pub(super) back: Vec<Step>,
+    /// The formula with which Homebrew installs the tool.
+    pub(super) homebrew: Option<String>,
+}
+
+impl Update {
+    /// Whether the way back needs to know which version was there.
+    pub(super) fn goes_back_by_version(&self) -> bool {
+        self.back.iter().any(|step| match &step.action {
+            Action::Run { command, .. } => command.iter().any(|word| word.contains(VERSION)),
+            _ => false,
+        })
+    }
 }
 
 impl Steps {
+    pub(super) fn update_steps(&self) -> &[Step] {
+        self.update.steps.as_deref().unwrap_or(&self.steps)
+    }
+
+    pub(super) fn keep(&self) -> &[String] {
+        self.update.keep.as_deref().unwrap_or(&self.destinations)
+    }
+
+    /// Those of an install, of an update and of the way back.
+    fn all(&self) -> impl Iterator<Item = &Step> {
+        let update = self.update.steps.iter().flatten();
+        self.steps.iter().chain(update).chain(&self.update.back)
+    }
+
     /// The step that installs the newest release of a release index.
     pub(super) fn index(&self) -> Option<&Latest> {
         self.steps.iter().find_map(|step| match &step.action {
@@ -90,6 +179,9 @@ pub(super) struct Step {
     pub(super) name: String,
     /// What I am told when it fails.
     pub(super) failure: String,
+    /// It changes nothing of a copy that is there: an update keeps that copy aside only after it.
+    #[serde(default)]
+    pub(super) prepares: bool,
     #[serde(rename = "do")]
     pub(super) action: Action,
 }
@@ -120,7 +212,8 @@ pub(super) enum Action {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Admin {
     Always,
-    UnlessWritable(String),
+    /// Unless this account may change all of these that are there.
+    UnlessWritable(Vec<String>),
 }
 
 /// What shows that a program is the tool, and works.
@@ -156,7 +249,7 @@ impl SystemSpec {
         let spec = SystemSpec::parse(text)?;
         let steps = Os::ALL
             .into_iter()
-            .flat_map(|os| &spec.systems.get(os).steps);
+            .flat_map(|os| spec.systems.get(os).all());
         let sources = steps.flat_map(|step| step.action.sources());
         for source in sources.chain(spec.newest.sources()) {
             ensure!(
@@ -178,18 +271,19 @@ impl SystemSpec {
                 "{} has no step with a release index",
                 os.as_str()
             );
+            let system = spec.systems.get(os);
             let Steps {
                 lookup,
                 destinations,
-                steps,
-            } = spec.systems.get(os);
+                ..
+            } = system;
             ensure!(!lookup.is_empty(), "{} has no lookup", os.as_str());
             ensure!(
                 !destinations.is_empty(),
                 "{} has no destinations",
                 os.as_str()
             );
-            for step in steps {
+            for step in system.all() {
                 match &step.action {
                     Action::Run {
                         command, script, ..

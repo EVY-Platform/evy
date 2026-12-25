@@ -1,3 +1,5 @@
+mod updates;
+
 use std::sync::atomic::Ordering;
 
 use evy_test_support::environment;
@@ -391,6 +393,15 @@ fn a_spec_that_cannot_work_is_refused() {
 /// The Linux script, started as `pkexec` starts it, with stand-ins for everything it would change on
 /// the computer.
 async fn run_script(computer: &Computer) -> std::process::Output {
+    let variables = [
+        format!("{CONTEXT}={}", FX.context),
+        format!("{HOST}={}", FX.host),
+    ];
+    let arguments = FX.script.arguments.iter().chain(&variables);
+    run_script_with(computer, arguments.cloned().collect()).await
+}
+
+async fn run_script_with(computer: &Computer, arguments: Vec<String>) -> std::process::Output {
     let bin = computer.path("bin");
     for name in &FX.script.borrowed {
         let real = std::env::split_paths(&environment::search_path())
@@ -402,13 +413,8 @@ async fn run_script(computer: &Computer) -> std::process::Output {
     let root = computer.path("");
     let given = [("root", path_text(&root).unwrap().trim_end_matches('/'))];
     let shell = ["/bin/sh", "-c", SCRIPTS[0].1, "evy-install-ollama"].map(str::to_owned);
-    let variables = [
-        format!("{CONTEXT}={}", FX.context),
-        format!("{HOST}={}", FX.host),
-    ];
     let argv: Vec<String> = (shell.into_iter())
-        .chain(FX.script.arguments.iter().map(|word| fill(word, &given)))
-        .chain(variables)
+        .chain(arguments.iter().map(|word| fill(word, &given)))
         .collect();
     let env = [
         ("PATH".into(), bin.into_os_string()),

@@ -8,7 +8,7 @@ use crate::deps::elevate::Refused;
 use crate::deps::installs::InstallLock;
 use crate::deps::installs::Look;
 use crate::deps::progress::ProgressSink;
-use crate::deps::provider::Provider;
+use crate::deps::provider::{AfterFailure, FailedUpdate, Provider, UpdateProgress, UpdateWay};
 use crate::deps::system::computer::Computer;
 use crate::deps::system::{NamedProgram, Place, SystemSpec, SystemTool};
 use crate::disk::write_atomic_executable;
@@ -85,6 +85,26 @@ impl Provider for NoProgram {
     async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
+    }
+
+    fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
+        bail!("nothing is updated here")
+    }
+
+    async fn update(
+        &self,
+        _current: &Resolved,
+        _needs: &[PathBuf],
+        _progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        Err(FailedUpdate {
+            error: anyhow!("nothing is updated here"),
+            after: AfterFailure::Unchanged,
+        })
+    }
+
+    async fn remove(&self, _program: &Resolved) -> Result<()> {
+        bail!("nothing is removed here")
     }
 
     async fn condemn(&self, _program: &Resolved) -> Result<()> {
@@ -276,6 +296,26 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             fake_binary(self.0.parent().unwrap(), &FX.serve.tails.long);
             bail!("it did not start")
+        }
+
+        fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
+            bail!("nothing is updated here")
+        }
+
+        async fn update(
+            &self,
+            _current: &Resolved,
+            _needs: &[PathBuf],
+            _progress: &UpdateProgress,
+        ) -> Result<Resolved, FailedUpdate> {
+            Err(FailedUpdate {
+                error: anyhow!("nothing is updated here"),
+                after: AfterFailure::Unchanged,
+            })
+        }
+
+        async fn remove(&self, _program: &Resolved) -> Result<()> {
+            bail!("nothing is removed here")
         }
 
         async fn condemn(&self, _program: &Resolved) -> Result<()> {

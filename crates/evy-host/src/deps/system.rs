@@ -1,11 +1,14 @@
 //! The `system` provider: a program in its official place on this computer. One that is already
-//! there is used as it is and never updated. A missing one is installed the way its makers do it,
-//! by the steps of its spec (`config/install/<tool>.json`), and then has to pass the spec's check.
+//! there is used as it is. A missing one is installed the way its makers do it, by the steps of its
+//! spec (`config/install/<tool>.json`), and then has to pass the spec's check. `update.rs` brings
+//! one that is there up to date, goes back to its earlier version, and removes it.
 
+mod kept;
 mod latest;
 mod ownership;
 mod published;
 mod spec;
+mod update;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -24,7 +27,7 @@ use super::elevate::{self, Refused};
 use super::environment::HostEnvironment;
 use super::installs::MESSAGES;
 use super::progress::ProgressSink;
-use super::provider::{Provider, Resolved};
+use super::provider::{FailedUpdate, Provider, Resolved, UpdateProgress, UpdateWay};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
@@ -32,7 +35,7 @@ use latest::Site;
 use ownership::{Condemned, Installed};
 use published::{Asking, ensure_version};
 pub(crate) use spec::SystemSpec;
-use spec::{Action, Admin, Evidence, Reinstall, SCRIPT, Steps, packaged_script};
+use spec::{Action, Admin, Evidence, Reinstall, SCRIPT, Step, Steps, packaged_script};
 
 /// A program I name with an `EVY_*` variable.
 #[derive(Clone, Debug)]
@@ -115,6 +118,15 @@ pub(crate) struct SystemTool {
     tool: String,
     spec: Arc<SystemSpec>,
     place: Place,
+}
+
+/// What the commands of an install or an update run with.
+struct Setting<'a> {
+    env: Vec<(OsString, OsString)>,
+    /// The folders of the programs the tool needs.
+    needs: &'a [PathBuf],
+    /// What only these commands may name.
+    values: Vec<(&'static str, String)>,
 }
 
 /// What a look at every place gave.
@@ -337,14 +349,56 @@ impl SystemTool {
         ownership::write(&self.installed_path(), &Installed::at(&places, version)?)
     }
 
+    async fn prepare_work(&self) -> Result<()> {
+        let work = self.place.work.clone();
+        blocking("preparing the install's folder", move || {
+            remove_path(&work)?;
+            create_private_dir(&work)
+        })
+        .await
+    }
+
+    async fn clear_work(&self) -> Result<()> {
+        let work = self.place.work.clone();
+        blocking("clearing the install's folder", move || remove_path(&work)).await
+    }
+
     async fn run_steps(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
-        let env = self.environment(needs)?;
-        for step in &self.steps().steps {
-            progress.report(&step.name);
-            self.perform(&step.action, &env, needs)
-                .await
-                .map_err(|error| explained(error, &step.failure))?;
+        let setting = Setting {
+            env: self.environment(needs)?,
+            needs,
+            values: Vec::new(),
+        };
+        self.steps_in(&self.steps().steps, &setting, progress)
+            .await?;
+        self.checked(needs, progress).await
+    }
+
+    async fn steps_in(
+        &self,
+        steps: &[Step],
+        setting: &Setting<'_>,
+        progress: &ProgressSink,
+    ) -> Result<()> {
+        for step in steps {
+            self.step(step, setting, progress).await?;
         }
+        Ok(())
+    }
+
+    async fn step(
+        &self,
+        step: &Step,
+        setting: &Setting<'_>,
+        progress: &ProgressSink,
+    ) -> Result<()> {
+        progress.report(&step.name);
+        let ended = self.perform(&step.action, setting).await;
+        ended.map_err(|error| explained(error, &step.failure))
+    }
+
+    /// The program an installer left, once it passed the spec's check.
+    async fn checked(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
         let check = &self.spec.check;
         progress.report(&check.name);
         let mut answered = None;
@@ -368,14 +422,11 @@ impl SystemTool {
         })
     }
 
-    async fn perform(
-        &self,
-        action: &Action,
-        env: &[(OsString, OsString)],
-        needs: &[PathBuf],
-    ) -> Result<()> {
+    async fn perform(&self, action: &Action, setting: &Setting<'_>) -> Result<()> {
         let Place { settings, work, .. } = &self.place;
-        let filled = |template: &str| self.fill(template, needs);
+        let Setting { env, needs, values } = setting;
+        let values: Vec<(&str, &str)> = (values.iter()).map(|(k, v)| (*k, v.as_str())).collect();
+        let filled = |template: &str| self.fill(&fill(template, &values), needs);
         match action {
             Action::Download { url, to, max_bytes } => {
                 let to = PathBuf::from(filled(to)?);
@@ -419,7 +470,11 @@ impl SystemTool {
                 let elevated = match admin {
                     None => false,
                     Some(Admin::Always) => true,
-                    Some(Admin::UnlessWritable(folder)) => !writable(Path::new(&filled(folder)?)),
+                    Some(Admin::UnlessWritable(places)) => {
+                        let places = places.iter().map(|place| filled(place));
+                        let places: Vec<String> = places.collect::<Result<_>>()?;
+                        (places.iter().map(Path::new)).any(|p| p.exists() && !writable(p))
+                    }
                 };
                 if elevated {
                     elevate::run(self.place.os, &self.root(), settings, &argv, work, env).await
@@ -430,17 +485,21 @@ impl SystemTool {
         }
     }
 
+    fn server_client(&self) -> Result<reqwest::Client> {
+        // The server is on this computer.
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(self.place.settings.connect_timeout)
+            .build()
+            .context("building the client of the check")
+    }
+
     /// Asks the installed server for its version until it has kept answering for a while. It asks the
     /// address and never the tool's own command, which may start another server.
     async fn server_version(&self, url: &str, field: &str) -> Result<String> {
         let settings = &self.place.settings;
         let url = self.fill(url, &[])?;
-        // The server is on this computer.
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(settings.connect_timeout)
-            .build()
-            .context("building the client of the check")?;
+        let client = self.server_client()?;
         let mut last = anyhow!("{url} was never asked");
         let settled = async {
             let mut looks = tokio::time::interval(settings.server_poll);
@@ -496,6 +555,7 @@ fn package_version(program: &Path, path: &str, name: &str) -> Result<String> {
 #[async_trait]
 impl Provider for SystemTool {
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>> {
+        self.recover(needs).await?;
         let Some(found) = self.search(needs).await?.found else {
             return Ok(None);
         };
@@ -530,23 +590,35 @@ impl Provider for SystemTool {
         if let Some(named) = &self.place.named {
             bail!(named.unusable());
         }
+        self.recover(needs).await?;
         self.claim(needs).await?;
-        let work = self.place.work.clone();
-        blocking("preparing the install's folder", move || {
-            remove_path(&work)?;
-            create_private_dir(&work)
-        })
-        .await?;
+        self.prepare_work().await?;
         let installed = self.run_steps(needs, progress).await;
         let version = installed.as_ref().ok();
         let settled = self.settle(version.and_then(|installed| installed.version.clone()));
-        let work = self.place.work.clone();
-        let cleared = blocking("clearing the install's folder", move || remove_path(&work)).await;
+        let cleared = self.clear_work().await;
         let installed = installed?;
         settled?;
         cleared?;
         remove_if_present(&self.condemned_path())?;
         Ok(installed)
+    }
+
+    fn update_way(&self, current: &Resolved) -> Result<UpdateWay> {
+        self.way(current)
+    }
+
+    async fn update(
+        &self,
+        current: &Resolved,
+        needs: &[PathBuf],
+        progress: &UpdateProgress,
+    ) -> Result<Resolved, FailedUpdate> {
+        self.bring_up_to_date(current, needs, progress).await
+    }
+
+    async fn remove(&self, program: &Resolved) -> Result<()> {
+        self.take_away(program).await
     }
 
     async fn condemn(&self, program: &Resolved) -> Result<()> {

@@ -409,7 +409,7 @@ mod tests {
             let Some(tool) = name.strip_suffix(".json") else {
                 continue;
             };
-            if ["elevate", "messages"].contains(&tool) {
+            if ["elevate", "homebrew", "messages"].contains(&tool) {
                 continue;
             }
             let text = packaged(tool, &format!("config/install/{name}")).unwrap();

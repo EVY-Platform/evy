@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::elevate::Refused;
 use super::progress::ProgressSink;
-use super::provider::{Provider, Resolved};
+use super::provider::{AfterFailure, FailedUpdate, Provider, Resolved};
 use crate::config::InstallSettings;
 use crate::config::timing::Backoff;
 use crate::disk::try_lock;
@@ -45,6 +45,23 @@ pub(crate) struct Messages {
     pub(super) incomplete: String,
     /// `{program}` was EVY's when it was looked for, and is not any more.
     pub(super) replaced: String,
+    /// `{program}` is neither in the official installer's place nor Homebrew's.
+    pub(super) not_by_evy: String,
+    /// `{variable}` names `{program}`, which is there to be updated.
+    pub(super) named_update: String,
+    /// `{program}` was found when the update was asked for, and another one is by now.
+    pub(super) not_in_use: String,
+    /// An installer ended well and left `{version}`.
+    pub(super) not_newer: String,
+    /// A server that does not run, where going back needs its version.
+    pub(super) version_unknown: String,
+    /// The steps of an update that no spec names.
+    pub(super) keeping: String,
+    pub(super) going_back: String,
+    not_updated: NotUpdated,
+    /// `{program}`, which is there to be removed.
+    pub(super) not_removed: String,
+    pub(super) not_removable: String,
     /// Another host installs something.
     waiting: String,
     /// `{tool}`, `{reason}`, and `{next}`: one of the two below.
@@ -52,6 +69,33 @@ pub(crate) struct Messages {
     /// `{minutes}` until the next attempt.
     retried: String,
     stopped: String,
+}
+
+/// `{tool}` could not be updated for `{reason}`: one for each [`AfterFailure`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotUpdated {
+    unchanged: String,
+    went_back: String,
+    /// `{lost}`: why it did not go back.
+    lost: String,
+}
+
+impl FailedUpdate {
+    /// What to tell me. `label` is the name messages use for the tool.
+    pub fn message(&self, label: &str) -> String {
+        let messages = &MESSAGES.not_updated;
+        let reason = self.error.to_string();
+        let (template, lost) = match &self.after {
+            AfterFailure::Unchanged => (&messages.unchanged, String::new()),
+            AfterFailure::WentBack => (&messages.went_back, String::new()),
+            AfterFailure::Lost(why) => (&messages.lost, why.to_string()),
+        };
+        fill(
+            template,
+            &[("tool", label), ("reason", &reason), ("lost", &lost)],
+        )
+    }
 }
 
 /// The installs of one tool.
@@ -247,11 +291,12 @@ fn minutes(wait: Duration) -> String {
 mod tests {
     use std::sync::Mutex;
 
-    use anyhow::{Result, bail};
+    use anyhow::{Result, anyhow, bail};
     use async_trait::async_trait;
 
     use super::*;
     use crate::config::Settings;
+    use crate::deps::provider::{UpdateProgress, UpdateWay};
 
     /// Every install fails, and `found` is what is there.
     #[derive(Debug, Default)]
@@ -271,6 +316,26 @@ mod tests {
 
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             bail!("it broke")
+        }
+
+        fn update_way(&self, _current: &Resolved) -> Result<UpdateWay> {
+            bail!("nothing is updated here")
+        }
+
+        async fn update(
+            &self,
+            _current: &Resolved,
+            _needs: &[PathBuf],
+            _progress: &UpdateProgress,
+        ) -> Result<Resolved, FailedUpdate> {
+            Err(FailedUpdate {
+                error: anyhow!("nothing is updated here"),
+                after: AfterFailure::Unchanged,
+            })
+        }
+
+        async fn remove(&self, _program: &Resolved) -> Result<()> {
+            bail!("nothing is removed here")
         }
 
         async fn condemn(&self, _program: &Resolved) -> Result<()> {

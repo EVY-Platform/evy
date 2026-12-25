@@ -119,6 +119,17 @@ impl Installed {
         Ok(there.is_none() || self.unfinished || self.placed.get(place) == there.as_ref())
     }
 
+    /// What EVY put on this computer and is still there.
+    pub(super) fn left(&self) -> Result<Vec<PathBuf>> {
+        let mut left = Vec::new();
+        for (place, placed) in &self.placed {
+            if Identity::of(place)?.as_ref() == Some(placed) {
+                left.push(place.clone());
+            }
+        }
+        Ok(left)
+    }
+
     /// Whether `program` is what EVY installed. One of another version is the owner's: they updated
     /// it. A server says its version only once it runs, and is known by its file.
     pub(super) fn is(&self, program: &Resolved) -> Result<bool> {

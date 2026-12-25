@@ -40,6 +40,14 @@ pub(super) struct Fixture {
     pub(super) node: BTreeMap<String, Vec<String>>,
     pi_installer: Vec<String>,
     hermes_installer: Vec<String>,
+    /// A Pi of the version in the file its installer writes.
+    pub(super) managed_pi: String,
+    /// Installs `{version}`. Like the official one, it takes the command of a Pi from npm away.
+    pub(super) pi_updater: Vec<String>,
+    /// Leaves a Hermes that runs `{runs}`.
+    pub(super) hermes_updater: Vec<String>,
+    /// Homebrew, whose new Node.js runs `{runs}`.
+    pub(super) brew: Vec<String>,
     /// Writes its process id, and ends once a line is written to `go`.
     pub(super) waiting_installer: Vec<String>,
     /// Longer than it takes to write its process id, however busy the machine.

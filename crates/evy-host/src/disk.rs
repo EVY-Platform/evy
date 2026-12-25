@@ -1,11 +1,12 @@
 //! Changes to files and folders whose failure has one meaning for every caller: writing a file all
-//! or nothing, making a folder's names durable, removing what may be gone, and holding a lock file.
+//! or nothing, copying a tree, making a folder's names durable, removing what may be gone, and holding a lock file.
 
-use std::fs::{File, TryLockError};
+use std::fs::{File, FileTimes, TryLockError};
 use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use evy_contracts::FILES;
 
 /// Makes the names in `folder` durable: a file created in it or renamed into it is still there after
@@ -57,6 +58,37 @@ pub(crate) fn remove_path(path: &Path) -> Result<()> {
     }
     make_writable(path);
     std::fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+}
+
+/// Copies the file, link or folder tree `from` to `to`, where nothing is: contents, modes, links and
+/// the times of files. A socket is left out, since it belongs to a process.
+pub(crate) fn copy_path(from: &Path, to: &Path) -> Result<()> {
+    let copying = || format!("copying {} to {}", from.display(), to.display());
+    let meta = from.symlink_metadata().with_context(copying)?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        let target = std::fs::read_link(from).with_context(copying)?;
+        return std::os::unix::fs::symlink(target, to).with_context(copying);
+    }
+    if kind.is_dir() {
+        std::fs::create_dir(to).with_context(copying)?;
+        for entry in std::fs::read_dir(from).with_context(copying)? {
+            let entry = entry.with_context(copying)?;
+            if !entry.file_type().with_context(copying)?.is_socket() {
+                copy_path(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        }
+        // Last, since nothing can be created in a read-only folder.
+        return std::fs::set_permissions(to, meta.permissions()).with_context(copying);
+    }
+    ensure!(
+        kind.is_file(),
+        "{} is no file, link or folder",
+        from.display()
+    );
+    std::fs::copy(from, to).with_context(copying)?;
+    let times = FileTimes::new().set_modified(meta.modified().with_context(copying)?);
+    (File::open(to).and_then(|file| file.set_times(times))).with_context(copying)
 }
 
 #[cfg(unix)]
@@ -224,6 +256,38 @@ mod tests {
         remove_path(&folder).unwrap();
         assert!(!folder.exists());
         remove_path(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_copied_folder_is_like_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::create_dir_all(from.join("closed")).unwrap();
+        std::fs::write(from.join("closed/program"), "text").unwrap();
+        std::os::unix::fs::symlink("nowhere", from.join("link")).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let file = File::open(from.join("closed/program")).unwrap();
+        file.set_times(FileTimes::new().set_modified(old)).unwrap();
+        for (name, mode) in [("closed/program", 0o500), ("closed", 0o500)] {
+            std::fs::set_permissions(from.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let _socket = std::os::unix::net::UnixListener::bind(from.join("socket")).unwrap();
+        copy_path(&from, &to).unwrap();
+
+        let program = to.join("closed/program");
+        assert_eq!(std::fs::read(&program).unwrap(), b"text");
+        assert_eq!(program.metadata().unwrap().modified().unwrap(), old);
+        for name in ["closed/program", "closed"] {
+            let mode = to.join(name).metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o500, "{name}");
+        }
+        let link = std::fs::read_link(to.join("link")).unwrap();
+        assert_eq!(link, Path::new("nowhere"));
+        assert!(!to.join("socket").exists());
+        copy_path(&from, &to).unwrap_err();
+        for folder in [from, to] {
+            remove_path(&folder).unwrap();
+        }
     }
 
     #[test]

@@ -37,7 +37,11 @@
             }
           }
         }
-      ]
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/pi-acp"]
+      },
+      "remove": []
     },
     "linux": {
       "lookup": ["{home}/.local/bin", "{root}/home/linuxbrew/.linuxbrew/bin", "{root}/usr/local/bin"],
@@ -62,7 +66,11 @@
             }
           }
         }
-      ]
+      ],
+      "update": {
+        "inside": ["{home}/.local/lib/node_modules/pi-acp"]
+      },
+      "remove": []
     }
   },
   "check": {
