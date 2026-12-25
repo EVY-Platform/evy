@@ -11,7 +11,7 @@ async fn peers_are_saved_and_applied_live() {
     let fakes = Fakes::new(tmp.path());
     let dir = tmp.path().join(&FX.layout.host);
     let me = key_id(&dir);
-    let [p1, p2, p3] = &FX.layout.peers;
+    let [p1, p2, _] = &FX.layout.peers;
     let peer1 = key_id(&tmp.path().join(p1));
     let peer2 = key_id(&tmp.path().join(p2));
     let opts = || Opts::synced(&FX.hosts.a);
@@ -26,28 +26,10 @@ async fn peers_are_saved_and_applied_live() {
     host.send(Command::AddPeer(me.clone()));
     host.wait_logged("own ID").await;
 
-    // A change that cannot be saved is not applied either.
-    let fault = WriteFault::on(
-        &DataLayout::new(&dir).db(),
-        "peers",
-        &[Write::Insert, Write::Delete],
-    );
-    host.send(Command::RemovePeer(peer1.clone()));
-    host.wait_logged("peer not removed").await;
-    let peer3 = key_id(&tmp.path().join(p3));
-    host.send(Command::AddPeer(peer3.clone()));
-    host.wait_logged("peer not added: saving the peer").await;
-    waits::never("a change that was not saved shows", || {
-        let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
-        ids.len() != 2 || !ids.contains(&peer1) || ids.contains(&peer3)
-    })
-    .await;
-    drop(fault);
-
     host.send(Command::RemovePeer(peer1.clone()));
     let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
-    assert_eq!(host.store.peers().unwrap(), vec![peer2.clone()]);
+    assert_eq!(saved_computers(&dir), [peer2.as_str()]);
     host.shutdown().await;
     drop(host);
 
@@ -55,6 +37,71 @@ async fn peers_are_saved_and_applied_live() {
     let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
     host.shutdown().await;
+}
+
+/// `computers` in the `local.json` of the host in `dir`.
+fn saved_computers(dir: &Path) -> Vec<String> {
+    let file = std::fs::read(DataLayout::new(dir).local_file()).unwrap();
+    let local: Value = serde_json::from_slice(&file).unwrap();
+    serde_json::from_value(local["computers"].clone()).unwrap()
+}
+
+/// Writes a `local.json` with `computers` for a host that never ran.
+fn save_computers(dir: &Path, computers: &Value) {
+    let local = json!({"stores": {}, "drafts": [], "holds": [], "computers": computers});
+    std::fs::write(DataLayout::new(dir).local_file(), local.to_string()).unwrap();
+}
+
+/// A change that cannot be saved is not applied either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_cannot_be_saved_stops_evy() {
+    let fixture = HostFixture::new();
+    let peer = key_id(&fixture.dir.with_file_name(&FX.layout.peers[0]));
+    let mut host = fixture.ready().await;
+    let path = DataLayout::new(fixture.dir.canonicalize().unwrap()).local_file();
+    std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+    host.send(Command::AddPeer(peer));
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::DataFolder, "{failure}");
+    assert_eq!(failure.path, Some(path));
+    assert!(host.snap().peers.is_empty());
+    assert!(saved_computers(&fixture.dir).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_list_of_my_computers_stops_evy() {
+    for computers in [json!("none"), json!([&FX.invalid_peer_ids.garbage])] {
+        let fixture = HostFixture::new();
+        std::fs::create_dir_all(&fixture.dir).unwrap();
+        save_computers(&fixture.dir, &computers);
+        let failure = refused(&fixture, Opts::default());
+        assert_eq!(failure.part, StartPart::DataFolder, "{failure}");
+        let named = format!("{:?} {}", failure.path, failure.error);
+        assert!(named.contains("local.json"), "{named}");
+    }
+}
+
+/// The failure says which one, whether it is an id or the id of an address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_pinned_computer_fails_the_start() {
+    let bad = &FX.invalid_peer_ids.garbage;
+    for by_address in [false, true] {
+        let fixture = HostFixture::new();
+        let mut opts = Opts::default();
+        if by_address {
+            opts.peer_addrs = BTreeMap::from([(bad.clone(), Vec::new())]);
+        } else {
+            opts.peers = vec![bad.clone()];
+        }
+        let failure = refused(&fixture, opts);
+        assert_eq!(failure.part, StartPart::Settings, "{failure}");
+        assert!(failure.error.contains(bad), "{failure}");
+    }
+}
+
+fn refused(fixture: &HostFixture, opts: Opts) -> StartFailure {
+    let started = Host::try_start(&fixture.dir, &fixture.fakes, opts);
+    started.err().expect("EVY started")
 }
 
 /// A peer named at launch stays: removing it is refused, because it would be back on the next
@@ -66,8 +113,9 @@ async fn a_peer_set_at_launch_cannot_be_removed() {
     let [p1, p2, _] = &FX.layout.peers;
     let pinned = key_id(&tmp.path().join(p1));
     let added = key_id(&tmp.path().join(p2));
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(
-        &tmp.path().join(&FX.layout.host),
+        &dir,
         &fakes,
         Opts {
             peers: vec![pinned.clone()],
@@ -86,7 +134,7 @@ async fn a_peer_set_at_launch_cannot_be_removed() {
         .wait_snap("the added peer is gone", |s| s.peers.len() == 1)
         .await;
     assert_eq!(snap.peers[0].id, pinned);
-    assert!(host.store.peers().unwrap().is_empty());
+    assert!(saved_computers(&dir).is_empty());
     host.shutdown().await;
 }
 
@@ -153,11 +201,7 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     let fakes_s = Fakes::new(&tmp.path().join(&names.s));
     let fakes_c = Fakes::new(&tmp.path().join(&names.c));
 
-    let layout = DataLayout::new(dir_a);
-    let settings = evy_host::config::Settings::defaults();
-    let store = Store::open(&layout.db(), &settings.engine().store).unwrap();
-    store.add_peer(&id_s).unwrap();
-    drop(store);
+    save_computers(dir_a, &json!([id_s]));
 
     let mut c = Host::ready(
         dir_c,
@@ -220,7 +264,7 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     })
     .await;
 
-    assert_eq!(a.store.peers().unwrap(), vec![id_s.clone()]);
+    assert_eq!(saved_computers(dir_a), [id_s.as_str()]);
 
     let told = a.prompt(None, &FX.prompts.greeting).await;
     let conv = told.conversation_id.clone();
@@ -331,6 +375,24 @@ async fn a_new_chat_history_gives_this_computer_a_new_id() {
         .map(|entry| entry.unwrap().path())
         .find(|path| path.to_str().unwrap().contains("secret.key.broken-"));
     assert_eq!(std::fs::read(moved.unwrap()).unwrap(), key);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_of_my_computers_survives_a_new_chat_history() {
+    let fixture = HostFixture::new();
+    let peer = key_id(&fixture.dir.with_file_name(&FX.layout.peers[0]));
+    let mut host = fixture.ready().await;
+    host.send(Command::AddPeer(peer.clone()));
+    host.wait_snap("the peer is listed", |s| s.peers.len() == 1)
+        .await;
+    host.shutdown().await;
+    drop(host);
+    start_fresh_offline(&fixture.dir, &fixture.fakes, async |host| {
+        let listed = host.wait_snap("the peer is still listed", |s| s.peers.len() == 1);
+        assert_eq!(listed.await.peers[0].id, peer);
+    })
+    .await;
+    assert_eq!(saved_computers(&fixture.dir), [peer]);
 }
 
 /// What this computer writes after its chat history was lost reaches a computer that holds its old

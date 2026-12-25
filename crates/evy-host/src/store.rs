@@ -594,32 +594,6 @@ impl Store {
         Ok(())
     }
 
-    /// The peers the owner added, sorted by ID.
-    pub fn peers(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
-        let mut rows = conn.prepare("SELECT id FROM peers ORDER BY id")?;
-        let ids = rows
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(ids)
-    }
-
-    /// Save a peer. Saving one already saved changes nothing.
-    pub fn add_peer(&self, id: &str) -> Result<()> {
-        self.lock()
-            .execute("INSERT OR IGNORE INTO peers(id) VALUES (?1)", [id])
-            .context("saving the peer")?;
-        Ok(())
-    }
-
-    /// Forget a peer. Forgetting one that was never saved changes nothing.
-    pub fn remove_peer(&self, id: &str) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM peers WHERE id = ?1", [id])
-            .context("forgetting the peer")?;
-        Ok(())
-    }
-
     pub fn runtime_session(
         &self,
         conversation_id: &str,

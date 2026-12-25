@@ -16,6 +16,8 @@ struct Content {
     stores: Stores,
     drafts: Vec<Draft>,
     holds: Vec<Hold>,
+    /// The ids of my other computers that I added.
+    computers: Vec<String>,
 }
 
 /// The stores that were set up. One that is not here may be created; one that is here never again.
@@ -129,6 +131,20 @@ impl LocalFile {
         })
     }
 
+    pub(super) fn computers(&self) -> Vec<String> {
+        self.lock().computers.clone()
+    }
+
+    /// Lists the computer `id` once, or not at all.
+    pub(super) fn list_computer(&self, id: &str, listed: bool) -> Result<()> {
+        self.change(|content| {
+            content.computers.retain(|saved| saved != id);
+            if listed {
+                content.computers.push(id.to_owned());
+            }
+        })
+    }
+
     pub(super) fn holds(&self) -> Vec<Hold> {
         self.lock().holds.clone()
     }
@@ -168,6 +184,21 @@ mod tests {
         let read: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(read, left);
+    }
+
+    #[test]
+    fn computers_are_saved_once_and_forgotten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("local.json");
+        let file = LocalFile::open(&path).unwrap();
+        assert!(file.computers().is_empty());
+        for id in ["y", "x", "y"] {
+            file.list_computer(id, true).unwrap();
+        }
+        assert_eq!(file.computers(), ["x", "y"]);
+        file.list_computer("x", false).unwrap();
+        file.list_computer("never saved", false).unwrap();
+        assert_eq!(LocalFile::open(&path).unwrap().computers(), ["y"]);
     }
 
     #[test]

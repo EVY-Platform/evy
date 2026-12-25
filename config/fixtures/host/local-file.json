@@ -8,14 +8,16 @@
       { "conversation": null, "id": null, "text": "Book the ferry" },
       { "conversation": "c-41", "id": "m-7", "text": "and a cabin" }
     ],
-    "holds": [{ "tool": "ollama", "why": "stopped" }]
+    "holds": [{ "tool": "ollama", "why": "stopped" }],
+    "computers": ["c0"]
   },
   "wrong": [
     "",
     "{",
     "[]",
     "{\"drafts\": []}",
-    "{\"stores\": {}, \"drafts\": \"none\", \"holds\": []}",
-    "{\"stores\": {\"mail\": {\"created_at_ms\": 1}}, \"drafts\": [], \"holds\": []}"
+    "{\"stores\": {}, \"drafts\": \"none\", \"holds\": [], \"computers\": []}",
+    "{\"stores\": {}, \"drafts\": [], \"holds\": [], \"computers\": [1]}",
+    "{\"stores\": {\"mail\": {\"created_at_ms\": 1}}, \"drafts\": [], \"holds\": [], \"computers\": []}"
   ]
 }

@@ -114,7 +114,7 @@ pub(crate) fn force_contracts() {
 use data_folder::Folder;
 use history::HistoryWorker;
 use parts::ClassifierSource;
-use peers::PeerBook;
+use peers::{PeerBook, Unchanged};
 use scheduler::Scheduler;
 use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Preparation, Runtime, StartReason};
@@ -273,8 +273,7 @@ pub(crate) struct Core {
     peers: PeerBook,
     hooks: EngineHooks,
     clock: Clock,
-    /// `None` once the engine stopped.
-    folder: Option<Arc<Folder>>,
+    folder: Arc<Folder>,
     log: LogSink,
 
     commands: mpsc::UnboundedReceiver<Command>,
@@ -390,9 +389,7 @@ impl Core {
             ),
         );
 
-        if let Some(folder) = &self.folder {
-            folder.log_holds(&self.log);
-        }
+        self.folder.log_holds(&self.log);
 
         if let Err(failure) = self.start_sync(key, sync).await {
             return self.end(Exit::Failed(failure));
@@ -436,7 +433,7 @@ impl Core {
         let sync = SyncService::start(key, self.store.clone(), sync, self.log.clone())
             .await
             .map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
-        self.peers.open(&sync, &self.log);
+        (self.peers.allow_all(&sync)).map_err(|e| StartFailure::new(StartPart::Sync, &e))?;
         let addrs = sync.bound_addrs();
         let mut peers = (self.hooks.sync_status.clone()).unwrap_or_else(|| sync.peers());
         self.snap.peers.clone_from(&peers.borrow_and_update());
@@ -798,26 +795,27 @@ impl Core {
 
     fn add_peer(&mut self, id: &str) {
         let id = id.trim();
-        match self.peers.add(id, self.sync.as_ref()) {
-            Ok(()) => self
-                .log
-                .info(Component::Engine, format!("peer {} added", short_id(id))),
-            Err(e) => self
-                .log
-                .warn(Component::Engine, format!("peer not added: {e:#}")),
-        }
-        self.schedule_refresh();
+        let added = self.peers.add(id, self.sync.as_ref());
+        self.on_peer_changed(id, "added", added);
     }
 
     fn remove_peer(&mut self, id: &str) {
         let id = id.trim();
-        match self.peers.remove(id, self.sync.as_ref()) {
-            Ok(()) => self
-                .log
-                .info(Component::Engine, format!("peer {} removed", short_id(id))),
-            Err(e) => self
-                .log
-                .warn(Component::Engine, format!("peer not removed: {e:#}")),
+        let removed = self.peers.remove(id, self.sync.as_ref());
+        self.on_peer_changed(id, "removed", removed);
+    }
+
+    fn on_peer_changed(&mut self, id: &str, done: &str, changed: Result<(), Unchanged>) {
+        match changed {
+            Ok(()) => {
+                let line = format!("peer {} {done}", short_id(id));
+                self.log.info(Component::Engine, line);
+            }
+            Err(Unchanged::Refused(e)) => {
+                let line = format!("peer not {done}: {e:#}");
+                self.log.warn(Component::Engine, line);
+            }
+            Err(Unchanged::Failed(failure)) => self.end(Exit::Failed(failure)),
         }
         self.schedule_refresh();
     }

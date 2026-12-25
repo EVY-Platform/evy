@@ -381,6 +381,7 @@ async fn a_saved_stop_is_read_before_anything_starts() {
     ))
     .unwrap();
     saved["file"]["stores"] = json!({});
+    saved["file"]["computers"] = json!([]);
     let path = DataLayout::new(&fixture.dir).local_file();
     std::fs::write(&path, saved["file"].to_string()).unwrap();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());

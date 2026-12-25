@@ -78,7 +78,6 @@ impl Core {
         }
         self.runtime = Runtime::Stopped;
         self.history.join().await;
-        self.folder.take();
         self.log.info(Component::Engine, "stopped");
         self.drain_logs();
         self.publish();
@@ -98,7 +97,6 @@ impl Core {
             sync.shutdown().await;
         }
         self.history.join().await;
-        self.folder.take();
         self.drain_logs();
         self.publish();
         None

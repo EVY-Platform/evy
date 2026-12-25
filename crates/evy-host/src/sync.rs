@@ -959,7 +959,7 @@ async fn read_frame(recv: &mut RecvStream) -> Result<Option<Frame>> {
     ))
 }
 
-fn parse_id(id: &str) -> Result<EndpointId> {
+pub(crate) fn parse_id(id: &str) -> Result<EndpointId> {
     id.trim()
         .parse::<EndpointId>()
         .map_err(|e| anyhow!("{id:?} is not a host ID: {e}"))

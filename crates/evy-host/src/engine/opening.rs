@@ -6,7 +6,7 @@
 //! attempt that takes it until the process ends. Everything else is opened again by each attempt.
 
 use std::any::Any;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -539,6 +539,7 @@ fn open<T>(
         );
     }
 
+    let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
         first_snapshot(&config, &secret_key, &store, &parts, selected).map_err(&chats)?;
     let max_waiting = config.settings.engine().limits.max_waiting;
@@ -552,12 +553,7 @@ fn open<T>(
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
     let (ended_tx, ended) = oneshot::channel();
-    let host_log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(layout.host_log())
-        .with_context(|| format!("opening {}", layout.host_log().display()))
-        .map_err(failed_at(StartPart::DataFolder, &layout.host_log()))?;
+    let host_log = open_host_log(&layout.host_log())?;
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
     let known_updates = store.tool_updates().map_err(&chats)?;
@@ -571,7 +567,7 @@ fn open<T>(
     let mut tasks = JoinSet::new();
     let core = Core {
         host_rank: watch_rank(&config, &parts, &mut tasks),
-        peers: PeerBook::new(store.clone(), snap.host_id.clone(), &config),
+        peers,
         host_id: snap.host_id.clone(),
         config,
         store_feed: store.subscribe(),
@@ -580,7 +576,7 @@ fn open<T>(
         model: parts.model,
         hooks: parts.hooks,
         clock: parts.clock,
-        folder: Some(folder),
+        folder,
         log,
         commands,
         failures,
@@ -638,6 +634,12 @@ fn open<T>(
             failures: failures_tx,
         },
     })
+}
+
+fn open_host_log(path: &Path) -> Result<File, StartFailure> {
+    (OpenOptions::new().create(true).append(true).open(path))
+        .with_context(|| format!("opening {}", path.display()))
+        .map_err(failed_at(StartPart::DataFolder, path))
 }
 
 /// What the app shows before the engine's first step.
