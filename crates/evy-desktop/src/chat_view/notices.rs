@@ -20,6 +20,11 @@ pub(super) fn refusal(
             "EVY is holding as many messages as it can. Send this one when a reply has finished."
                 .to_owned()
         }
+        PromptRefusal::TooLong => {
+            "This message is too long for EVY to check. EVY didn't send it to \
+             the agent. My message is back in the box."
+                .to_owned()
+        }
         PromptRefusal::Closing => CLOSING.to_owned(),
         PromptRefusal::Switching { to } => until_done(format!("switching to {to}")),
         PromptRefusal::SwitchingBack { to } => until_done(format!("going back to {to}")),

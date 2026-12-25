@@ -9,7 +9,7 @@
 //! Arguments, previews, recipients and amounts are never logged or serialized; `Debug` shows ids
 //! and states only.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -18,21 +18,20 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Core;
-use super::audit::{AuditReason, Code, Source};
+use super::audit::{AuditReason, Source};
 use super::facts::contract::{TOOL_FACTS, ToolRule};
 use super::facts::{self, Derived, Observation, PageQuery, Shown};
 use super::grants::{GrantId, NewGrant, PermissionStore, Refusal};
-use super::intent::{Candidate, Candidates, IntentExtractor, PageNamer};
+use super::intent::{Candidate, Candidates, Failure, IntentExtractor, PageNamer};
 use super::launched::{Allowed, Call, CallState, Detail};
 use super::operations::{Authority, DispatchPermit, Event as Audit, Verdict};
 use super::policy::{
-    self, Basis, Category, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
+    self, Basis, Check, Coverage, Decision, Operation, Ruling, TaskSource, TurnContext,
 };
-use super::texts::TEXT;
 use super::turn::Turn;
 use super::turn_state::AbortOnDrop;
 use crate::acp::{PermissionReply, PermissionRequest, RequestKey};
-use crate::api::{ApprovalKey, ApprovalView, OwnerDecision};
+use crate::api::{ApprovalKey, ApprovalView, ClassifierStatus, OwnerDecision};
 use crate::channel;
 use crate::config::Component;
 use crate::engine::policy::table::{CheckSource, Kind, Reason};
@@ -43,15 +42,18 @@ use crate::tools::permissions::{CheckReply, CheckRequest, HookRequest};
 
 mod models;
 mod native;
+mod refuse;
 mod saved;
+mod unchecked;
 mod view;
 use native::{allow_once, answer_native, refusal};
+use unchecked::{CLASSIFIER, Cause, Unmade};
 use view::{Asked, check_view, native_view};
 
 #[derive(Default)]
 pub(super) enum Intent {
-    /// Nothing was extracted: a scheduled turn, a message too large, or extraction failed or ran
-    /// out of time. Ordinary policy decides every step.
+    /// Nothing was extracted: a scheduled turn, or extraction failed or ran out of time. Ordinary
+    /// policy decides every step.
     #[default]
     None,
     /// An interactive turn whose first native step has not arrived yet. Extraction starts with
@@ -72,14 +74,13 @@ pub(super) struct Services {
     pub store: PermissionStore,
     intent: Arc<dyn IntentExtractor>,
     page_namer: Arc<dyn PageNamer>,
-    /// The local classifier once it is ready. `None` before that and when it could not load (see
-    /// the [`super::classifier`] module).
+    /// The local classifier while its status is `Ready`.
     classifier: Option<Arc<dyn super::classifier::Score>>,
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
     page_subjects: facts::Subjects,
-    /// The sites whose subject is being named.
-    naming: HashSet<String>,
+    /// The sites whose subject is not named yet, by where that is.
+    naming: HashMap<String, Naming>,
 }
 
 impl Services {
@@ -94,9 +95,16 @@ impl Services {
             page_namer,
             classifier: None,
             page_subjects: facts::Subjects::new(),
-            naming: HashSet::new(),
+            naming: HashMap::new(),
         }
     }
+}
+
+/// The model is asked what a site is about for the `attempt`th time, or was and failed.
+struct Naming {
+    attempt: u32,
+    /// Why it failed; asked once more when nothing else keeps the model busy.
+    failed: Option<Failure>,
 }
 
 #[derive(Default)]
@@ -120,6 +128,8 @@ pub(super) struct Approvals {
     pub interrupted: bool,
     /// Why the approval state stopped the turn (shown in the chat in place of "Stopped.").
     pub end_error: Option<String>,
+    /// What I asked for, to give back with that error.
+    pub returned: Option<String>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -141,8 +151,20 @@ impl Approvals {
         !self.questions.is_empty()
     }
 
+    /// When the first of the questions, or of the steps without a score, runs out of time.
     pub(super) fn deadline(&self) -> Option<Instant> {
+        (self.question_deadline().into_iter())
+            .chain(self.unscored_deadline())
+            .min()
+    }
+
+    fn question_deadline(&self) -> Option<Instant> {
         self.questions.iter().map(|q| q.deadline).min()
+    }
+
+    fn unscored_deadline(&self) -> Option<Instant> {
+        let unscored = |entry: &&CheckedOp| entry.prediction().is_none();
+        (self.ops.iter().filter(unscored)).map(|e| e.deadline).min()
     }
 
     /// Reply handles of checks still waiting, to notice a hook that hangs up.
@@ -202,11 +224,9 @@ struct CheckedOp {
     tool: String,
     tool_call_id: String,
     assessment: policy::Assessment,
-    /// Set while the local classifier scores this operation. Dropped on retirement, which
-    /// cancels it.
-    scoring: Option<AbortOnDrop>,
-    /// What the local classifier said, once it answered in time.
-    prediction: Option<policy::Prediction>,
+    /// The classifier's inputs: contract words only.
+    inputs: Vec<String>,
+    score: Score,
     shown: Shown,
     rule: Option<&'static ToolRule>,
     /// The file a file tool acts on, as the host read it before deciding.
@@ -221,14 +241,42 @@ struct CheckedOp {
 
 impl CheckedOp {
     fn waits(&self) -> bool {
-        self.naming.is_some() || self.scoring.is_some()
+        self.naming.is_some() || self.prediction().is_none()
     }
+
+    fn prediction(&self) -> Option<&policy::Prediction> {
+        match &self.score {
+            Score::Known(prediction) => Some(prediction),
+            Score::Waiting | Score::Asked { .. } => None,
+        }
+    }
+}
+
+/// Where a step's score is. Nothing runs without one.
+enum Score {
+    /// The classifier is starting.
+    Waiting,
+    /// The classifier was asked, for the `attempt`th time. Dropped on retirement, which cancels it.
+    Asked {
+        attempt: u32,
+        _scoring: AbortOnDrop,
+    },
+    Known(policy::Prediction),
+}
+
+/// The classifier's answer about operation `operation` of turn `generation`, asked for the
+/// `attempt`th time. An error is the reason there is none, for the log only.
+pub(super) struct Classified {
+    generation: u64,
+    operation: String,
+    attempt: u32,
+    result: Result<policy::Prediction, String>,
 }
 
 /// Where a waiting check is. Once answered it leaves the turn; an allowed one for its call's
 /// record ([`Call`]).
 enum OpState {
-    /// Waiting for intent extraction, or for the page's subject, before deciding.
+    /// Waiting for its score, intent extraction or the page's subject before deciding.
     Held,
     Asking {
         /// Checks still to answer, the one asked first.
@@ -331,9 +379,10 @@ impl Core {
             } => self.on_attach(stamp, &session_id, reply),
             HookRequest::Check {
                 stamp,
+                deadline,
                 request,
                 reply,
-            } => self.on_check(stamp, request, reply),
+            } => self.on_check(stamp, deadline, request, reply),
             HookRequest::Report {
                 stamp,
                 request,
@@ -365,16 +414,16 @@ impl Core {
         })
     }
 
-    /// A check arrived: its time runs from now, it counts for its call whatever is answered,
-    /// and a file tool's file is looked at off the loop, within `tools.observe_wait`, before
-    /// the check is decided.
+    /// A check that must be answered by `deadline`, which the route set as it arrived. It counts
+    /// for its call whatever is answered, and a file tool's file is looked at off the loop, within
+    /// `tools.observe_wait`, before the check is decided.
     fn on_check(
         &mut self,
         stamp: Stamp,
+        deadline: Instant,
         request: CheckRequest,
         reply: oneshot::Sender<CheckReply>,
     ) {
-        let deadline = self.clock.now() + self.approval_timeout();
         if reply.is_closed() {
             return;
         }
@@ -404,11 +453,12 @@ impl Core {
         if facts::OWN_TOOLS.contains(&request.tool) {
             return self.allow_own(&request, reply);
         }
-        if !launched.enabled.contains(&request.tool) {
+        let paths = launched.paths.clone();
+        // Every tool of EVY's groups has a rule. One without is a tool EVY does not know.
+        let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
+        if rule.is_some() && !launched.enabled.contains(&request.tool) {
             return deny(reply, Denial::NotEnabled);
         }
-        let paths = launched.paths.clone();
-        let rule = TOOL_FACTS.rule(paths.runtime, &request.tool);
         let look = facts::Look::of(rule, &request.arguments);
         let check = PendingCheck {
             generation,
@@ -525,14 +575,15 @@ impl Core {
             return deny(reply, Denial::Unavailable);
         }
         let id = op.id().to_owned();
-        let scoring = self.start_scoring(&op, &request.tool, generation);
+        let inputs = self.classifier_inputs(&op, &request.tool);
+        let scorable = inputs.is_some();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         turn.approvals.ops.push(CheckedOp {
             assessment,
-            scoring,
-            prediction: None,
+            inputs: inputs.unwrap_or_default(),
+            score: Score::Waiting,
             op,
             naming,
             staged: Vec::new(),
@@ -546,9 +597,11 @@ impl Core {
             reply,
             state: OpState::Held,
         });
-        if matches!(turn.approvals.intent, Intent::Deferred(_)) {
-            self.begin_intent();
+        if !scorable {
+            return self.refuse_unchecked(Unmade::Inputs, Cause::Unusable);
         }
+        self.start_scoring(&id, 1);
+        self.begin_intent();
         self.start_naming();
         self.decide_if_ready(&id);
     }
@@ -590,6 +643,9 @@ impl Core {
         let Some(entry) = approvals.op(id) else {
             return;
         };
+        let Some(prediction) = entry.prediction() else {
+            return;
+        };
         let op = &entry.op;
         let coverage = match &approvals.intent {
             Intent::Ready { text, candidates } => crate::engine::intent::coverage::match_intent(
@@ -608,18 +664,25 @@ impl Core {
                 return self.permissions_failed(doing, e);
             }
         };
-        let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
-            saved.into_iter().map(|s| (s.id, s.grant)).unzip();
+        // No saved permission is about a page EVY does not know.
+        let unknown_page = facts::unknown_page(op);
+        let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) = (saved.into_iter())
+            .filter(|_| !unknown_page)
+            .map(|s| (s.id, s.grant))
+            .unzip();
         let category = entry.assessment.category.clone();
         let unestablished = facts::unestablished(op);
-        let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
+        let joined = policy::join(&entry.assessment, prediction);
         if joined.added() {
             self.log.info(
                 Component::Engine,
                 format!("the local permission model adds a check to operation {id}"),
             );
         }
-        let ruling = policy::decide_check(op, &joined, &coverage, &grants);
+        let ruling = match entry.rule {
+            Some(_) => policy::decide_check(op, &joined, &coverage, &grants),
+            None => policy::decide_unknown_tool(op, &coverage),
+        };
 
         let Ruling { decision, met } = ruling;
         let spends: Vec<usize> = (coverage.requests.iter())
@@ -657,7 +720,12 @@ impl Core {
                 }
                 self.begin_operation(id, &authority);
             }
-            Decision::Ask(checks) => self.ask_operation(id, checks, authority),
+            Decision::Ask(mut checks) => {
+                for check in &mut checks {
+                    check.remember &= !unknown_page;
+                }
+                self.ask_operation(id, checks, authority);
+            }
         }
     }
 
@@ -699,10 +767,18 @@ impl Core {
 
     /// Records the call as dispatched, in one store transaction that checks its saved grants again,
     /// then looks at its file once more, and only then answers the allow. In this order because the
-    /// store can block: nothing EVY waits for may come between that look and the allow.
+    /// store can block: nothing EVY waits for may come between that look and the allow. The page of a
+    /// step I was asked about is compared first, as only EVY's own loop learns that one moved.
     fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)]) {
         if !self.check_waiting(id) {
             return;
+        }
+        // A step that already had its score is refused with the rest once the classifier failed.
+        if self.snap.classifier != ClassifierStatus::Ready {
+            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        }
+        if self.page_moved_while_asked(id, authority) {
+            return self.close_operation(id, Denial::Changed, None);
         }
         let permit = match self.record_dispatch(id, authority) {
             Ok(permit) => permit,
@@ -734,6 +810,22 @@ impl Core {
                 unchanged: unchanged == Some(true),
             },
         );
+    }
+
+    /// Whether I said yes to `id` on a page that is at another address since, as far as the last listing
+    /// tells. While a listing runs no page has an address EVY can rely on.
+    fn page_moved_while_asked(&self, id: &str, authority: &[(Kind, Authority)]) -> bool {
+        let asked =
+            (authority.iter()).any(|(_, by)| matches!(by, Authority::PromptResponse { .. }));
+        let entry = self.turn.as_ref().and_then(|turn| turn.approvals.op(id));
+        let (true, Some(entry)) = (asked, entry) else {
+            return false;
+        };
+        let no_pages = facts::Pages::default();
+        let pages = (self.launched.as_ref())
+            .and_then(|launched| launched.pages(&entry.op.context().session))
+            .unwrap_or(&no_pages);
+        facts::page_moved(entry.rule, entry.op.parameters(), pages, &entry.shown)
     }
 
     pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {
@@ -770,7 +862,8 @@ impl Core {
         let entry = (self.turn.as_ref())
             .and_then(|t| t.approvals.op(id))
             .ok_or(Denial::Cancelled)?;
-        let joined = policy::join(&entry.assessment, entry.prediction.as_ref());
+        let prediction = entry.prediction().ok_or(Denial::Unavailable)?;
+        let joined = policy::join(&entry.assessment, prediction);
         let checks: Vec<(Kind, CheckSource)> = (authority.iter())
             .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
             .collect();
@@ -1190,126 +1283,6 @@ impl Core {
         match done {
             Some(authority) => self.begin_operation(id, &authority),
             None => self.ask_next(id),
-        }
-    }
-
-    pub(super) fn overflow(&mut self) {
-        self.log.warn(
-            Component::Engine,
-            "too many permission questions at once; stopping the turn",
-        );
-        self.stop_over_questions(
-            &TEXT.turn_errors.too_many_questions,
-            Denial::TooManyQuestions,
-            Code::Cancelled,
-        );
-    }
-
-    pub(super) fn expire_approvals(&mut self) {
-        let now = self.clock.now();
-        let expired = self
-            .turn
-            .as_ref()
-            .and_then(|t| t.approvals.deadline())
-            .is_some_and(|deadline| deadline <= now);
-        if !expired {
-            return;
-        }
-        self.log.info(
-            Component::Engine,
-            "a permission question was not answered in time; stopping the turn",
-        );
-        self.stop_over_questions(
-            &TEXT.turn_errors.expired,
-            Denial::Expired,
-            Code::AuthorityExpired,
-        );
-    }
-
-    /// Ends the turn with `error` in its chat, scheduled turns included: a question expired, or too
-    /// many wait.
-    fn stop_over_questions(&mut self, error: &str, reason: Denial, code: Code) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.approvals.interrupted = true;
-            turn.approvals
-                .end_error
-                .get_or_insert_with(|| error.to_owned());
-        }
-        self.retire_approvals(reason, code);
-        self.cancel_turn();
-    }
-
-    pub(super) fn on_check_left(&mut self) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.approvals
-                .looking
-                .retain(|looked| !looked.check.reply.is_closed());
-        }
-        let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
-            (turn.approvals.ops.iter())
-                .filter(|g| g.reply.is_closed())
-                .map(|g| g.op.id().to_owned())
-                .collect()
-        });
-        for id in left {
-            if let Some(turn) = self.turn.as_mut()
-                && turn
-                    .approvals
-                    .op(&id)
-                    .is_some_and(|op| matches!(op.state, OpState::Asking { .. }))
-            {
-                turn.approvals.interrupted = true;
-            }
-            let category = self
-                .turn
-                .as_ref()
-                .and_then(|t| t.approvals.op(&id))
-                .map(|g| g.assessment.category.clone());
-            self.close_operation(
-                &id,
-                Denial::Cancelled,
-                category
-                    .map(|category| Audit::denied(category, AuditReason::Store(Code::Cancelled))),
-            );
-        }
-    }
-
-    /// Stop issuing grants: every waiting check is denied and every native request answered
-    /// `cancelled`. Called when the turn is cancelled or ends.
-    pub(super) fn cancel_approvals(&mut self) {
-        self.retire_approvals(Denial::Cancelled, Code::Cancelled);
-    }
-
-    /// Ends everything the turn waits for: checks are denied, native requests answered `cancelled`,
-    /// and intent extraction and scoring cancelled. Stop, expiry, overflow, the end of the turn and
-    /// shutdown come here; a switch's drain does not, so its questions stay answerable until the
-    /// turn ends.
-    fn retire_approvals(&mut self, reason: Denial, code: Code) {
-        let conn = self.conn().cloned();
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let approvals = &mut turn.approvals;
-        // Cancel the calls and discard any result already queued.
-        approvals.extraction = None;
-        approvals.intent = Intent::None;
-        if !approvals.questions.is_empty() {
-            approvals.interrupted = true;
-        }
-        for question in approvals.questions.drain(..) {
-            if let Asks::Native { key, .. } = question.asks {
-                answer_native(conn.as_deref(), &self.log, &key, PermissionReply::Cancelled);
-            }
-        }
-        for looked in approvals.looking.drain(..) {
-            deny(looked.check.reply, reason);
-        }
-        let closing: Vec<(String, Category)> = (approvals.ops.iter())
-            .map(|g| (g.op.id().to_owned(), g.assessment.category.clone()))
-            .collect();
-        for (id, category) in closing {
-            let audit = Audit::denied(category, AuditReason::Store(code));
-            self.close_operation(&id, reason, Some(audit));
         }
     }
 }

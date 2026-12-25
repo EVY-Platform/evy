@@ -26,6 +26,7 @@ pub(super) struct ApprovalText {
     pub revoke_failed: String,
     pub refresh_failed: String,
     pub turn_errors: TurnErrors,
+    pub unchecked: Unchecked,
     pub own_stops: OwnStops,
     pub runtime_stops: RuntimeStops,
 }
@@ -36,6 +37,12 @@ pub(super) struct Questions {
     /// Reading a web page whose subject is protected.
     pub page: QuestionText,
     pub page_action: QuestionText,
+    /// A step on a page whose subject the model cannot tell, with its `{address}`.
+    pub unknown_page: QuestionText,
+    /// A step on a page EVY has no address of.
+    pub unknown_address: QuestionText,
+    /// A call of a tool EVY does not know, with its `{runtime}` and `{tool}`.
+    pub unknown_tool: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -47,7 +54,9 @@ pub(super) struct QuestionText {
     pub question: String,
     pub explanation: String,
     pub approve: String,
-    pub remembers: String,
+    /// `None` for a question no answer to is ever saved.
+    #[serde(default)]
+    pub remembers: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +101,22 @@ pub(super) struct FactLabels {
 pub(super) struct TurnErrors {
     pub expired: String,
     pub too_many_questions: String,
+}
+
+/// How a turn ended because a check of one of its steps could not be made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Unchecked {
+    pub score: String,
+    pub score_in_time: String,
+    pub any_score: String,
+    pub inputs: String,
+    pub page: String,
+    pub page_in_time: String,
+    /// With the message given back.
+    pub request: String,
+    /// Why no step can be checked any more, with `{reason}`.
+    pub failed_twice: String,
 }
 
 /// Why EVY stopped a runtime itself.

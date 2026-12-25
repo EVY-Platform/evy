@@ -7,16 +7,18 @@
 //! Pi from discovering any other in its agent folder, Hermes' config enables the plugin with a
 //! hook timeout that outlasts EVY's wait for a decision. The enabled tool groups turn on the
 //! runtime's own tools (Pi's `defaultTools`, Hermes' ACP toolsets), and the browser's MCP server
-//! is always named beside EVY's. Hermes' saved command exceptions are emptied on every
-//! render.
+//! is always named beside EVY's.
 //!
-//! Lifecycle and file permissions stay with the adapters.
+//! What is rendered is a new profile. Of one that exists, EVY sets only the values the rules name
+//! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
+//! is what a new one names). `profile_files.rs` applies the rules.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
-use evy_contracts::SESSIONS;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
+use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
 use crate::config::defaults::EnvTarget;
@@ -25,6 +27,7 @@ use crate::digest::sha256_hex;
 use crate::runtime::browser::LaunchGroups;
 use crate::runtime::endpoints::ToolEndpoint;
 use crate::runtime::native_tools;
+use crate::runtime::profile_files::FileRules;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
 pub(crate) const PI_SETTINGS_JSON: &str =
@@ -33,6 +36,35 @@ pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/p
 pub const PI_SYSTEM_MD: &str = include_str!("../../../../config/runtimes/pi/SYSTEM.md");
 pub(crate) const HERMES_CONFIG_YAML: &str =
     include_str!("../../../../config/runtimes/hermes/config.yaml");
+
+const PROFILE_RULES_JSON: &str = include_str!("../../../../config/runtimes/profile-rules.json");
+
+/// What EVY owns in each file of the profiles (`config/runtimes/profile-rules.json`).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileRules {
+    pub pi: PiRules,
+    pub hermes: HermesRules,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PiRules {
+    pub models: FileRules,
+    pub settings: FileRules,
+    pub mcp: FileRules,
+    pub system_prompt: FileRules,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HermesRules {
+    pub config: FileRules,
+    pub env: FileRules,
+}
+
+pub(crate) static PROFILE_RULES: LazyLock<ProfileRules> =
+    LazyLock::new(|| embedded("config/runtimes/profile-rules.json", PROFILE_RULES_JSON));
 
 /// A template parsed and checked once; a malformed template is a build defect (tested).
 struct Templates {
@@ -196,56 +228,38 @@ pub fn pi_budget() -> PiBudget {
     TEMPLATES.pi_budget
 }
 
-/// Pi's provider: the key in `models.json` and its `api`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PiProvider {
-    pub name: String,
-    pub api: String,
-}
-
-pub fn pi_provider() -> PiProvider {
-    let t = &*TEMPLATES;
-    PiProvider {
-        name: t.pi_provider.clone(),
-        api: t.pi_models["providers"][&t.pi_provider]["api"]
-            .as_str()
-            .expect("checked at load")
-            .to_owned(),
-    }
-}
-
-/// What a runtime's cached sessions were produced by. Ports and tokens are not part of it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct RuntimeIdentity {
-    pub model: String,
-    pub provider: String,
-}
-
-impl RuntimeIdentity {
-    /// What the store records: a digest of the identity, never the identity itself.
-    pub fn digest(&self, kind: RuntimeKind) -> String {
-        let identity = json!({
-            "runtime": kind,
-            "model": self.model,
-            "provider": self.provider,
-        });
-        sha256_hex(identity.to_string().as_bytes())
-    }
-}
-
+/// The setting that records which model a runtime's cached sessions are for.
 pub fn identity_key(kind: RuntimeKind) -> String {
     format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
 }
 
-pub fn identity(kind: RuntimeKind, model: &ModelSettings) -> RuntimeIdentity {
-    let provider = match kind {
-        RuntimeKind::Pi => TEMPLATES.pi_provider.clone(),
-        RuntimeKind::Hermes => TEMPLATES.hermes_provider.clone(),
+/// What the store records of the model `kind`'s cached sessions are for: a digest, never the
+/// binding itself.
+pub fn identity_digest(kind: RuntimeKind, binding: &ModelBinding) -> String {
+    let identity = json!({"runtime": kind, "binding": binding});
+    sha256_hex(identity.to_string().as_bytes())
+}
+
+/// The binding of a profile as EVY writes a new one from its settings.
+pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
+    let (provider, context) = match kind {
+        RuntimeKind::Pi => (&TEMPLATES.pi_provider, model.pi_context()),
+        RuntimeKind::Hermes => (&TEMPLATES.hermes_provider, model.ollama_context()),
     };
-    RuntimeIdentity {
+    ModelBinding {
+        provider: provider.clone(),
         model: model.id().to_owned(),
-        provider,
+        address: Some(model.runtime_base().as_str().to_owned()),
+        context: Some(context),
     }
+}
+
+/// What Pi's profile says of the model Pi runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PiModel {
+    pub binding: ModelBinding,
+    /// The protocol, which Pi writes in its session files.
+    pub api: String,
 }
 
 /// The four files of Pi's `agent/` directory.
@@ -277,11 +291,8 @@ pub(crate) fn hermes_hook_timeout(tools: &ToolSettings) -> u64 {
 
 /// Hermes gives up on what it waits for at its own timeouts: the hook's answer must outlast
 /// everything before it, its own approval question EVY's wait for a decision, and Hermes
-/// refuses a hook timeout above its maximum.
-fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
-    let approvals = TEMPLATES.hermes["approvals"]["timeout"]
-        .as_u64()
-        .expect("checked at load");
+/// refuses a hook timeout above its maximum. `approvals` is `approvals.timeout` in `file`.
+fn check_hermes_timeouts(file: &str, approvals: &Value, tools: &ToolSettings) -> Result<()> {
     let hook = hermes_hook_timeout(tools);
     if hook > native_tools::hermes_max_hook_timeout_s() {
         bail!(
@@ -290,19 +301,43 @@ fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
             native_tools::hermes_max_hook_timeout_s()
         );
     }
+    let hook = json!(hook);
     for (what, seconds, wait) in [
-        ("plugins.hook_callback_timeout", hook, before_answer(tools)),
+        ("plugins.hook_callback_timeout", &hook, before_answer(tools)),
         ("approvals.timeout", approvals, tools.check_wait),
     ] {
-        if std::time::Duration::from_secs(seconds) <= wait {
+        let outlasts = (seconds.as_f64()).is_some_and(|seconds| seconds > wait.as_secs_f64());
+        if !outlasts {
             bail!(
-                "hermes/config.yaml: {what} ({seconds} s) must be longer than EVY's wait before \
-                 it answers ({} ms)",
+                "{file}: {what} ({seconds} s) must be longer than EVY's wait before it answers \
+                 ({} ms)",
                 wait.as_millis()
             );
         }
     }
     Ok(())
+}
+
+/// What EVY needs of Hermes' profile, before the `config.yaml` at `path` is written. Returns the
+/// model it names.
+pub(crate) fn check_hermes_profile(
+    path: &Path,
+    config: &Value,
+    tools: &ToolSettings,
+) -> Result<ModelBinding> {
+    let (path, approvals) = (path.display().to_string(), &config["approvals"]["timeout"]);
+    check_hermes_timeouts(&path, approvals, tools)?;
+    let model = &config["model"];
+    let name = |key: &str| {
+        let name = model[key].as_str().map(str::to_owned);
+        name.with_context(|| format!("{path}: model.{key} must be a name"))
+    };
+    Ok(ModelBinding {
+        provider: name("provider")?,
+        model: name("default")?,
+        address: model["base_url"].as_str().map(str::to_owned),
+        context: model["context_length"].as_u64(),
+    })
 }
 
 /// What Hermes needs of the settings, checked when it starts.
@@ -315,7 +350,8 @@ pub(crate) fn check_hermes_settings(model: &ModelSettings, tools: &ToolSettings)
             environment::name(EnvTarget::OllamaContextLength)
         );
     }
-    check_hermes_timeouts(tools)
+    let approvals = &TEMPLATES.hermes["approvals"]["timeout"];
+    check_hermes_timeouts("hermes/config.yaml", approvals, tools)
 }
 
 /// What Pi needs of the settings, checked when it starts.
@@ -337,7 +373,10 @@ fn check_pi_context(model: &ModelSettings) -> Result<()> {
             model.ollama_context()
         );
     }
-    let budget = pi_budget();
+    check_pi_budget(pi_budget(), context)
+}
+
+fn check_pi_budget(budget: PiBudget, context: u64) -> Result<()> {
     if budget.max_output >= context {
         bail!(
             "Pi's output limit of {} tokens does not fit its {context}-token context",
@@ -356,14 +395,61 @@ fn check_pi_context(model: &ModelSettings) -> Result<()> {
     Ok(())
 }
 
-/// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
-pub(crate) fn render_pi(
-    model: &ModelSettings,
-    tools: Option<&ToolEndpoint>,
-    launch: &LaunchGroups,
-    hook: &std::path::Path,
-    command_prefix: Option<&str>,
-) -> Result<PiProfile> {
+/// What EVY needs of Pi's profile, before `models.json` and `settings.json`, each with its path,
+/// are written. Returns the model they select.
+pub(crate) fn check_pi_profile(
+    models: (&Path, &Value),
+    settings: (&Path, &Value),
+) -> Result<PiModel> {
+    let ((models_path, models), (settings_path, settings)) = (models, settings);
+    let [provider, id] = ["defaultProvider", "defaultModel"].map(|key| &settings[key]);
+    let selected = provider.as_str().zip(id.as_str()).and_then(|(name, id)| {
+        let provider = models.get("providers")?.get(name)?;
+        let mut entries = provider.get("models")?.as_array()?.iter();
+        Some((name, id, provider, entries.find(|entry| entry["id"] == id)?))
+    });
+    let Some((name, id, provider, entry)) = selected else {
+        let shown = |value: &Value| value.as_str().map_or(value.to_string(), str::to_owned);
+        bail!(
+            "Pi's settings.json selects {}/{}, which models.json does not define.",
+            shown(provider),
+            shown(id)
+        );
+    };
+    let tokens = |path: &Path, at: &Value, key: &str| {
+        (at[key].as_u64())
+            .with_context(|| format!("{}: {key} must be a token count", path.display()))
+    };
+    let compaction = &settings["compaction"];
+    let budget = PiBudget {
+        max_output: tokens(models_path, entry, "maxTokens")?,
+        reserve: tokens(settings_path, compaction, "reserveTokens")?,
+        keep_recent: tokens(settings_path, compaction, "keepRecentTokens")?,
+    };
+    let context = tokens(models_path, entry, "contextWindow")?;
+    check_pi_budget(budget, context).with_context(|| {
+        let (models, settings) = (models_path.display(), settings_path.display());
+        format!("{models} and {settings}")
+    })?;
+    // A model may name its own in place of its provider's.
+    let of_either = |key: &str| {
+        let value = entry[key].as_str().or_else(|| provider[key].as_str());
+        value.map(str::to_owned)
+    };
+    Ok(PiModel {
+        binding: ModelBinding {
+            provider: name.to_owned(),
+            model: id.to_owned(),
+            address: of_either("baseUrl"),
+            context: Some(context),
+        },
+        api: of_either("api")
+            .with_context(|| format!("{}: {name}/{id} needs an api", models_path.display()))?,
+    })
+}
+
+/// Pi's `models.json` with EVY's model.
+pub(crate) fn pi_models(model: &ModelSettings) -> Value {
     let t = &*TEMPLATES;
     let mut models = t.pi_models.clone();
     let provider = &mut models["providers"][&t.pi_provider];
@@ -373,10 +459,29 @@ pub(crate) fn render_pi(
     entry["name"] = json!(model.label());
     entry["contextWindow"] = json!(model.pi_context());
     entry["samplingParams"] = json!({"reasoning_effort": model.reasoning_effort()});
+    models
+}
 
+/// Pi's `settings.json` with EVY's model, and nothing of a launch.
+pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
+    let t = &*TEMPLATES;
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
+    settings
+}
+
+/// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'.
+/// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
+pub(crate) fn render_pi(
+    model: &ModelSettings,
+    tools: Option<&ToolEndpoint>,
+    launch: &LaunchGroups,
+    hook: &Path,
+    command_prefix: Option<&str>,
+) -> Result<PiProfile> {
+    let t = &*TEMPLATES;
+    let mut settings = pi_settings(model);
     settings["defaultTools"] = json!(native_tools::builtin_tools(RuntimeKind::Pi, &launch.groups));
     settings["extensions"]
         .as_array_mut()
@@ -406,25 +511,38 @@ pub(crate) fn render_pi(
     servers.insert(browser.name.clone(), server);
 
     Ok(PiProfile {
-        models_json: serde_json::to_string_pretty(&models)?,
+        models_json: serde_json::to_string_pretty(&pi_models(model))?,
         settings_json: serde_json::to_string_pretty(&settings)?,
         mcp_json: serde_json::to_string_pretty(&json!({"mcpServers": servers}))?,
         system_md: PI_SYSTEM_MD,
     })
 }
 
-/// Hermes' `profiles/<profile>/config.yaml`.
+/// Hermes' `config.yaml` with EVY's model, and nothing of a launch.
+pub(crate) fn hermes_config(model: &ModelSettings) -> Value {
+    let mut config = TEMPLATES.hermes.clone();
+    let m = &mut config["model"];
+    m["default"] = json!(model.id());
+    m["base_url"] = json!(model.runtime_base().as_str());
+    m["context_length"] = json!(model.ollama_context());
+    m["ollama_num_ctx"] = json!(model.ollama_context());
+    config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
+    config
+}
+
+/// EVY's copy of Hermes' `profiles/<profile>/config.yaml` for this launch: a new profile as it is,
+/// and for one that exists the values EVY sets at every launch.
 pub(crate) fn render_hermes(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
     launch: &LaunchGroups,
     timing: &ToolSettings,
 ) -> Result<String> {
-    let mut config = TEMPLATES.hermes.clone();
-    // A saved "always allow" never survives a start (the template's list is empty).
+    let mut config = hermes_config(model);
+    // A saved "always allow" never survives a launch: the rules set this list whole.
     config[&native_tools::hermes().allowlist_key] = json!([]);
-    // EVY's plugin alone: Hermes skips a plugin that fails to import, and the attach is what
-    // proves this one loaded.
+    // A plugin the owner enabled stays beside EVY's. Hermes skips one that fails to import, and
+    // the attach is what proves that EVY's loaded.
     config["plugins"] = json!({
         "enabled": [native_tools::hermes_plugin()],
         "hook_callback_timeout": hermes_hook_timeout(timing),
@@ -437,12 +555,6 @@ pub(crate) fn render_hermes(
                 .into_iter()
                 .map(Value::from),
         );
-    let m = &mut config["model"];
-    m["default"] = json!(model.id());
-    m["base_url"] = json!(model.runtime_base().as_str());
-    m["context_length"] = json!(model.ollama_context());
-    m["ollama_num_ctx"] = json!(model.ollama_context());
-    config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
     if let Some(tools) = tools {
         let name = tools.server_name();
         // The ACP toolset must name the server, or Hermes hides its tools from the model.
@@ -450,11 +562,12 @@ pub(crate) fn render_hermes(
             .as_array_mut()
             .expect("checked at load")
             .push(json!(name));
-        // The gateway multiplexes the profile, which cannot inherit a token from its launch
-        // environment: the file is written owner-only.
+        // The address and the token are other ones at every start of the host, so they are in the
+        // profile's `.env` ([`hermes_env`]) and this file stays the same.
+        let names = &native_tools::hermes().tools_env;
         config["mcp_servers"] = json!({name: {
-            "url": tools.url(),
-            "headers": {"Authorization": tools.authorization()},
+            "url": format!("${{{}}}", names.url),
+            "headers": {"Authorization": format!("${{{}}}", names.authorization)},
         }});
     }
     // The browser's own MCP server: Hermes starts it, and the hook asks before each of its tools.
@@ -470,6 +583,21 @@ pub(crate) fn render_hermes(
         "tools": {"include": server.tools},
     });
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+/// EVY's lines of the `.env` beside it: what its entry of EVY's tool server refers to. The gateway
+/// serves the profile among others, so the profile inherits none of it from the launch.
+pub(crate) fn hermes_env(tools: Option<&ToolEndpoint>) -> String {
+    let names = &native_tools::hermes().tools_env;
+    tools.map_or_default(|tools| {
+        format!(
+            "{}={}\n{}={}\n",
+            names.url,
+            tools.url(),
+            names.authorization,
+            tools.authorization()
+        )
+    })
 }
 
 #[cfg(test)]

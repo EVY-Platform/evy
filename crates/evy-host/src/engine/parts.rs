@@ -61,12 +61,14 @@ pub struct EngineParts {
 }
 
 pub(super) enum ClassifierSource {
-    /// No classifier was given: steps are decided without one.
-    Absent,
-    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
+    /// The packaged bundle and the pinned native library, loaded off the loop at startup. The library
+    /// comes from `HostConfig::classifier_library`, else the data directory.
     Packaged,
     #[cfg(feature = "test-support")]
     Ready(Arc<dyn super::classifier::Score>),
+    /// Starts off the loop, like the packaged one, as a test scripts it.
+    #[cfg(feature = "test-support")]
+    Starting(super::scripts::ScriptedStart),
 }
 
 impl EngineParts {
@@ -85,7 +87,7 @@ impl EngineParts {
             intent: Arc::new(intent::Unavailable),
             pages: Arc::new(intent::Unavailable),
             steer: Arc::new(intent::Unavailable),
-            classifier: ClassifierSource::Absent,
+            classifier: ClassifierSource::Packaged,
         }
     }
 
@@ -136,17 +138,7 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; the steer reader once per message sent during a task.
         let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        Ok(EngineParts::new(adapters, Arc::new(model), sync)
-            .with_local_model(local)
-            .with_packaged_classifier())
-    }
-
-    /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes
-    /// from `HostConfig::classifier_library`, else the data directory.
-    #[must_use]
-    pub fn with_packaged_classifier(mut self) -> Self {
-        self.classifier = ClassifierSource::Packaged;
-        self
+        Ok(EngineParts::new(adapters, Arc::new(model), sync).with_local_model(local))
     }
 
     pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
@@ -190,6 +182,8 @@ pub struct EngineHooks {
     pub dispatch_gate: Option<Gate>,
     /// What the engine reads as the status of my other computers, instead of what sync says.
     pub sync_status: Option<watch::Receiver<Vec<PeerStatus>>>,
+    /// While true, no operation has inputs for the classifier.
+    pub no_classifier_inputs: Arc<AtomicBool>,
     /// Receives every operation whose classifier inputs the engine projected, whether or not
     /// the classifier is running. An observed start sets it, replacing any other.
     pub projected: Option<mpsc::UnboundedSender<Projected>>,
@@ -256,20 +250,31 @@ impl Observed {
                 let endpoint = tools.endpoint(kind);
                 (endpoint.url().to_owned(), endpoint.authorization())
             }),
-            hook: HookWatch(tools.hook_watch()),
+            hook: HookWatch {
+                endpoint: tools.hook_watch(),
+                queued: tools.queued_watch(),
+            },
         }
     }
 }
 
 /// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
 #[cfg(feature = "test-support")]
-pub struct HookWatch(Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>);
+pub struct HookWatch {
+    endpoint: Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>,
+    queued: Box<dyn Fn() -> usize + Send + Sync>,
+}
 
 #[cfg(feature = "test-support")]
 impl HookWatch {
     /// `None` while no launch holds a token.
     pub fn current(&self) -> Option<HookEndpoint> {
-        (self.0)()
+        (self.endpoint)()
+    }
+
+    /// How many calls arrived that the engine has not taken yet.
+    pub fn queued(&self) -> usize {
+        (self.queued)()
     }
 }
 

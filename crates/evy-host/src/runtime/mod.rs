@@ -18,6 +18,7 @@ pub mod native_tools;
 pub mod pi;
 pub mod pi_session;
 pub mod process;
+mod profile_files;
 pub mod profiles;
 mod programs;
 
@@ -28,10 +29,13 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::record::{ToolActivity, TurnBody, said};
-use evy_contracts::runtime_names::{Feature, Features, RUNTIMES, RuntimeKind, StreamFacts};
+use evy_contracts::runtime_names::{
+    Feature, Features, ModelBinding, RUNTIMES, RuntimeKind, StreamFacts,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::config::ModelSettings;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -150,6 +154,8 @@ async fn close_session(
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
+    /// Read from the profile this start left on disk, before the agent did.
+    pub model: ModelBinding,
     pub(crate) first_step: browser::FirstStep,
 }
 
@@ -178,6 +184,11 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Install the runtime if missing, work out which features its version has and write config
     /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
+
+    /// Puts EVY's model `model` in the runtime's profile, once: its name, its address and its
+    /// context, and nothing else. The next start reads it. A profile that is not there yet is left
+    /// for the runtime's next `prepare`.
+    fn write_model(&self, model: &ModelSettings) -> Result<()>;
 
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.
@@ -214,6 +225,7 @@ pub trait RuntimeAdapter: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::LazyLock;
     use std::time::Duration;
 
@@ -262,6 +274,25 @@ mod tests {
             let ended = crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
             assert_ne!(ended, crate::process_group::Signalled::Refused);
         }
+    }
+
+    /// `launch` is refused when the profile's `folder` is a link, and what it leads to stays as it
+    /// was.
+    pub(crate) fn assert_refuses_a_linked_folder(
+        folder: &Path,
+        launch: impl FnOnce() -> Result<ModelBinding>,
+    ) {
+        let theirs = tempfile::tempdir().unwrap();
+        let file = theirs.path().join("theirs");
+        std::fs::write(&file, "theirs").unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(theirs.path(), folder).unwrap();
+        let error = format!("{:#}", launch().unwrap_err());
+        assert!(error.contains("behind a symbolic link"), "{error}");
+        let left = std::fs::read_dir(theirs.path()).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(left, std::slice::from_ref(&file));
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
     }
 
     pub(crate) fn grace() -> Duration {

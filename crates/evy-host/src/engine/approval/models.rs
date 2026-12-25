@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use super::{Intent, OpState};
+use super::unchecked::{CLASSIFIER, Unmade};
+use super::{Classified, Intent, Naming, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
@@ -13,9 +14,11 @@ use crate::engine::facts::{self, PageQuery};
 use crate::engine::intent::{Candidates, Failure, coverage};
 use crate::engine::policy::table::PERMISSIONS;
 use crate::engine::policy::{self, Operation};
+use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
-use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier};
-use evy_contracts::wire_name;
+use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
+use evy_contracts::fill;
+use tokio::time::Instant;
 
 impl Core {
     /// Keep what the owner wrote in the interactive turn, to read when its first native step
@@ -26,21 +29,11 @@ impl Core {
     /// with the turn would delay the agent's first reply by the whole extraction. A turn that
     /// uses no native tool needs no extraction at all.
     pub(in crate::engine) fn defer_intent(&mut self, text: String) {
-        let settings = &self.config.settings.engine().intent;
-        let intent = if text.len() > settings.limits.max_request_bytes {
-            self.log.info(
-                Component::Engine,
-                "this request is too long to read; ordinary permission checks apply",
-            );
-            Intent::None
-        } else {
-            Intent::Deferred(text)
-        };
         let turn = self
             .turn
             .as_mut()
             .expect("intent is kept for an admitted turn");
-        turn.approvals.intent = intent;
+        turn.approvals.intent = Intent::Deferred(text);
     }
 
     /// A message joined the turn, so `text` is all I asked for in it now. The earlier reading no
@@ -65,11 +58,13 @@ impl Core {
         }
     }
 
-    /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
+    /// Start extracting what the owner asked for, off the loop, at the turn's first native step. Later
+    /// steps find it started.
     ///
     /// The turn's steps wait until extraction answers or its timeout passes. A verified match
-    /// may cover a requested step once and a matched prohibition denies it; any failure leaves
-    /// ordinary policy in force. The call is cancelled when the turn is retired, and a result
+    /// may cover a requested step once and a matched prohibition denies it. A request that cannot be
+    /// built stops the task ([`Core::refuse_unchecked`]); any other failure leaves ordinary policy in
+    /// force. The call is cancelled when the turn is retired, and a result
     /// that arrives afterwards is ignored.
     pub(super) fn begin_intent(&mut self) {
         let conn_id = self.conn().map(|conn| conn.id());
@@ -78,9 +73,10 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let Intent::Deferred(text) = std::mem::take(&mut turn.approvals.intent) else {
+        let Intent::Deferred(text) = &turn.approvals.intent else {
             return;
         };
+        let text = text.clone();
         let generation = turn.generation;
         let message = move |result| TaskMsg::Intent {
             generation,
@@ -92,12 +88,12 @@ impl Core {
                 let result =
                     match tokio::time::timeout(timeout, extractor.extract(text.clone())).await {
                         Ok(Ok(candidates)) => Ok((text, candidates)),
-                        Ok(Err(failure)) => Err(wire_name(&failure)),
-                        Err(_) => Err(wire_name(&Failure::Timeout)),
+                        Ok(Err(failure)) => Err(failure),
+                        Err(_) => Err(Failure::Timeout),
                     };
                 message(result)
             },
-            move |_| message(Err(wire_name(&Failure::Unreachable))),
+            move |_| message(Err(Failure::Unreachable)),
         );
         let turn = self
             .turn
@@ -111,7 +107,7 @@ impl Core {
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(String, Candidates), String>,
+        result: Result<(String, Candidates), Failure>,
     ) {
         let log = self.log.clone();
         let Some(turn) = self.turn_of(generation, conn_id) else {
@@ -122,12 +118,15 @@ impl Core {
         }
         let checked = result.and_then(|(text, candidates)| match candidates.validate(&text) {
             Ok(()) => Ok((text, candidates)),
-            Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
+            Err(_) => Err(Failure::InvalidEvidence),
         });
         turn.approvals.intent = match checked {
             Ok((text, candidates)) => {
                 turn.approvals.consumed = coverage::spent_in(&candidates, &turn.approvals.spent);
                 Intent::Ready { text, candidates }
+            }
+            Err(failure @ Failure::OversizedRequest) => {
+                return self.refuse_unchecked(Unmade::Request, failure.into());
             }
             Err(reason) => {
                 // Only the reason code: never the owner's text or the model's reply.
@@ -158,9 +157,9 @@ impl Core {
         }
     }
 
-    /// Ask the local model what each site a held browser step waits for is about, once per
-    /// site, off the loop. Not while the owner's request is being read: both use the agent's
-    /// model, which answers one call at a time, so a naming would spend its short timeout
+    /// Ask the local model what each site a held browser step waits for is about, off the loop: once
+    /// per site, and once more after a failure. Not while the owner's request is being read: both use
+    /// the agent's model, which answers one call at a time, so a naming would spend its short timeout
     /// waiting.
     pub(super) fn start_naming(&mut self) {
         let Some(turn) = self.turn.as_ref() else {
@@ -169,69 +168,71 @@ impl Core {
         if matches!(turn.approvals.intent, Intent::Pending) {
             return;
         }
-        let wanted: Vec<PageQuery> = (turn.approvals.ops.iter())
-            .filter_map(|entry| entry.naming.clone())
+        let wanted: Vec<(PageQuery, Instant)> = (turn.approvals.ops.iter())
+            .filter_map(|entry| Some((entry.naming.clone()?, entry.deadline)))
             .collect();
         let timeout = self.config.settings.engine().page_subject.timeout;
-        for PageQuery { site, question } in wanted {
-            if !self.approvals.naming.insert(site.clone()) {
-                continue;
-            }
+        for (PageQuery { site, question }, deadline) in wanted {
+            let attempt = match self.approvals.naming.get(&site) {
+                None => 1,
+                Some(Naming { failed: None, .. }) => continue,
+                Some(Naming {
+                    attempt,
+                    failed: Some(failure),
+                }) => {
+                    if self.clock.now() + timeout > deadline {
+                        return self.refuse_unchecked(Unmade::PageInTime, (*failure).into());
+                    }
+                    attempt + 1
+                }
+            };
+            let naming = Naming {
+                attempt,
+                failed: None,
+            };
+            self.approvals.naming.insert(site.clone(), naming);
             let namer = self.approvals.page_namer.clone();
-            let answered = site.clone();
+            let answer = move |result| TaskMsg::PageSubject {
+                site,
+                attempt,
+                result,
+            };
+            let failed = answer.clone();
             self.spawn_task(
                 async move {
-                    let result = match tokio::time::timeout(timeout, namer.name(question)).await {
-                        Ok(Ok(subject)) => Ok(subject),
-                        Ok(Err(failure)) => Err(wire_name(&failure)),
-                        Err(_) => Err(wire_name(&Failure::Timeout)),
-                    };
-                    TaskMsg::PageSubject {
-                        site: answered,
-                        result,
-                    }
+                    let named = tokio::time::timeout(timeout, namer.name(question)).await;
+                    answer(named.unwrap_or(Err(Failure::Timeout)))
                 },
-                move |_| TaskMsg::PageSubject {
-                    site,
-                    result: Err(wire_name(&Failure::Unreachable)),
-                },
+                move |_| failed(Err(Failure::Unreachable)),
             );
         }
     }
 
-    /// The local model answered for `site`: a subject is kept for the life of the host process;
-    /// a failure is not, and the steps that waited go ahead with their page not established.
-    /// Only the reason code of a failure is logged, never the site, the address, the title or
-    /// the reply.
+    /// The local model answered for `site`, asked for the `attempt`th time. A subject, the unknown one
+    /// included, is kept for the life of the host process. After a failure it is asked once more, if a
+    /// step still waits for it; a second one refuses the step. Only the reason code of a failure is
+    /// logged, never the site, the address, the title or the reply.
     pub(in crate::engine) fn on_page_subject(
         &mut self,
         site: &str,
-        result: Result<String, String>,
+        attempt: u32,
+        result: Result<String, Failure>,
     ) {
+        let asked = self.approvals.naming.get(site);
+        if asked.is_none_or(|naming| naming.attempt != attempt || naming.failed.is_some()) {
+            return;
+        }
         self.approvals.naming.remove(site);
         let result = result.and_then(|subject| {
             (PERMISSIONS.vocabulary.subjects().contains(&subject))
                 .then_some(subject)
-                .ok_or_else(|| wire_name(&Failure::InvalidReply))
+                .ok_or(Failure::InvalidReply)
         });
         let subject = match result {
-            Ok(subject) => {
-                self.approvals
-                    .page_subjects
-                    .insert(site.to_owned(), subject.clone());
-                subject
-            }
-            Err(reason) => {
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "could not tell what a web page is about ({reason}); the step goes \
-                         ahead and is recorded as not established"
-                    ),
-                );
-                PERMISSIONS.vocabulary.unknown_category.clone()
-            }
+            Ok(subject) => subject,
+            Err(failure) => return self.page_not_named(site, attempt, failure),
         };
+        (self.approvals.page_subjects).insert(site.to_owned(), subject.clone());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -259,18 +260,49 @@ impl Core {
         }
     }
 
-    /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
-    /// if it fails, steps are decided by the decision table alone (see [`classifier`]).
+    fn page_not_named(&mut self, site: &str, attempt: u32, failure: Failure) {
+        self.log.info(
+            Component::Engine,
+            format!("could not tell what a web page is about ({failure})"),
+        );
+        let waits = self.turn.as_ref().is_some_and(|turn| {
+            (turn.approvals.ops.iter())
+                .filter_map(|entry| entry.naming.as_ref())
+                .any(|query| query.site == site)
+        });
+        if !waits {
+            return;
+        }
+        if attempt > 1 {
+            return self.refuse_unchecked(Unmade::Page, failure.into());
+        }
+        let failed = Naming {
+            attempt,
+            failed: Some(failure),
+        };
+        self.approvals.naming.insert(site.to_owned(), failed);
+        self.start_naming();
+    }
+
+    /// Load the classifier the engine was given, off the loop. Steps are held until it is ready, and
+    /// refused if it fails (see [`classifier`]).
     pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
         match source {
-            ClassifierSource::Absent => {
-                self.snap.classifier =
-                    ClassifierStatus::Unavailable(String::from("this host was started without it"));
-            }
             #[cfg(feature = "test-support")]
             ClassifierSource::Ready(scorer) => {
                 self.approvals.classifier = Some(Arc::clone(scorer));
                 self.snap.classifier = ClassifierStatus::Ready;
+            }
+            #[cfg(feature = "test-support")]
+            ClassifierSource::Starting(start) => {
+                let start = start.clone();
+                self.spawn_task(
+                    async move {
+                        let result = start.await.map(|scorer| (scorer, "scripted".to_owned()));
+                        TaskMsg::ClassifierStarted { result }
+                    },
+                    |panic| TaskMsg::ClassifierStarted { result: Err(panic) },
+                );
             }
             ClassifierSource::Packaged => {
                 let settings = self.config.settings.classifier().clone();
@@ -315,36 +347,37 @@ impl Core {
                 self.approvals.classifier = Some(scorer);
                 self.snap.classifier = ClassifierStatus::Ready;
             }
-            Err(reason) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!(
-                        "the local permission model is unavailable, so the decision table alone \
-                         decides: {reason}"
-                    ),
-                );
-                self.snap.classifier = ClassifierStatus::Unavailable(reason);
-            }
+            Err(reason) => self.classifier_failed(reason),
+        }
+        let held: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
+            (turn.approvals.ops.iter())
+                .map(|entry| entry.op.id().to_owned())
+                .collect()
+        });
+        for id in held {
+            self.start_scoring(&id, 1);
         }
     }
 
-    /// Score `op`'s projected inputs off the loop, if the classifier is ready. The operation
-    /// waits for the answer, the classifier's timeout or the end of its turn.
-    pub(super) fn start_scoring(
-        &mut self,
-        op: &Operation,
-        tool: &str,
-        generation: u64,
-    ) -> Option<AbortOnDrop> {
-        // Contract words only: never a path, an address, a page's subject or the owner's words.
-        let vector = match classifier::projection::project(op.facts()) {
-            Ok(vector) => vector,
-            Err(e) => {
+    fn classifier_failed(&mut self, reason: String) {
+        self.log.warn(
+            Component::Engine,
+            format!("the local permission model failed, so no step can run: {reason}"),
+        );
+        self.approvals.classifier = None;
+        self.snap.classifier = ClassifierStatus::Failed(reason);
+    }
+
+    /// `op`'s facts as the classifier takes them, or `None` when the contract has no words for them.
+    pub(super) fn classifier_inputs(&self, op: &Operation, tool: &str) -> Option<Vec<String>> {
+        let inputs = match classifier::projection::project(op.facts()) {
+            Ok(inputs) if !hook_set(&self.hooks.no_classifier_inputs) => inputs,
+            ended => {
+                let why = ended.err().map_or_default(|e| format!(": {e:#}"));
                 self.log.warn(
                     Component::Engine,
                     format!(
-                        "operation {} has no inputs for the local permission model, so the \
-                         decision table alone decides: {e:#}",
+                        "operation {} has no inputs for the local permission model{why}",
                         op.id()
                     ),
                 );
@@ -360,62 +393,101 @@ impl Core {
                 },
             );
         }
-        let scorer = self.approvals.classifier.clone()?;
-        let timeout = self.config.settings.classifier().timeout;
-        let operation = op.id().to_owned();
-        let failed = operation.clone();
-        let task = self.spawn_task(
-            async move {
-                let result = match tokio::time::timeout(timeout, scorer.score(vector)).await {
-                    Ok(result) => result,
-                    Err(_) => Err(String::from("no answer in time")),
-                };
-                TaskMsg::Classified {
-                    generation,
-                    operation,
-                    result,
-                }
-            },
-            move |panic| TaskMsg::Classified {
-                generation,
-                operation: failed,
-                result: Err(format!("scoring panicked: {panic}")),
-            },
-        );
-        Some(AbortOnDrop(task))
+        Some(inputs)
     }
 
-    /// The classifier answered for operation `id` of turn `generation`. An answer for another
-    /// turn, for an operation already decided or after its timeout is dropped. A failure leaves
-    /// the table's answer.
-    pub(in crate::engine) fn on_classified(
-        &mut self,
-        generation: u64,
-        id: &str,
-        result: Result<policy::Prediction, String>,
-    ) {
+    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. While
+    /// the classifier starts the step waits; if it failed the step is refused.
+    pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
+        // A step refused with the others is gone, and is not refused again.
+        let Some(entry) = turn.approvals.op(id) else {
+            return;
+        };
+        let scorer = match &self.snap.classifier {
+            ClassifierStatus::Starting => return,
+            ClassifierStatus::Ready => self.approvals.classifier.clone(),
+            ClassifierStatus::Failed(_) => None,
+        };
+        let Some(scorer) = scorer else {
+            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        };
+        let generation = turn.generation;
+        let inputs = entry.inputs.clone();
+        let timeout = self.config.settings.classifier().timeout;
+        let operation = id.to_owned();
+        let answer = move |result| {
+            TaskMsg::Classified(Classified {
+                generation,
+                operation,
+                attempt,
+                result,
+            })
+        };
+        let failed = answer.clone();
+        let task = self.spawn_task(
+            async move {
+                answer(
+                    match tokio::time::timeout(timeout, scorer.score(inputs)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(String::from("no answer in time")),
+                    },
+                )
+            },
+            move |panic| failed(Err(format!("scoring panicked: {panic}"))),
+        );
+        if let Some(entry) = (self.turn.as_mut()).and_then(|turn| turn.approvals.op_mut(id)) {
+            entry.score = Score::Asked {
+                attempt,
+                _scoring: AbortOnDrop(task),
+            };
+        }
+    }
+
+    /// The classifier answered. An answer for another turn or an earlier attempt, or for an operation
+    /// already decided, is dropped. A failure is asked once more, if that can end before the step's
+    /// deadline. A second one means the classifier does not work, and no step runs without it.
+    pub(in crate::engine) fn on_classified(&mut self, answer: Classified) {
+        let Classified {
+            generation,
+            operation: id,
+            attempt,
+            result,
+        } = answer;
+        let retry_ends = self.clock.now() + self.config.settings.classifier().timeout;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         if turn.generation != generation {
             return;
         }
-        let Some(entry) = turn.approvals.op_mut(id) else {
+        let Some(entry) = turn.approvals.op_mut(&id) else {
             return;
         };
-        if entry.scoring.take().is_none() || !matches!(entry.state, OpState::Held) {
+        if !matches!(entry.score, Score::Asked { attempt: asked, .. } if asked == attempt) {
             return;
         }
-        match result {
-            Ok(prediction) => entry.prediction = Some(prediction),
-            Err(reason) => self.log.info(
-                Component::Engine,
-                format!(
-                    "no answer from the local permission model for operation {id} ({reason}), \
-                     so the decision table alone decides"
-                ),
-            ),
+        let reason = match result {
+            Ok(prediction) => {
+                entry.score = Score::Known(prediction);
+                return self.decide_if_ready(&id);
+            }
+            Err(reason) => reason,
+        };
+        let in_time = retry_ends <= entry.deadline;
+        self.log.info(
+            Component::Engine,
+            format!("no answer from the local permission model for operation {id} ({reason})"),
+        );
+        if attempt > 1 {
+            self.classifier_failed(fill(&TEXT.unchecked.failed_twice, &[("reason", &reason)]));
+            self.refuse_unchecked(Unmade::Score, CLASSIFIER);
+        } else if in_time {
+            self.start_scoring(&id, attempt + 1);
+        } else {
+            self.refuse_unchecked(Unmade::ScoreInTime, CLASSIFIER);
         }
-        self.decide_if_ready(id);
     }
 }

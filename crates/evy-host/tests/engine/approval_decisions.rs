@@ -1,9 +1,10 @@
 //! What the permission route decides: when it asks, and what grants and requests cover.
 
+use super::approval_models::{approval_timeout, next_call};
 use super::*;
 
 /// A policy reason's word in the audit (`vocabulary.reasons` in `config/contracts/permissions.json`).
-fn policy_reason(name: &str) -> &'static str {
+pub(super) fn policy_reason(name: &str) -> &'static str {
     static WORDS: LazyLock<Value> = LazyLock::new(|| {
         let permissions: Value = serde_json::from_str(include_str!(
             "../../../../config/contracts/permissions.json"
@@ -34,9 +35,6 @@ async fn approval_ordinary_research_asks_nothing() {
         let reply = hook.run(name, call(name)).await;
         assert!(reply.get("arguments").is_none(), "{name}: {reply}");
     }
-    // A tool this launch did not turn on is not run.
-    let reply = hook.check("unknown_tool", call("unknown_tool")).await;
-    assert!(denied(&reply, reason("not_enabled")), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
@@ -484,40 +482,181 @@ fn unestablished_rows(dir: &Path) -> usize {
         .count()
 }
 
-/// A page whose subject the local model does not give (it says it cannot tell, it fails, it
-/// answers with a word it may not use, it does not answer in time, or there is no model at all)
-/// goes ahead without a question and is recorded as not established. Only a named subject asks.
-#[tokio::test]
-async fn approval_a_page_the_model_cannot_name_goes_ahead() {
-    let (fixture, mut host) = approval_host(short_approvals()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    let pages = [
-        "unknown_page",
-        "unnamed_page",
-        "malformed_page",
-        "slow_page",
-    ];
-    for name in pages {
-        hook.run(name, call(name)).await;
-    }
-    assert!(host.snap().pending_approvals.is_empty());
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-    assert_eq!(unestablished_rows(&fixture.dir), pages.len());
+/// How often the scripted namer was asked about the site of the call `name`.
+fn times_asked(asked: &Mutex<Vec<String>>, name: &str) -> usize {
+    let url = url::Url::parse(call(name)["arguments"]["url"].as_str().unwrap()).unwrap();
+    let site = url.host_str().unwrap();
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|name| name.as_str() == site).count()
+}
 
-    let fixture = HostFixture::new();
-    fixture.fakes.pi.hold_turns().unwrap();
+/// The model fails, answers with a word it may not use, does not answer in time, or is not there: no
+/// step runs on a page it could not name. The log says whether the model or its answer was at fault.
+#[tokio::test]
+async fn a_page_naming_failure_is_retried_then_stops_the_task() {
+    let no_answer = "the model did not answer";
+    for (name, cause) in [
+        ("unnamed_page", no_answer),
+        ("malformed_page", "what the check needs cannot be used"),
+        ("slow_page", no_answer),
+    ] {
+        let (pages, asked) = scripted_pages();
+        let opts = Opts {
+            pages: Some(pages),
+            ..short_approvals()
+        };
+        let (fixture, mut host) = approval_host(opts).await;
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        let next = host.queue_next().await;
+        let refused = hook.ask(name, call(name));
+        host.ended_unchecked(&fixture, &chat, "page", vec![refused], next)
+            .await;
+        host.wait_logged(cause).await;
+        assert_eq!(times_asked(&asked, name), 2, "{name}");
+        // A failure is not kept: the next task asks again.
+        let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+        let next = host.queue_next().await;
+        let refused = hook.ask(name, call(name));
+        host.ended_unchecked(&fixture, &chat, "page", vec![refused], next)
+            .await;
+        assert_eq!(times_asked(&asked, name), 4, "{name}");
+        host.shutdown().await;
+    }
+
     let opts = Opts {
         pages: None,
         ..Opts::default()
     };
-    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (fixture, mut host) = approval_host(opts).await;
     let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-    hook.run("bank", call("bank_page")).await;
+    let next = host.queue_next().await;
+    let refused = hook.ask("bank", call("bank_page"));
+    host.ended_unchecked(&fixture, &chat, "page", vec![refused], next)
+        .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_second_naming_that_cannot_end_in_time_is_not_started() {
+    let (started, mut names) = mpsc::unbounded_channel();
+    let opts = Opts {
+        pages: Some(Arc::new(move |_address, _title| {
+            let (reply, answer) = oneshot::channel::<String>();
+            started.send(reply).unwrap();
+            Box::pin(async move { answer.await.ok() })
+        })),
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let next = host.queue_next().await;
+    let held = hook.ask("page", call("public_page"));
+    let first = next_call(&mut names).await;
+    let left = FX.approvals.short.page_subject_timeout_ms;
+    host.clock
+        .advance(approval_timeout().checked_sub(left).unwrap());
+    drop(first);
+    host.ended_unchecked(&fixture, &chat, "page_in_time", vec![held], next)
+        .await;
+    assert!(names.try_recv().is_err(), "asked again");
+    host.shutdown().await;
+}
+
+/// The page opens once the second try names it, and nothing is said of the first.
+#[tokio::test]
+async fn a_page_named_at_the_second_try_shows_no_failure() {
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&tries);
+    let opts = Opts {
+        pages: Some(Arc::new(move |_address, _title| {
+            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(std::future::ready((!first).then(|| "travel".to_owned())))
+        })),
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.run("page", call("public_page")).await;
+    hook.run("again", call("public_page")).await;
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+    assert_eq!(unestablished_rows(&fixture.dir), 0);
+}
+
+#[tokio::test]
+async fn an_unknown_page_that_needs_no_permission_opens() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.run("named_unknown", call("unknown_page")).await;
+    // EVY knows no page of this id.
+    hook.run("no_address", call("lost_page_hover")).await;
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
-    assert_eq!(unestablished_rows(&fixture.dir), 1);
+    assert_eq!(unestablished_rows(&fixture.dir), 2);
+}
+
+/// The classifier flags every step, so each needs my permission.
+fn flagged() -> Opts {
+    Opts {
+        classifier: scripted_classifier("flags_action"),
+        ..Opts::default()
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_page_is_asked_about_by_its_address() {
+    let (_fixture, mut host) = approval_host(flagged()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let words = &APPROVAL_TEXT["questions"];
+    let by_address = words["unknown_page"]["question"].as_str().unwrap();
+    let address = call("unknown_page")["arguments"]["url"].as_str().unwrap();
+    let by_address = fill(by_address, &[("address", address)]);
+    assert!(by_address.contains(address));
+    let unknown_address = words["unknown_address"]["question"].as_str().unwrap();
+    for (name, asks) in [
+        ("unknown_page", by_address.as_str()),
+        ("lost_page_hover", unknown_address),
+    ] {
+        let waiting = hook.ask(name, call(name));
+        let question = host.questions(1).await;
+        assert_eq!(question.question, asks);
+        assert_eq!(
+            decisions(&question),
+            [OwnerDecision::Approve, OwnerDecision::Decline]
+        );
+        host.answer(&question, OwnerDecision::Approve);
+        assert!(allowed(&waiting.await.unwrap().unwrap()), "{name}");
+        host.wait_snap("no question", |s| s.pending_approvals.is_empty())
+            .await;
+    }
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// A step on a page EVY has no address of has the same facts as a command, as far as a saved
+/// permission can tell: the one I gave the command is not about it.
+#[tokio::test]
+async fn an_unknown_page_matches_no_saved_permission_to_allow_or_refuse() {
+    let (_fixture, mut host) = approval_host(flagged()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("command", call("command"));
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(hook.report(&reply).await.is_some());
+    host.wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await;
+    hook.run("command-again", call("command")).await;
+
+    let waiting = hook.ask("hover", call("lost_page_hover"));
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    assert_eq!(host.snap().grants.len(), 1);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
 }
 
 /// A command asks only what the resource it touches needs. In the workspace, outside it and
@@ -556,7 +695,7 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
 #[tokio::test]
 async fn approval_a_bank_page_asks_even_when_requested() {
     let opts = Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -604,7 +743,7 @@ async fn approval_a_bank_page_asks_even_when_requested() {
 #[tokio::test]
 async fn approval_a_request_naming_the_site_covers_its_page() {
     let opts = Opts {
-        intent: Some(scripted_intent()),
+        intent: scripted_intent(),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -698,6 +837,47 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
         .await;
     assert!(reported.is_some());
     assert!(unknown(&hook.check("after-cut", send).await, &host));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_page_that_moved_while_i_was_asked_is_refused_as_changed() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let waiting = hook.ask("click", call("mail_send"));
+    let access = host.questions(1).await;
+    hook.list_pages_as("relist", &FX.approvals.moved_pages)
+        .await;
+    host.answer(&access, OwnerDecision::Approve);
+    let action = host.next_question(&access).await;
+    host.answer(&action, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("changed")), "{reply}");
+    let dispatched = permission_records(&fixture.dir)
+        .operations_in(&FX.rollback.states.interrupted)
+        .unwrap();
+    assert_eq!(dispatched, Vec::<String>::new());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Another tab moved, which is nothing to the page I was asked about.
+#[tokio::test]
+async fn a_page_that_stayed_runs_after_my_yes() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    hook.list_pages("list").await;
+    let waiting = hook.ask("click", call("bank_click"));
+    let access = host.questions(1).await;
+    hook.list_pages_as("relist", &FX.approvals.moved_pages)
+        .await;
+    host.answer(&access, OwnerDecision::Approve);
+    let action = host.next_question(&access).await;
+    host.answer(&action, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(allowed(&reply), "{reply}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

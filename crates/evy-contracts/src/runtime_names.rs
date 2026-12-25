@@ -22,6 +22,17 @@ crate::wire_enum! {
     }
 }
 
+/// The model a runtime runs, as its profile names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelBinding {
+    pub provider: String,
+    pub model: String,
+    /// `None`: the profile names none, so the runtime uses its provider's.
+    pub address: Option<String>,
+    /// In tokens. `None`: the runtime works it out.
+    pub context: Option<u64>,
+}
+
 crate::wire_enum! {
     /// Something one runtime can do and another may not. How a runtime does what every one can is
     /// in [`StreamFacts`].

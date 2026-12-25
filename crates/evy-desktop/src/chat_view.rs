@@ -467,6 +467,7 @@ impl ChatView {
                 conversation_id,
                 error,
                 cancelled,
+                returned,
             } => {
                 let active = self.active.as_ref();
                 if active.is_some_and(|a| a.conversation_id == *conversation_id) {
@@ -474,6 +475,9 @@ impl ChatView {
                 } else {
                     // Refused before it started.
                     self.notice = Some(not_sent(error));
+                }
+                if let Some(text) = returned {
+                    self.put_back(text, window, cx);
                 }
                 self.rebuild_rows(cx);
             }

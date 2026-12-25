@@ -154,7 +154,7 @@ enum TaskMsg {
     Programs,
     Started {
         op: u64,
-        result: Result<StartedRuntime>,
+        result: Result<Box<StartedRuntime>>,
     },
     SwitchPrepared {
         op: u64,
@@ -169,8 +169,7 @@ enum TaskMsg {
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        /// An error is a failure's reason code only.
-        result: Result<(String, intent::Candidates), String>,
+        result: Result<(String, intent::Candidates), intent::Failure>,
     },
     /// Whether the message `message_id`, sent during the turn `generation`, is about its task.
     SteerRead {
@@ -179,22 +178,17 @@ enum TaskMsg {
         message_id: String,
         result: intent::steer::SteerReading,
     },
-    /// What the local model named a site's subject. An error is a failure's reason code only.
+    /// What the local model named a site's subject, asked for the `attempt`th time.
     PageSubject {
         site: String,
-        result: Result<String, String>,
+        attempt: u32,
+        result: Result<String, intent::Failure>,
     },
     /// The classifier loaded (with a line for the log) or why it could not.
     ClassifierStarted {
         result: Result<(Arc<dyn classifier::Score>, String), String>,
     },
-    /// The classifier's answer about operation `operation` of turn `generation`. An error is
-    /// the reason there is none, for the log only.
-    Classified {
-        generation: u64,
-        operation: String,
-        result: Result<policy::Prediction, String>,
-    },
+    Classified(approval::Classified),
     /// What the look `key` of a check of turn `generation` found on disk: `None` when it did not
     /// end within `tools.observe_wait`.
     Observed {
@@ -556,7 +550,7 @@ impl Core {
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs => self.on_programs(),
-            TaskMsg::Started { op, result } => self.on_started(op, result),
+            TaskMsg::Started { op, result } => self.on_started(op, result.map(|started| *started)),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),
             TaskMsg::Intent {
@@ -570,13 +564,13 @@ impl Core {
                 message_id,
                 result,
             } => self.on_steer_read(generation, conn_id, &message_id, result),
-            TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
-            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
-            TaskMsg::Classified {
-                generation,
-                operation,
+            TaskMsg::PageSubject {
+                site,
+                attempt,
                 result,
-            } => self.on_classified(generation, &operation, result),
+            } => self.on_page_subject(&site, attempt, result),
+            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
+            TaskMsg::Classified(answer) => self.on_classified(answer),
             TaskMsg::Observed {
                 generation,
                 key,

@@ -41,6 +41,8 @@ impl Window {
             opened(store);
             let model = Arc::new(NoopModelManager::new());
             EngineParts::new(fakes.adapters(), model, SyncConfig::disabled())
+                .with_intent_script(neutral_intent())
+                .with_classifier_script(scripts::same_prediction("clears"))
                 .with_page_script(scripted_pages().0)
         });
         Window {

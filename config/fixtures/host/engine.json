@@ -298,6 +298,13 @@
           "uid": "2_3"
         }
       },
+      "lost_page_hover": {
+        "tool": "mcp__chrome_devtools__hover",
+        "arguments": {
+          "pageId": 9,
+          "uid": "9_1"
+        }
+      },
       "taxly_page": {
         "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
@@ -484,6 +491,14 @@
       "structuredContent": {
         "pages": [
           { "id": 1, "url": "https://mail.example.test/inbox", "title": "Inbox", "selected": true },
+          { "id": 2, "url": "https://northbank.example.test/accounts", "title": "Northbank - Accounts", "selected": false }
+        ]
+      }
+    },
+    "moved_pages": {
+      "structuredContent": {
+        "pages": [
+          { "id": 1, "url": "https://pay.example.test/checkout", "title": "Pay", "selected": true },
           { "id": 2, "url": "https://northbank.example.test/accounts", "title": "Northbank - Accounts", "selected": false }
         ]
       }

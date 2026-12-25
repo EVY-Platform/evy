@@ -93,7 +93,7 @@ async fn finish_write(
                         assert!(host.snapshot.borrow().pending_approvals.is_empty());
                         return Finished { runtime: kind, conversation: conversation_id, turn: turn_id, activity, text, failure: None };
                     }
-                    Event::TurnFailed { conversation_id, error, cancelled } => {
+                    Event::TurnFailed { conversation_id, error, cancelled, .. } => {
                         let (chat, turn) = started.expect("failure before turn");
                         assert_eq!(conversation_id, chat);
                         assert!(!cancelled);

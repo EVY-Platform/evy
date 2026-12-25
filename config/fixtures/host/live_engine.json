@@ -4,5 +4,8 @@
   "records_limit": 10,
   "recall_max_ms": 60000,
   "hermes_gateway": "gateway run",
-  "hermes_acp": "-p evy acp"
+  "hermes_acp": "-p evy acp",
+  "hermes_profile": "runtimes/hermes/data/profiles/evy",
+  "finished_call": "completed",
+  "env_of_mine": "# mine\nMINE_OF_THE_OWNER=1\n"
 }

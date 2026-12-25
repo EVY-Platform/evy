@@ -1,0 +1,850 @@
+[
+  {
+    "name": "no file",
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    }
+  },
+  {
+    "name": "an untouched file",
+    "mine": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    }
+  },
+  {
+    "name": "my value outside the managed ones",
+    "mine": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "mine"
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "mine"
+    }
+  },
+  {
+    "name": "a key only I have",
+    "mine": {
+      "approvals": {
+        "mode": "manual",
+        "mine": 1
+      },
+      "extra": "evy's default",
+      "also": [
+        1,
+        {
+          "a": null
+        }
+      ]
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual",
+        "mine": 1
+      },
+      "extra": "evy's default",
+      "also": [
+        1,
+        {
+          "a": null
+        }
+      ]
+    }
+  },
+  {
+    "name": "a key I removed that is neither managed nor required",
+    "mine": {
+      "approvals": {
+        "mode": "manual"
+      }
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual"
+      }
+    }
+  },
+  {
+    "name": "a required key I removed",
+    "mine": {
+      "model": {
+        "default": "mine"
+      }
+    },
+    "evys": {
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "model.default",
+        "model.context"
+      ]
+    },
+    "expected": {
+      "model": {
+        "default": "mine",
+        "context": 2
+      }
+    }
+  },
+  {
+    "name": "a required key whose parent I removed",
+    "mine": {
+      "a": 1
+    },
+    "evys": {
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "model.default",
+        "model.context"
+      ]
+    },
+    "expected": {
+      "a": 1,
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    }
+  },
+  {
+    "name": "a required key I changed",
+    "mine": {
+      "model": {
+        "default": "mine",
+        "context": 9
+      }
+    },
+    "evys": {
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "model.default",
+        "model.context"
+      ]
+    },
+    "expected": {
+      "model": {
+        "default": "mine",
+        "context": 9
+      }
+    }
+  },
+  {
+    "name": "an explicit null at a required path",
+    "mine": {
+      "model": {
+        "default": null,
+        "context": 9
+      }
+    },
+    "evys": {
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "model.default",
+        "model.context"
+      ]
+    },
+    "expected": {
+      "model": {
+        "default": null,
+        "context": 9
+      }
+    }
+  },
+  {
+    "name": "a value of mine where the parent of a required key belongs",
+    "mine": {
+      "model": "mine"
+    },
+    "evys": {
+      "model": {
+        "default": "evys",
+        "context": 2
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "model.default",
+        "model.context"
+      ]
+    },
+    "expected": {
+      "model": "mine"
+    }
+  },
+  {
+    "name": "a managed value I changed",
+    "mine": {
+      "approvals": {
+        "mode": "off",
+        "timeout": 7
+      }
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual",
+        "timeout": 7
+      }
+    }
+  },
+  {
+    "name": "a managed value whose parent I deleted",
+    "mine": {
+      "a": 1
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "a": 1,
+      "approvals": {
+        "mode": "manual"
+      }
+    }
+  },
+  {
+    "name": "a managed value whose parent I turned into a string",
+    "mine": {
+      "approvals": "off",
+      "a": 1
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "a": 1
+    }
+  },
+  {
+    "name": "a required key beside a managed value, whose parent I turned into a string",
+    "mine": {
+      "approvals": "off",
+      "a": 1
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300,
+        "extra": "evy's default"
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": [
+        "approvals.timeout"
+      ]
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300
+      },
+      "a": 1
+    }
+  },
+  {
+    "name": "a server I added beside EVY's",
+    "mine": {
+      "servers": {
+        "mine": {
+          "url": "m"
+        },
+        "evy": {
+          "url": "old",
+          "mine": 1
+        }
+      }
+    },
+    "evys": {
+      "servers": {
+        "evy": {
+          "url": "new"
+        }
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "servers.*",
+          "launches": "some",
+          "entries": [
+            "evy",
+            "browser"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "servers": {
+        "mine": {
+          "url": "m"
+        },
+        "evy": {
+          "url": "new"
+        }
+      }
+    }
+  },
+  {
+    "name": "a server of EVY's that this launch does not have",
+    "mine": {
+      "servers": {
+        "browser": {
+          "command": "b"
+        },
+        "evy": {
+          "url": "old"
+        },
+        "mine": {
+          "url": "m"
+        }
+      }
+    },
+    "evys": {
+      "servers": {
+        "evy": {
+          "url": "new"
+        }
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "servers.*",
+          "launches": "some",
+          "entries": [
+            "evy",
+            "browser"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "servers": {
+        "evy": {
+          "url": "new"
+        },
+        "mine": {
+          "url": "m"
+        }
+      }
+    }
+  },
+  {
+    "name": "an extension I added beside the hook of another data folder",
+    "mine": {
+      "extensions": [
+        "!x/**",
+        "/old/hooks/evy-hook.ts",
+        "/mine/other.ts"
+      ]
+    },
+    "evys": {
+      "extensions": [
+        "!x/**",
+        "/new/hooks/evy-hook.ts"
+      ]
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "extensions",
+          "launches": "all",
+          "entries": [
+            "!x/**",
+            "*/hooks/evy-hook.ts"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "extensions": [
+        "!x/**",
+        "/mine/other.ts",
+        "/new/hooks/evy-hook.ts"
+      ]
+    }
+  },
+  {
+    "name": "a toolset of a group that was turned off beside one I added",
+    "mine": {
+      "toolsets": {
+        "acp": [
+          "terminal",
+          "web",
+          "evy",
+          "file"
+        ]
+      }
+    },
+    "evys": {
+      "toolsets": {
+        "acp": [
+          "file",
+          "evy"
+        ]
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "toolsets.acp",
+          "launches": "all",
+          "entries": [
+            "file",
+            "terminal",
+            "evy"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "toolsets": {
+        "acp": [
+          "web",
+          "evy",
+          "file"
+        ]
+      }
+    }
+  },
+  {
+    "name": "a list managed by entries that I turned into a string",
+    "mine": {
+      "toolsets": {
+        "acp": "web"
+      }
+    },
+    "evys": {
+      "toolsets": {
+        "acp": [
+          "file",
+          "evy"
+        ]
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "toolsets.acp",
+          "launches": "all",
+          "entries": [
+            "file",
+            "terminal",
+            "evy"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "toolsets": {
+        "acp": [
+          "file",
+          "evy"
+        ]
+      }
+    }
+  },
+  {
+    "name": "a list managed whole that I changed",
+    "mine": {
+      "allowlist": [
+        "rm -rf"
+      ]
+    },
+    "evys": {
+      "allowlist": []
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "allowlist",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "allowlist": []
+    }
+  },
+  {
+    "name": "a managed path absent from EVY's copy, with the order of my keys kept",
+    "mine": {
+      "z": 1,
+      "prefix": "old",
+      "y": 2,
+      "b": 3,
+      "a": 4
+    },
+    "evys": {
+      "a": 0
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "prefix",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "z": 1,
+      "y": 2,
+      "b": 3,
+      "a": 4
+    }
+  },
+  {
+    "name": "the order of my keys around a value EVY sets",
+    "mine": {
+      "z": 1,
+      "approvals": {
+        "timeout": 7,
+        "mode": "off",
+        "b": 1
+      },
+      "a": 4
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual"
+      },
+      "extra": "evy's default"
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": []
+    },
+    "expected": {
+      "z": 1,
+      "approvals": {
+        "timeout": 7,
+        "mode": "manual",
+        "b": 1
+      },
+      "a": 4
+    }
+  },
+  {
+    "name": "the lines of an environment that are not EVY's",
+    "mine": "# mine\n\nKEY=\"a b\"\nMY_URL=1\nURLS=2\nURL",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "# mine\n\nKEY=\"a b\"\nMY_URL=1\nURLS=2\nURL\nURL=new\nAUTH=Bearer new\n"
+  },
+  {
+    "name": "EVY's lines of the last start, in their place",
+    "mine": "A=1\nURL=old\nB=2\nAUTH=Bearer old\nC=3",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "A=1\nURL=new\nB=2\nAUTH=Bearer new\nC=3"
+  },
+  {
+    "name": "lines that name a value of EVY's and do not set it, before a last line that does",
+    "mine": "# URL=old\n#AUTH=old\nMINE=URL=1 # AUTH=2\nQUOTED='AUTH=3'\nexportURL=4\nURL=old",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "# URL=old\n#AUTH=old\nMINE=URL=1 # AUTH=2\nQUOTED='AUTH=3'\nexportURL=4\nURL=new\nAUTH=Bearer new\n"
+  },
+  {
+    "name": "a second line for a name of EVY's, which Hermes would read",
+    "mine": "URL=old\nexport URL=mine\n 'URL' = mine\nexport AUTH=mine",
+    "evys": "URL=new\nAUTH=Bearer new\n",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "URL=new\nAUTH=Bearer new\n"
+  },
+  {
+    "name": "an environment with none of EVY's lines this launch",
+    "mine": "A=1\nURL=old\nAUTH=Bearer old\n",
+    "evys": "",
+    "rules": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "URL",
+          "launches": "some"
+        },
+        {
+          "path": "AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    },
+    "expected": "A=1\n"
+  }
+]

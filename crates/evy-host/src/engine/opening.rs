@@ -35,14 +35,13 @@ use crate::api::{
     StoreName,
 };
 use crate::channel;
-use crate::config::{Component, HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
+use crate::config::{HostConfig, InUse, NoHomeFolder, host_id as host_id_of};
 use crate::deps;
 use crate::fresh::now_ms;
 use crate::host_rank::{self, HostRankSample};
 use crate::log::LogSink;
 #[cfg(feature = "test-support")]
 use crate::runtime::RuntimeAdapter;
-use crate::runtime::profiles;
 use crate::store::{Store, settings_keys};
 use crate::tools::ToolServer;
 
@@ -444,27 +443,6 @@ fn choose_runtime(
     Ok(chosen)
 }
 
-/// Records each runtime's model identity. A change marks its cached sessions dirty, so its chats
-/// are imported again.
-fn reconcile_identities(store: &Store, config: &HostConfig, log: &LogSink) -> Result<()> {
-    for kind in RuntimeKind::ALL {
-        let current = profiles::identity(kind, config.settings.model());
-        let invalidated = store
-            .reconcile_runtime_identity(kind, &profiles::identity_key(kind), &current.digest(kind))
-            .with_context(|| format!("recording the {kind} model identity"))?;
-        if invalidated {
-            log.info(
-                Component::Engine,
-                format!(
-                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
-                    current.model, current.provider
-                ),
-            );
-        }
-    }
-    Ok(())
-}
-
 /// The two halves of the start, one after the other.
 fn start_inner<T>(
     config: HostConfig,
@@ -549,13 +527,13 @@ fn open<T>(
             .context("starting the host tool server")
             .map_err(&host)?;
     let (parts, extra) = make_parts(&config, &tool_server, &store).map_err(&host)?;
+    let clock = parts.clock.clone();
+    tool_server.keep_time(move || clock.now());
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             return Err(host(anyhow!("no adapter for {kind}")));
         }
     }
-
-    reconcile_identities(&store, &config, &log).map_err(&chats)?;
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =

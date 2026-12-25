@@ -1,0 +1,188 @@
+{
+  "pi": {
+    "models": {
+      "format": "json",
+      "private": false,
+      "managed": [],
+      "required": [
+        "providers.ollama",
+        "providers.ollama.baseUrl",
+        "providers.ollama.apiKey",
+        "providers.ollama.models"
+      ],
+      "model": [
+        {
+          "path": "providers.ollama.baseUrl",
+          "launches": "all"
+        },
+        {
+          "path": "providers.ollama.models",
+          "launches": "all",
+          "by": "id",
+          "entries": [
+            "contextWindow"
+          ]
+        }
+      ]
+    },
+    "settings": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "defaultTools",
+          "launches": "all",
+          "entries": [
+            "read",
+            "write",
+            "edit",
+            "bash"
+          ]
+        },
+        {
+          "path": "extensions",
+          "launches": "all",
+          "entries": [
+            "-builtin:llama.cpp",
+            "-builtin:codemode",
+            "-builtin:tool-search",
+            "!extensions/**",
+            "*/hooks/evy-hook.ts"
+          ]
+        },
+        {
+          "path": "shellCommandPrefix",
+          "launches": "some"
+        }
+      ],
+      "required": [
+        "defaultProvider",
+        "defaultModel",
+        "compaction.reserveTokens",
+        "compaction.keepRecentTokens"
+      ],
+      "model": [
+        {
+          "path": "defaultProvider",
+          "launches": "all"
+        },
+        {
+          "path": "defaultModel",
+          "launches": "all"
+        }
+      ]
+    },
+    "mcp": {
+      "format": "json",
+      "private": true,
+      "managed": [
+        {
+          "path": "mcpServers.*",
+          "launches": "some",
+          "entries": [
+            "evy-schedule",
+            "chrome-devtools"
+          ]
+        }
+      ],
+      "required": []
+    },
+    "system_prompt": {
+      "format": "text",
+      "private": false,
+      "managed": [],
+      "required": []
+    }
+  },
+  "hermes": {
+    "config": {
+      "format": "yaml",
+      "private": true,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        },
+        {
+          "path": "command_allowlist",
+          "launches": "all"
+        },
+        {
+          "path": "plugins.enabled",
+          "launches": "all",
+          "entries": [
+            "evy"
+          ]
+        },
+        {
+          "path": "plugins.hook_callback_timeout",
+          "launches": "all"
+        },
+        {
+          "path": "platform_toolsets.acp",
+          "launches": "all",
+          "entries": [
+            "file",
+            "terminal",
+            "evy-schedule",
+            "chrome-devtools"
+          ]
+        },
+        {
+          "path": "mcp_servers.*",
+          "launches": "some",
+          "entries": [
+            "evy-schedule",
+            "chrome-devtools"
+          ]
+        }
+      ],
+      "required": [
+        "model.provider",
+        "model.default",
+        "model.base_url",
+        "model.context_length",
+        "model.ollama_num_ctx",
+        "approvals.timeout",
+        "terminal.home_mode"
+      ],
+      "model": [
+        {
+          "path": "model.provider",
+          "launches": "all"
+        },
+        {
+          "path": "model.default",
+          "launches": "all"
+        },
+        {
+          "path": "model.base_url",
+          "launches": "all"
+        },
+        {
+          "path": "model.context_length",
+          "launches": "all"
+        },
+        {
+          "path": "model.ollama_num_ctx",
+          "launches": "all"
+        }
+      ]
+    },
+    "env": {
+      "format": "env",
+      "private": true,
+      "managed": [
+        {
+          "path": "EVY_TOOLS_URL",
+          "launches": "some"
+        },
+        {
+          "path": "EVY_TOOLS_AUTH",
+          "launches": "some"
+        }
+      ],
+      "required": []
+    }
+  }
+}

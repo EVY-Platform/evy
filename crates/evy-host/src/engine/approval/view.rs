@@ -8,7 +8,7 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
-use crate::engine::facts::Shown;
+use crate::engine::facts::{self, Shown, asked_address};
 use crate::engine::grants::approval_kind;
 use crate::engine::policy::table::{Kind, Risk};
 use crate::engine::policy::{Check, Operation};
@@ -51,6 +51,7 @@ pub(super) struct Asked {
 /// facts shown beside it.
 fn wording(
     op: &Operation,
+    tool: &str,
     shown: &Shown,
     check: &Check,
 ) -> (
@@ -68,7 +69,26 @@ fn wording(
         label: label.to_owned(),
         value,
     };
+    if facts::unknown_page(op) {
+        let Shown::Page { site, url } = shown else {
+            return (&text.questions.unknown_address, Vec::new(), Vec::new());
+        };
+        let address = url::Url::parse(url).map_or_else(|_| site.clone(), |u| asked_address(&u));
+        return (
+            &text.questions.unknown_page,
+            vec![("address", address)],
+            vec![
+                fact(&labels.site, site.clone()),
+                fact(&labels.page, url.clone()),
+            ],
+        );
+    }
     match (shown, check.kind) {
+        (Shown::Tool, _) => {
+            let runtime = op.runtime().display_name().to_owned();
+            let named = vec![("runtime", runtime), ("tool", tool.to_owned())];
+            (&text.questions.unknown_tool, named, Vec::new())
+        }
         // A page names its subject and its site; the step itself is in the details.
         (Shown::Page { site, url }, kind) => (
             match kind {
@@ -125,7 +145,7 @@ pub(super) fn check_view(
     check: &Check,
 ) -> ApprovalView {
     let text = &*TEXT;
-    let (template, values, effect) = wording(op, shown, check);
+    let (template, values, effect) = wording(op, tool, shown, check);
     let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let arguments = format!("{:#}", op.parameters());
     let header = fill(
@@ -133,7 +153,8 @@ pub(super) fn check_view(
         &[("runtime", op.runtime().display_name()), ("tool", tool)],
     );
     let (details, clipped) = clip(&format!("{header}\n{arguments}"), asked.details_budget);
-    let remember = check.remember && !clipped;
+    let remembers = (template.remembers.as_ref()).filter(|_| check.remember && !clipped);
+    let remember = remembers.is_some();
     let mut explanation = fill(&template.explanation, &values);
     if remember {
         explanation = format!("{explanation} {}", text.remember_explanation);
@@ -166,7 +187,7 @@ pub(super) fn check_view(
         kind: approval_kind(check.kind),
         risk: approval_risk(check.risk),
         category: check.category.as_str().to_owned(),
-        remembers: remember.then(|| fill(&template.remembers, &values)),
+        remembers: remembers.map(|saved| fill(saved, &values)),
         question: fill(&template.question, &values),
         explanation,
         effect,

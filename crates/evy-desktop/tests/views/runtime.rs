@@ -1,11 +1,11 @@
 //! What the window says and offers for the engine's state: runtime switches, readiness, the
 //! classifier and missed runs.
 
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use evy_desktop::app_view::AppView;
 use evy_host::api::{
-    ClassifierStatus, Command, MissedSchedule, ModelState, PromptRefusal, RuntimeState,
+    ClassifierStatus, Command, MissedSchedule, ModelState, OtherModel, PromptRefusal, RuntimeState,
     SwitchStatus, SwitchStep,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -87,6 +87,48 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
 }
 
 #[gpui::test]
+fn a_different_agent_model_is_shown(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let evys = ModelBinding {
+        provider: "ollama".into(),
+        model: "gemma3:4b".into(),
+        address: Some("here".into()),
+        context: Some(65_536),
+    };
+    let another = ModelBinding {
+        model: "qwen3:8b".into(),
+        address: Some("there".into()),
+        ..evys.clone()
+    };
+    let shorter = ModelBinding {
+        context: Some(32_768),
+        ..evys.clone()
+    };
+    for (runtime, agents, says) in [
+        (
+            RuntimeKind::Hermes,
+            another,
+            "Hermes' profile uses qwen3:8b at there. EVY's settings say gemma3:4b at here",
+        ),
+        (
+            RuntimeKind::Pi,
+            shorter,
+            "Pi's profile uses gemma3:4b at here with 32,768 tokens. \
+             EVY's settings say gemma3:4b with 65,536 tokens",
+        ),
+    ] {
+        let evys = evys.clone();
+        fx.set_snapshot(|s| {
+            s.runtime.kind = runtime;
+            s.runtime.other_model = Some(OtherModel { agents, evys });
+        });
+        cx.run_until_parked();
+        let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
+        assert_eq!(status.as_ref(), format!("Ready · {says}"));
+    }
+}
+
+#[gpui::test]
 fn the_status_line_says_what_an_ollama_install_does(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     fx.set_snapshot(|s| {
@@ -103,7 +145,7 @@ fn the_status_line_says_what_an_ollama_install_does(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut TestAppContext) {
+fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
@@ -111,14 +153,13 @@ fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut Test
     };
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
-    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Unavailable("no library".into()));
+    let why = "the step checker’s library is missing. Run `fetch` and start EVY again.";
+    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Failed(why.into()));
     cx.run_until_parked();
-    let text = status(&app, cx);
     assert_eq!(
-        text,
-        format!("Ready · {model} · EVY is checking each step with its rules alone")
+        status(&app, cx),
+        format!("EVY can’t check steps, so no task can use a tool: {why}")
     );
-    assert!(!text.contains("library"), "{text}");
     fx.set_snapshot(|s| s.classifier = ClassifierStatus::Ready);
     cx.run_until_parked();
     assert_eq!(status(&app, cx), format!("Ready · {model}"));

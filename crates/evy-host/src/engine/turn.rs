@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use anyhow::{Context, Result};
 use evy_contracts::record::{
-    ConversationBody, SteeringMessage, ToolActivity, TurnBody, title_from_prompt,
+    ConversationBody, SteeringMessage, ToolActivity, TurnBody, said, title_from_prompt,
 };
 use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind};
 
@@ -49,6 +49,8 @@ pub(super) struct Turn {
     /// The title a new conversation gets from this turn's prompt.
     pub title: String,
     pub runtime: RuntimeKind,
+    /// The model its agent runs.
+    pub model: String,
     pub started_at_ms: i64,
     /// Ordered canonical turn IDs at admission.
     pub base: Vec<String>,
@@ -95,6 +97,18 @@ impl Turn {
             reply_bytes: self.reply.len(),
             tool_calls: self.tool_activity.len(),
         }
+    }
+
+    /// All I asked for in this turn so far.
+    pub(super) fn said(&self) -> String {
+        said(&self.user_text, &self.steering.taken)
+    }
+
+    /// [`said`](Self::said), had the message `text` joined the turn.
+    pub(super) fn said_with(&self, text: &str) -> String {
+        let mut taken = self.steering.taken.clone();
+        taken.push(self.steering_message(text.to_owned()));
+        said(&self.user_text, &taken)
     }
 
     /// The chat this turn belongs to, as it is saved if this turn is the first to write there.
@@ -395,6 +409,9 @@ impl Core {
             title: title_from_prompt(&text, self.config.settings.engine().limits.title_chars),
             user_text: text,
             runtime: self.kind,
+            model: (self.launched.as_ref())
+                .and_then(|launched| launched.model.clone())
+                .expect("admission checked Running"),
             started_at_ms: self.clock.now_ms(),
             base,
             cancelling: false,
@@ -696,7 +713,7 @@ impl Core {
             conversation_id: turn.conversation_id.clone(),
             parent_turn_id: turn.base.last().cloned(),
             runtime: turn.runtime,
-            model: self.snap.model.model.clone(),
+            model: turn.model.clone(),
             user_text: turn.user_text.clone(),
             assistant_text: turn.reply.clone(),
             started_at_ms: turn.started_at_ms,
@@ -846,6 +863,7 @@ impl Core {
                     conversation_id,
                     error,
                     cancelled,
+                    returned: turn.approvals.returned,
                 });
             }
         }

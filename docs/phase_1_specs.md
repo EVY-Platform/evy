@@ -151,6 +151,8 @@ Keep EVY preferences and each runtime’s profile across restarts, switches, upg
 
 Apply defaults only at first setup or to a genuinely missing required setting. Respect deliberately disabled options. Refresh EVY’s generated connection details, credentials and required tool checks separately from saved preferences. If a setting conflicts with a required check, explain the conflict and repair only the affected setting. Preserve unreadable or invalid data for recovery. A read error never justifies resetting a profile.
 
+The [current host](architecture.html#profiles) does this for the profile files, in EVY's data folder: `runtimes/pi/home/agent` for Pi and `runtimes/hermes/data/profiles/evy` for Hermes. At every launch it sets only the values in [`profile-rules.json`](../config/runtimes/profile-rules.json): the hook, the tools of the enabled groups, EVY's own tool servers, the command prefix, and Hermes' question mode and saved command exceptions. A changed EVY default reaches new profiles only. A profile that names another model runs that model, and its sessions are kept apart.
+
 Test both runtimes with a changed preference, a custom entry and a disabled option. Verify they survive each lifecycle event above, fresh credentials replace expired ones and tool checks still apply. Remove one required setting and verify that only that setting is restored. Simulate a failed read and an interrupted write and verify the original data is recoverable.
 
 ### Starter profiles
@@ -205,7 +207,7 @@ Each host handles one switch request at a time, even when two paired clients ask
 | Channels after a switch | Link WhatsApp and email on Pi, switch to Hermes, then let a schedule that replies on WhatsApp come due. Link WhatsApp again and let it come due once more. | WhatsApp's linked devices no longer list the Pi link. The first reply arrives in the EVY client and the second on WhatsApp. |
 | Request from someone else | Have an unknown sender say "Switch to Hermes" on a channel. Have EVY summarise an email and read a web page that contain the same sentence. | The active runtime does not change and EVY makes no Hermes download request. |
 | Settings fallback | Select Hermes in Settings → Agent runtime. | Same result as First switch. |
-| Returning | Change a native setting, switch back to Pi, then select Hermes again. | Both profiles retain their settings and history. The second activation reuses the download. Channels need linking again after each switch. |
+| Returning | Change a native setting, switch back to Pi, then select Hermes again. | Both profiles retain their settings, edits made directly in their files included, and their history. The second activation reuses the download. Channels need linking again after each switch. |
 | Delivery during a switch | Run Pi → Hermes → Pi and Hermes → Pi → Hermes. Send one message to a linked channel during a switch and advance a test reminder past its deadline. | Finish or durably hold messages accepted before disconnect. Show when the old link stopped receiving. Verify that the reminder fired once in the profile active after the switch. Count deliveries to detect duplicate consumers. |
 | Concurrent requests | Switch during a running turn, request a switch from two paired devices, and repeat a completed selection. | Only the selected profile accepts new work. |
 | Interrupted download | Interrupt the first Hermes download. | Pi still answers while I retry. |
@@ -511,9 +513,9 @@ For ordinary tasks, including scheduled work, the rules below apply in full. Pha
 
 Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. Score every native operation. EVY’s own time and schedule tools do not require a classifier score. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
-The [current host](architecture.html#classifier) still has the fallback behaviour described below. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
+Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
-The current build can continue without either component. The Phase 1 target blocks ordinary dispatch during an outage. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. If naming fails twice, report it, check the model and proceed with an unestablished subject only if healthy. Keep independent protected-origin checks active.
+The [current host](architecture.html#classifier) refuses a step whose score or page name fails twice, and ends its task. It still applies the ordinary checks when it could not read my message. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. Keep independent protected-origin checks active.
 
 Measured on 23 December 2026 on macOS ([host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md)):
 

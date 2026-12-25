@@ -1,7 +1,7 @@
 //! The chat's header: title, status line, runtime switcher and the panel toggles.
 
-use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{ClassifierStatus, Command, ModelState, RuntimeState, SwitchStep};
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
+use evy_host::api::{ClassifierStatus, Command, ModelState, OtherModel, RuntimeState, SwitchStep};
 use gpui::{
     App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -14,6 +14,7 @@ use super::notices::debug_hint;
 use super::{ChatView, EngineLink};
 use crate::actions::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
+use crate::format::thousands;
 use crate::settings::ThemeSettings;
 
 impl ChatView {
@@ -52,12 +53,16 @@ impl ChatView {
             RuntimeState::Starting => format!("Starting {runtime}…"),
             RuntimeState::Ready | RuntimeState::Busy => match &s.model.state {
                 ModelState::Ready | ModelState::Checking => {
+                    let model = match &s.runtime.other_model {
+                        Some(other) => other_model(runtime, other),
+                        None => s.model.model.clone(),
+                    };
                     if s.active_turn.as_ref().is_some_and(|turn| turn.scheduled) {
-                        format!("Running scheduled prompt · {}", s.model.model)
+                        format!("Running scheduled prompt · {model}")
                     } else if matches!(s.runtime.state, RuntimeState::Busy) {
-                        format!("Replying · {}", s.model.model)
+                        format!("Replying · {model}")
                     } else {
-                        format!("Ready · {}", s.model.model)
+                        format!("Ready · {model}")
                     }
                 }
                 ModelState::Installing { step } => format!("Installing Ollama · {step}"),
@@ -78,23 +83,9 @@ impl ChatView {
             RuntimeState::Draining => "Finishing the current reply…".into(),
             RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
         };
-        // Until EVY can read what I ask for, my words cannot spare me a question.
-        let text = match &s.runtime.state {
-            RuntimeState::Ready | RuntimeState::Busy if !s.model.reads_requests() => {
-                if s.model.local {
-                    format!("{text} · EVY may ask me more often until the model is ready")
-                } else {
-                    format!(
-                        "{text} · EVY may ask me more often while the model is on another computer"
-                    )
-                }
-            }
-            _ => text,
-        };
-        // EVY's own second look at each step could not start: its rules decide alone.
         let text = match (&s.runtime.state, &s.classifier) {
-            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Unavailable(_)) => {
-                format!("{text} · EVY is checking each step with its rules alone")
+            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Failed(reason)) => {
+                format!("EVY can’t check steps, so no task can use a tool: {reason}")
             }
             _ => text,
         };
@@ -118,6 +109,11 @@ impl ChatView {
             None => {}
         }
         match &s.runtime.state {
+            RuntimeState::Ready | RuntimeState::Busy
+                if matches!(s.classifier, ClassifierStatus::Failed(_)) =>
+            {
+                t.palette.red
+            }
             RuntimeState::Ready => match s.model.state {
                 ModelState::Failed(_) => t.palette.red,
                 ModelState::Ready | ModelState::Checking => t.palette.green,
@@ -265,6 +261,33 @@ impl ChatView {
                 |_, window, cx| window.dispatch_action(Box::new(ToggleDebugPanel), cx),
             ))
     }
+}
+
+/// Says which model the agent's profile names when EVY's settings name another. Each side has its
+/// provider and context only where they differ.
+fn other_model(runtime: RuntimeKind, other: &OtherModel) -> String {
+    let OtherModel { agents, evys } = other;
+    let named = |own: &ModelBinding, shows_address: bool| {
+        let provider = (agents.provider != evys.provider).then(|| format!(" of {}", own.provider));
+        let address = own.address.as_ref().filter(|_| shows_address);
+        let context = own.context.filter(|_| agents.context != evys.context);
+        [
+            Some(own.model.clone()),
+            provider,
+            address.map(|address| format!(" at {address}")),
+            context.map(|tokens| format!(" with {} tokens", thousands(tokens))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<String>()
+    };
+    let name = runtime.display_name();
+    let s = if name.ends_with('s') { "" } else { "s" };
+    format!(
+        "{name}'{s} profile uses {}. EVY's settings say {}",
+        named(agents, true),
+        named(evys, agents.address != evys.address)
+    )
 }
 
 /// A header button that opens and closes a panel, painted as selected while it is open.

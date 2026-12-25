@@ -5,12 +5,16 @@
   },
   "config_path": "/d/runtimes/hermes/data/profiles/evy/config.yaml",
   "profile_files": [
+    ".env",
     "config.yaml",
     "plugins"
   ],
   "plugins_dir": "plugins",
   "workspace_dir": "runtimes/hermes/workspace",
-  "stale_config": "model: {}\n",
+  "mine": {
+    "address": "http://mine.test/v1",
+    "model": "mine:1b"
+  },
   "private_mode": "600",
   "import_spec": {
     "session_id": "evy-abc",

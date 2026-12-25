@@ -9,6 +9,7 @@ use axum::body::{Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
 use evy_contracts::PREFLIGHT;
+use tokio::time::Instant;
 
 /// What the engine had published when a request's token was checked, before its body was read.
 ///
@@ -28,14 +29,26 @@ pub(crate) struct Stamp {
 /// What both routes stamp a request with when it arrives, as the engine published it.
 pub(super) type IngressSlot = Arc<Mutex<Ingress>>;
 
-#[derive(Default)]
 pub(super) struct Ingress {
+    /// Reads the engine's clock.
+    pub now: Box<dyn Fn() -> Instant + Send>,
     /// The token of the launch whose hook may call the permission route. Never one of the
     /// MCP credentials.
     pub token: Option<String>,
     pub stamp: Stamp,
     /// The reasons the permission route logged a refusal for since that launch started.
     pub refused: HashSet<&'static str>,
+}
+
+impl Default for Ingress {
+    fn default() -> Ingress {
+        Ingress {
+            now: Box::new(Instant::now),
+            token: None,
+            stamp: Stamp::default(),
+            refused: HashSet::new(),
+        }
+    }
 }
 
 /// A request refused before anything acts on it.

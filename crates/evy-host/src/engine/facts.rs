@@ -4,7 +4,7 @@
 //!
 //! The mapping is a resource, `config/contracts/tool-facts.json`, so both runtimes are described
 //! the same way and an equivalent effect through another route builds the same facts. A tool it
-//! does not list establishes nothing, and the operation pauses.
+//! does not list establishes nothing, and EVY asks me about each call of it.
 //!
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
@@ -50,6 +50,8 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
+    /// A tool EVY does not know.
+    Tool,
     Unknown,
 }
 
@@ -136,16 +138,51 @@ pub(crate) fn derive(
                 BrowserStep::List | BrowserStep::Close => return listed(*effect),
                 // A page a navigation opens shows a new title EVY does not know yet.
                 BrowserStep::Navigate => address.as_deref().and_then(text).map(|a| (a, None)),
-                // Only a step that names no page acts on the selected one.
-                BrowserStep::Page => match page.as_deref().and_then(|name| arguments.get(name)) {
-                    None => pages.page(None),
-                    Some(id) => page_id(id).and_then(|id| pages.page(Some(id))),
-                },
+                BrowserStep::Page => page_acted_on(page.as_deref(), arguments, pages),
             };
             page_facts(*effect, target, subjects)
         }
-        None => unresolved(Route::Api, Shown::Unknown),
+        None => unresolved(Route::Api, Shown::Tool),
     }
+}
+
+/// The address and title of the open page a step acts on, which its argument `name` identifies. Only a
+/// step that names no page acts on the selected one.
+fn page_acted_on<'a>(
+    name: Option<&str>,
+    arguments: &Value,
+    pages: &'a Pages,
+) -> Option<(&'a str, Option<&'a str>)> {
+    match name.and_then(|name| arguments.get(name)) {
+        None => pages.page(None),
+        Some(id) => page_id(id).and_then(|id| pages.page(Some(id))),
+    }
+}
+
+/// Whether a step that acts on an open page would act on another address than `shown`, now that
+/// `pages` are open. The address a navigation opens is in its arguments, so it never moves.
+pub(crate) fn page_moved(
+    rule: Option<&ToolRule>,
+    arguments: &Value,
+    pages: &Pages,
+    shown: &Shown,
+) -> bool {
+    let Some(ToolRule::Browser {
+        step: BrowserStep::Page,
+        page,
+        ..
+    }) = rule
+    else {
+        return false;
+    };
+    let now = page_acted_on(page.as_deref(), arguments, pages)
+        .and_then(|(address, _)| web_page(address))
+        .map(|(url, _)| url);
+    let asked = match shown {
+        Shown::Page { url, .. } => Some(url.as_str()),
+        _ => None,
+    };
+    now.as_ref().map(url::Url::as_str) != asked
 }
 
 pub(crate) fn command<'a>(rule: Option<&ToolRule>, arguments: &'a Value) -> Option<&'a str> {
@@ -159,6 +196,12 @@ pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
     let nature = op.resource().nature.as_deref();
     nature == Some(TOOL_FACTS.shell.unestablished.as_str())
         || nature == Some(TOOL_FACTS.browser.unestablished.as_str())
+}
+
+/// Whether `op` acts on a web page EVY cannot tell the subject of. No saved permission is about it.
+pub(crate) fn unknown_page(op: &super::policy::Operation) -> bool {
+    op.route() == Route::Browser
+        && op.resource().nature.as_deref() == Some(TOOL_FACTS.browser.unestablished.as_str())
 }
 
 /// Nothing is established: assessed, it pauses.
@@ -386,9 +429,9 @@ fn site(url: &url::Url) -> Option<String> {
     })
 }
 
-/// The address the local model is shown: scheme, host, port and path, without credentials,
-/// query or fragment.
-fn asked_address(url: &url::Url) -> String {
+/// The address the local model is shown, and I am asked about: scheme, host, port and path, without
+/// credentials, query or fragment.
+pub(crate) fn asked_address(url: &url::Url) -> String {
     format!("{}{}", url.origin().ascii_serialization(), url.path())
 }
 

@@ -579,6 +579,10 @@ mod tests {
                 Box::new(|o| o.limits.permissions.history_rows = 0),
             ),
             (
+                "message size limit",
+                Box::new(|o| o.limits.engine.max_message_bytes = 0),
+            ),
+            (
                 "intent request limit",
                 Box::new(|o| o.limits.intent.max_request_bytes = 0),
             ),

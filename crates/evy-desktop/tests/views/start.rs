@@ -383,6 +383,35 @@ fn a_message_is_a_draft_until_evy_takes_it(cx: &mut TestAppContext) {
     assert_eq!(starter.save_drafts().1, [all]);
 }
 
+/// EVY gives back all I asked for in a task it could not check. It is saved like what I typed.
+#[gpui::test]
+fn the_text_of_a_stopped_task_is_a_draft_again(cx: &mut TestAppContext) {
+    let (_view, cx, mut starter) = open(cx);
+    starter.open_folder(cx, Vec::new());
+    let mut engine = starter.start(cx);
+    cx.simulate_input("book it");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = engine.sent().remove(0);
+    let chat = sent.conversation_id.as_str();
+    engine.set_snapshot(|s| s.waiting = vec![sent.clone()]);
+    cx.run_until_parked();
+    assert!(starter.save_drafts().1.is_empty(), "EVY has it");
+
+    engine.send(Event::TurnFailed {
+        conversation_id: chat.to_owned(),
+        error: "EVY stopped the task.".into(),
+        cancelled: false,
+        returned: Some(sent.text.clone()),
+    });
+    cx.run_until_parked();
+    stop_typing(cx);
+    assert_eq!(
+        starter.save_drafts().1,
+        [draft(Some(chat), None, "book it")]
+    );
+}
+
 /// Quitting waits for what I typed last to be saved, and only for as long as it can be.
 #[gpui::test]
 fn quitting_saves_the_box_first(cx: &mut TestAppContext) {

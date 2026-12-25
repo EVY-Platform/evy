@@ -230,7 +230,8 @@ pub(crate) trait Script: Send + Sync + 'static {
 
 /// A model that knows only what the runtime sends it. It answers [`RECALL`]'s question with the
 /// code if an earlier message of the owner in that request holds it, `pong` ([`LIVE`]) with pong,
-/// and the long prompt with a held reply. So a right answer shows that the chat survived.
+/// the question for the time after a call of EVY's tool, and the long prompt with a held reply. So
+/// a right answer shows that the chat survived.
 pub(crate) struct Remembers {
     hold: Hold,
 }
@@ -259,6 +260,9 @@ impl Script for Remembers {
         }
         if asked(&LIVE.pong.prompt) {
             return Reply::Say(LIVE.pong.reply.clone());
+        }
+        if asked(&LIVE.time.prompt) && turn.results.is_empty() {
+            return Reply::Call(vec![ToolCall::new(&LIVE.time.tool, json!({}))]);
         }
         if asked(&RECALL.ask) {
             let messages = turn.request["messages"].as_array().unwrap();

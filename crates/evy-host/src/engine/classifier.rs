@@ -9,10 +9,8 @@
 //! Each prediction is turned into the decision table's terms ([`policy::Prediction`]) and
 //! joined with the table's answer by [`policy::join`]: it can add a check, never remove one.
 //!
-//! The classifier is a required part, but nothing enforces that yet: today, when it cannot start,
-//! the engine only reports it and decides every step without it
-//! (`docs/plans/2026-12-16-mandatory-permission-checks.md` changes that). A prediction that fails
-//! leaves that one step to the table's answer.
+//! The classifier is a required part: no native step runs without a prediction. The engine holds steps
+//! while it starts, and refuses them when it does not start or fails twice.
 
 mod bundle;
 mod features;
@@ -50,7 +48,7 @@ use crate::engine::policy::table::Risk;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 use heads::{Head, LoadError, Scorer};
 
-/// Why one prediction has no result. The caller carries on with the rules alone.
+/// Why one prediction has no result. The caller asks once more, then refuses the step.
 #[derive(Debug, PartialEq)]
 enum PredictError {
     /// The facts do not fit the feature contract.
@@ -474,9 +472,10 @@ pub(crate) fn start(
     let bundle = bundle::embedded()?;
     let library = library_dir.join(&CONTRACT.this_library()?.file);
     Classifier::load(settings, bundle, &library).map_err(|e| match e {
-        LoadError::Library(reason) if !library.exists() => {
-            LoadError::Library(format!("{reason}; {} downloads it", CONTRACT.fetch.script))
-        }
+        LoadError::Library(_) if !library.exists() => LoadError::NoLibrary {
+            script: CONTRACT.fetch.script.clone(),
+            folder: library_dir.to_owned(),
+        },
         other => other,
     })
 }

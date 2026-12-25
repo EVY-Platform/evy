@@ -30,6 +30,11 @@ impl Turn {
 impl Core {
     /// A message I sent: it starts a turn, or waits in line while one runs.
     pub(super) fn take_prompt(&mut self, prompt: WaitingPrompt) {
+        let max = self.config.settings.engine().limits.max_message_bytes;
+        if prompt.text.len() > max {
+            let why = format!("the message is over {max} bytes");
+            return self.refuse_mine(prompt, (PromptRefusal::TooLong, why));
+        }
         if self.turn.is_none() || self.admission_error().is_some() {
             return self.admit_mine(prompt);
         }
@@ -41,6 +46,10 @@ impl Core {
                 (PromptRefusal::NotSaved, format!("{e:#}"))
             }
         };
+        self.refuse_mine(prompt, refusal);
+    }
+
+    fn refuse_mine(&self, prompt: WaitingPrompt, refusal: (PromptRefusal, String)) {
         let message_id = prompt.message_id;
         let origin = Origin::Owner { message_id };
         self.refuse_prompt(prompt.conversation_id, prompt.text, &origin, refusal);
