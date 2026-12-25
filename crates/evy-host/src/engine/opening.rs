@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::data_folder::{self, Folder};
+use super::grants::PermissionStore;
 use super::history::HistoryWorker;
 use super::parts::EngineParts;
 #[cfg(feature = "test-support")]
@@ -29,7 +30,7 @@ use super::tools_state::Tools;
 use super::waiting_state::WaitingLine;
 use super::{Core, Engine, EngineHandle, approval, panic_message};
 use crate::api::{
-    Commands, Draft, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest,
+    Commands, Draft, HostSnapshot, ModelStatus, StartFailure, StartPart, StartRequest, StoreName,
 };
 use crate::channel;
 use crate::config::{Component, HostConfig, InUse, host_id as host_id_of};
@@ -436,8 +437,25 @@ fn open<T>(
     let layout = config.layout();
     let (db, permissions_db) = (layout.db(), layout.permissions_db());
     let chats = failed_at(StartPart::ChatStore, &db);
-    let store = Store::open(&db, &config.settings.engine().store).map_err(&chats)?;
+    let settings = config.settings.engine();
+    let store = folder.open_store(
+        StoreName::Chat,
+        &db,
+        |path| Store::create(path, &settings.store),
+        |path| Store::open_existing(path, &settings.store),
+    )?;
     let store = Arc::new(store);
+    let permissions = folder.open_store(
+        StoreName::Permissions,
+        &permissions_db,
+        |path| Ok(PermissionStore::create_at(path, &settings.permissions)?),
+        |path| {
+            Ok(PermissionStore::open_existing_at(
+                path,
+                &settings.permissions,
+            )?)
+        },
+    )?;
     let saved = saved_runtime(&store, &db)?;
     let secret_key = layout.load_or_create_secret_key().map_err(&host)?;
     let (log, log_rx) = LogSink::channel();
@@ -484,7 +502,7 @@ fn open<T>(
         .open(layout.host_log())
         .with_context(|| format!("opening {}", layout.host_log().display()))
         .map_err(failed_at(StartPart::DataFolder, &layout.host_log()))?;
-    let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms())
+    approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.

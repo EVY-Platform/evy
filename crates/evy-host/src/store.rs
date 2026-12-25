@@ -16,14 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use data_encoding::HEXLOWER;
 use evy_contracts::record::{ConversationBody, Record, RecordKind, TurnBody};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::RunState;
 use evy_contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -144,6 +144,35 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn tables(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+}
+
+/// Whether the file at `path` is a database with something in it: not absent, not empty and not a
+/// database without tables, as an interrupted creation leaves. Fails on a damaged one.
+pub(crate) fn holds_tables(path: &Path) -> Result<bool> {
+    let looking = || format!("looking into {}", path.display());
+    if !path.try_exists().with_context(looking)? {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(path, existing_only()).with_context(looking)?;
+    Ok(tables(&conn).with_context(looking)? != 0)
+}
+
+/// Opens the database at `path`, unless it is absent or holds nothing. The file is left as it is.
+pub(crate) fn connect_existing(path: &Path) -> Result<Connection> {
+    let opening = || format!("opening {}", path.display());
+    let conn = Connection::open_with_flags(path, existing_only()).with_context(opening)?;
+    let found = tables(&conn).with_context(opening)?;
+    ensure!(found != 0, "{} holds nothing", path.display());
+    Ok(conn)
+}
+
+/// [`Connection::open`]'s flags, without the one that creates the file.
+fn existing_only() -> OpenFlags {
+    OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE
+}
+
 /// Set each of `pragmas` on the database at `path`, in order.
 pub(crate) fn set_pragmas(
     conn: &mut Connection,
@@ -194,13 +223,38 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
+    /// Creates the store at `path`, where [`holds_tables`] finds none.
+    pub fn create(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        ensure!(
+            tables(&conn)? == 0,
+            "{} already holds a store",
+            path.display()
+        );
+        Self::ready(conn, path, settings)
+    }
+
+    /// Opens the store that is at `path`, and refuses a file that is not there or holds nothing. A
+    /// table of the packaged schema that it lacks is added.
+    pub fn open_existing(path: &Path, settings: &StoreSettings) -> Result<Store> {
+        Self::ready(connect_existing(path)?, path, settings)
+    }
+
+    /// [`Self::open_existing`], or [`Self::create`] when there is nothing yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
+        if holds_tables(path)? {
+            Self::open_existing(path, settings)
+        } else {
+            Self::create(path, settings)
+        }
+    }
+
+    fn ready(mut conn: Connection, path: &Path, settings: &StoreSettings) -> Result<Store> {
         conn.busy_timeout(settings.busy_timeout)?;
         set_pragmas(&mut conn, &STORAGE.pragmas, path, settings.busy_timeout)?;
         conn.execute_batch(STORE_SQL)

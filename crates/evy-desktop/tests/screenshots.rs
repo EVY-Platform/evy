@@ -271,7 +271,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     cx.update(evy_desktop::init);
 
     let dir = tempfile::tempdir()?;
-    let store = Arc::new(Store::open(
+    let store = Arc::new(Store::create(
         &dir.path().join("evy.db"),
         &evy_host::config::Settings::defaults().engine().store,
     )?);

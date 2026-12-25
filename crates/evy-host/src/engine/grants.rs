@@ -1,7 +1,7 @@
 //! The permission store: the grants the owner asked EVY to remember, the operations EVY dispatches
 //! on their authority (see [`super::operations`]) and the audit history of both.
 //!
-//! It is one SQLite database at [`DataLayout::permissions_db`], readable by the owner only and
+//! It is one SQLite database at [`permissions_db`](crate::config::DataLayout::permissions_db), readable by the owner only and
 //! apart from the chat store, sync, exports and every folder a runtime writes.
 //!
 //! Every failure to read or commit is a [`StoreUnavailable`]. Nothing here is ever a reason to
@@ -20,9 +20,11 @@ use serde::Deserialize;
 use super::audit::{self, AuditReason, Code, Source, from_word, unreadable, word};
 use super::policy::{Category, Grant, Selector};
 use crate::api::{ApprovalKind, AuditOutcome, GrantView};
-use crate::config::{DataLayout, PermissionSettings, create_private_dir};
+use crate::config::PermissionSettings;
+#[cfg(test)]
+use crate::config::{DataLayout, create_private_dir};
 use crate::engine::policy::table::{CheckSource, EffectKind, Kind, PERMISSIONS, Risk};
-use crate::store::set_pragmas;
+use crate::store::{connect_existing, set_pragmas};
 
 /// The store could not read or commit what protected work depends on. Pause that work; keep
 /// verifiably ordinary tasks available.
@@ -156,27 +158,48 @@ impl std::fmt::Debug for PermissionStore {
 }
 
 impl PermissionStore {
+    /// Creates the permission store at `path`, where [`holds_tables`](crate::store::holds_tables)
+    /// finds none.
+    pub(crate) fn create_at(
+        path: &Path,
+        settings: &PermissionSettings,
+    ) -> Result<PermissionStore, StoreUnavailable> {
+        create_private_file(path)?;
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        PermissionStore::ready(conn, path, settings, create_schema)
+    }
+
+    /// Opens the permission store that is at `path`. A file that is not there, holds nothing, fails
+    /// SQLite's integrity check or has another schema is refused, and left as it is.
+    pub(crate) fn open_existing_at(
+        path: &Path,
+        settings: &PermissionSettings,
+    ) -> Result<PermissionStore, StoreUnavailable> {
+        PermissionStore::ready(connect_existing(path)?, path, settings, check_schema)
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(
         layout: &DataLayout,
         settings: &PermissionSettings,
     ) -> Result<PermissionStore, StoreUnavailable> {
-        PermissionStore::open_at(&layout.permissions_db(), settings)
+        let path = layout.permissions_db();
+        create_private_dir(&layout.permissions_dir())?;
+        if crate::store::holds_tables(&path)? {
+            PermissionStore::open_existing_at(&path, settings)
+        } else {
+            PermissionStore::create_at(&path, settings)
+        }
     }
 
-    /// Open, or create, the permission store at `path`. Its directory, the database and SQLite's
-    /// side files are made owner-only on every open. A database that fails SQLite's integrity check
-    /// is refused.
-    pub(crate) fn open_at(
+    /// The database and SQLite's side files are made owner-only each time; the layout does the same
+    /// to their folder.
+    fn ready(
+        mut conn: Connection,
         path: &Path,
         settings: &PermissionSettings,
+        schema: impl FnOnce(&mut Connection) -> anyhow::Result<()>,
     ) -> Result<PermissionStore, StoreUnavailable> {
-        let dir = (path.parent())
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .ok_or_else(|| anyhow!("{} has no directory", path.display()))?;
-        create_private_dir(dir)?;
-        create_private_file(path)?;
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(settings.busy_timeout)?;
         let check: String = conn
             .query_row("PRAGMA quick_check", [], |row| row.get(0))
@@ -185,7 +208,7 @@ impl PermissionStore {
             return Err(anyhow!("{} is damaged: {check}", path.display()).into());
         }
         // First, because setting the journal mode writes to the file.
-        ensure_schema(&mut conn).with_context(|| format!("opening {}", path.display()))?;
+        schema(&mut conn).with_context(|| format!("opening {}", path.display()))?;
         set_pragmas(
             &mut conn,
             &PERMISSION_STORE.pragmas,
@@ -644,21 +667,25 @@ fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         .collect()
 }
 
-/// Create the packaged schema (`config/contracts/permissions.sql`) in an empty database, in one
-/// transaction. A database that holds anything else than exactly that schema is refused and left as
-/// it is: dispatch history is never silently reset.
-fn ensure_schema(conn: &mut Connection) -> anyhow::Result<()> {
+/// Creates the packaged schema (`config/contracts/permissions.sql`) in one transaction. Dispatch
+/// history is never silently reset, so a database that holds anything is refused.
+fn create_schema(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let found = schema_objects(&tx)?;
-    if found.is_empty() {
-        tx.execute_batch(PERMISSIONS_SQL)
-            .context("creating the permission schema")?;
-        return tx.commit().context("committing the permission schema");
-    }
+    ensure!(
+        schema_objects(&tx)?.is_empty(),
+        "it already holds a store; it is left as it is"
+    );
+    tx.execute_batch(PERMISSIONS_SQL)
+        .context("creating the permission schema")?;
+    tx.commit().context("committing the permission schema")
+}
+
+/// Refuses a database that holds anything else than exactly the packaged schema.
+fn check_schema(conn: &mut Connection) -> anyhow::Result<()> {
     let packaged = Connection::open_in_memory()?;
     packaged.execute_batch(PERMISSIONS_SQL)?;
     ensure!(
-        found == schema_objects(&packaged)?,
+        schema_objects(conn)? == schema_objects(&packaged)?,
         "its schema is not the one EVY creates; it is left as it is"
     );
     Ok(())

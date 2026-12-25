@@ -284,10 +284,11 @@ async fn an_unreadable_local_file_fails_the_data_folder() {
 async fn a_saved_stop_is_read_before_anything_starts() {
     let fixture = HostFixture::new();
     std::fs::create_dir_all(&fixture.dir).unwrap();
-    let saved: Value = serde_json::from_str(include_str!(
+    let mut saved: Value = serde_json::from_str(include_str!(
         "../../../../config/fixtures/host/local-file.json"
     ))
     .unwrap();
+    saved["file"]["stores"] = json!({});
     let path = DataLayout::new(&fixture.dir).local_file();
     std::fs::write(&path, saved["file"].to_string()).unwrap();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
@@ -298,4 +299,189 @@ async fn a_saved_stop_is_read_before_anything_starts() {
     let logged = |event: &&Event| matches!(event, Event::Log(_));
     assert_eq!(host.seen.iter().filter(logged).count(), 2);
     host.shutdown().await;
+}
+
+/// `local.json` as it is on disk.
+fn local_file(fixture: &HostFixture) -> Value {
+    let path = DataLayout::new(&fixture.dir).local_file();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// When the start recorded the store of `part`, if it did.
+fn recorded(fixture: &HostFixture, part: StartPart) -> Option<i64> {
+    let name = if part == StartPart::ChatStore {
+        "chat"
+    } else {
+        "permissions"
+    };
+    local_file(fixture)["stores"][name]["created_at_ms"].as_i64()
+}
+
+/// Replaces the store records of `local.json` by none.
+fn forget_stores(fixture: &HostFixture) {
+    let mut local = local_file(fixture);
+    local["stores"] = json!({});
+    std::fs::write(
+        DataLayout::new(&fixture.dir).local_file(),
+        local.to_string(),
+    )
+    .unwrap();
+}
+
+const STORES: [StartPart; 2] = [StartPart::ChatStore, StartPart::PermissionStore];
+
+/// A host that ran, saved one chat and one permission, and stopped. Returns the chat's id.
+async fn set_up(fixture: &HostFixture) -> String {
+    let mut host = fixture.ready().await;
+    let chat = host.plant().await;
+    host.shutdown().await;
+    let permissions = store_file(fixture, StartPart::PermissionStore);
+    let db = rusqlite::Connection::open(permissions).unwrap();
+    db.execute_batch(
+        "INSERT INTO grants (id, owner, host, category, kind, issued_at_ms, expires_at_ms)
+         VALUES ('kept', 'owner', 'host', 'email', 'access', 0, 1)",
+    )
+    .unwrap();
+    chat
+}
+
+fn grants(fixture: &HostFixture) -> i64 {
+    let path = store_file(fixture, StartPart::PermissionStore);
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.query_row("SELECT count(*) FROM grants", [], |row| row.get(0))
+        .unwrap()
+}
+
+async fn assert_kept(fixture: &HostFixture, chat: &str) {
+    let mut host = fixture.ready().await;
+    assert_eq!(host.turn_ids(chat).len(), 1);
+    host.shutdown().await;
+    drop(host);
+    assert_eq!(grants(fixture), 1);
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_start_after_printing_an_id_creates_both_stores() {
+    let fixture = HostFixture::new();
+    // `--print-id`, and a start that ended right after it took the lock.
+    key_id(&fixture.dir);
+    drop(DataLayout::new(&fixture.dir).lock().unwrap());
+    let before = now_ms();
+    let mut host = fixture.ready().await;
+    host.shutdown().await;
+    for part in STORES {
+        let at = recorded(&fixture, part).expect("the store is recorded");
+        assert!((before..=now_ms()).contains(&at), "{part:?}");
+    }
+    fixture.assert_intact();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setup_interrupted_between_the_stores_is_finished() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let chat = host.plant().await;
+    host.shutdown().await;
+    drop(host);
+    let permissions = store_file(&fixture, StartPart::PermissionStore);
+    for leftover in [None, Some("")] {
+        std::fs::remove_file(&permissions).unwrap();
+        if let Some(bytes) = leftover {
+            std::fs::write(&permissions, bytes).unwrap();
+        }
+        let mut local = local_file(&fixture);
+        local["stores"]
+            .as_object_mut()
+            .unwrap()
+            .remove("permissions");
+        let path = DataLayout::new(&fixture.dir).local_file();
+        std::fs::write(path, local.to_string()).unwrap();
+
+        let mut host = fixture.ready().await;
+        assert_eq!(host.turn_ids(&chat).len(), 1);
+        host.shutdown().await;
+        drop(host);
+        assert!(recorded(&fixture, StartPart::PermissionStore).is_some());
+        fixture.assert_intact();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_made_before_its_record_is_kept() {
+    let fixture = HostFixture::new();
+    let chat = set_up(&fixture).await;
+    forget_stores(&fixture);
+    assert_kept(&fixture, &chat).await;
+    for part in STORES {
+        assert!(recorded(&fixture, part).is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_local_file_keeps_both_stores() {
+    let fixture = HostFixture::new();
+    let chat = set_up(&fixture).await;
+    std::fs::remove_file(DataLayout::new(&fixture.dir).local_file()).unwrap();
+    assert_kept(&fixture, &chat).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_truncated_store_is_broken_and_stays_empty() {
+    for part in STORES {
+        let fixture = HostFixture::new();
+        set_up(&fixture).await;
+        let path = store_file(&fixture, part);
+        std::fs::write(&path, "").unwrap();
+        for _ in 0..2 {
+            assert_eq!(failure(&fixture).part, part);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "{part:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_store_after_setup_is_broken_not_created() {
+    for part in STORES {
+        let fixture = HostFixture::new();
+        set_up(&fixture).await;
+        let path = store_file(&fixture, part);
+        std::fs::remove_file(&path).unwrap();
+        for _ in 0..2 {
+            let refused = failure(&fixture);
+            assert_eq!(refused.part, part);
+            assert_eq!(refused.path.as_deref(), Some(path.as_path()));
+            assert!(!path.exists(), "{part:?}");
+        }
+    }
+}
+
+/// A later version of EVY has one table more: an older store gets it and keeps its rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_chat_store_gains_a_table_the_package_added() {
+    let fixture = HostFixture::new();
+    let chat = set_up(&fixture).await;
+    let db = rusqlite::Connection::open(store_file(&fixture, StartPart::ChatStore)).unwrap();
+    db.execute_batch("DROP TABLE waiting_prompts").unwrap();
+    drop(db);
+    let mut host = fixture.ready().await;
+    // Saving a turn uses the table.
+    host.prompt(Some(&chat), &FX.recall.code.ask).await.ok();
+    assert_eq!(host.turn_ids(&chat).len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_store_with_another_schema_is_refused() {
+    let fixture = HostFixture::new();
+    set_up(&fixture).await;
+    let path = store_file(&fixture, StartPart::PermissionStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE notes (text TEXT)").unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let refused = failure(&fixture);
+    assert_eq!(refused.part, StartPart::PermissionStore);
+    assert!(refused.error.contains("schema"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

@@ -107,6 +107,23 @@ pub enum StartRequest {
     SaveDraft(Draft),
 }
 
+/// A database EVY keeps in its data folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreName {
+    Chat,
+    Permissions,
+}
+
+impl StoreName {
+    pub fn part(self) -> StartPart {
+        match self {
+            StoreName::Chat => StartPart::ChatStore,
+            StoreName::Permissions => StartPart::PermissionStore,
+        }
+    }
+}
+
 /// Something I wrote that EVY has not taken. It is kept in the data folder, outside the stores.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

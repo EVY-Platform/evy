@@ -224,7 +224,10 @@ async fn a_required_file_that_cannot_be_used_fails_the_start() {
     let layout = DataLayout::new(&fixture.dir);
     let starts = fixture.fakes.pi.starts();
     for (path, why) in [
-        (layout.permissions_db(), "opening the permission store"),
+        (
+            layout.permissions_db(),
+            "the permission store is unavailable",
+        ),
         (layout.host_log(), "host.log"),
     ] {
         let aside = path.with_extension("aside");

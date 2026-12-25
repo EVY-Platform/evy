@@ -1,10 +1,21 @@
 {
   "file": {
+    "stores": {
+      "chat": { "created_at_ms": 1798279200000 },
+      "permissions": { "created_at_ms": 1798279200001 }
+    },
     "drafts": [
       { "conversation": null, "id": null, "text": "Book the ferry" },
       { "conversation": "c-41", "id": "m-7", "text": "and a cabin" }
     ],
     "holds": [{ "tool": "ollama", "why": "stopped" }]
   },
-  "wrong": ["", "{", "[]", "{\"drafts\": []}", "{\"drafts\": \"none\", \"holds\": []}"]
+  "wrong": [
+    "",
+    "{",
+    "[]",
+    "{\"drafts\": []}",
+    "{\"stores\": {}, \"drafts\": \"none\", \"holds\": []}",
+    "{\"stores\": {\"mail\": {\"created_at_ms\": 1}}, \"drafts\": [], \"holds\": []}"
+  ]
 }

@@ -7,14 +7,41 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::api::Draft;
+use crate::api::{Draft, StoreName};
 use crate::disk::write_atomic_private;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
+    stores: Stores,
     drafts: Vec<Draft>,
     holds: Vec<Hold>,
+}
+
+/// The stores that were set up. One that is not here may be created; one that is here never again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stores {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat: Option<SetUp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<SetUp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetUp {
+    /// When this record was made. The store itself is older when the record was lost.
+    created_at_ms: i64,
+}
+
+impl Stores {
+    fn get_mut(&mut self, store: StoreName) -> &mut Option<SetUp> {
+        match store {
+            StoreName::Chat => &mut self.chat,
+            StoreName::Permissions => &mut self.permissions,
+        }
+    }
 }
 
 /// A stop of mine that is still in force: EVY does not start this tool by itself.
@@ -66,6 +93,17 @@ impl LocalFile {
         write_atomic_private(&self.path, &serde_json::to_vec_pretty(&next)?)?;
         *content = next;
         Ok(())
+    }
+
+    pub(super) fn is_set_up(&self, store: StoreName) -> bool {
+        self.lock().stores.get_mut(store).is_some()
+    }
+
+    pub(super) fn record_set_up(&self, store: StoreName, now_ms: i64) -> Result<()> {
+        let made = SetUp {
+            created_at_ms: now_ms,
+        };
+        self.change(|content| *content.stores.get_mut(store) = Some(made))
     }
 
     pub(super) fn drafts(&self) -> Vec<Draft> {

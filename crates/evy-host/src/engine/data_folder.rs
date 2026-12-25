@@ -1,10 +1,15 @@
 //! The data folder as the engine starts: created, named by its real path and locked.
 
+use std::path::Path;
+
 use anyhow::{Context as _, Result};
 
 use super::local_file::LocalFile;
+use crate::api::{StartFailure, StartPart, StoreName};
 use crate::config::{Component, DataLayout, HostConfig, HostLock};
+use crate::fresh::now_ms;
 use crate::log::LogSink;
+use crate::store::holds_tables;
 
 /// The data folder while this process uses it. No other EVY opens it before every share is gone.
 pub(super) struct Folder {
@@ -19,6 +24,30 @@ impl Folder {
             local: LocalFile::open(&layout.local_file())?,
             _lock: lock,
         })
+    }
+
+    /// Opens the store `name` at `path`. It is created only while `local.json` has no record of it and
+    /// there is nothing in the file: a recorded one that is missing, empty or damaged fails.
+    pub(super) fn open_store<S>(
+        &self,
+        name: StoreName,
+        path: &Path,
+        create: impl FnOnce(&Path) -> Result<S>,
+        open_existing: impl FnOnce(&Path) -> Result<S>,
+    ) -> Result<S, StartFailure> {
+        let failed = |e| StartFailure::at(name.part(), path, &e);
+        if self.local.is_set_up(name) {
+            return open_existing(path).map_err(failed);
+        }
+        let store = if holds_tables(path).map_err(failed)? {
+            open_existing(path)
+        } else {
+            create(path)
+        };
+        let store = store.map_err(failed)?;
+        (self.local.record_set_up(name, now_ms()))
+            .map_err(|e| StartFailure::at(StartPart::DataFolder, self.local.path(), &e))?;
+        Ok(store)
     }
 
     /// Says which stops of mine are still in force.

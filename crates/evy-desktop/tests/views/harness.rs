@@ -272,7 +272,7 @@ fn open_app_inner<'a>(
 pub(crate) fn fake_engine(cx: &TestAppContext, snapshot: HostSnapshot) -> (EngineHandle, Harness) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        Store::open(
+        Store::create(
             &dir.path().join("evy.db"),
             &evy_host::config::Settings::defaults().engine().store,
         )

@@ -281,16 +281,13 @@ fn edit_asked_about(
     call.tool == tool && call.arguments == *arguments && diff.path == target.path && baseline
 }
 
-/// Opens the permission store and recovers it before the engine or its history reader sees it. A
-/// failure of either fails the start.
-pub(super) fn open_permissions(
-    config: &crate::config::HostConfig,
+/// Recovers the permission store before the engine or its history reader sees it. A failure fails the
+/// start.
+pub(super) fn recover_permissions(
+    store: &PermissionStore,
     log: &LogSink,
     now_ms: i64,
-) -> anyhow::Result<PermissionStore> {
-    let settings = &config.settings.engine().permissions;
-    let store = PermissionStore::open(&config.layout(), settings)
-        .context("opening the permission store")?;
+) -> anyhow::Result<()> {
     let unknown = store
         .recover(now_ms)
         .context("recovering the permission store")?;
@@ -300,7 +297,7 @@ pub(super) fn open_permissions(
             format!("recovered permissions: {unknown} unknown"),
         );
     }
-    Ok(store)
+    Ok(())
 }
 
 fn deny(reply: oneshot::Sender<CheckReply>, why: impl Into<AuditReason>) {
