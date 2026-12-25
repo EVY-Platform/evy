@@ -1,20 +1,21 @@
 //! Local model manager: the shared Ollama service.
 //!
-//! Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it. A
-//! **local** Ollama (loopback, http) that is not running is started, and installed first when it is
-//! nowhere on this computer (`install.rs`). A missing model is pulled into it. Any other origin is
-//! **externally managed**: probed only. EVY never spawns, pulls into or follows a redirect away
-//! from it; an unreachable service or a missing model is reported.
+//! Ollama is **one shared local service**: two hosts on one Mac share it, so EVY stops it only to
+//! update it (`servers.rs`). A **local** Ollama (loopback, http) that is not running is started, and
+//! installed first when it is nowhere on this computer (`install.rs`). A missing model is pulled into
+//! it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into or
+//! follows a redirect away from it; an unreachable service or a missing model is reported.
 //!
 //! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
 //! (checked against Ollama 0.40.21).
 
 mod install;
+mod servers;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -34,8 +35,10 @@ use crate::deps::environment::HostEnvironment;
 use crate::deps::installs::Installs;
 use crate::deps::provider::Resolved;
 use crate::deps::{self, Purpose};
+use crate::disk::blocking;
 use crate::log::LogSink;
 use crate::process_group::new_session;
+use crate::runtime::process::stop_group;
 use crate::store::Store;
 use install::{ServerTool, installing};
 
@@ -51,6 +54,21 @@ pub trait ModelManager: Send + Sync {
 
     /// Stop background polling. Never stops Ollama.
     async fn shutdown(&self);
+
+    /// Stops managing the server while its program is updated, until [`ModelManager::resume`], and
+    /// shows `step`. The server runs on.
+    async fn pause(&self, step: String);
+
+    /// Shows a step of the update.
+    fn show_update(&self, step: String);
+
+    /// Ends the servers that run from `program`: those EVY started, and the one a service of the
+    /// owner keeps running.
+    async fn end_servers(&self, program: &Path) -> Result<()>;
+
+    /// Manages the server again after [`ModelManager::pause`]: looks whether it answers, and starts
+    /// it when it does not. Changes nothing otherwise.
+    fn resume(&self);
 }
 
 /// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server.
@@ -90,6 +108,12 @@ impl OllamaConfig {
 
     pub fn endpoint(&self) -> String {
         self.origin.base()
+    }
+
+    /// [`Self::install_values`] of a server on this computer, which is the only one EVY installs.
+    pub(crate) fn local_install_values(&self) -> Option<Vec<(String, String)>> {
+        let local = self.origin.management() == OllamaManagement::Local;
+        local.then(|| self.install_values())
     }
 
     /// What `config/install/ollama.json` may name.
@@ -137,6 +161,18 @@ pub struct OllamaManager {
     tool: ServerTool,
     tx: watch::Sender<ModelStatus>,
     task: Mutex<Option<JoinHandle<()>>>,
+    child: ServeChild,
+    /// Where the worker logs, once it was started.
+    log: Mutex<Option<LogSink>>,
+}
+
+/// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a missed
+/// `/api/ps`) and updates, so the status keeps saying this host manages it. Dropping it never stops
+/// Ollama (`kill_on_drop(false)`).
+type ServeChild = Arc<Mutex<Option<Child>>>;
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl OllamaManager {
@@ -159,18 +195,12 @@ impl OllamaManager {
             tool,
             tx: watch::Sender::new(status),
             task: Mutex::new(None),
+            child: ServeChild::default(),
+            log: Mutex::new(None),
         }
     }
-}
 
-#[async_trait]
-impl ModelManager for OllamaManager {
-    fn start(&self, log: LogSink) {
-        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
-        if task.is_some() {
-            log.warn(Component::Model, "model manager already started");
-            return;
-        }
+    fn work(&self, log: LogSink) -> JoinHandle<()> {
         let worker = Worker {
             config: self.config.clone(),
             tool: self.tool.clone(),
@@ -180,20 +210,14 @@ impl ModelManager for OllamaManager {
             tag_runner: None,
             last_error: None,
             pull_failed: false,
-            child: None,
+            child: self.child.clone(),
         };
-        *task = Some(tokio::spawn(worker.run()));
+        tokio::spawn(worker.run())
     }
 
-    fn status(&self) -> watch::Receiver<ModelStatus> {
-        self.tx.subscribe()
-    }
-
-    async fn shutdown(&self) {
-        // Dropping the worker drops any `Child` handle without killing it: Ollama keeps running.
-        let task = (self.task.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+    /// Ends the worker. Ollama keeps running.
+    async fn stop_work(&self) {
+        let task = lock(&self.task).take();
         if let Some(task) = task {
             task.abort();
             // The abort is the expected error. A panic came before it, and is the caller's too.
@@ -202,6 +226,71 @@ impl ModelManager for OllamaManager {
             {
                 std::panic::resume_unwind(panic);
             }
+        }
+    }
+}
+
+#[async_trait]
+impl ModelManager for OllamaManager {
+    fn start(&self, log: LogSink) {
+        let mut started = lock(&self.log);
+        if started.is_some() {
+            log.warn(Component::Model, "model manager already started");
+            return;
+        }
+        *lock(&self.task) = Some(self.work(log.clone()));
+        *started = Some(log);
+    }
+
+    fn status(&self) -> watch::Receiver<ModelStatus> {
+        self.tx.subscribe()
+    }
+
+    async fn shutdown(&self) {
+        self.stop_work().await;
+    }
+
+    async fn pause(&self, step: String) {
+        self.stop_work().await;
+        self.tx.send_modify(|s| {
+            s.state = ModelState::Updating { step };
+            s.version = None;
+            s.loaded = false;
+            s.context_length = None;
+        });
+    }
+
+    fn show_update(&self, step: String) {
+        self.tx
+            .send_modify(|s| s.state = ModelState::Updating { step });
+    }
+
+    async fn end_servers(&self, program: &Path) -> Result<()> {
+        let (program, args) = (program.to_owned(), self.config.serve_args.clone());
+        let timing = self.config.timing;
+        let stopped = async |group| {
+            stop_group(group, timing.stop_wait, timing.stop_poll).await;
+        };
+        let child = lock(&self.child).take();
+        if let Some(mut child) = child
+            && let Some(own) = child.id()
+        {
+            // Its group is only gone once its exit was waited for.
+            let (exit, ()) = tokio::join!(child.wait(), stopped(own));
+            exit.context("waiting for Ollama to end")?;
+        }
+        let looking = move || servers::running_from(&program, &args);
+        let groups = blocking("looking for the servers", looking).await?;
+        futures::future::join_all(groups.into_iter().map(stopped)).await;
+        Ok(())
+    }
+
+    fn resume(&self) {
+        let mut task = lock(&self.task);
+        if task.is_none()
+            && let Some(log) = &*lock(&self.log)
+        {
+            *task = Some(self.work(log.clone()));
         }
     }
 }
@@ -249,10 +338,7 @@ struct Worker {
     /// The previous attempt's pull failed: the retry downloads without logging the download notice
     /// and progress again (the status still shows the progress).
     pull_failed: bool,
-    /// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a
-    /// missed `/api/ps`), so the status keeps saying this host manages it. Dropping it never stops
-    /// Ollama (`kill_on_drop(false)`).
-    child: Option<Child>,
+    child: ServeChild,
 }
 
 impl Worker {
@@ -304,8 +390,9 @@ impl Worker {
         self.config.origin.management() == OllamaManagement::External
     }
 
-    fn owns_ollama(&mut self) -> bool {
-        let Some(child) = &mut self.child else {
+    fn owns_ollama(&self) -> bool {
+        let mut started = lock(&self.child);
+        let Some(child) = &mut *started else {
             return false;
         };
         let Ok(Some(status)) = child.try_wait() else {
@@ -315,7 +402,7 @@ impl Worker {
             Component::Model,
             format!("the ollama serve this host started exited ({status})"),
         );
-        self.child = None;
+        *started = None;
         false
     }
 
@@ -426,7 +513,7 @@ impl Worker {
                     self.config.log_path.display()
                 ),
             );
-            self.child = Some(child);
+            *lock(&self.child) = Some(child);
         } else {
             self.log.info(
                 Component::Model,
@@ -609,9 +696,8 @@ impl Worker {
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if self.child.is_some() && !self.owns_ollama() {
-                self.update(|s| s.managed = false);
-            }
+            let managed = self.owns_ollama();
+            self.update(|s| s.managed &= managed);
             let ps: PsResponse = match self.get_json(OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
                 Err(err) => {
@@ -787,10 +873,19 @@ struct PullProgress {
     error: Option<String>,
 }
 
+/// What a [`NoopModelManager`] was asked, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelStep {
+    Pause,
+    EndServers,
+    Resume,
+}
+
 #[derive(Debug)]
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
     starts: AtomicUsize,
+    steps: Mutex<Vec<ModelStep>>,
 }
 
 impl NoopModelManager {
@@ -808,7 +903,18 @@ impl NoopModelManager {
         NoopModelManager {
             tx: watch::Sender::new(status),
             starts: AtomicUsize::new(0),
+            steps: Mutex::default(),
         }
+    }
+
+    /// Its server says it is of `version`.
+    pub fn say_version(&self, version: &str) {
+        self.tx
+            .send_modify(|s| s.version = Some(version.to_owned()));
+    }
+
+    pub fn steps(&self) -> Vec<ModelStep> {
+        lock(&self.steps).clone()
     }
 
     pub fn starts(&self) -> usize {
@@ -833,6 +939,26 @@ impl ModelManager for NoopModelManager {
     }
 
     async fn shutdown(&self) {}
+
+    async fn pause(&self, step: String) {
+        lock(&self.steps).push(ModelStep::Pause);
+        self.show_update(step);
+    }
+
+    fn show_update(&self, step: String) {
+        self.tx
+            .send_modify(|s| s.state = ModelState::Updating { step });
+    }
+
+    async fn end_servers(&self, _program: &Path) -> Result<()> {
+        lock(&self.steps).push(ModelStep::EndServers);
+        Ok(())
+    }
+
+    fn resume(&self) {
+        lock(&self.steps).push(ModelStep::Resume);
+        self.tx.send_modify(|s| s.state = ModelState::Ready);
+    }
 }
 
 #[cfg(test)]

@@ -391,6 +391,10 @@ fn a_message_refused_during_a_switch_leaves_the_reply_running(cx: &mut TestAppCo
         ),
         (PromptRefusal::Closing, "EVY is closing."),
         (
+            PromptRefusal::Updating,
+            "EVY is updating its tools. You can send once it's done.",
+        ),
+        (
             PromptRefusal::NotReady,
             "EVY is getting Pi ready. You can send once it's done.",
         ),

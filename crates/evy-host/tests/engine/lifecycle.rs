@@ -12,6 +12,37 @@ use evy_host::runtime::pi::PiAdapter;
 
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PerHostSettings {
+    a: HostTuning,
+    b: HostTuning,
+    /// More start failures than either host retries.
+    failing_starts: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostTuning {
+    title_chars: usize,
+    restart_attempts: u32,
+    #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
+    restart_delay: Duration,
+    restart_multiplier: u32,
+}
+
+impl HostTuning {
+    fn settings(&self) -> evy_host::config::Settings {
+        evy_host::config::Settings::defaults_with(|o| {
+            o.limits.engine.title_chars = self.title_chars;
+            o.timing.engine.restart_delay = self.restart_delay;
+            o.timing.engine.restart_multiplier = self.restart_multiplier;
+            o.timing.engine.restart_attempts = self.restart_attempts;
+        })
+        .unwrap()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
     let fixture = HostFixture::new();
@@ -613,6 +644,12 @@ async fn a_short_served_context_logs_a_warning_for_either_runtime() {
             self.0.subscribe()
         }
         async fn shutdown(&self) {}
+        async fn pause(&self, _step: String) {}
+        fn show_update(&self, _step: String) {}
+        async fn end_servers(&self, _program: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn resume(&self) {}
     }
 
     let tokens = FX.short_context_tokens;

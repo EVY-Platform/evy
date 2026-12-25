@@ -92,6 +92,8 @@ pub(super) enum AfterStop {
     /// The runtime stays failed for a reason of EVY's own ([`Core::stop_runtime_itself`]), told
     /// with how the stop went.
     Fail { why: String },
+    /// A tool it runs from is updated ([`Core::on_stopped_for_update`]), and then it starts again.
+    Update,
     /// `kind` starts, after `preparation`. A stop that failed starts nothing in a switch: the old
     /// runtime may still be running.
     Start {
@@ -146,7 +148,7 @@ impl Core {
         let op = self.next_op();
         match &then {
             AfterStop::Start { kind, .. } => self.show_starting(*kind),
-            AfterStop::Fail { .. } => {
+            AfterStop::Fail { .. } | AfterStop::Update => {
                 self.snap.runtime.agent = None;
                 self.snap.runtime.started_at_ms = None;
             }
@@ -205,6 +207,7 @@ impl Core {
                 self.log.warn(Component::Engine, text.clone());
                 self.runtime = Runtime::Failed { error: text };
             }
+            AfterStop::Update => self.on_stopped_for_update(cleanup),
             AfterStop::Start {
                 kind,
                 reason,
@@ -559,6 +562,11 @@ impl Core {
             );
             return;
         }
+        if let Some(tool) = self.tools.holding() {
+            let line = format!("restart refused: EVY is updating {tool}");
+            self.log.warn(Component::Engine, line);
+            return;
+        }
         if matches!(self.runtime, Runtime::Starting { .. }) {
             self.log.info(
                 Component::Engine,
@@ -592,10 +600,13 @@ impl Core {
     }
 
     pub(super) fn runtime_state(&self) -> RuntimeState {
+        if let Some(step) = self.update_step() {
+            return RuntimeState::Preparing { step };
+        }
         match &self.runtime {
             Runtime::Stopped
             | Runtime::Stopping {
-                then: AfterStop::Fail { .. },
+                then: AfterStop::Fail { .. } | AfterStop::Update,
                 ..
             } => RuntimeState::Stopped,
             Runtime::Stopping {

@@ -23,6 +23,7 @@ pub(super) fn refusal(
         PromptRefusal::Closing => CLOSING.to_owned(),
         PromptRefusal::Switching { to } => until_done(format!("switching to {to}")),
         PromptRefusal::SwitchingBack { to } => until_done(format!("going back to {to}")),
+        PromptRefusal::Updating => until_done("updating its tools".to_owned()),
         PromptRefusal::NotReady => until_done(format!("getting {runtime} ready")),
         PromptRefusal::RuntimeFailed => format!(
             "{runtime} stopped working. Restart it from the debug panel ({}).",

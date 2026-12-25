@@ -1,6 +1,6 @@
 //! Every tool of `config/dependencies.json` on one computer: looks at each, asks for its latest
 //! version, and installs, updates or removes one. A tool comes after those it needs. What the owner's
-//! hosts share is only touched while the [`InstallLock`] is held.
+//! hosts share is only touched while the lock of the installs is held.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -171,6 +171,11 @@ impl ToolManager {
         (self.tools.iter())
             .find(|tool| tool.chosen && tool.purposes.contains(&purpose))
             .map(|tool| tool.name.as_str())
+    }
+
+    /// The name messages use for `name`.
+    pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.tool(name).map_or(name, |tool| &tool.label)
     }
 
     fn tool(&self, name: &str) -> Option<&ManagedTool> {
@@ -418,6 +423,14 @@ impl Changed {
 }
 
 impl FailedChange {
+    /// What to tell me of an update that `error` kept from beginning.
+    pub fn not_updated(label: &str, error: &anyhow::Error) -> String {
+        fill(
+            &MESSAGES.not_updated.unchanged,
+            &[("tool", label), ("reason", &format!("{error:#}"))],
+        )
+    }
+
     pub fn new(error: anyhow::Error, message: String) -> FailedChange {
         FailedChange {
             closed: matches!(error.downcast_ref(), Some(Refused::Closed)),

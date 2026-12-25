@@ -85,9 +85,3 @@ pub struct ToolView {
     /// What I can have EVY do with it at the moment.
     pub actions: Vec<ToolAction>,
 }
-
-impl ToolView {
-    pub fn can(&self, action: ToolAction) -> bool {
-        self.actions.contains(&action)
-    }
-}

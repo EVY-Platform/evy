@@ -15,9 +15,11 @@ use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
 use crate::config::HostConfig;
+use crate::deps;
 use crate::deps::environment::HostEnvironment;
+use crate::deps::manager::ToolManager;
 use crate::host_rank::HostRank;
-use crate::model::{ModelManager, OllamaManager};
+use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 #[cfg(feature = "test-support")]
 use crate::runtime::endpoints::HookEndpoint;
@@ -37,6 +39,8 @@ pub struct EngineParts {
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
+    /// Every tool on this computer, or none.
+    pub tools: Arc<ToolManager>,
     #[cfg(feature = "test-support")]
     pub hooks: EngineHooks,
     #[cfg(not(feature = "test-support"))]
@@ -70,6 +74,7 @@ impl EngineParts {
             adapters,
             model,
             sync,
+            tools: Arc::default(),
             hooks: EngineHooks::default(),
             clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
@@ -110,9 +115,17 @@ impl EngineParts {
         // turn that uses a native tool, and again after each message that joins the turn; naming
         // once per site a browser step opens; the steer reader once per message sent during a task.
         let local = Arc::new(intent::ollama::OllamaExtractor::new(&config.settings));
-        Ok(EngineParts::new(adapters, Arc::new(model), sync)
+        let mut parts = EngineParts::new(adapters, Arc::new(model), sync)
             .with_local_model(local)
-            .with_packaged_classifier())
+            .with_packaged_classifier();
+        if config.manages_tools {
+            let server = OllamaConfig::for_host(&config.settings, &config.layout());
+            let server = server.local_install_values();
+            let manager =
+                ToolManager::for_host(deps::registry()?, config, owner, server.as_deref())?;
+            parts.tools = Arc::new(manager);
+        }
+        Ok(parts)
     }
 
     /// Load the packaged classifier at startup, as [`super::Engine::start`] does. The library comes

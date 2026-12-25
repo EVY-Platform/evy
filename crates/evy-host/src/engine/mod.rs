@@ -6,8 +6,9 @@
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
-//! `supervise.rs`, runtime switches in `switch.rs`, peers in `peers.rs`, saved chats and permission
-//! history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! `supervise.rs`, runtime switches in `switch.rs`, updates of the installed tools in `tools.rs`,
+//! peers in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
+//! `approval.rs` and `hooks.rs`.
 
 mod admission;
 mod approval;
@@ -21,6 +22,7 @@ mod history;
 mod hooks;
 pub(crate) mod intent;
 mod launched;
+mod local_model;
 pub(crate) mod operations;
 mod parts;
 mod peers;
@@ -38,6 +40,8 @@ mod supervise;
 mod switch;
 mod switch_state;
 mod texts;
+mod tools;
+mod tools_state;
 mod turn;
 mod turn_state;
 mod waiting;
@@ -67,6 +71,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
+use evy_contracts::installs::ToolAction;
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
@@ -112,6 +117,7 @@ use sources::{check_left, conn_closed, recv_turn, watch_changed};
 use supervise::{AfterStop, Preparation, Runtime, StartReason};
 use switch_state::Switch;
 use texts::TEXT;
+use tools_state::{ToolMsg, Tools};
 use turn::{SessionReady, Turn};
 use waiting_state::WaitingLine;
 
@@ -309,6 +315,9 @@ fn start_inner<T>(
     let gate = parts.hooks.history_gate.clone();
     let history = HistoryWorker::start(store.clone(), &permissions, gate, history_rx, log.clone());
     let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
+    let first_check = config.settings.engine().tool_updates.first_check_after;
+    let first_check = parts.clock.now() + first_check;
+    let tools = Tools::new(parts.tools, &store.tool_updates()?, first_check);
     let mut tasks = JoinSet::new();
     let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
         rank,
@@ -363,6 +372,7 @@ fn start_inner<T>(
         store_changed: false,
         context_warned: None,
         scheduler,
+        tools,
         tool_server,
         tool_requests,
         permission_requests,
@@ -390,6 +400,7 @@ enum TaskMsg {
     Prepared {
         op: u64,
     },
+    Tools(ToolMsg),
     /// What a preparation found or installed, as it is saved.
     Programs(Vec<Resolved>),
     Started {
@@ -544,6 +555,7 @@ pub(crate) struct Core {
     context_warned: Option<u64>,
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
+    tools: Tools,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
@@ -575,6 +587,7 @@ impl Core {
             self.continue_switch();
             self.steer_next();
             self.start_waiting();
+            self.start_tool_work();
             if let Some(exit) = self.stop.take() {
                 break exit;
             }
@@ -654,26 +667,14 @@ impl Core {
         self.refresh_grants();
         self.start_classifier(&classifier);
 
-        // Ollama is given the runtime's context when it starts and EVY never stops it, so settings
-        // the runtime refuses must not reach it. The launch below fails on them and says why.
+        // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
+        // refuses must not reach it. The launch below fails on them and says why.
         if self.adapter(self.selected).check_settings().is_ok() {
             self.start_model();
         }
 
         self.launch(self.selected, StartReason::Initial, Preparation::Ensure);
         self.recover_schedules();
-    }
-
-    /// Starts the model manager, once: for the first runtime that accepts its settings.
-    fn start_model(&mut self) {
-        if self.model_rx.is_some() {
-            return;
-        }
-        self.model.start(self.log.clone());
-        let mut model = self.model.status();
-        self.snap.model = model.borrow_and_update().clone();
-        self.model_rx = Some(model);
-        self.check_model_context();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -744,6 +745,10 @@ impl Core {
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
+            Command::CheckTools => self.tools.ask_check(),
+            Command::InstallTool(tool) => self.tools.ask(&tool, ToolAction::Install),
+            Command::UpdateTool(tool) => self.tools.ask(&tool, ToolAction::Update),
+            Command::RemoveTool(tool) => self.tools.ask(&tool, ToolAction::Remove),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
@@ -765,6 +770,7 @@ impl Core {
     fn on_task(&mut self, msg: TaskMsg) {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
+            TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
             TaskMsg::Programs(programs) => self.on_programs(programs),
             TaskMsg::Started { op, result } => self.on_started(op, result),
@@ -828,6 +834,7 @@ impl Core {
             self.refresh();
         }
         self.end_backoff(now);
+        (self.tools).check_when_due(now, self.config.settings.engine().tool_updates.check_every);
         if let Some(deadline) = self.closing
             && deadline <= now
             && self.turn.is_some()
@@ -855,6 +862,7 @@ impl Core {
             closing,
             question,
             Some(self.scheduler.tick_at),
+            self.tools.check_at,
         ]
         .into_iter()
         .flatten()
@@ -931,6 +939,7 @@ impl Core {
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.refuses = self.admission_error().map(|(refusal, _)| refusal);
+        self.snap.tools = self.tool_views();
         if let Some(line) = self.waiting.changed() {
             self.snap.waiting = line;
         }
@@ -1002,26 +1011,6 @@ impl Core {
                     )));
                 }
             }
-        }
-    }
-
-    /// Logs a warning when the model serves less context than the selected runtime plans for: the
-    /// model manager does not know which runtime is selected.
-    fn check_model_context(&mut self) {
-        let expected = self.adapter(self.selected).context_window();
-        if let Some(len) = self.snap.model.context_length
-            && len < expected
-            && self.context_warned != Some(len)
-        {
-            self.context_warned = Some(len);
-            self.log.warn(
-                Component::Engine,
-                format!(
-                    "the model serves a {len}-token context but {} expects {expected}; \
-                     long chats may be cut short",
-                    self.selected.display_name()
-                ),
-            );
         }
     }
 

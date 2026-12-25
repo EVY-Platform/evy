@@ -23,6 +23,10 @@ impl Core {
                 (PromptRefusal::Switching { to: s.to }, why)
             });
         }
+        if let Some(tool) = self.tools.holding() {
+            let why = format!("EVY is updating {tool}. Try again in a moment.");
+            return Some((PromptRefusal::Updating, why));
+        }
         let failed = |why: &str| {
             let why = format!("EVY can't answer right now: {why}");
             Some((PromptRefusal::RuntimeFailed, why))

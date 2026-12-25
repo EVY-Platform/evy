@@ -58,6 +58,11 @@ impl Core {
             );
             return;
         }
+        if let Some(tool) = self.tools.holding() {
+            let line = format!("switch to {to} refused: EVY is updating {tool}");
+            self.log.warn(Component::Engine, line);
+            return;
+        }
         let from = self.selected;
         self.log.info(
             Component::Engine,

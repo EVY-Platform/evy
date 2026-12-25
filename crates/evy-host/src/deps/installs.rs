@@ -55,16 +55,21 @@ pub(crate) struct Messages {
     pub(super) not_newer: String,
     /// A server that does not run, where going back needs its version.
     pub(super) version_unknown: String,
-    /// The steps of an update that no spec names.
+    /// The steps of a change that no spec names.
+    pub(crate) beginning: String,
     pub(super) keeping: String,
     pub(super) going_back: String,
-    not_updated: NotUpdated,
+    pub(super) not_updated: NotUpdated,
+    /// `{tool}` and the `{step}` of its update, for which the runtime is stopped.
+    pub(crate) updating: String,
     /// `{tool}` and the `{reason}`, for each of these.
     pub(super) not_checked: String,
     pub(super) not_installed: String,
     pub(super) not_taken_away: String,
+    /// `{tool}`, which is there to be removed.
+    pub(crate) still_in_use: String,
     /// `{program}`, which is there to be removed.
-    pub(super) not_removed: String,
+    pub(crate) not_removed: String,
     pub(super) not_removable: String,
     /// Another host installs something.
     waiting: String,
@@ -78,8 +83,8 @@ pub(crate) struct Messages {
 /// `{tool}` could not be updated for `{reason}`: one for each [`AfterFailure`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NotUpdated {
-    unchanged: String,
+pub(super) struct NotUpdated {
+    pub(super) unchanged: String,
     went_back: String,
     /// `{lost}`: why it did not go back.
     lost: String,

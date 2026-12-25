@@ -7,6 +7,7 @@ use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
 use crate::deps::installs::InstallLock;
 use crate::deps::installs::Look;
+use crate::deps::manager::ToolManager;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::{AfterFailure, FailedUpdate, Provider, UpdateProgress, UpdateWay};
 use crate::deps::system::computer::Computer;
@@ -357,4 +358,17 @@ async fn a_host_looks_for_programs_only_in_its_install_home() {
         panic!("not found");
     };
     assert_eq!(found.program, program);
+
+    // The tools of the same host have it too, unless its server is elsewhere.
+    let registry = deps::registry().unwrap();
+    let remote = test_config(&FX.fake_ollama.external_endpoint, tmp.path());
+    for (ollama, there) in [(&m.config, true), (&remote, false)] {
+        let values = ollama.local_install_values();
+        let tools = ToolManager::for_host(registry, &config, &owner, values.as_deref()).unwrap();
+        let looked = tools.look().await.unwrap();
+        let server = looked.into_iter().find(|looked| looked.tool == "ollama");
+        assert_eq!(server.is_some(), there);
+        assert!(server.is_none_or(|server| server.program.unwrap().program == program));
+        assert_eq!(tools.serves_model("ollama"), there);
+    }
 }

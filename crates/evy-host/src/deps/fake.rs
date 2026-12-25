@@ -114,6 +114,10 @@ impl FakeTool {
         self.state().newest = Some(version.to_owned());
     }
 
+    pub fn publish_nothing(&self) {
+        self.state().newest = None;
+    }
+
     pub fn updated_by(&self, way: UpdateWay) {
         self.state().way = way;
     }

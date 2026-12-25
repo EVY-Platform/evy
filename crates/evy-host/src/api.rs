@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use evy_contracts::APP_VERSION;
-use evy_contracts::installs::Source;
+use evy_contracts::installs::{self, Source};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
@@ -22,7 +22,6 @@ use crate::channel;
 use crate::config::Settings;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::deps::provider::Resolved;
-use crate::deps::{self, Purpose};
 use crate::fresh::new_id;
 use crate::host_rank::HostRankSample;
 use crate::log::LogLine;
@@ -63,6 +62,18 @@ pub enum Command {
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
+    /// Look at the tools of [`HostSnapshot::tools`] and look up their latest versions, then update
+    /// those EVY can update, as its own check does.
+    CheckTools,
+    /// Do one of [`ToolView::actions`] with the tool of that name. One EVY cannot do is not done, and
+    /// [`ToolView::failure`] says why a removal is not.
+    ///
+    /// [`ToolView::actions`]: installs::ToolView::actions
+    /// [`ToolView::failure`]: installs::ToolView::failure
+    InstallTool(String),
+    /// Also to a version whose update failed.
+    UpdateTool(String),
+    RemoveTool(String),
     /// Allowlist a peer host ID (saved in settings) and start syncing with it.
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
@@ -174,6 +185,8 @@ pub enum PromptRefusal {
     SwitchingBack {
         to: RuntimeKind,
     },
+    /// A tool that the runtime or the model runs from is updated.
+    Updating,
     /// The runtime is starting, or starting again.
     NotReady,
     /// The runtime stopped working, and stays so until I restart it.
@@ -498,6 +511,8 @@ pub struct HostSnapshot {
     pub classifier: ClassifierStatus,
     /// The programs outside EVY's own folder that the runtimes prepared so far run from, by tool.
     pub programs: BTreeMap<String, Resolved>,
+    /// The tools of `config/dependencies.json` on this computer, each after those it needs.
+    pub tools: Vec<installs::ToolView>,
     /// What the version found of each runtime has. Empty until the runtime was prepared.
     pub features: BTreeMap<RuntimeKind, Features>,
 }
@@ -543,6 +558,7 @@ impl HostSnapshot {
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
             programs: BTreeMap::new(),
+            tools: Vec::new(),
             features: BTreeMap::new(),
         }
     }
@@ -551,51 +567,6 @@ impl HostSnapshot {
     pub fn has(&self, runtime: RuntimeKind, feature: Feature) -> bool {
         (self.features.get(&runtime)).is_some_and(|features| features.has(feature))
     }
-
-    /// The tool that fills each purpose on this host. Mine to choose is the agent runtime, so its
-    /// tool is the selected one.
-    pub fn purposes(&self) -> anyhow::Result<Vec<PurposeView>> {
-        let registry = deps::registry()?;
-        (Purpose::ALL.into_iter())
-            .map(|purpose| {
-                let tool = (registry.chosen(purpose)).unwrap_or(self.selected_runtime.as_str());
-                let (versions, source) = match purpose {
-                    Purpose::ModelServer => {
-                        let version = self.model.version.iter();
-                        let versions = version.map(|v| (tool.to_owned(), v.clone()));
-                        (versions.collect(), self.model.source)
-                    }
-                    Purpose::AgentRuntime | Purpose::BrowserTools => {
-                        let program = self.programs.get(tool);
-                        let version = program.and_then(|program| program.version.clone());
-                        let versions = version.map(|version| (tool.to_owned(), version));
-                        let source = program.map(|program| program.source);
-                        (versions.into_iter().collect(), source)
-                    }
-                };
-                Ok(PurposeView {
-                    purpose: purpose.as_str(),
-                    tool: registry.label(tool)?.to_owned(),
-                    versions,
-                    source,
-                })
-            })
-            .collect()
-    }
-}
-
-/// What EVY uses for one of its purposes (`config/dependencies.json`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PurposeView {
-    /// e.g. `browser_tools`.
-    pub purpose: &'static str,
-    /// e.g. `browser support`.
-    pub tool: String,
-    /// The version of each part: what a server on this computer or elsewhere says of itself, or
-    /// what a program found here shows.
-    pub versions: BTreeMap<String, String>,
-    /// Who installed it. `None` while EVY has not seen it on this computer.
-    pub source: Option<Source>,
 }
 
 /// The current runtime (the selected one, or the switch target while a switch starts it).
@@ -660,7 +631,7 @@ pub struct ModelStatus {
     /// e.g. `http://127.0.0.1:11434`.
     pub endpoint: String,
     pub state: ModelState,
-    /// True when this host started `ollama serve` itself (it is never stopped by EVY).
+    /// True when this host started `ollama serve` itself (EVY stops it only to update it).
     pub managed: bool,
     /// From `/api/version`.
     pub version: Option<String>,
@@ -721,6 +692,10 @@ pub enum ModelState {
     /// Ollama is nowhere on this computer, and its official installer runs. `step` is what it does
     /// now, e.g. "downloading".
     Installing {
+        step: String,
+    },
+    /// Its program is updated: nothing answers until that is done.
+    Updating {
         step: String,
     },
     /// Spawned `ollama serve`, waiting for `/api/version`.
@@ -862,57 +837,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         remote_origin: String,
-    }
-
-    #[test]
-    fn each_purpose_shows_its_tool_and_the_agent_runtime_the_selected_one() {
-        for selected in RuntimeKind::ALL {
-            let host = HostSnapshot::new("", "", "", selected);
-            let purposes = host.purposes().unwrap();
-            assert_eq!(
-                (purposes.iter().map(|view| view.purpose)).collect::<Vec<_>>(),
-                Purpose::ALL.map(Purpose::as_str)
-            );
-            for view in &purposes {
-                let agent = view.purpose == Purpose::AgentRuntime.as_str();
-                assert!(view.versions.is_empty(), "nothing was looked for: {view:?}");
-                assert_eq!(view.source, None, "nothing has started");
-                assert_eq!(view.tool == selected.display_name(), agent, "{view:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn each_purpose_shows_its_version_and_who_installed_its_tool() {
-        let mut host = HostSnapshot::new("", "", "", RuntimeKind::Pi);
-        host.model.version = Some("0.40.25".to_owned());
-        for source in Source::ALL {
-            host.model.source = Some(source);
-            for (tool, version) in [("pi", "1.11.0"), ("chrome-devtools-mcp", "1.17.0")] {
-                let program = Resolved {
-                    tool: tool.to_owned(),
-                    program: PathBuf::from(tool),
-                    version: Some(version.to_owned()),
-                    source,
-                };
-                host.programs.insert(tool.to_owned(), program);
-            }
-            let purposes = host.purposes().unwrap();
-            for view in &purposes {
-                assert_eq!(view.source, Some(source), "{view:?}");
-            }
-            let versions = purposes.into_iter().flat_map(|view| view.versions);
-            let versions: Vec<_> = versions.collect();
-            let expected = [
-                ("ollama", "0.40.25"),
-                ("pi", "1.11.0"),
-                ("chrome-devtools-mcp", "1.17.0"),
-            ];
-            assert_eq!(
-                versions,
-                expected.map(|(k, v)| (k.to_owned(), v.to_owned()))
-            );
-        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -11,10 +13,6 @@ use axum::routing::{get, post};
 use evy_contracts::fill;
 use serde_json::{Value, json};
 
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
-use std::time::Duration;
-
 use super::*;
 use crate::config::Environment;
 use crate::config::endpoints::parse_ollama_origin;
@@ -24,6 +22,7 @@ use evy_test_support::waits;
 
 mod installs;
 mod shutdown;
+mod updates;
 
 use installs::manager;
 

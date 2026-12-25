@@ -12,6 +12,7 @@
   "not_in_use": "{program} is not the copy EVY finds any more",
   "not_newer": "it is still version {version}",
   "version_unknown": "it does not run, so EVY cannot tell which version to go back to",
+  "beginning": "getting ready",
   "keeping": "keeping the earlier version aside",
   "going_back": "putting the earlier version back",
   "not_updated": {
@@ -19,9 +20,11 @@
     "went_back": "{tool} could not be updated: {reason}. The earlier version is back.",
     "lost": "{tool} could not be updated: {reason}. The earlier version could not be put back: {lost}."
   },
+  "updating": "updating {tool}: {step}",
   "not_checked": "The latest version of {tool} could not be looked up: {reason}.",
   "not_installed": "{tool} could not be installed: {reason}.",
   "not_taken_away": "{tool} could not be removed: {reason}.",
+  "still_in_use": "EVY uses {tool}, so it does not remove it.",
   "not_removed": "EVY did not install {program}, so it does not remove it",
   "not_removable": "EVY cannot remove {program}",
   "waiting": "waiting for another EVY on this computer to finish installing",

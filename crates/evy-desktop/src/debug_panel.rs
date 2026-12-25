@@ -1,16 +1,14 @@
 //! The debug panel shows every `HostSnapshot` field, except that permissions appear as counts only:
 //! what a question would read or send and what a grant covers stay in the chat's trusted views.
-//! It also shows the tool of each purpose.
 //! Jargon is fine here.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use evy_contracts::installs::Source;
 use evy_contracts::record::short_id;
 use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_host::api::{
-    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, PurposeView,
-    RuntimeState, ScheduleRank, SwitchStep,
+    Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, RuntimeState,
+    ScheduleRank, SwitchStep,
 };
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::{Connectivity, NetworkInterface};
@@ -339,26 +337,15 @@ impl DebugPanel {
             .into_any_element()
     }
 
-    /// Each purpose with its tool, and what the version found of each runtime has.
-    fn tools_section(&self) -> gpui::Div {
+    /// What the version found of each runtime has.
+    fn features_section(&self) -> gpui::Div {
         let ui = self.settings;
-        let mut rows: Vec<_> = match self.snapshot.purposes() {
-            Ok(purposes) => (purposes.into_iter())
-                .map(|p| kv(ui, p.purpose.replace('_', " "), tool_line(&p)))
-                .collect(),
-            Err(e) => vec![kv_colored(
-                ui,
-                "error",
-                format!("{e:#}"),
-                ui.theme.palette.red,
-            )],
-        };
-        rows.extend(RuntimeKind::ALL.map(|kind| {
+        let rows = RuntimeKind::ALL.map(|kind| {
             let features = self.snapshot.features.get(&kind).into_iter();
             let names = feature_names(features.flat_map(Features::iter));
-            kv(ui, format!("{kind} features"), names)
-        }));
-        section(ui, "Tools", rows)
+            kv(ui, kind.to_string(), names)
+        });
+        section(ui, "Features", rows.into())
     }
 
     fn model_section(&self) -> AnyElement {
@@ -368,6 +355,7 @@ impl DebugPanel {
         let (state, color) = match &m.state {
             ModelState::Checking => ("checking".to_string(), t.palette.yellow),
             ModelState::Installing { step } => (format!("installing: {step}"), t.palette.yellow),
+            ModelState::Updating { step } => (format!("updating: {step}"), t.palette.yellow),
             ModelState::Starting => ("starting".into(), t.palette.yellow),
             ModelState::Pulling {
                 status,
@@ -730,7 +718,7 @@ impl Render for DebugPanel {
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
-                    .child(self.tools_section())
+                    .child(self.features_section())
                     .child(self.store_section())
                     .child(self.permissions_section())
                     .child(self.switch_section(now))
@@ -750,16 +738,6 @@ fn or_dash(s: &str) -> String {
 fn feature_names(features: impl Iterator<Item = Feature>) -> String {
     let names: Vec<&str> = features.map(Feature::as_str).collect();
     or_dash(&names.join(", "))
-}
-
-/// The tool of a purpose, its versions and who installed it.
-fn tool_line(purpose: &PurposeView) -> String {
-    let line = format!("{} · {}", purpose.tool, version_list(&purpose.versions));
-    match purpose.source {
-        Some(Source::InstalledByEvy) => format!("{line} · installed by EVY"),
-        Some(Source::Found) => format!("{line} · found on this computer"),
-        None => line,
-    }
 }
 
 /// `pi 1.8.0, pi-acp 47dacdf9`.
@@ -849,26 +827,4 @@ fn kv_mono(
             .text_color(t.palette.secondary_foreground)
             .child(value.into()),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_tool_is_shown_with_its_version_and_who_installed_it() {
-        let mut ollama = PurposeView {
-            purpose: "model_server",
-            tool: "Ollama".to_owned(),
-            versions: BTreeMap::from([("ollama".to_owned(), "0.40.25".to_owned())]),
-            source: Some(Source::InstalledByEvy),
-        };
-        let version = "Ollama · ollama 0.40.25";
-        assert_eq!(tool_line(&ollama), format!("{version} · installed by EVY"));
-        ollama.source = Some(Source::Found);
-        let found = tool_line(&ollama);
-        assert_eq!(found, format!("{version} · found on this computer"));
-        ollama.source = None;
-        assert_eq!(tool_line(&ollama), version);
-    }
 }
