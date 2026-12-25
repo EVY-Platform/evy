@@ -1,6 +1,7 @@
 //! How the engine ends: gracefully after `Command::Shutdown`, because a required part failed, or at
 //! once as if the process died. In each case it has stopped all of its own work by then.
 
+use super::grants::StoreUnavailable;
 use super::supervise::Runtime;
 use super::{Core, Exit};
 use crate::api::{Event, StartFailure, StoreName};
@@ -36,6 +37,12 @@ impl Core {
             StoreName::Permissions => layout.permissions_db(),
         };
         self.end(Exit::Failed(StartFailure::at(name.part(), &path, error)));
+    }
+
+    /// [`Self::store_failed`] for the permission store, which failed while `doing` something.
+    pub(super) fn permissions_failed(&self, doing: String, error: StoreUnavailable) {
+        let error = anyhow::Error::new(error).context(doing);
+        self.store_failed(StoreName::Permissions, &error);
     }
 
     /// Stops because of `failure`. Nothing more is saved: the turn and the line stay as the stores

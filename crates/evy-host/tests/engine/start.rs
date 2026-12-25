@@ -1,6 +1,6 @@
 //! What stops EVY from starting, what it says, and the task that starts it for the window.
 
-use evy_host::api::{Draft, StartPart, StartRequest, StoreName};
+use evy_host::api::{Draft, StartRequest, StoreName};
 
 use super::*;
 
@@ -141,6 +141,15 @@ async fn the_start_screen_waits_for_the_last_writer() {
     host.shutdown().await;
 }
 
+impl Host {
+    /// Waits until the engine stopped by itself. Returns the part that failed.
+    pub(super) async fn failure(&mut self) -> StartFailure {
+        self.wait_done().await;
+        let failure = self.observed.failure().await;
+        failure.expect("the engine stopped for another reason")
+    }
+}
+
 async fn stop(handle: EngineHandle) {
     handle.commands.send(Command::Shutdown).unwrap();
     (timeout(TIMING.timeout(), handle.done).await)
@@ -264,7 +273,7 @@ async fn a_damaged_store_is_named_with_its_file() {
 }
 
 /// The store's file as the engine names it: under the folder's real path.
-fn store_file(fixture: &HostFixture, part: StartPart) -> PathBuf {
+pub(super) fn store_file(fixture: &HostFixture, part: StartPart) -> PathBuf {
     let layout = DataLayout::new(fixture.dir.canonicalize().unwrap());
     if part == StartPart::ChatStore {
         layout.db()

@@ -26,7 +26,7 @@ use evy_contracts::{Denial, MCP, RPC, fill};
 use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
-    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, StartFailure,
+    HostSnapshot, OwnerDecision, PeerState, RevokeOutcome, RuntimeState, StartFailure, StartPart,
     WaitingPrompt,
 };
 use evy_host::config::operational::Operational;
@@ -96,6 +96,7 @@ mod waiting;
 use history::Gate;
 use peers::synced_pair;
 use scripts::{counted_intent, scripted_intent, scripted_pages};
+use start::store_file;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 

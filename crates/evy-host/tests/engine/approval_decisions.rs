@@ -237,10 +237,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
         s.grants == grants[1..]
     })
     .await;
-    let unread = hook.check("unread", form).await;
-    assert!(denied(&unread, reason("store_unavailable")), "{unread}");
-    host.wait_logged("reading the saved permissions for operation ")
-        .await;
     db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
         .unwrap();
     assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
@@ -256,12 +252,12 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.shutdown().await;
 }
 
-/// A saved grant EVY could not have written makes the store unavailable: a protected step is
-/// neither asked about nor dispatched, and routine work runs without a record.
+/// A saved grant EVY could not have written makes the store unreadable: no step runs after that, not
+/// even one that needs no permission.
 #[tokio::test]
-async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
+async fn an_unreadable_permission_store_stops_evy() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let (_chat, hook) = host.streaming(&FX.approvals.prompt).await;
     let page = call("mail_page");
     let waiting = hook.ask("first", page);
     let question = host.questions(1).await;
@@ -269,35 +265,24 @@ async fn approval_an_unreadable_grant_pauses_protected_steps_only() {
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(allowed(&reply), "{reply}");
     assert!(hook.report(&reply).await.is_some());
-    let saved = host
-        .wait_snap("one saved grant", |s| s.grants.len() == 1)
-        .await
-        .grants;
+    host.wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await;
 
-    let path = DataLayout::new(&fixture.dir).permissions_db();
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.execute("UPDATE grants SET kind = '' WHERE id = ?1", [&saved[0].id])
-        .unwrap();
+    let path = store_file(&fixture, StartPart::PermissionStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE grants SET kind = ''", []).unwrap();
     let recorded = || -> i64 {
         db.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0))
             .unwrap()
     };
     let before = recorded();
-    let protected = hook.check("protected", page).await;
-    assert!(
-        denied(&protected, reason("store_unavailable")),
-        "{protected}"
-    );
-    host.wait_logged("reading the saved permissions for operation ")
-        .await;
-    assert!(host.snap().pending_approvals.is_empty());
-
-    let routine = hook.check("routine", call("workspace_write")).await;
-    assert!(allowed(&routine), "{routine}");
-    assert!(hook.report(&routine).await.is_some());
+    let routine = hook.ask("routine", call("workspace_write"));
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::PermissionStore, "{failure}");
+    assert_eq!(failure.path, Some(path.clone()));
+    let reply = routine.await.unwrap();
+    assert!(!reply.as_ref().is_some_and(allowed), "{reply:?}");
     assert_eq!(recorded(), before);
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
 }
 
 /// A grant I withdraw while another question of the step waits no longer covers it: the store

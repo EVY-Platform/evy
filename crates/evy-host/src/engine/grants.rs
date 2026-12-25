@@ -26,8 +26,7 @@ use crate::config::{DataLayout, create_private_dir};
 use crate::engine::policy::table::{CheckSource, EffectKind, Kind, PERMISSIONS, Risk};
 use crate::store::{connect_existing, set_pragmas};
 
-/// The store could not read or commit what protected work depends on. Pause that work; keep
-/// verifiably ordinary tasks available.
+/// The store could not read or commit. The engine stops with it.
 #[derive(Debug)]
 pub(crate) struct StoreUnavailable(anyhow::Error);
 
@@ -69,7 +68,6 @@ impl From<String> for GrantId {
 #[derive(Debug)]
 pub(crate) enum Refusal {
     Refused(Code),
-    /// Pause protected work.
     Unavailable(StoreUnavailable),
 }
 

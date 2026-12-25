@@ -235,7 +235,7 @@ enum OpState {
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
     },
-    Committed(Option<DispatchPermit>),
+    Committed(DispatchPermit),
 }
 
 enum Asks {
@@ -601,14 +601,11 @@ impl Core {
             _ => Coverage::none(op),
         };
         let saved = (self.approvals.store).list(&owner, &self.host_id, self.clock.now_ms());
-        let (saved, store_ok) = match saved {
-            Ok(saved) => (saved, true),
+        let saved = match saved {
+            Ok(saved) => saved,
             Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("reading the saved permissions for operation {id}: {e}"),
-                );
-                (Vec::new(), false)
+                let doing = format!("reading the saved permissions for operation {id}");
+                return self.permissions_failed(doing, e);
             }
         };
         let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
@@ -658,17 +655,7 @@ impl Core {
                         ),
                     );
                 }
-                if store_ok {
-                    self.begin_operation(id, Some(&authority));
-                } else if authority.is_empty() {
-                    self.begin_operation(id, None);
-                } else {
-                    // Protected work needs a durable record of its authority.
-                    self.close_operation(id, Denial::StoreUnavailable, None);
-                }
-            }
-            Decision::Ask(_) if !store_ok => {
-                self.close_operation(id, Denial::StoreUnavailable, None);
+                self.begin_operation(id, &authority);
             }
             Decision::Ask(checks) => self.ask_operation(id, checks, authority),
         }
@@ -700,7 +687,7 @@ impl Core {
             return;
         };
         deny(entry.reply, why);
-        if let OpState::Committed(Some(permit)) = &entry.state {
+        if let OpState::Committed(permit) = &entry.state {
             // It was recorded as dispatched, and never ran.
             self.record_outcome(permit.operation(), false);
         }
@@ -713,14 +700,11 @@ impl Core {
     /// Records the call as dispatched, in one store transaction that checks its saved grants again,
     /// then looks at its file once more, and only then answers the allow. In this order because the
     /// store can block: nothing EVY waits for may come between that look and the allow.
-    ///
-    /// Without an `authority` to record, it is routine work the store cannot record.
-    fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
+    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)]) {
         if !self.check_waiting(id) {
             return;
         }
-        let recorded = authority.map(|authority| self.record_dispatch(id, authority));
-        let permit = match recorded.transpose() {
+        let permit = match self.record_dispatch(id, authority) {
             Ok(permit) => permit,
             Err(why) => return self.close_operation(id, why, None),
         };
@@ -813,21 +797,21 @@ impl Core {
     }
 
     /// Answer `id`'s waiting check with an allow under a fresh, unpredictable key, and keep the
-    /// call's record until its report. Without a permit the operation is known in memory only.
+    /// call's record until its report.
     fn dispatch(&mut self, id: &str) {
         let key = crate::fresh::secret();
         let max = self.config.settings.tools().limits.max_result_bytes;
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
+        let Some(OpState::Committed(permit)) = turn.approvals.op(id).map(|entry| &entry.state)
+        else {
+            return;
+        };
+        let recorded = permit.operation().to_owned();
         let Some(entry) = turn.approvals.take(id) else {
             return;
         };
-        let permit = match &entry.state {
-            OpState::Committed(permit) => permit.as_ref(),
-            OpState::Held | OpState::Asking { .. } => None,
-        };
-        let recorded = permit.map(|permit| permit.operation().to_owned());
         turn.calls.allow(&entry.tool_call_id);
         let rule = entry.rule;
         // A browser step's result may list the open pages or say the server cannot reach the
@@ -1201,7 +1185,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, Some(&authority)),
+            Some(authority) => self.begin_operation(id, &authority),
             None => self.ask_next(id),
         }
     }
