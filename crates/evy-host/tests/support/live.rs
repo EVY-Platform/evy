@@ -171,6 +171,9 @@ pub(crate) struct Live {
     /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
     /// downloaded and built once, not once per test.
     pub installs_dir: String,
+    /// Below `target/tmp`: the folder that stands for this computer in those tests, where Pi, its
+    /// Node.js and the browser server are installed once.
+    pub home_dir: String,
     /// Where a [`HookRoute`] listens.
     pub hook_route: std::net::SocketAddr,
     pub pong: Pong,
@@ -475,10 +478,12 @@ fn isolated(name: &str, data_dir: &Path) -> HostConfig {
     config
 }
 
-/// `config` with the runtime installs every live test shares (never the owner's data folder),
-/// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
+/// `config` with the runtime installs every live test shares (never the owner's data or home
+/// folder), and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
 fn shared_installs(mut config: HostConfig) -> HostConfig {
-    config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    config.runtime_installs = Some(shared.join(&LIVE.installs_dir));
+    config.install_home = Some(shared.join(&LIVE.home_dir));
     config.classifier_library = Some(evy_host::engine::fetched_library_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         evy_test_support::environment::cargo_target_dir,

@@ -347,8 +347,8 @@ jobs:
           EVY_LIVE_PROFILE: live-scripted-${{ matrix.part }}
         run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # When nothing was restored: saved even if a test failed, once all three installs are complete.
-      # By part 2 alone, whose tests use Pi, Hermes and the browser: three parts saving one artifact
+      # When nothing was restored: saved even if a test failed, once the Hermes install is complete.
+      # By part 2 alone, whose tests use Hermes: three parts saving one artifact
       # would overwrite each other. A fork's pull request saves nothing, as no run would take its artifact.
       - name: Save the runtime installs
         if: >-
