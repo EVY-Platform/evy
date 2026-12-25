@@ -298,6 +298,12 @@ impl Core {
         }
     }
 
+    /// A preparation ended, and may have installed tools.
+    pub(super) fn on_programs(&mut self) {
+        self.describe_runtime();
+        self.tools.ask_look();
+    }
+
     pub(super) fn describe_runtime(&mut self) {
         self.snap.runtime.description = Some(self.adapter(self.kind).describe());
         self.snap.features = (RuntimeKind::ALL.into_iter())

@@ -451,3 +451,34 @@ async fn a_version_that_cannot_be_looked_up_is_shown_until_it_can() {
     assert_eq!(view(&snap, "node").update, UpdateState::UpToDate);
     host.shutdown().await;
 }
+
+/// Whether or not the preparation succeeded: it may install one program before another fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_preparation_of_a_switch_installs_is_shown() {
+    for fails in [false, true] {
+        let mut computer = Computer::new();
+        computer.tools[4] = FakeTool::new("hermes");
+        let mut host = computer.start().await;
+        assert_eq!(view(&host.snap(), "hermes").program, None);
+
+        let fake = &computer.host.fakes.hermes;
+        if fails {
+            fake.fail_next_prepare();
+        }
+        let gate = fake.hold_next_prepare();
+        host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+        waits::until("the preparation", TIMING.timeout(), || fake.prepares() == 1).await;
+        computer.hermes().put(OLD, Source::InstalledByEvy);
+        gate.notify_one();
+
+        if fails {
+            host.wait_rollback().await;
+        } else {
+            host.wait_ready(RuntimeKind::Hermes).await;
+        }
+        let hermes = host.wait_tool("hermes", |t| t.program.is_some()).await;
+        assert_eq!(hermes.source, Some(Source::InstalledByEvy));
+        assert_eq!(computer.hermes().checks(), 0, "a look asks nobody");
+        host.shutdown().await;
+    }
+}

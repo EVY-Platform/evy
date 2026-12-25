@@ -769,7 +769,7 @@ impl Core {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
-            TaskMsg::Programs => self.describe_runtime(),
+            TaskMsg::Programs => self.on_programs(),
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
             TaskMsg::Session { op, result } => self.on_session(op, result),

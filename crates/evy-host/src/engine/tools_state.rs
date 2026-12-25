@@ -197,8 +197,16 @@ impl Tools {
     }
 
     pub(super) fn ask_check(&mut self) {
+        self.ask_of_all(Job::Check);
+    }
+
+    pub(super) fn ask_look(&mut self) {
+        self.ask_of_all(Job::Look);
+    }
+
+    fn ask_of_all(&mut self, job: Job) {
         if !self.entries.is_empty() {
-            self.queue(Job::Check);
+            self.queue(job);
         }
     }
 
