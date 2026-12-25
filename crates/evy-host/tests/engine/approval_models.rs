@@ -86,13 +86,9 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
 
 #[tokio::test]
 async fn approval_stop_cancels_an_unfinished_extraction() {
-    let (started, mut calls) = mpsc::unbounded_channel();
+    let (intent, mut calls) = held_intent();
     let opts = Opts {
-        intent: Arc::new(move |_| {
-            let (reply, pending) = oneshot::channel();
-            started.send(reply).unwrap();
-            Box::pin(async move { pending.await.ok() })
-        }),
+        intent,
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
@@ -125,6 +121,20 @@ pub(super) async fn next_call(
     (timeout(TIMING.timeout(), calls.recv()).await)
         .expect("the model was called in time")
         .expect("the engine is running")
+}
+
+/// A reading of my request whose every answer the test gives through the reply handle it receives.
+pub(super) fn held_intent() -> (
+    IntentScript,
+    mpsc::UnboundedReceiver<oneshot::Sender<String>>,
+) {
+    let (started, readings) = mpsc::unbounded_channel();
+    let held: IntentScript = Arc::new(move |_text| {
+        let (reply, answer) = oneshot::channel();
+        started.send(reply).unwrap();
+        Box::pin(async move { answer.await.ok() })
+    });
+    (held, readings)
 }
 
 /// A classifier whose every answer the test gives through the reply handle it receives.
@@ -614,13 +624,9 @@ async fn classifier_packaged_loads_and_scores_ordinary_work() {
 /// ends at once and all I said in it comes back.
 #[tokio::test]
 async fn a_request_that_cannot_be_built_stops_the_task_and_returns_my_text() {
-    let (started, mut readings) = mpsc::unbounded_channel();
+    let (intent, mut readings) = held_intent();
     let opts = Opts {
-        intent: Arc::new(move |_| {
-            let (reply, answer) = oneshot::channel::<String>();
-            started.send(reply).unwrap();
-            Box::pin(async move { answer.await.ok() })
-        }),
+        intent,
         ..Opts::default()
     };
     let (fixture, mut host) = approval_host(opts).await;

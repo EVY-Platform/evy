@@ -827,16 +827,6 @@ async fn approval_only_a_listings_own_report_says_which_pages_are_open() {
     host.shutdown().await;
 }
 
-/// Lists the open pages again, while a question may wait: the browser has `pages` open now.
-async fn relist(hook: &Hook, call_id: &str, pages: &Value) {
-    let reply = hook.check(call_id, call("list_pages")).await;
-    assert!(allowed(&reply), "{reply}");
-    let listed = hook
-        .report_with(&reply, &WIRE["report"]["outcome"], Some(&pages.to_string()))
-        .await;
-    assert!(listed.is_some());
-}
-
 #[tokio::test]
 async fn a_page_that_moved_while_i_was_asked_is_refused_as_changed() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
@@ -844,7 +834,8 @@ async fn a_page_that_moved_while_i_was_asked_is_refused_as_changed() {
     hook.list_pages("list").await;
     let waiting = hook.ask("click", call("mail_send"));
     let access = host.questions(1).await;
-    relist(&hook, "relist", &FX.approvals.moved_pages).await;
+    hook.list_pages_as("relist", &FX.approvals.moved_pages)
+        .await;
     host.answer(&access, OwnerDecision::Approve);
     let action = host.next_question(&access).await;
     host.answer(&action, OwnerDecision::Approve);
@@ -866,7 +857,8 @@ async fn a_page_that_stayed_runs_after_my_yes() {
     hook.list_pages("list").await;
     let waiting = hook.ask("click", call("bank_click"));
     let access = host.questions(1).await;
-    relist(&hook, "relist", &FX.approvals.moved_pages).await;
+    hook.list_pages_as("relist", &FX.approvals.moved_pages)
+        .await;
     host.answer(&access, OwnerDecision::Approve);
     let action = host.next_question(&access).await;
     host.answer(&action, OwnerDecision::Approve);

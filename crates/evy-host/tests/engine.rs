@@ -518,7 +518,7 @@ struct Opts {
     /// Answers intent extraction: [`neutral_intent`] unless a test brings its own.
     intent: IntentScript,
     /// Names each page's subject: [`scripted_pages`] unless a test brings its own (none: no
-    /// namer, so no page is established).
+    /// namer, so every naming fails).
     pages: Option<PageScript>,
     /// Scores each step: one that clears it unless a test brings its own.
     classifier: TestClassifier,
@@ -1257,16 +1257,16 @@ impl Hook {
     /// List the browser's pages under the call id `call_id`, as a runtime does, so EVY knows the
     /// open pages' addresses.
     async fn list_pages(&self, call_id: &str) {
+        self.list_pages_as(call_id, &FX.approvals.open_pages).await;
+    }
+
+    /// [`list_pages`](Self::list_pages), when the browser has `pages` open.
+    async fn list_pages_as(&self, call_id: &str, pages: &Value) {
         let reply = self.check(call_id, call("list_pages")).await;
         assert!(allowed(&reply), "{reply}");
         assert_eq!(reply["result"], wanted_result(), "{reply}");
-        let listed = self
-            .report_with(
-                &reply,
-                &WIRE["report"]["outcome"],
-                Some(&FX.approvals.open_pages.to_string()),
-            )
-            .await;
+        let (outcome, pages) = (&WIRE["report"]["outcome"], pages.to_string());
+        let listed = self.report_with(&reply, outcome, Some(&pages)).await;
         assert!(listed.is_some());
     }
 

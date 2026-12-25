@@ -1,7 +1,7 @@
 //! Calls of a tool in no enabled group: one EVY does not know, and one of a group that is off.
 
 use super::approval_decisions::policy_reason;
-use super::approval_models::{NoScore, failing_classifier, next_call};
+use super::approval_models::{NoScore, failing_classifier, held_intent, next_call};
 use super::*;
 
 #[tokio::test]
@@ -29,15 +29,11 @@ async fn a_tool_evy_does_not_know_is_scored_and_waits_for_the_reading() {
     let forbidden = &FX.approvals.intents["prohibited_taxes"];
     let allowed_all = &FX.approvals.intents["taxes"];
     for (case, asks) in [(allowed_all, true), (forbidden, false)] {
-        let (started, mut readings) = mpsc::unbounded_channel();
+        let (intent, mut readings) = held_intent();
         let scored = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&scored);
         let opts = Opts {
-            intent: Arc::new(move |_| {
-                let (reply, answer) = oneshot::channel::<String>();
-                started.send(reply).unwrap();
-                Box::pin(async move { answer.await.ok() })
-            }),
+            intent,
             classifier: TestClassifier::Scripted(Arc::new(move |_inputs| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let clears = FX.approvals.predictions["clears"].to_string();
