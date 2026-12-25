@@ -211,23 +211,14 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
 /// what is shown while rollback runs.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_switch_rolls_back_and_the_next_one_succeeds() {
-    type Fail = fn(&HostFixture) -> Option<WriteFault>;
+    type Fail = fn(&HostFixture);
     // The error, whether the target was started before it, and what fails.
-    let faults: [(&str, bool, Fail); 3] = [
+    let faults: [(&str, bool, Fail); 2] = [
         ("stopping Pi: scripted stop failure", false, |f| {
             f.fakes.pi.fail_next_stop();
-            None
         }),
         ("scripted start failure", true, |f| {
             f.fakes.hermes.fail_next_starts(1);
-            None
-        }),
-        ("saving the selection", true, |f| {
-            let db = DataLayout::new(&f.dir).db();
-            Some(WriteFault::on_selected_runtime(
-                &db,
-                &[Write::Insert, Write::Update],
-            ))
         }),
     ];
     for (cause, started, fail) in faults {
@@ -237,7 +228,7 @@ async fn a_failed_switch_rolls_back_and_the_next_one_succeeds() {
         let conv = host.plant().await;
         let old_pid = pi.agent_pid().unwrap();
 
-        let fault = fail(&fixture);
+        fail(&fixture);
         host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
         let snap = host.wait_rollback().await;
         let status = snap.switch.unwrap();
@@ -259,7 +250,6 @@ async fn a_failed_switch_rolls_back_and_the_next_one_succeeds() {
         assert_eq!(reply.runtime, RuntimeKind::Pi);
         assert_eq!(reply.ok(), FX.recall.code.answer);
 
-        drop(fault);
         host.switch(RuntimeKind::Hermes).await;
         assert_eq!(pi.stops(), 2, "{cause}: the restarted Pi was stopped");
         assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes), "{cause}");
@@ -269,6 +259,28 @@ async fn a_failed_switch_rolls_back_and_the_next_one_succeeds() {
         host.shutdown().await;
         fixture.assert_intact();
     }
+}
+
+/// The target runs by then: it is stopped, and the saved agent is the one from before the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_cannot_be_saved_stops_evy() {
+    let fixture = HostFixture::new();
+    let hermes = &fixture.fakes.hermes;
+    let mut host = fixture.ready().await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let fault = WriteFault::on_selected_runtime(&db, &[Write::Insert]);
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.contains("saving the selection"), "{failure}");
+    assert_eq!(hermes.starts(), 1);
+    assert!(!alive(hermes.agent_pid().unwrap()));
+    assert_eq!(host.snap().selected_runtime, RuntimeKind::Pi);
+    drop((fault, host));
+
+    let mut host = fixture.ready().await;
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Pi));
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -386,9 +398,7 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
         let stops = stops.clone();
         fake.on_stop(move || stops.lock().unwrap().push(kind));
     }
-    let _fault =
-        WriteFault::on_selected_runtime(&DataLayout::new(&fixture.dir).db(), &[Write::Insert]);
-
+    fakes.hermes.fail_next_starts(1);
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     let error = host.wait_rollback().await.switch.unwrap().error.unwrap();
