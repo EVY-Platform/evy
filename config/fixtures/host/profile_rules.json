@@ -398,6 +398,40 @@
     }
   },
   {
+    "name": "a required key beside a managed value, whose parent I turned into a string",
+    "mine": {
+      "approvals": "off",
+      "a": 1
+    },
+    "evys": {
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300,
+        "extra": "evy's default"
+      }
+    },
+    "rules": {
+      "format": "json",
+      "private": false,
+      "managed": [
+        {
+          "path": "approvals.mode",
+          "launches": "all"
+        }
+      ],
+      "required": [
+        "approvals.timeout"
+      ]
+    },
+    "expected": {
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300
+      },
+      "a": 1
+    }
+  },
+  {
     "name": "a server I added beside EVY's",
     "mine": {
       "servers": {

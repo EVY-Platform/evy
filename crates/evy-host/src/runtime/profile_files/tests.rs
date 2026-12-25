@@ -213,7 +213,6 @@ fn an_unreadable_file_is_left_alone_and_reported() {
         ("settings.json", "{\"token\": \"hunter2\" // mine\n}"),
     ] {
         let good = profile.read(name);
-        profile.edit("PROMPT.md", "mine");
         profile.edit(name, broken);
         let error = format!("{:#}", profile.launch().unwrap_err());
         let start = format!("Agent's {name} cannot be read: ");
@@ -227,6 +226,23 @@ fn an_unreadable_file_is_left_alone_and_reported() {
     std::fs::create_dir(profile.at("config.yaml")).unwrap();
     let error = format!("{:#}", profile.launch().unwrap_err());
     assert!(error.contains("not a regular file"), "{error}");
+}
+
+/// Every file is read before one is written, whichever of them cannot be read.
+#[test]
+fn an_unreadable_file_keeps_the_others_from_being_written() {
+    let profile = Profile::launched();
+    for (broken, other, mine) in [
+        ("settings.json", "config.yaml", "mode: mine\n"),
+        ("config.yaml", "settings.json", r#"{"token": "old"}"#),
+    ] {
+        let good = profile.read(broken);
+        profile.edit(broken, "[");
+        profile.edit(other, mine);
+        profile.launch().unwrap_err();
+        assert_eq!(profile.read(other), mine, "{other}");
+        profile.edit(broken, &good);
+    }
 }
 
 #[test]

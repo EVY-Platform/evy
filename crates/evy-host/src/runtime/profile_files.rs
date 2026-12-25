@@ -156,8 +156,8 @@ pub(crate) fn apply(mine: Option<&Value>, evys: &Value, rules: &FileRules) -> Va
         return env_lines::apply(mine, evys, &owned).into();
     }
     let mut tree = mine.clone();
-    // First, so that a managed value goes into the whole of a required parent; and again for what
-    // a parent that was no mapping hid.
+    // First, so that a managed value goes into the whole of a required parent. And again, for the
+    // required settings of a parent that was no mapping until a managed value replaced it.
     add_absent(&mut tree, evys, &rules.required);
     for managed in &rules.managed {
         managed.set(&mut tree, evys);
