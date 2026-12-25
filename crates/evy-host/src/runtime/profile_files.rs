@@ -1,12 +1,21 @@
 //! What EVY does to a profile file that exists: it sets the values it must own, adds a required
 //! setting that is absent, and leaves the rest as it is.
 //!
-//! The rule works on trees, for JSON and YAML alike. It knows neither Pi nor Hermes: what EVY owns
-//! in each of their files is data (`config/runtimes/profile-rules.json`).
+//! The rule ([`apply`]) works on trees, for JSON and YAML alike, and a [`ProfileSet`] applies it to
+//! the files of one agent. Neither knows Pi or Hermes: what EVY owns in each of their files is data
+//! (`config/runtimes/profile-rules.json`).
 
-use anyhow::{Result, ensure};
+use std::fmt;
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow, ensure};
+use evy_contracts::FILES;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+use crate::disk::{write_atomic, write_atomic_private};
 
 /// The last part of a path that stands for every name EVY owns there.
 const ANY_NAME: &str = "*";
@@ -225,6 +234,196 @@ impl KeyPath {
         if let Some(keys) = parent.and_then(Value::as_object_mut) {
             keys.shift_remove(last);
         }
+    }
+}
+
+impl fmt::Display for KeyPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join("."))
+    }
+}
+
+/// One file of a profile.
+#[derive(Debug)]
+pub struct ProfileFile<'a> {
+    pub path: PathBuf,
+    pub rules: &'a FileRules,
+    /// EVY's copy for this launch.
+    pub evys: String,
+}
+
+/// The files of one agent's profile, read, checked and written together.
+#[derive(Debug)]
+pub struct ProfileSet<'a> {
+    /// The agent's name, for the owner.
+    pub agent: &'a str,
+    pub files: Vec<ProfileFile<'a>>,
+}
+
+/// A file as it was read, and as it must be.
+struct Candidate {
+    /// `None`: there was no file.
+    read: Option<String>,
+    tree: Value,
+    changed: bool,
+}
+
+/// How an attempt to write a set ended.
+enum Attempt<T> {
+    Written(T),
+    /// This file is not what the attempt read: someone edited it meanwhile.
+    Edited(PathBuf),
+}
+
+impl ProfileSet<'_> {
+    /// Applies the rule to every file. `check` gets the trees about to be written, in the order of
+    /// the files, and what it returns is returned; when it fails, nothing is written.
+    ///
+    /// A file that someone edits meanwhile is read again, once.
+    pub fn settle<T>(&self, check: impl Fn(&[Value]) -> Result<T>) -> Result<T> {
+        if let Attempt::Written(checked) = self.attempt(&check)? {
+            return Ok(checked);
+        }
+        match self.attempt(&check)? {
+            Attempt::Written(checked) => Ok(checked),
+            Attempt::Edited(path) => {
+                let why = anyhow!("it was edited twice while EVY was about to write it");
+                Err(self.unreadable(&path, &why))
+            }
+        }
+    }
+
+    fn attempt<T>(&self, check: impl Fn(&[Value]) -> Result<T>) -> Result<Attempt<T>> {
+        let candidates = self.load()?;
+        let trees: Vec<Value> = candidates.iter().map(|c| c.tree.clone()).collect();
+        let checked = check(&trees)?;
+        Ok(match self.commit(&candidates)? {
+            None => Attempt::Written(checked),
+            Some(edited) => Attempt::Edited(edited),
+        })
+    }
+
+    fn load(&self) -> Result<Vec<Candidate>> {
+        (self.files.iter())
+            .map(|file| (file.load()).map_err(|why| self.unreadable(&file.path, &why)))
+            .collect()
+    }
+
+    /// Writes the files that changed. Returns a file that is not as it was read, before which it
+    /// stops.
+    fn commit(&self, candidates: &[Candidate]) -> Result<Option<PathBuf>> {
+        let mut left: Vec<_> = self.files.iter().zip(candidates).collect();
+        while !left.is_empty() {
+            for (file, candidate) in &left {
+                let now = read(&file.path).map_err(|why| self.unreadable(&file.path, &why))?;
+                if now != candidate.read {
+                    return Ok(Some(file.path.clone()));
+                }
+            }
+            let (file, candidate) = left.remove(0);
+            file.write(candidate)?;
+        }
+        Ok(None)
+    }
+
+    fn unreadable(&self, path: &Path, why: &anyhow::Error) -> anyhow::Error {
+        let file = path.file_name().unwrap_or(path.as_os_str()).display();
+        let agent = self.agent;
+        anyhow!("{agent}'s {file} cannot be read: {why:#}. EVY left it unchanged.")
+    }
+}
+
+impl ProfileFile<'_> {
+    fn load(&self) -> Result<Candidate> {
+        let evys = (self.rules.format.parse(&self.evys)).context("EVY's copy")?;
+        for managed in &self.rules.managed {
+            let there = managed.launches == Launches::Some || managed.path.get(&evys).is_some();
+            ensure!(there, "EVY's copy has no {}", managed.path);
+        }
+        let read = read(&self.path)?;
+        let mine = (read.as_deref())
+            .map(|text| self.rules.format.parse(text))
+            .transpose()?;
+        let tree = apply(mine.as_ref(), &evys, self.rules);
+        Ok(Candidate {
+            changed: mine.as_ref() != Some(&tree),
+            read,
+            tree,
+        })
+    }
+
+    /// A file that is new is EVY's copy as it was rendered. One that only its owner could read
+    /// stays that way.
+    fn write(&self, candidate: &Candidate) -> Result<()> {
+        let path = &self.path;
+        let shared = candidate.read.is_some() && is_shared(path)?;
+        if !candidate.changed {
+            if self.rules.private && shared {
+                let owner_only = std::fs::Permissions::from_mode(FILES.private_mode);
+                std::fs::set_permissions(path, owner_only)
+                    .with_context(|| format!("making {} owner-only", path.display()))?;
+            }
+            return Ok(());
+        }
+        let text = match candidate.read {
+            None => self.evys.clone(),
+            Some(_) => self.rules.format.write(&candidate.tree)?,
+        };
+        if self.rules.private || (candidate.read.is_some() && !shared) {
+            write_atomic_private(path, text.as_bytes())
+        } else {
+            write_atomic(path, text.as_bytes())
+        }
+    }
+}
+
+/// Whether anyone but its owner may do something with the file.
+fn is_shared(path: &Path) -> Result<bool> {
+    let meta = (path.metadata()).with_context(|| format!("reading {}", path.display()))?;
+    Ok(meta.permissions().mode() & 0o077 != 0)
+}
+
+/// The text of the file, or `None` when there is none. A link is refused, of the file or of its
+/// folder: what it leads to may be the owner's own profile.
+fn read(path: &Path) -> Result<Option<String>> {
+    let mut found = None;
+    for at in path.parent().into_iter().chain([path]) {
+        found = match at.symlink_metadata() {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let linked = found.as_ref().is_some_and(std::fs::Metadata::is_symlink);
+        ensure!(!linked, "it is behind a symbolic link");
+    }
+    let Some(file) = found else {
+        return Ok(None);
+    };
+    ensure!(file.is_file(), "it is not a regular file");
+    Ok(Some(std::fs::read_to_string(path)?))
+}
+
+impl Format {
+    fn parse(self, text: &str) -> Result<Value> {
+        let tree: Value = match self {
+            Format::Text => return Ok(text.into()),
+            Format::Json => serde_json::from_str(text)?,
+            // An error that quotes the file could show a credential in it.
+            Format::Yaml => serde_saphyr::from_str_with_options(
+                text,
+                serde_saphyr::options! { with_snippet: false },
+            )?,
+        };
+        ensure!(tree.is_object(), "it does not hold a mapping of settings");
+        Ok(tree)
+    }
+
+    fn write(self, tree: &Value) -> Result<String> {
+        Ok(match self {
+            Format::Text => tree.as_str().context("a text file holds text")?.to_owned(),
+            Format::Json => serde_json::to_string_pretty(tree)?,
+            Format::Yaml => serde_saphyr::to_string(tree)?,
+        })
     }
 }
 
