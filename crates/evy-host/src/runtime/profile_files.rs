@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use evy_contracts::FILES;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -31,6 +31,20 @@ pub(crate) struct FileRules {
     pub(crate) managed: Vec<Managed>,
     /// Added from EVY's copy when absent.
     pub(crate) required: Vec<KeyPath>,
+    /// The model the agent runs: set from EVY's copy when I change the model in EVY, and mine at
+    /// every launch.
+    #[serde(default)]
+    pub(crate) model: Vec<Managed>,
+}
+
+impl FileRules {
+    /// The rules of the write that follows a change of the model in EVY.
+    pub(crate) fn of_a_model_change(&self) -> FileRules {
+        FileRules {
+            managed: self.model.clone(),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -86,6 +100,12 @@ pub(crate) enum Owns {
     Entries(Vec<String>),
     /// The keys of a mapping.
     Names(Vec<String>),
+    /// These `fields` of the mappings of a list that have the same value `by` this key as one of
+    /// EVY's. One of EVY's that the list does not have is added whole.
+    Fields {
+        by: String,
+        fields: Vec<String>,
+    },
 }
 
 /// [`Managed`] as it is written: a path that ends in `.*` names the keys of a mapping.
@@ -95,6 +115,8 @@ struct ManagedRule {
     path: String,
     launches: Launches,
     entries: Option<Vec<String>>,
+    /// The key that tells the mappings of a list apart: `entries` are then fields of theirs.
+    by: Option<String>,
 }
 
 impl TryFrom<ManagedRule> for Managed {
@@ -102,11 +124,13 @@ impl TryFrom<ManagedRule> for Managed {
 
     fn try_from(rule: ManagedRule) -> Result<Managed> {
         let mapping = (rule.path.strip_suffix(ANY_NAME)).and_then(|path| path.strip_suffix('.'));
-        let (path, owns) = match (mapping, rule.entries) {
-            (Some(path), Some(names)) => (path.to_owned(), Owns::Names(names)),
-            (None, Some(entries)) => (rule.path, Owns::Entries(entries)),
+        let (path, owns) = match (mapping, rule.entries, rule.by) {
+            (Some(path), Some(names), None) => (path.to_owned(), Owns::Names(names)),
+            (None, Some(entries), None) => (rule.path, Owns::Entries(entries)),
+            (None, Some(fields), Some(by)) => (rule.path, Owns::Fields { by, fields }),
             // Without the names, the path is refused for its last part.
-            (_, None) => (rule.path, Owns::Whole),
+            (_, None, None) => (rule.path, Owns::Whole),
+            (_, _, Some(by)) => bail!("{:?}: {by:?} needs a list and its fields", rule.path),
         };
         Ok(Managed {
             path: path.try_into()?,
@@ -122,17 +146,24 @@ pub(crate) fn apply(mine: Option<&Value>, evys: &Value, rules: &FileRules) -> Va
         return evys.clone();
     };
     let mut tree = mine.clone();
+    // First, so that a managed value goes into the whole of a required parent; and again for what
+    // a parent that was no mapping hid.
+    add_absent(&mut tree, evys, &rules.required);
     for managed in &rules.managed {
         managed.set(&mut tree, evys);
     }
-    for path in &rules.required {
-        if path.is_absent(&tree)
+    add_absent(&mut tree, evys, &rules.required);
+    tree
+}
+
+fn add_absent(tree: &mut Value, evys: &Value, required: &[KeyPath]) {
+    for path in required {
+        if path.is_absent(tree)
             && let Some(value) = path.get(evys)
         {
-            path.put(&mut tree, value.clone());
+            path.put(tree, value.clone());
         }
     }
-    tree
 }
 
 impl Managed {
@@ -148,6 +179,12 @@ impl Managed {
                     let list = entries(mine, evys, owned);
                     self.path.put(tree, Value::Array(list));
                 }
+            }
+            (Owns::Fields { by, fields }, _) => {
+                let evys = evys.and_then(Value::as_array);
+                let mine = self.path.get(tree).and_then(Value::as_array);
+                let list = with_fields(mine, evys, by, fields);
+                self.path.put(tree, Value::Array(list));
             }
             (Owns::Names(owned), _) => {
                 let none = Map::new();
@@ -175,6 +212,27 @@ fn entries(mine: Option<&Vec<Value>>, evys: Option<&Vec<Value>>, owned: &[String
     for entry in evys {
         if !list.contains(entry) {
             list.push(entry.clone());
+        }
+    }
+    list
+}
+
+/// `mine` with the `fields` of each of `evys`, in the mapping that is the same `by` that key.
+fn with_fields(
+    mine: Option<&Vec<Value>>,
+    evys: Option<&Vec<Value>>,
+    by: &str,
+    fields: &[String],
+) -> Vec<Value> {
+    let mut list = mine.cloned().unwrap_or_default();
+    for entry in evys.into_iter().flatten() {
+        let same = |mine: &&mut Value| mine.is_object() && mine.get(by) == entry.get(by);
+        let Some(mine) = list.iter_mut().find(same) else {
+            list.push(entry.clone());
+            continue;
+        };
+        for field in fields {
+            mine[field] = entry[field].clone();
         }
     }
     list

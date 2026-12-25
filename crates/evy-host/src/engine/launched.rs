@@ -36,6 +36,8 @@ pub(super) struct Launched {
     /// What the owner does once so this launch's browser server can attach; `None` until the
     /// launch is up.
     pub first_step: Option<FirstStep>,
+    /// The model its agent runs; `None` until the launch is up.
+    pub model: Option<String>,
 }
 
 impl Launched {

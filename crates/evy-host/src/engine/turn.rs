@@ -47,6 +47,8 @@ pub(super) struct Turn {
     /// The title a new conversation gets from this turn's prompt.
     pub title: String,
     pub runtime: RuntimeKind,
+    /// The model its agent runs.
+    pub model: String,
     pub started_at_ms: i64,
     /// Ordered canonical turn IDs at admission.
     pub base: Vec<String>,
@@ -407,6 +409,9 @@ impl Core {
             title: title_from_prompt(&text, self.config.settings.engine().limits.title_chars),
             user_text: text,
             runtime: self.kind,
+            model: (self.launched.as_ref())
+                .and_then(|launched| launched.model.clone())
+                .expect("admission checked Running"),
             started_at_ms: self.clock.now_ms(),
             base,
             cancelling: false,
@@ -711,7 +716,7 @@ impl Core {
             conversation_id: turn.conversation_id.clone(),
             parent_turn_id: turn.base.last().cloned(),
             runtime: turn.runtime,
-            model: self.snap.model.model.clone(),
+            model: turn.model.clone(),
             user_text: turn.user_text.clone(),
             assistant_text: turn.reply.clone(),
             started_at_ms: turn.started_at_ms,

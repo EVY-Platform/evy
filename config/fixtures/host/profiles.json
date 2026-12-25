@@ -48,7 +48,7 @@
   },
   "other_model": "x:1b",
   "reasoning_effort": "none",
-  "presentation_only": [
+  "other_contexts": [
     {
       "EVY_PI_CONTEXT_LENGTH": "24576"
     },

@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
@@ -244,38 +244,38 @@ pub fn pi_provider() -> PiProvider {
     }
 }
 
-/// What a runtime's cached sessions were produced by. Ports and tokens are not part of it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct RuntimeIdentity {
-    pub model: String,
-    pub provider: String,
-}
-
-impl RuntimeIdentity {
-    /// What the store records: a digest of the identity, never the identity itself.
-    pub fn digest(&self, kind: RuntimeKind) -> String {
-        let identity = json!({
-            "runtime": kind,
-            "model": self.model,
-            "provider": self.provider,
-        });
-        sha256_hex(identity.to_string().as_bytes())
-    }
-}
-
+/// The setting that records which model a runtime's cached sessions are for.
 pub fn identity_key(kind: RuntimeKind) -> String {
     format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
 }
 
-pub fn identity(kind: RuntimeKind, model: &ModelSettings) -> RuntimeIdentity {
-    let provider = match kind {
-        RuntimeKind::Pi => TEMPLATES.pi_provider.clone(),
-        RuntimeKind::Hermes => TEMPLATES.hermes_provider.clone(),
+/// What the store records of the model `kind`'s cached sessions are for: a digest, never the
+/// binding itself.
+pub fn identity_digest(kind: RuntimeKind, binding: &ModelBinding) -> String {
+    let identity = json!({"runtime": kind, "binding": binding});
+    sha256_hex(identity.to_string().as_bytes())
+}
+
+/// The binding of a profile as EVY writes a new one from its settings.
+pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
+    let (provider, context) = match kind {
+        RuntimeKind::Pi => (&TEMPLATES.pi_provider, model.pi_context()),
+        RuntimeKind::Hermes => (&TEMPLATES.hermes_provider, model.ollama_context()),
     };
-    RuntimeIdentity {
+    ModelBinding {
+        provider: provider.clone(),
         model: model.id().to_owned(),
-        provider,
+        address: Some(model.runtime_base().as_str().to_owned()),
+        context: Some(context),
     }
+}
+
+/// What Pi's profile says of the model Pi runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PiModel {
+    pub binding: ModelBinding,
+    /// The protocol, which Pi writes in its session files.
+    pub api: String,
 }
 
 /// The four files of Pi's `agent/` directory.
@@ -334,14 +334,26 @@ fn check_hermes_timeouts(file: &str, approvals: &Value, tools: &ToolSettings) ->
     Ok(())
 }
 
-/// What EVY needs of Hermes' profile, before the `config.yaml` at `path` is written.
+/// What EVY needs of Hermes' profile, before the `config.yaml` at `path` is written. Returns the
+/// model it names.
 pub(crate) fn check_hermes_profile(
     path: &Path,
     config: &Value,
     tools: &ToolSettings,
-) -> Result<()> {
-    let approvals = &config["approvals"]["timeout"];
-    check_hermes_timeouts(&path.display().to_string(), approvals, tools)
+) -> Result<ModelBinding> {
+    let (path, approvals) = (path.display().to_string(), &config["approvals"]["timeout"]);
+    check_hermes_timeouts(&path, approvals, tools)?;
+    let model = &config["model"];
+    let name = |key: &str| {
+        let name = model[key].as_str().map(str::to_owned);
+        name.with_context(|| format!("{path}: model.{key} must be a name"))
+    };
+    Ok(ModelBinding {
+        provider: name("provider")?,
+        model: name("default")?,
+        address: model["base_url"].as_str().map(str::to_owned),
+        context: model["context_length"].as_u64(),
+    })
 }
 
 /// What Hermes needs of the settings, checked when it starts.
@@ -400,16 +412,19 @@ fn check_pi_budget(budget: PiBudget, context: u64) -> Result<()> {
 }
 
 /// What EVY needs of Pi's profile, before `models.json` and `settings.json`, each with its path,
-/// are written.
-pub(crate) fn check_pi_profile(models: (&Path, &Value), settings: (&Path, &Value)) -> Result<()> {
+/// are written. Returns the model they select.
+pub(crate) fn check_pi_profile(
+    models: (&Path, &Value),
+    settings: (&Path, &Value),
+) -> Result<PiModel> {
     let ((models_path, models), (settings_path, settings)) = (models, settings);
     let [provider, id] = ["defaultProvider", "defaultModel"].map(|key| &settings[key]);
-    let entries = provider.as_str().and_then(|name| {
+    let selected = provider.as_str().zip(id.as_str()).and_then(|(name, id)| {
         let provider = models.get("providers")?.get(name)?;
-        provider.get("models")?.as_array()
+        let mut entries = provider.get("models")?.as_array()?.iter();
+        Some((name, id, provider, entries.find(|entry| entry["id"] == id)?))
     });
-    let entry = (entries.into_iter().flatten()).find(|entry| id.is_string() && entry["id"] == *id);
-    let Some(entry) = entry else {
+    let Some((name, id, provider, entry)) = selected else {
         let shown = |value: &Value| value.as_str().map_or(value.to_string(), str::to_owned);
         bail!(
             "Pi's settings.json selects {}/{}, which models.json does not define.",
@@ -431,7 +446,45 @@ pub(crate) fn check_pi_profile(models: (&Path, &Value), settings: (&Path, &Value
     check_pi_budget(budget, context).with_context(|| {
         let (models, settings) = (models_path.display(), settings_path.display());
         format!("{models} and {settings}")
+    })?;
+    // A model may name its own in place of its provider's.
+    let of_either = |key: &str| {
+        let value = entry[key].as_str().or_else(|| provider[key].as_str());
+        value.map(str::to_owned)
+    };
+    Ok(PiModel {
+        binding: ModelBinding {
+            provider: name.to_owned(),
+            model: id.to_owned(),
+            address: of_either("baseUrl"),
+            context: Some(context),
+        },
+        api: of_either("api")
+            .with_context(|| format!("{}: {name}/{id} needs an api", models_path.display()))?,
     })
+}
+
+/// Pi's `models.json` with EVY's model.
+pub(crate) fn pi_models(model: &ModelSettings) -> Value {
+    let t = &*TEMPLATES;
+    let mut models = t.pi_models.clone();
+    let provider = &mut models["providers"][&t.pi_provider];
+    provider["baseUrl"] = json!(model.runtime_base().as_str());
+    let entry = &mut provider["models"][0];
+    entry["id"] = json!(model.id());
+    entry["name"] = json!(model.label());
+    entry["contextWindow"] = json!(model.pi_context());
+    entry["samplingParams"] = json!({"reasoning_effort": model.reasoning_effort()});
+    models
+}
+
+/// Pi's `settings.json` with EVY's model, and nothing of a launch.
+pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
+    let t = &*TEMPLATES;
+    let mut settings = t.pi_settings.clone();
+    settings["defaultProvider"] = json!(t.pi_provider);
+    settings["defaultModel"] = json!(model.id());
+    settings
 }
 
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
@@ -443,18 +496,7 @@ pub(crate) fn render_pi(
     command_prefix: Option<&str>,
 ) -> Result<PiProfile> {
     let t = &*TEMPLATES;
-    let mut models = t.pi_models.clone();
-    let provider = &mut models["providers"][&t.pi_provider];
-    provider["baseUrl"] = json!(model.runtime_base().as_str());
-    let entry = &mut provider["models"][0];
-    entry["id"] = json!(model.id());
-    entry["name"] = json!(model.label());
-    entry["contextWindow"] = json!(model.pi_context());
-    entry["samplingParams"] = json!({"reasoning_effort": model.reasoning_effort()});
-
-    let mut settings = t.pi_settings.clone();
-    settings["defaultProvider"] = json!(t.pi_provider);
-    settings["defaultModel"] = json!(model.id());
+    let mut settings = pi_settings(model);
     settings["defaultTools"] = json!(native_tools::builtin_tools(RuntimeKind::Pi, &launch.groups));
     settings["extensions"]
         .as_array_mut()
@@ -484,11 +526,23 @@ pub(crate) fn render_pi(
     servers.insert(browser.name.clone(), server);
 
     Ok(PiProfile {
-        models_json: serde_json::to_string_pretty(&models)?,
+        models_json: serde_json::to_string_pretty(&pi_models(model))?,
         settings_json: serde_json::to_string_pretty(&settings)?,
         mcp_json: serde_json::to_string_pretty(&json!({"mcpServers": servers}))?,
         system_md: PI_SYSTEM_MD,
     })
+}
+
+/// Hermes' `config.yaml` with EVY's model, and nothing of a launch.
+pub(crate) fn hermes_config(model: &ModelSettings) -> Value {
+    let mut config = TEMPLATES.hermes.clone();
+    let m = &mut config["model"];
+    m["default"] = json!(model.id());
+    m["base_url"] = json!(model.runtime_base().as_str());
+    m["context_length"] = json!(model.ollama_context());
+    m["ollama_num_ctx"] = json!(model.ollama_context());
+    config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
+    config
 }
 
 /// Hermes' `profiles/<profile>/config.yaml`.
@@ -498,7 +552,7 @@ pub(crate) fn render_hermes(
     launch: &LaunchGroups,
     timing: &ToolSettings,
 ) -> Result<String> {
-    let mut config = TEMPLATES.hermes.clone();
+    let mut config = hermes_config(model);
     // A saved "always allow" never survives a start (the template's list is empty).
     config[&native_tools::hermes().allowlist_key] = json!([]);
     // EVY's plugin alone: Hermes skips a plugin that fails to import, and the attach is what
@@ -515,12 +569,6 @@ pub(crate) fn render_hermes(
                 .into_iter()
                 .map(Value::from),
         );
-    let m = &mut config["model"];
-    m["default"] = json!(model.id());
-    m["base_url"] = json!(model.runtime_base().as_str());
-    m["context_length"] = json!(model.ollama_context());
-    m["ollama_num_ctx"] = json!(model.ollama_context());
-    config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
     if let Some(tools) = tools {
         let name = tools.server_name();
         // The ACP toolset must name the server, or Hermes hides its tools from the model.

@@ -66,6 +66,7 @@ impl Core {
             calls: Vec::new(),
             limits,
             first_step: None,
+            model: None,
         });
         self.tool_server.issue_hook(number)
     }

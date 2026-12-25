@@ -9,7 +9,7 @@ use super::*;
 
 const ALL: [ToolGroup; 3] = [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser];
 
-fn launch(a: &PiAdapter) -> Result<()> {
+fn launch(a: &PiAdapter) -> Result<ModelBinding> {
     a.write_config(&a.launch_now(), Some("prefix"))
 }
 
@@ -32,7 +32,11 @@ fn edit(a: &PiAdapter, file: &str, change: impl FnOnce(&mut Value)) {
 }
 
 fn push(list: &mut Value, entry: &str) {
-    list.as_array_mut().unwrap().push(json!(entry));
+    push_value(list, json!(entry));
+}
+
+fn push_value(list: &mut Value, entry: Value) {
+    list.as_array_mut().unwrap().push(entry);
 }
 
 fn rendered(a: &PiAdapter, tools: Option<&ToolEndpoint>) -> profiles::PiProfile {
@@ -88,8 +92,9 @@ fn writes_config_and_dirs() {
     assert_eq!(read(&a, &l.models), evys.models_json);
 }
 
-#[test]
-fn my_model_edit_survives_a_launch() {
+/// The launch says which model runs, and an imported chat names it.
+#[tokio::test]
+async fn my_model_edit_survives_a_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());
     launch(&a).unwrap();
@@ -106,9 +111,88 @@ fn my_model_edit_survives_a_launch() {
         mine["defaultModel"] = json!(FX.mine.model);
     });
     let mine = [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
-    launch(&a).unwrap();
+    let binding = launch(&a).unwrap();
     let left = [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
     assert_eq!(left, mine);
+    let named = ModelBinding {
+        provider,
+        model: FX.mine.model.clone(),
+        address: Some(FX.mine.address.clone()),
+        context: Some(40_000),
+    };
+    assert_eq!(binding, named);
+    let session = &FX.import.session_id;
+    a.import_history(session, &[]).await.unwrap();
+    let text = std::fs::read_to_string(a.import_path(session)).unwrap();
+    let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(change["modelId"], FX.mine.model.as_str());
+}
+
+/// EVY's settings with the model of the fixture.
+fn changed() -> crate::config::Settings {
+    let o = &FX.model_override;
+    let env = [(o.variable.as_str(), o.model.as_str())];
+    crate::config::Settings::resolve(&crate::config::Environment::from_pairs(env)).unwrap()
+}
+
+#[test]
+fn a_model_change_in_evy_writes_only_the_model_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    let l = &FX.layout;
+    let changed = changed();
+    let new = changed.model();
+    a.write_model(new).unwrap();
+    assert!(!path(&a, &l.models).exists(), "the next launch writes it");
+
+    launch(&a).unwrap();
+    let provider = profiles::pi_provider().name;
+    edit(&a, &l.models, |mine| {
+        let provider = &mut mine["providers"][&provider];
+        provider["baseUrl"] = json!(FX.mine.address);
+        provider["headers"] = json!({"mine": "1"});
+        provider["models"][0]["id"] = json!(FX.mine.model);
+        provider["models"][0]["maxTokens"] = json!(1024);
+    });
+    edit(&a, &l.settings, |mine| {
+        mine["defaultModel"] = json!(FX.mine.model);
+        mine["defaultTools"] = json!(["mine"]);
+        mine["theme"] = json!("dark");
+    });
+    let [mut models, mut settings] = [&l.models, &l.settings].map(|file| tree(&a, file));
+    a.write_model(new).unwrap();
+    let evys = profiles::pi_models(new)["providers"][&provider].clone();
+    let expected = &mut models["providers"][&provider];
+    expected["baseUrl"] = evys["baseUrl"].clone();
+    push_value(&mut expected["models"], evys["models"][0].clone());
+    settings["defaultModel"] = json!(new.id());
+    assert_eq!(tree(&a, &l.models), models);
+    assert_eq!(tree(&a, &l.settings), settings);
+
+    // From here the values are mine again; what I add to EVY's entry stays at the next change.
+    edit(&a, &l.models, |mine| {
+        let entry = &mut mine["providers"][&provider]["models"][1];
+        entry["contextWindow"] = json!(30_000);
+        entry["maxTokens"] = json!(1000);
+    });
+    assert_eq!(launch(&a).unwrap().context, Some(30_000));
+    a.write_model(new).unwrap();
+    let entry = tree(&a, &l.models)["providers"][&provider]["models"][1].clone();
+    assert_eq!(entry["contextWindow"], json!(new.pi_context()));
+    assert_eq!(entry["maxTokens"], json!(1000));
+    assert_eq!(launch(&a).unwrap(), profiles::binding(RuntimeKind::Pi, new));
+}
+
+#[test]
+fn a_model_change_puts_back_the_whole_of_a_provider_i_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    launch(&a).unwrap();
+    edit(&a, &FX.layout.models, |mine| mine["providers"] = json!({}));
+    let changed = changed();
+    a.write_model(changed.model()).unwrap();
+    let evys = profiles::pi_models(changed.model());
+    assert_eq!(tree(&a, &FX.layout.models)["providers"], evys["providers"]);
 }
 
 #[test]

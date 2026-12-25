@@ -38,8 +38,8 @@ struct Fixture {
     tool_server: ToolCase,
     other_model: String,
     reasoning_effort: String,
-    /// Context overrides that change rendered profiles but never a runtime's identity.
-    presentation_only: Vec<std::collections::BTreeMap<String, String>>,
+    /// Settings that change what a runtime plans for, and with it its identity.
+    other_contexts: Vec<std::collections::BTreeMap<String, String>>,
 }
 
 fn fixture() -> Fixture {
@@ -308,7 +308,9 @@ fn a_hermes_profile_that_answers_for_me_too_early_is_refused() {
     let tools = Settings::defaults().tools();
     let path = Path::new("/profile/config.yaml");
     let check = |timeout: Value| {
-        check_hermes_profile(path, &json!({"approvals": {"timeout": timeout}}), &tools)
+        let model = json!({"provider": "custom", "default": "x:1b"});
+        let config = json!({"model": model, "approvals": {"timeout": timeout}});
+        check_hermes_profile(path, &config, &tools)
     };
     let wait = tools.check_wait.as_secs();
     check(json!(wait + 1)).unwrap();
@@ -382,42 +384,74 @@ fn a_pi_profile_whose_model_is_missing_or_too_small_is_refused() {
     );
 }
 
-/// The display label and context windows are presentation: changing them keeps every
-/// identity, so cached sessions survive.
+/// What a profile EVY rendered names is what EVY's settings say, so that a difference is an edit.
 #[test]
-fn identity_digests_survive_display_and_context_changes() {
-    let defaults = Settings::defaults_for(Os::Macos);
-    for env in &fixture().presentation_only {
-        let changed = settings(env);
-        assert_ne!(
-            plain_pi(changed.model(), None).unwrap(),
-            plain_pi(defaults.model(), None).unwrap(),
-            "{env:?} should change the rendered profile"
-        );
-        for kind in RuntimeKind::ALL {
-            assert_eq!(
-                identity(kind, changed.model()).digest(kind),
-                identity(kind, defaults.model()).digest(kind),
-                "{kind} {env:?}"
-            );
-        }
+fn a_new_profile_names_the_model_of_the_settings() {
+    for settings in [
+        Settings::defaults_for(Os::Macos),
+        other_model(),
+        settings(&fixture().overridden.env),
+    ] {
+        let model = settings.model();
+        let path = Path::new("file");
+        let (models, own) = (pi_models(model), pi_settings(model));
+        let pi = check_pi_profile((path, &models), (path, &own)).unwrap();
+        assert_eq!(pi.binding, binding(RuntimeKind::Pi, model));
+        assert_eq!(pi.api, pi_provider().api);
+        let config = hermes_config(model);
+        let hermes = check_hermes_profile(path, &config, &settings.tools()).unwrap();
+        assert_eq!(hermes, binding(RuntimeKind::Hermes, model));
     }
 }
 
+/// A session is kept only for the same model, at the same address, with the same context.
 #[test]
-fn identities_follow_the_model_and_provider() {
+fn a_change_of_any_part_of_the_binding_changes_the_identity() {
     let defaults = Settings::defaults_for(Os::Macos);
-    let [pi, hermes] =
-        [RuntimeKind::Pi, RuntimeKind::Hermes].map(|kind| identity(kind, defaults.model()));
-    assert_eq!(pi.model, hermes.model);
-    assert_ne!(pi.provider, hermes.provider);
-    let other = other_model();
-    for kind in RuntimeKind::ALL {
+    let pi = binding(RuntimeKind::Pi, defaults.model());
+    let digest = identity_digest(RuntimeKind::Pi, &pi);
+    assert_ne!(digest, identity_digest(RuntimeKind::Hermes, &pi));
+    let mut other = [(); 4].map(|()| pi.clone());
+    other[0].provider.push('x');
+    other[1].model.push('x');
+    other[2].address = None;
+    other[3].context = None;
+    for other in other {
         assert_ne!(
-            identity(kind, other.model()).digest(kind),
-            identity(kind, defaults.model()).digest(kind),
-            "{kind}"
+            identity_digest(RuntimeKind::Pi, &other),
+            digest,
+            "{other:?}"
         );
+    }
+    for (env, kind) in (fixture().other_contexts.iter()).zip(RuntimeKind::ALL) {
+        let changed = settings(env);
+        let [changed, before] = [&changed, &defaults].map(|s| binding(kind, s.model()));
+        assert_ne!(
+            identity_digest(kind, &changed),
+            identity_digest(kind, &before),
+            "{kind} {env:?}"
+        );
+    }
+}
+
+/// Hermes may leave the address and the context to its own defaults, but not which model it runs.
+#[test]
+fn a_hermes_profile_that_names_no_model_is_refused() {
+    let tools = Settings::defaults().tools();
+    let path = Path::new("/profile/config.yaml");
+    let check = |model: Value| {
+        let config = json!({"model": model, "approvals": {"timeout": 300}});
+        check_hermes_profile(path, &config, &tools).map_err(|e| e.to_string())
+    };
+    let named = check(json!({"provider": "custom", "default": "x:1b"})).unwrap();
+    assert_eq!((named.address, named.context), (None, None));
+    for (model, key) in [
+        (json!({"provider": "custom", "default": null}), "default"),
+        (json!({"provider": 1, "default": "x:1b"}), "provider"),
+        (json!("x:1b"), "provider"),
+    ] {
+        let why = format!("/profile/config.yaml: model.{key} must be a name");
+        assert_eq!(check(model).unwrap_err(), why);
     }
 }
 
@@ -481,10 +515,16 @@ fn every_rule_path_is_one_a_render_can_produce() {
         for path in &rules.required {
             assert!(path.get(&evys).is_some(), "{path:?}");
         }
-        for Managed { path, owns, .. } in &rules.managed {
+        for Managed { path, owns, .. } in rules.managed.iter().chain(&rules.model) {
             let value = path.get(&evys).unwrap_or_else(|| panic!("{path:?}"));
             let (owned, there) = match owns {
                 Owns::Whole => continue,
+                Owns::Fields { by, fields } => {
+                    for field in fields.iter().chain([by]) {
+                        assert!(value[0].get(field).is_some(), "{path:?} {field}");
+                    }
+                    continue;
+                }
                 Owns::Entries(owned) => {
                     let list = value.as_array().unwrap().iter();
                     let list = list.map(|entry| entry.as_str().unwrap().to_owned());

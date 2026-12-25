@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
-use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
+use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -572,6 +572,14 @@ impl HostSnapshot {
     }
 }
 
+/// A model the agent runs that is not EVY's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OtherModel {
+    pub agents: ModelBinding,
+    /// What EVY's settings say.
+    pub evys: ModelBinding,
+}
+
 /// The current runtime (the selected one, or the switch target while a switch starts it).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RuntimeStatus {
@@ -582,6 +590,8 @@ pub struct RuntimeStatus {
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
     pub agent: Option<AgentInfo>,
+    /// Set when the agent's profile names another model than EVY's settings.
+    pub other_model: Option<OtherModel>,
     /// Native session of the active or last turn.
     pub session_id: Option<String>,
     /// Context window use from the last `usage_update`.
@@ -600,6 +610,7 @@ impl RuntimeStatus {
             state: RuntimeState::Stopped,
             description: None,
             agent: None,
+            other_model: None,
             session_id: None,
             context_used: None,
             context_size: None,

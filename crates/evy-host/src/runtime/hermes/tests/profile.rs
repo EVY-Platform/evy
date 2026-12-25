@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
 
-fn launch(a: &HermesAdapter) -> Result<()> {
+fn launch(a: &HermesAdapter) -> Result<ModelBinding> {
     a.write_files(&a.launch_now())
 }
 
@@ -96,7 +96,13 @@ fn my_model_edit_survives_a_launch() {
         mine["model"]["base_url"] = json!(FX.mine.address);
         mine["approvals"] = json!({});
     });
-    launch(&a).unwrap();
+    let packaged = crate::config::Settings::defaults();
+    let named = ModelBinding {
+        model: FX.mine.model.clone(),
+        address: Some(FX.mine.address.clone()),
+        ..profiles::binding(RuntimeKind::Hermes, packaged.model())
+    };
+    assert_eq!(launch(&a).unwrap(), named);
     let mine = tree(&a);
     assert_eq!(mine["model"]["default"], FX.mine.model.as_str());
     assert_eq!(mine["model"]["base_url"], FX.mine.address.as_str());
@@ -105,6 +111,36 @@ fn my_model_edit_survives_a_launch() {
         evys["model"]["context_length"]
     );
     assert_eq!(mine["approvals"], evys["approvals"]);
+}
+
+#[test]
+fn a_model_change_in_evy_writes_only_the_model_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter(tmp.path());
+    let packaged = crate::config::Settings::defaults();
+    let evys = packaged.model();
+    a.write_model(evys).unwrap();
+    assert!(!a.config_path().exists(), "the next launch writes it");
+
+    launch(&a).unwrap();
+    edit(&a, |mine| {
+        mine["model"] = json!({
+            "provider": "mine",
+            "default": FX.mine.model,
+            "base_url": FX.mine.address,
+            "context_length": 70_000,
+            "temperature": 1,
+        });
+        mine["plugins"]["enabled"] = json!([]);
+        mine["display"] = json!({"skin": "mine"});
+    });
+    let mut expected = tree(&a);
+    a.write_model(evys).unwrap();
+    expected["model"] = profiles::hermes_config(evys)["model"].clone();
+    expected["model"]["temperature"] = json!(1);
+    assert_eq!(tree(&a), expected);
+    let binding = profiles::binding(RuntimeKind::Hermes, evys);
+    assert_eq!(launch(&a).unwrap(), binding);
 }
 
 #[test]

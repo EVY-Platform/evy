@@ -344,6 +344,9 @@ async fn import_records_the_configured_model() {
     )]))
     .unwrap();
     let a = PiAdapter::new(&config_in(tmp.path()).with_settings(settings));
+    let error = a.import_history(&o.session_id, &[]).await.unwrap_err();
+    assert_eq!(error.to_string(), "no launch has read Pi's profile");
+    a.write_config(&a.launch_now(), None).unwrap();
     a.import_history(&o.session_id, &[]).await.unwrap();
     let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
     let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
@@ -356,6 +359,7 @@ async fn import_writes_a_new_file_only() {
     let tmp = tempfile::tempdir().unwrap();
     let i = &FX.import;
     let a = adapter_in(tmp.path());
+    a.write_config(&a.launch_now(), None).unwrap();
     let turns = vec![i.turn.clone()];
     a.import_history(&i.session_id, &turns).await.unwrap();
     let text = std::fs::read_to_string(a.import_path(&i.session_id)).unwrap();
@@ -402,6 +406,7 @@ async fn session_id_lengths_for_import_and_discard() {
     let a = adapter_in(tmp.path());
     let id = |len: usize| FX.session_ids.filler.repeat(len);
     let max = a.lifecycle.session_id_bytes;
+    a.write_config(&a.launch_now(), None).unwrap();
     a.import_history(&id(max), &[]).await.unwrap();
     assert!(a.import_history(&id(max + 1), &[]).await.is_err());
     std::fs::write(a.import_path(&id(max + 1)), b"").unwrap();

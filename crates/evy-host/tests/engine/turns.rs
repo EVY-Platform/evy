@@ -1,7 +1,10 @@
 //! Prompts, replies and what a chat keeps: commits, cancels, imports and synced turns.
 
-use evy_host::api::PromptRefusal;
+use evy_contracts::runtime_names::ModelBinding;
+use evy_host::api::{OtherModel, PromptRefusal};
+use evy_host::runtime::profiles;
 
+use super::waiting::message;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,11 +348,66 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
     fixture.assert_intact();
 }
 
-/// A restart under another model keeps the canonical history but never reuses a native session
-/// cached for the old model: the next turn re-imports it, once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
+/// The packaged binding of `kind` with the model of the fixture, as after an edit of its profile.
+fn another_model(kind: RuntimeKind) -> ModelBinding {
+    ModelBinding {
+        model: FX.model_change.model.clone(),
+        ..packaged_model(kind)
+    }
+}
+
+fn packaged_model(kind: RuntimeKind) -> ModelBinding {
+    profiles::binding(kind, evy_host::config::Settings::defaults().model())
+}
+
+/// EVY's settings with another model, and nothing else changed.
+fn other_settings() -> evy_host::config::Settings {
     let case = &FX.model_change;
+    let env = [(case.variable.as_str(), case.model.as_str())];
+    evy_host::config::Settings::resolve(&evy_host::config::Environment::from_pairs(env)).unwrap()
+}
+
+fn saved_identity(host: &Host, kind: RuntimeKind) -> Option<String> {
+    let key = profiles::identity_key(kind);
+    host.store.get_setting(&key).unwrap()
+}
+
+/// EVY's own model is not the agent's: a change of EVY's settings alone leaves the sessions.
+#[tokio::test]
+async fn the_session_identity_follows_the_profiles_model() {
+    let fixture = HostFixture::new();
+    let kind = RuntimeKind::Pi;
+    let mut host = fixture.ready().await;
+    let conv = host.plant().await;
+    let packaged = profiles::identity_digest(kind, &packaged_model(kind));
+    assert_eq!(saved_identity(&host, kind), Some(packaged.clone()));
+    let not_started = saved_identity(&host, RuntimeKind::Hermes);
+    assert_eq!(not_started, None, "its profile was not read");
+    assert_eq!(host.snap().runtime.other_model, None);
+    host.shutdown().await;
+    drop(host);
+    lock_released(&fixture.dir, "the first run released the lock").await;
+
+    let opts = Opts {
+        settings: Some(other_settings()),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    assert_eq!(saved_identity(&host, kind), Some(packaged));
+    assert!(!host.row(&conv, kind).dirty);
+    let other = OtherModel {
+        agents: packaged_model(kind),
+        evys: another_model(kind),
+    };
+    assert_eq!(host.snap().runtime.other_model, Some(other));
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// An agent whose profile names another model keeps the canonical history but never reuses a
+/// native session cached for the old model: the next turn re-imports it, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_model_change_starts_new_sessions() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
@@ -360,28 +418,14 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     drop(host);
     lock_released(&fixture.dir, "first run released the lock").await;
 
-    let other =
-        evy_host::config::Settings::resolve(&evy_host::config::Environment::from_pairs([(
-            case.variable.as_str(),
-            case.model.as_str(),
-        )]))
-        .unwrap();
-    let opts = || Opts {
-        model: Arc::new(NoopModelManager::for_settings(&other)),
-        settings: Some(other.clone()),
-        ..Opts::default()
-    };
-    let mut host = Host::ready(&fixture.dir, fakes, opts()).await;
+    fakes.pi.name_model(another_model(RuntimeKind::Pi));
+    let mut host = fixture.ready().await;
     assert_eq!(
         host.store.turns(&conv).unwrap(),
         before,
         "history unchanged"
     );
-    let row = host
-        .store
-        .runtime_session(&conv, RuntimeKind::Pi)
-        .unwrap()
-        .unwrap();
+    let row = host.row(&conv, RuntimeKind::Pi);
     assert!(row.dirty, "the cached session is stale");
     let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(reply.ok(), FX.recall.code.answer);
@@ -391,15 +435,94 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     assert_eq!(imports[0].turns.len(), before.len());
     let turns = host.store.turns(&conv).unwrap();
     assert_eq!(turns[..before.len()], before[..]);
-    assert_eq!(turns.last().unwrap().model, case.model);
     host.shutdown().await;
     drop(host);
     lock_released(&fixture.dir, "second run released the lock").await;
 
     // Same model again: the new session is reused, nothing more is imported.
-    let mut host = Host::ready(&fixture.dir, fakes, opts()).await;
+    let mut host = fixture.ready().await;
     host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// The same name at another address, or with another context, is another model. The edit counts
+/// from the agent's next start, in a running host too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_address_alone_starts_new_sessions() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let mut host = fixture.ready().await;
+    let conv = host.plant().await;
+    let packaged = packaged_model(RuntimeKind::Pi);
+    let address = Some("elsewhere".to_owned());
+    let moved = ModelBinding {
+        address,
+        ..packaged.clone()
+    };
+    let shorter = ModelBinding {
+        context: packaged.context.map(|tokens| tokens / 2),
+        ..moved.clone()
+    };
+    for (imports, model) in [(1, &moved), (2, &shorter), (2, &shorter)] {
+        pi.name_model(model.clone());
+        let starts = pi.starts();
+        host.send(Command::RestartRuntime);
+        host.wait_snap("restarted", |s| {
+            pi.starts() > starts && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+        host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
+        assert_eq!(pi.imports().len(), imports, "{model:?}");
+    }
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+#[tokio::test]
+async fn the_turn_records_the_model_the_agent_used() {
+    let fixture = HostFixture::new();
+    let hermes = another_model(RuntimeKind::Hermes);
+    fixture.fakes.hermes.name_model(hermes.clone());
+    let mut host = fixture.ready().await;
+    let conv = host.plant().await;
+    host.switch(RuntimeKind::Hermes).await;
+    host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
+    let turns = host.store.turns(&conv).unwrap();
+    let models: Vec<_> = turns.iter().map(|turn| turn.model.as_str()).collect();
+    let packaged = packaged_model(RuntimeKind::Pi).model;
+    assert_eq!(models, [packaged.as_str(), &hermes.model]);
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// A message that waited runs the moment the agent is ready, in a chat whose session was clean.
+#[tokio::test]
+async fn the_identity_is_settled_before_a_saved_session_loads() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let mut host = fixture.ready().await;
+    let conv = host.plant().await;
+    pi.hold_turns().unwrap();
+    let held = message(&new_id(), &FX.prompts.probe);
+    let waits = message(&conv, &FX.recall.code.ask);
+    host.send_message(&held);
+    host.wait_chunk(&held.conversation_id).await;
+    host.send_message(&waits);
+    host.wait_line(&[&waits]).await;
+    let before = host.row(&conv, RuntimeKind::Pi);
+    assert!(!before.dirty);
+    host.shutdown().await;
+    drop(host);
+
+    pi.release_turns().unwrap();
+    pi.name_model(another_model(RuntimeKind::Pi));
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    assert_eq!(host.run_next(&waits).await.ok(), FX.recall.code.answer);
+    assert_eq!(pi.imports().len(), 1);
+    let after = host.row(&conv, RuntimeKind::Pi);
+    assert_ne!(after.session_id, before.session_id);
     host.shutdown().await;
     fixture.assert_intact();
 }

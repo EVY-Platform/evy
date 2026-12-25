@@ -57,6 +57,10 @@ fn a_rule_that_cannot_be_applied_is_refused() {
         assert!(rules(whole(path), none()).is_err(), "{path:?}");
     }
     assert!(rules(none(), json!(["a.*"])).is_err());
+    let by = |path: &str, entries: Value| json!([{"path": path, "launches": "all", "by": "id", "entries": entries}]);
+    rules(by("a.b", json!(["c"])), none()).unwrap();
+    assert!(rules(by("a.b", json!(null)), none()).is_err());
+    assert!(rules(by("a.*", json!(["c"])), none()).is_err());
 }
 
 /// A profile of three files in a folder of its own.

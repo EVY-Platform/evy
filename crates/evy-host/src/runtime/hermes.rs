@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{HERMES_SESSION, embedded, fill};
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -44,7 +44,7 @@ use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
-use crate::runtime::profile_files::{ProfileFile, ProfileSet};
+use crate::runtime::profile_files::{FileRules, ProfileFile, ProfileSet};
 use crate::runtime::programs::ToolPrograms;
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
@@ -100,6 +100,7 @@ struct HermesLaunchSpecs {
 struct Launch {
     specs: HermesLaunchSpecs,
     first_step: FirstStep,
+    model: ModelBinding,
 }
 
 #[derive(Debug)]
@@ -167,10 +168,11 @@ impl HermesAdapter {
     ) -> Result<Launch> {
         let mark = (native_tools::command_marks(&self.layout, RuntimeKind::Hermes).create())
             .context("preparing EVY's command mark")?;
-        self.write_files(groups)?;
+        let model = self.write_files(groups)?;
         Ok(Launch {
             specs: self.specs(programs, Some((hook, &mark)))?,
             first_step: groups.browser.first_step.clone(),
+            model,
         })
     }
 
@@ -288,19 +290,26 @@ impl HermesAdapter {
     /// The profile enables EVY's plugin (`plugins.enabled`) and adds the toolsets of the
     /// enabled groups. Hermes skips a plugin that fails to import, so such a plugin never attaches
     /// a session.
-    fn write_files(&self, launch: &LaunchGroups) -> Result<()> {
+    ///
+    /// Returns the model the profile names.
+    fn write_files(&self, launch: &LaunchGroups) -> Result<ModelBinding> {
         let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         self.create_folders()?;
         native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
+        self.settle(&profiles::PROFILE_RULES.hermes.config, config)
+    }
+
+    /// Applies `rules` to `config.yaml`; `evys` is EVY's copy.
+    fn settle(&self, rules: &FileRules, evys: String) -> Result<ModelBinding> {
         let path = self.config_path();
         let set = ProfileSet {
             agent: RuntimeKind::Hermes.display_name(),
             files: vec![ProfileFile {
                 path: path.clone(),
-                rules: &profiles::PROFILE_RULES.hermes.config,
-                evys: config,
+                rules,
+                evys,
             }],
         };
         set.settle(|trees| profiles::check_hermes_profile(&path, &trees[0], &self.timing))
@@ -586,7 +595,17 @@ impl RuntimeAdapter for HermesAdapter {
         self.ensure_dependencies(&programs, progress).await?;
         let groups = self.native.ensure(progress).await?;
         progress.report("writing Hermes config…");
-        self.write_files(&groups)
+        self.write_files(&groups).map(drop)
+    }
+
+    fn write_model(&self, model: &ModelSettings) -> Result<()> {
+        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.config_path().exists() {
+            let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
+            let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
+            self.settle(&rules, evys)?;
+        }
+        Ok(())
     }
 
     fn programs(&self) -> Vec<Resolved> {
@@ -634,6 +653,7 @@ impl RuntimeAdapter for HermesAdapter {
         Ok(StartedRuntime {
             conn,
             info,
+            model: launch.model,
             first_step: launch.first_step,
         })
     }

@@ -29,10 +29,13 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::record::{ToolActivity, TurnBody, said};
-use evy_contracts::runtime_names::{Feature, Features, RUNTIMES, RuntimeKind, StreamFacts};
+use evy_contracts::runtime_names::{
+    Feature, Features, ModelBinding, RUNTIMES, RuntimeKind, StreamFacts,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::config::ModelSettings;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
@@ -151,6 +154,8 @@ async fn close_session(
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,
+    /// Read from the profile this start left on disk, before the agent did.
+    pub model: ModelBinding,
     pub(crate) first_step: browser::FirstStep,
 }
 
@@ -179,6 +184,11 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Install the runtime if missing, work out which features its version has and write config
     /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
+
+    /// Puts EVY's model `model` in the runtime's profile, once: its name, its address and its
+    /// context, and nothing else. The next start reads it. A profile that is not there yet is left
+    /// for the runtime's next `prepare`.
+    fn write_model(&self, model: &ModelSettings) -> Result<()>;
 
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
     /// also when that failed. The engine remembers which of them EVY installed.

@@ -9,6 +9,20 @@
         "providers.ollama.baseUrl",
         "providers.ollama.apiKey",
         "providers.ollama.models"
+      ],
+      "model": [
+        {
+          "path": "providers.ollama.baseUrl",
+          "launches": "all"
+        },
+        {
+          "path": "providers.ollama.models",
+          "launches": "all",
+          "by": "id",
+          "entries": [
+            "contextWindow"
+          ]
+        }
       ]
     },
     "settings": {
@@ -46,6 +60,16 @@
         "defaultModel",
         "compaction.reserveTokens",
         "compaction.keepRecentTokens"
+      ],
+      "model": [
+        {
+          "path": "defaultProvider",
+          "launches": "all"
+        },
+        {
+          "path": "defaultModel",
+          "launches": "all"
+        }
       ]
     },
     "mcp": {
@@ -121,6 +145,28 @@
         "model.ollama_num_ctx",
         "approvals.timeout",
         "terminal.home_mode"
+      ],
+      "model": [
+        {
+          "path": "model.provider",
+          "launches": "all"
+        },
+        {
+          "path": "model.default",
+          "launches": "all"
+        },
+        {
+          "path": "model.base_url",
+          "launches": "all"
+        },
+        {
+          "path": "model.context_length",
+          "launches": "all"
+        },
+        {
+          "path": "model.ollama_num_ctx",
+          "launches": "all"
+        }
       ]
     }
   }
