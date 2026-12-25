@@ -2,6 +2,8 @@ name: CI
 
 # The checks that are fast enough to wait for. The slow ones run before the push instead
 # (scripts/pre-push.sh). A push to dev runs every job and saves the build caches.
+# Every job runs on Linux. The macOS build is checked on the owner's Mac, by scripts/check.sh and the
+# pre-push hook.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -143,19 +145,11 @@ jobs:
         run: scripts/check.sh --only python-tests
 
   clippy:
-    name: EVY Clippy ${{ matrix.os }}
+    name: EVY Clippy Linux
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: Linux
-            runner: ubuntu-24.04
-          - os: macOS
-            runner: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,13 +159,13 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: ${{ matrix.os }}-clippy
+          shared-key: Linux-clippy
 
       - name: Clippy
         run: scripts/check.sh --only clippy
 
-  # What one platform covers for both: `shipped` reads the features of every platform, `shear` scans
-  # the sources, and the docs are the same.
+  # What does not depend on the platform it runs on: `shipped` reads the features of every platform,
+  # `shear` scans the sources, and the docs are the same.
   rust-checks:
     name: EVY Rust checks
     needs: changes
@@ -204,15 +198,14 @@ jobs:
         run: scripts/check.sh --only docs
 
   tests:
-    name: EVY Tests ${{ matrix.part }} ${{ matrix.os }}
+    name: EVY Tests ${{ matrix.part }} Linux
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os == 'macOS' && 'macos-26' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [Linux, macOS]
         part: [host, desktop]
     steps:
       - name: Checkout
@@ -220,14 +213,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify xcodebuild
-        if: matrix.os == 'macOS'
-        run: xcodebuild -version
-
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: ${{ matrix.os }}-tests-${{ matrix.part }}
+          shared-key: Linux-tests-${{ matrix.part }}
           tools: nextest
 
       # One step for each part: rule B2 reads the check's name from the command, so it is written out.

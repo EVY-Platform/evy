@@ -508,7 +508,9 @@ workflows run with `scripts/check.sh --only <name>`. `ONE_SIDED` in `scripts/rul
 exceptions, each with where it does run and why not in the others: a check too slow for CI runs in the
 pre-push hook, whose names `scripts/pre-push.sh --list` prints. An entry fails when the check runs
 anywhere else than it says. The limits: a step that `if: false` skips passes, and a step that
-runs a command of its own is not seen; `.github/` needs the owner's label, so both are review.
+runs a command of its own is not seen; `.github/` needs the owner's label, so both are review. The
+checks are the same, not the platform: CI runs them on Linux, and only `scripts/check.sh` and the
+pre-push hook, on the owner's Mac, check the macOS build.
 **Fix:** make it a check of `scripts/check.sh`, and run it in CI with `scripts/check.sh --only <name>` as
 the whole command.
 **Not:** the check's command written out in the workflow, or an entry in `ONE_SIDED` for a check that is

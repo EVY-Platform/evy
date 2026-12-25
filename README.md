@@ -200,19 +200,26 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **The base branch.** `scripts/check.sh`, `scripts/rules.sh --all`, `scripts/stress-changed.sh` and the pre-push hook compare your branch with its base, as CI does with the pull request's. [`scripts/lib/base-branch.sh`](scripts/lib/base-branch.sh) finds it: the nearest branch of `origin` whose last commit is in yours and not yet in `dev`, else `dev`. If the branch below yours got commits you have not merged, merge them, or name the base with `EVY_BASE=origin/<branch>`.
 
-**The jobs in CI.** They run beside each other, on Ubuntu unless they say macOS:
+**The jobs in CI.** They run beside each other, all on Ubuntu:
 
 - **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run.
 - **EVY Changes** finds what the pull request affects, with `scripts/lib/affected.sh`. The jobs below are skipped when nothing they cover changed; a push to `dev` runs them all.
 - **EVY Permission tests** type-checks the training scripts with ty, then runs them; it fails if Python discovers no tests or skips any.
-- **EVY Clippy Linux** and **EVY Clippy macOS**.
+- **EVY Clippy Linux** runs Clippy.
 - **EVY Rust checks** checks the app as shipped, runs cargo-shear and builds the docs with rustdoc warnings as errors.
-- **EVY Tests host** and **EVY Tests desktop**, each on Linux and macOS, run the tests with Nextest. The desktop's also run the doctests and render the screenshots, using Mesa on Ubuntu and Metal on macOS.
+- **EVY Tests host Linux** and **EVY Tests desktop Linux** run the tests with Nextest. The desktop's also runs the doctests and renders the screenshots, using Mesa.
 - **EVY Live install** runs the official installers, unless an earlier run did for the same releases.
 - **EVY Live smoke** then runs three live tests that need no Ollama (see the live tests below).
 - **EVY CI** passes when every job of `ci.yml` passed or was skipped. It is the one a pull request has to require of them.
 
 Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin.
+
+**The macOS build** is never checked in CI, only on the owner's Mac. `scripts/check.sh` and the pre-push hook build for the computer they run on, so on a Mac they run Clippy, the tests, the doctests and the screenshots (on Metal) for macOS. To run just those:
+
+```sh
+scripts/check.sh --only clippy tests-host tests-desktop doctests screenshots
+```
+
 This command generates the screenshots locally.
 
 ```sh
