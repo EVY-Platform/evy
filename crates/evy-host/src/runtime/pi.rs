@@ -307,14 +307,7 @@ impl PiAdapter {
     ) -> Result<ModelBinding> {
         let mut written = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let agent = self.agent_dir();
-        for dir in [
-            agent
-                .join(&PI_SESSION.layout.sessions_dir)
-                .join(&LAUNCH.import_dir),
-            self.workspace(),
-        ] {
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
+        create_folder(&self.workspace())?;
         let hook = native_tools::write_pi_hook(&self.layout)?;
         let profile = profiles::render_pi(
             &self.model,
@@ -345,6 +338,9 @@ impl PiAdapter {
             ],
         };
         let model = settle(&set)?;
+        // Only in a folder the set accepted: one that is a link may lead to the owner's own profile.
+        let sessions = agent.join(&PI_SESSION.layout.sessions_dir);
+        create_folder(&sessions.join(&LAUNCH.import_dir))?;
         *written = Some(model.clone());
         Ok(model.binding)
     }
@@ -367,6 +363,10 @@ impl PiAdapter {
             );
         }
     }
+}
+
+fn create_folder(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
 /// Settles a set whose first two files are `models.json` and `settings.json`.

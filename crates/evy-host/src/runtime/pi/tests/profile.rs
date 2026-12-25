@@ -284,6 +284,13 @@ async fn a_profile_that_fails_its_check_stops_the_launch_and_is_left_alone() {
 }
 
 #[test]
+fn a_linked_profile_folder_is_refused_before_anything_is_written_in_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    assert_refuses_a_linked_folder(&a.agent_dir(), || launch(&a));
+}
+
+#[test]
 fn two_launches_do_not_interleave() {
     let tmp = tempfile::tempdir().unwrap();
     let a = adapter_in(tmp.path());

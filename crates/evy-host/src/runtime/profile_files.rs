@@ -345,7 +345,8 @@ enum Attempt<T> {
 
 impl ProfileSet<'_> {
     /// Applies the rule to every file. `check` gets the trees about to be written, in the order of
-    /// the files, and what it returns is returned; when it fails, nothing is written.
+    /// the files, and what it returns is returned; when it fails, nothing is written. No file or
+    /// folder of the set is a link by then, so it is also where to write what else goes in there.
     ///
     /// A file that someone edits meanwhile is read again, once.
     pub(crate) fn settle<T>(&self, check: impl Fn(&[Value]) -> Result<T>) -> Result<T> {

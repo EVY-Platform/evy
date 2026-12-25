@@ -225,6 +225,7 @@ pub trait RuntimeAdapter: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::LazyLock;
     use std::time::Duration;
 
@@ -273,6 +274,25 @@ mod tests {
             let ended = crate::process_group::signal_group(self.0, rustix::process::Signal::KILL);
             assert_ne!(ended, crate::process_group::Signalled::Refused);
         }
+    }
+
+    /// `launch` is refused when the profile's `folder` is a link, and what it leads to stays as it
+    /// was.
+    pub(crate) fn assert_refuses_a_linked_folder(
+        folder: &Path,
+        launch: impl FnOnce() -> Result<ModelBinding>,
+    ) {
+        let theirs = tempfile::tempdir().unwrap();
+        let file = theirs.path().join("theirs");
+        std::fs::write(&file, "theirs").unwrap();
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(theirs.path(), folder).unwrap();
+        let error = format!("{:#}", launch().unwrap_err());
+        assert!(error.contains("behind a symbolic link"), "{error}");
+        let left = std::fs::read_dir(theirs.path()).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(left, std::slice::from_ref(&file));
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
     }
 
     pub(crate) fn grace() -> Duration {

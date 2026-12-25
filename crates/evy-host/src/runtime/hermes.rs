@@ -295,13 +295,12 @@ impl HermesAdapter {
     ///
     /// The profile enables EVY's plugin (`plugins.enabled`) and adds the toolsets of the
     /// enabled groups. Hermes skips a plugin that fails to import, so such a plugin never attaches
-    /// a session.
+    /// a session. The plugin's folder is private, and so is the profile's when this creates it.
     ///
     /// Returns the model the profile names.
     fn write_files(&self, launch: &LaunchGroups) -> Result<ModelBinding> {
         let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         self.create_folders()?;
-        native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
         let rules = &profiles::PROFILE_RULES.hermes;
@@ -310,15 +309,19 @@ impl HermesAdapter {
             rules: &rules.env,
             evys: profiles::hermes_env(self.tools.as_ref()),
         };
-        self.settle(&rules.config, config, Some(env))
+        self.settle(&rules.config, config, Some(env), || {
+            native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data())).map(drop)
+        })
     }
 
     /// Applies `rules` to `config.yaml`, of which `evys` is EVY's copy, together with `env`.
+    /// `accepted` runs once the profile passed every check, before its files are written.
     fn settle(
         &self,
         rules: &FileRules,
         evys: String,
         env: Option<ProfileFile<'_>>,
+        accepted: impl Fn() -> Result<()>,
     ) -> Result<ModelBinding> {
         let path = self.config_path();
         let config = ProfileFile {
@@ -330,7 +333,11 @@ impl HermesAdapter {
             agent: RuntimeKind::Hermes.display_name(),
             files: [config].into_iter().chain(env).collect(),
         };
-        set.settle(|trees| profiles::check_hermes_profile(&path, &trees[0], &self.timing))
+        set.settle(|trees| {
+            let model = profiles::check_hermes_profile(&path, &trees[0], &self.timing)?;
+            accepted()?;
+            Ok(model)
+        })
     }
 
     /// One readiness attempt: whether the gateway takes a client. The answer holds a ticket, so
@@ -621,7 +628,7 @@ impl RuntimeAdapter for HermesAdapter {
         if self.config_path().exists() {
             let rules = profiles::PROFILE_RULES.hermes.config.of_a_model_change();
             let evys = serde_saphyr::to_string(&profiles::hermes_config(model))?;
-            self.settle(&rules, evys, None)?;
+            self.settle(&rules, evys, None, || Ok(()))?;
         }
         Ok(())
     }

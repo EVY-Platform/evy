@@ -13,7 +13,7 @@ use crate::process_group::group_alive;
 use crate::runtime::browser::idle_target;
 use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
-use crate::runtime::tests::{KillsGroup, started};
+use crate::runtime::tests::{KillsGroup, assert_refuses_a_linked_folder, started};
 use evy_test_support::environment;
 use evy_test_support::timing::TIMING;
 use evy_test_support::waits;

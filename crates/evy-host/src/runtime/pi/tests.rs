@@ -13,7 +13,7 @@ use crate::runtime::ProgramsChanged;
 use crate::runtime::browser::idle_target;
 use crate::runtime::fake_home::{self, HOME};
 use crate::runtime::process::ProcessRecord;
-use crate::runtime::tests::started;
+use crate::runtime::tests::{assert_refuses_a_linked_folder, started};
 use evy_contracts::installs::Source;
 use serde_json::json;
 
