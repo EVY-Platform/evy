@@ -32,7 +32,8 @@ impl HermesAdapter {
 struct Fixture {
     host: HostFixture,
     config_path: String,
-    /// What the profile folder holds after a launch: its environment, the config and the plugin folder.
+    /// What the profile folder holds after a launch: its environment, the config and the plugin
+    /// folder.
     profile_files: Vec<String>,
     plugins_dir: String,
     workspace_dir: String,

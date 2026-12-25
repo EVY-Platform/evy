@@ -291,10 +291,11 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`, `!skills/**`
-    /// keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from loading anything
-    /// but EVY's hook, and `defaultTools` turns on the built-in tools of the enabled groups and no
-    /// other. `mcp.json` supplies EVY's tools and the browser's server.
+    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`,
+    /// `!skills/**` keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from
+    /// loading what is in its own extensions folder, and `defaultTools` turns on the built-in
+    /// tools of the enabled groups; an extension or a tool the owner named there stays. `mcp.json`
+    /// supplies EVY's tools and the browser's server. In a new profile,
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
     /// placeholder `apiKey`.
     ///

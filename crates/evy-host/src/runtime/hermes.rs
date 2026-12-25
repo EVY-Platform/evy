@@ -647,7 +647,8 @@ impl RuntimeAdapter for HermesAdapter {
         self.features.read(programs.get(HERMES)?)?;
         let groups = self.native.for_start().await?;
         // `prepare` normally wrote these already. Writing them again takes out what the last run
-        // saved of EVY's values (such as a command exception) and restores EVY's copy of the plugin.
+        // saved of EVY's values (such as a command exception) and restores EVY's copy of the
+        // plugin.
         let launch = self.launch_from(&programs, &hook, &groups)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;
