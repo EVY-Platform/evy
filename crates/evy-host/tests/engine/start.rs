@@ -155,6 +155,29 @@ impl Host {
     }
 }
 
+/// The turn that EVY gives up on as it closes ends in the store too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_cannot_be_ended_as_evy_closes_is_told() {
+    let (fixture, mut host, chat) = waiting::working(Opts::default()).await;
+    let next = waiting::message(&new_id(), &FX.prompts.probe);
+    host.send_message(&next);
+    host.wait_line(&[&next]).await;
+    // Its session never opens, so it does not stop when it is told to.
+    fixture.fakes.pi.hold_sessions().unwrap();
+    assert!(host.stop(&chat).await.cancelled);
+    host.wait_started().await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let _fault = WriteFault::on(&db, "waiting_prompts", &[Write::Delete]);
+    host.send(Command::Shutdown);
+    host.wait_logged("shutdown requested").await;
+    let settings = evy_host::config::Settings::defaults();
+    host.clock.advance(settings.engine().shutdown_turn_wait);
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(db));
+    host.wait_logged(&format!("stopped: {failure}")).await;
+}
+
 async fn stop(handle: EngineHandle) {
     handle.commands.send(Command::Shutdown).unwrap();
     (timeout(TIMING.timeout(), handle.done).await)

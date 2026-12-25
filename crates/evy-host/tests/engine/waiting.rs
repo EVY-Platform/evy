@@ -68,7 +68,7 @@ impl Host {
 }
 
 /// A host whose Pi is held at the end of a reply, and that reply's chat.
-async fn working(opts: Opts) -> (HostFixture, Host, String) {
+pub(super) async fn working(opts: Opts) -> (HostFixture, Host, String) {
     let (fixture, mut host) = approval_host(opts).await;
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;

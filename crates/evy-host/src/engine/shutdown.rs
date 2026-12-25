@@ -13,7 +13,7 @@ use crate::store::database_failed;
 impl Core {
     /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
-    /// release the lock. Ollama keeps running.
+    /// release the lock. Ollama keeps running. Returns the failure of a required part meanwhile.
     pub(super) async fn shutdown(&mut self) -> Option<StartFailure> {
         if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
@@ -23,7 +23,19 @@ impl Core {
             });
         }
         self.close().await;
-        None
+        let failure = self.failed_since_the_loop()?;
+        self.log
+            .error(Component::Engine, format!("stopped: {failure}"));
+        self.drain_logs();
+        Some(failure)
+    }
+
+    /// The first failure of a required part that came after the loop ended.
+    fn failed_since_the_loop(&mut self) -> Option<StartFailure> {
+        match self.stop.take() {
+            Some(Exit::Failed(failure)) => Some(failure),
+            _ => self.failures.try_recv().ok(),
+        }
     }
 
     /// Ends the loop with `exit`, unless something ended it before.

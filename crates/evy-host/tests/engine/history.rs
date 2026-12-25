@@ -275,6 +275,34 @@ async fn history_abort_awaits_a_held_read_and_refuses_the_queue() {
     history_exit_with_a_held_read(false).await;
 }
 
+/// The store of a read that was on its way when EVY closed is still named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_read_that_fails_as_evy_closes_is_told() {
+    let gate = Gate::new();
+    let fixture = HostFixture::new();
+    let opts = Opts {
+        hooks: gate.hooks(),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let answer = host.ask_list();
+    gate.wait_held().await;
+    host.send(Command::Shutdown);
+    // The loop has ended by then.
+    let stopped = || fixture.fakes.pi.stops() == 1;
+    wait_until("the runtime is stopped", stopped).await;
+    let path = store_file(&fixture, StartPart::ChatStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE conversations").unwrap();
+
+    gate.release_one();
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(path));
+    let answer = answered("the held read", answer).await;
+    assert!(answer.expect("it answers").is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_senders_dropped_while_running_leave_prompts_working() {
     let fixture = HostFixture::new();
