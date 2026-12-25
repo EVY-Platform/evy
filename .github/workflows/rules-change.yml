@@ -1,7 +1,7 @@
 name: Rules change
 
 # A pull request that changes the rules or their checks needs the `rules-change`
-# label, which only the owner applies. This is its own workflow because it runs again whenever a
+# label, which the owner decides on. This is its own workflow because it runs again whenever a
 # label changes: ci.yml would repeat every build.
 #
 # pull_request_target takes this file and scripts/rules-change.sh from the base branch, so a pull
@@ -14,7 +14,7 @@ name: Rules change
 # old base's copy of the check.
 on:
   pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions: {}
 

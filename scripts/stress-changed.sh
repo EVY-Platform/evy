@@ -24,7 +24,7 @@
 # take runs from the changed ones.
 #
 # With --profile it repeats the ignored tests which that profile of .config/nextest.toml selects, all
-# counted together. Their job has just run each of them once, so when they are too many for BUDGET it
+# counted together. The live-scripted check has just run each of them once, so when they are too many for BUDGET it
 # says so and repeats none.
 set -euo pipefail
 export LC_ALL=C
@@ -106,7 +106,7 @@ if [ ! -s "$TMP/targets" ] && [ ! -s "$TMP/mapped" ]; then
     exit 0
 fi
 
-# The profiles are all of the host's tests, and the jobs that run them do not build the desktop.
+# The profiles are all of the host's tests, so the desktop is not built for them.
 options=(--workspace --locked)
 if [ -n "$profile" ]; then options=(-p evy-host --locked --profile "$profile" --run-ignored only); fi
 cargo nextest list "${options[@]}" --message-format json >"$TMP/tests.json"
@@ -136,7 +136,7 @@ jq -r --arg profile "$profile" --rawfile targets "$TMP/targets" '
 matching grep '^target' "$TMP/selection" | cut -f 2- >"$TMP/selected"
 
 if [ -z "$profile" ]; then
-    echo "stress-changed: ignored tests are repeated in the CI job that can run them (--profile)"
+    echo "stress-changed: ignored tests are repeated by the pre-push hook, with --profile"
 fi
 
 while IFS=$'\t' read -r runs others _ file _; do
@@ -178,7 +178,7 @@ repeat() {
     if [ "$runs" -gt "$RUNS" ]; then runs=$RUNS; fi
     if [ "$runs" -lt "$MIN" ]; then runs=$MIN; fi
     if [ -n "$profile" ] && [ "$((runs * count))" -gt "$BUDGET" ]; then
-        echo "stress-changed: NOT REPEATED: $count $what tests are more than $((BUDGET / MIN)), and this job already ran each once"
+        echo "stress-changed: NOT REPEATED: $count $what tests are more than $((BUDGET / MIN)), and the live-scripted check already ran each once"
         return 0
     fi
     echo "stress-changed: $what: $count tests, $runs times each"

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Rule T2: every ignored test is run by a CI job, or is in scripts/manual-tests.json with the reason
-# no runner can run it. Builds the test binaries if they are not built.
+# Rule T2: every ignored test is run by a CI job or the pre-push hook, or is in scripts/manual-tests.json
+# with the reason neither can run it. Builds the test binaries if they are not built.
 #
 #   scripts/ignored-tests.sh
 #
-# A CI job runs ignored tests as a check of scripts/check.sh, whose function is one line:
+# Both run ignored tests as a check of scripts/check.sh, whose function is one line:
 #   check_<name>() { cargo nextest run ... --run-ignored only --profile <profile>; }
 # The profile's `default-filter` in .config/nextest.toml selects them, and nextest itself says here
 # which tests that is. The command may take --release, --locked, --workspace, -p <package> and --lib;
 # another way to select tests on the command line fails, as this script would not see it. So does a
 # workflow that runs ignored tests with a command of its own. scripts/lib/ci-checks.awk finds the
-# checks the workflows run.
+# checks the workflows run, and `scripts/pre-push.sh --list` names those of the hook.
 #
-# An entry of the list fails when no ignored test has its name, or when a job runs it.
+# An entry of the list fails when no ignored test has its name, or when a job or the hook runs it.
 set -euo pipefail
 export LC_ALL=C
 
@@ -43,7 +43,8 @@ list() {
 }
 
 workflows=(.github/workflows/*.y*ml)
-awk -f scripts/lib/ci-checks.awk "${workflows[@]}" | cut -d "$SEP" -f 3 | sort -u >"$TMP/in-ci"
+awk -f scripts/lib/ci-checks.awk "${workflows[@]}" | cut -d "$SEP" -f 3 >"$TMP/checks"
+scripts/pre-push.sh --list >>"$TMP/checks"
 
 # The commands that run ignored tests: `file:line<TAB>check<TAB>its arguments`. Without a check, one
 # this script cannot read.
@@ -71,8 +72,8 @@ while IFS= read -r command; do
     command=${command#*$'\t'}
     profile="" package="" lib=0 unknown=""
     if [ -n "$name" ]; then
-        # A check no workflow runs counts for nothing: its tests are reported below.
-        grep -qxF -- "$name" "$TMP/in-ci" || continue
+        # A check that neither runs counts for nothing: its tests are reported below.
+        grep -qxF -- "$name" "$TMP/checks" || continue
         read -ra words <<<"$command"
     else
         words=()
@@ -114,16 +115,16 @@ jq -r 'keys[]' "$MANUAL" | sort >"$TMP/manual"
 echo "$MANUAL: $(awk 'END { print NR }' "$TMP/manual") tests run by hand"
 
 while IFS= read -r name; do
-    unrun "$(where "$name")" "no CI job runs the ignored test \"$name\"; $MANUAL is only for what no runner can run"
+    unrun "$(where "$name")" "neither a CI job nor the pre-push hook runs the ignored test \"$name\"; $MANUAL is only for what neither can run"
 done < <(sort -u "$TMP/run" "$TMP/manual" | comm -23 "$TMP/ignored" -)
 while IFS= read -r name; do
     unrun "$MANUAL:1" "no ignored test is called \"$name\"; delete the entry, or give it the test's new name"
 done < <(comm -23 "$TMP/manual" "$TMP/ignored")
 while IFS= read -r name; do
-    unrun "$MANUAL:1" "a CI job runs \"$name\"; delete the entry and leave the test in the job"
+    unrun "$MANUAL:1" "a CI job or the pre-push hook runs \"$name\"; delete the entry and leave the test where it is"
 done < <(comm -12 "$TMP/manual" "$TMP/run")
 while IFS= read -r name; do
-    unrun "$MANUAL:1" "\"$name\" has no reason; say what it needs that no runner has"
+    unrun "$MANUAL:1" "\"$name\" has no reason; say what it needs that no runner and not every developer's computer has"
 done <"$TMP/unexplained"
 
 [ -s "$TMP/found" ] || exit 0

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Test scripts/ignored-tests.sh and scripts/stress-changed.sh on a throwaway repository, with a
-# stand-in for cargo: which tests they select, and that they fail when they should. No build, no network.
+# Test scripts/ignored-tests.sh, scripts/stress-changed.sh, scripts/pre-push.sh and
+# scripts/lib/affected.sh on a throwaway repository, with stand-ins for cargo and scripts/check.sh: what
+# they select, and that they fail when they should. No build, no network.
 #
 #   scripts/test-gates-test.sh
 set -euo pipefail
@@ -46,8 +47,8 @@ mkdir -p "$REPO"/{scripts/lib,.config,docs,.github/workflows,config/fixtures} \
     "$REPO"/crates/{a,test-support}/src "$REPO"/crates/a/{src/engine/{deep,scores/tests},src/bin/tool,tests/engine,tests/support,examples/bench}
 cd "$REPO"
 git init -q -b main
-cp "$ROOT"/scripts/{ignored-tests,stress-changed}.sh scripts/
-cp "$ROOT"/scripts/lib/{*.awk,common.sh,base-branch.sh,diff-lines.sh,fixture-readers.sh} scripts/lib/
+cp "$ROOT"/scripts/{ignored-tests,stress-changed,pre-push}.sh scripts/
+cp "$ROOT"/scripts/lib/{*.awk,common.sh,base-branch.sh,affected.sh,diff-lines.sh,fixture-readers.sh} scripts/lib/
 cp "$ROOT/docs/rules.md" docs/
 echo target >.gitignore
 printf '[package]\nname = "a"\n\n[dev-dependencies]\nsupport.workspace = true\n' >crates/a/Cargo.toml
@@ -206,6 +207,8 @@ job() {
     echo "check_live() { $1; }" >scripts/check.sh
     workflow 'scripts/check.sh --only live'
 }
+# hook <name>: a pre-push hook that runs this check.
+hook() { echo "echo $1" >scripts/pre-push.sh; }
 workflow() { printf 'jobs:\n  live:\n    steps:\n      - name: Tests\n        run: %s\n' "$1" >.github/workflows/ci.yml; }
 # ignored <what> <messages that must appear, one per line; none: it must pass>
 ignored() {
@@ -225,6 +228,7 @@ fresh
 echo 'fn real() {}' >crates/a/tests/live.rs
 git add -A
 echo '{}' >scripts/manual-tests.json
+hook other
 suites "a lib a a t,!cost" "a test live a::live @real"
 job "$run"
 ignored "a test no job runs" 'the ignored test "a cost"'
@@ -233,27 +237,166 @@ ignored "every test accounted for" ""
 job "$run --release"
 ignored "a command with options that select nothing" ""
 workflow 'scripts/check.sh --only other'
-ignored "a check no workflow runs" 'no CI job runs the ignored test "a::live real"'
+ignored "a check nothing runs" 'neither a CI job nor the pre-push hook runs the ignored test "a::live real"'
+hook live
+ignored "a check only the pre-push hook runs" ""
+hook other
 workflow '"true" # scripts/check.sh --only live'
-ignored "a check a comment names" 'no CI job runs the ignored test "a::live real"'
+ignored "a check a comment names" 'neither a CI job nor the pre-push hook runs the ignored test "a::live real"'
 workflow "$run"
 ignored "a command in the workflow" "ci.yml:5  T2: this runs ignored tests in a way scripts/ignored-tests.sh cannot read (run: $run)
-no CI job runs the ignored test \"a::live real\""
+neither a CI job nor the pre-push hook runs the ignored test \"a::live real\""
 job "$run"
 echo '{"a cost": "slow"}' >scripts/manual-tests.json
 ignored "an entry without a reason" '"a cost" has no reason'
 echo '{"a cost": "It needs a machine that nobody else uses.", "a gone": "It needs a machine that nobody else uses."}' >scripts/manual-tests.json
 ignored "a stale entry" 'no ignored test is called "a gone"'
 echo '{"a cost": "It needs a machine that nobody else uses.", "a::live real": "It needs a machine that nobody else uses."}' >scripts/manual-tests.json
-ignored "an entry a job runs" 'a CI job runs "a::live real"'
+ignored "an entry a job runs" 'a CI job or the pre-push hook runs "a::live real"'
 echo '{"a cost": "It needs a machine that nobody else uses."}' >scripts/manual-tests.json
 job "$run --lib"
-ignored "a command that leaves the test's binary out" 'crates/a/tests/live.rs:1  T2: no CI job runs the ignored test "a::live real"'
+ignored "a command that leaves the test's binary out" 'crates/a/tests/live.rs:1  T2: neither a CI job nor the pre-push hook runs the ignored test "a::live real"'
 job "$run -E 'test(real)'"
 ignored "a filter on the command line" "check.sh:1  T2: this runs ignored tests in a way scripts/ignored-tests.sh cannot read (-E 'test(real)')
-no CI job runs the ignored test \"a::live real\""
+neither a CI job nor the pre-push hook runs the ignored test \"a::live real\""
 job "cargo test -- --ignored"
 ignored "cargo test" "check.sh:1  T2: this runs ignored tests in a way scripts/ignored-tests.sh cannot read (check_live() { cargo test -- --ignored; })
-no CI job runs the ignored test \"a::live real\""
+neither a CI job nor the pre-push hook runs the ignored test \"a::live real\""
+
+# --- lib/affected.sh
+
+# affects <groups, separated by spaces> <file to change>
+affects() {
+    tests=$((tests + 1))
+    fresh
+    mkdir -p "$(dirname "$2")"
+    echo '// changed' >>"$2"
+    git add -A
+    [ "$(scripts/lib/affected.sh | xargs)" = "$1" ] || flunk "$2 affects: $(scripts/lib/affected.sh | xargs)"
+}
+affects "rust python live" crates/evy-host/src/a.rs
+affects "rust" crates/evy-desktop/src/a.rs
+affects "rust live" crates/a/src/lib.rs
+affects "rust python live classifier" Cargo.lock
+affects "rust python live classifier" crates/evy-host/src/engine/classifier/a.rs
+affects "rust python live classifier" config/contracts/permission-a.json
+affects "rust python" training/permissions/a.py
+affects "rust" scripts/a.sh
+affects "rust python live" .github/workflows/ci.yml
+affects "" docs/rules.md
+affects "" crates.md
+
+fresh
+tests=$((tests + 4))
+[ "$(scripts/lib/affected.sh --all | xargs)" = "rust python live classifier" ] || flunk "--all: $(scripts/lib/affected.sh --all)"
+echo '// changed' >>crates/a/src/lib.rs
+[ "$(scripts/lib/affected.sh | xargs)" = "rust live" ] || flunk "a change that is not staged is not seen"
+if scripts/lib/affected.sh --paths other >"$TMP/out" 2>&1; then flunk "an unknown group has paths"; fi
+# `git diff` fails, and nothing else does.
+REAL_GIT=$(command -v git)
+export REAL_GIT
+cat >"$TMP/bin/git" <<'END'
+#!/usr/bin/env bash
+[ "$1" != diff ] || exit 128
+exec "$REAL_GIT" "$@"
+END
+chmod +x "$TMP/bin/git"
+hash -r
+if scripts/lib/affected.sh >"$TMP/out" 2>&1; then flunk "a failing diff passed: $(cat "$TMP/out")"; fi
+rm "$TMP/bin/git"
+hash -r
+
+# --- pre-push.sh
+
+# The stand-in for check.sh writes its arguments down, then does what $STUB/check says. It reads its
+# stdin, as a real check may.
+cat >"$TMP/check.sh" <<'END'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "${EVY_LIVE_PROFILE:+$EVY_LIVE_PROFILE }$*" >>"$STUB/ran"
+. "$STUB/check"
+END
+chmod +x "$TMP/check.sh"
+
+# to_push <file to change>: on a repository whose checks pass.
+to_push() {
+    fresh
+    cp "$TMP/check.sh" scripts/check.sh
+    commit "stand-in"
+    git update-ref refs/remotes/origin/main HEAD
+    echo : >"$STUB/check"
+    mkdir -p "$(dirname "$1")"
+    echo '// changed' >>"$1"
+    git add -A
+}
+# pushed <what> <exit status> <the runs of check.sh, one a line>
+pushed() {
+    local status=0
+    tests=$((tests + 1))
+    : >"$STUB/ran"
+    scripts/pre-push.sh >"$TMP/out" 2>&1 || status=$?
+    [ "$status" = "$2" ] || flunk "$1: exit status $status: $(cat "$TMP/out")"
+    [ "$(cat "$STUB/ran")" = "$3" ] || flunk "$1: ran [$(cat "$STUB/ran")] $(cat "$TMP/out")"
+}
+# says <what> <text>: the last run printed it.
+says() { grep -qF -- "$2" "$TMP/out" || flunk "$1 is not reported: $(cat "$TMP/out")"; }
+rust="--only clippy
+--only tests-host tests-desktop doctests screenshots ignored-tests coverage diff-cover stress"
+live="--only live-scripted-1
+live-scripted-1 --only live-stress
+--only live-scripted-2
+live-scripted-2 --only live-stress
+--only live-scripted-3
+live-scripted-3 --only live-stress"
+
+to_push docs/rules.md
+pushed "a change nothing slow covers" 0 ""
+says "a check left out" 'pre-push: clippy: not run, as the branch changes nothing it covers'
+
+to_push crates/evy-desktop/src/a.rs
+tests=$((tests + 1))
+scripts/pre-push.sh --print >"$TMP/out"
+[ "$(grep -c ': to run$' "$TMP/out")" = 2 ] || flunk "--print: $(cat "$TMP/out")"
+[ ! -s "$STUB/ran" ] || flunk "--print ran $(cat "$STUB/ran")"
+pushed "a change to the desktop" 0 "$rust"
+pushed "the same files again" 0 ""
+says "a stamp" 'pre-push: clippy: already passed on these files'
+commit "the same files"
+pushed "the same files, committed" 0 ""
+echo 'docs' >>docs/rules.md
+pushed "a change they do not cover" 0 ""
+echo '// more' >>crates/evy-desktop/src/a.rs
+pushed "a change that is not staged" 0 "$rust"
+commit "the same files"
+pushed "the same change, committed" 0 ""
+# The files are the same, and the branch now changes less of them.
+git update-ref refs/remotes/origin/main HEAD~1
+pushed "another base" 0 "$rust"
+echo '// more' >>crates/a/src/lib.rs
+pushed "a change to the host" 0 "$rust
+$live"
+
+to_push config/classifier/a.json
+pushed "a change to the classifier" 0 "$rust
+$live
+--only classifier-cost"
+
+to_push crates/evy-desktop/src/a.rs
+cat >"$STUB/check" <<'END'
+[ "$2" != tests-host ]
+END
+pushed "a check that fails" 1 "$rust"
+echo : >"$STUB/check"
+pushed "what is left after a failure" 0 "$(tail -n 1 <<<"$rust")"
+
+to_push crates/evy-desktop/src/a.rs
+cat >"$STUB/check" <<'END'
+if [ "$2" = tests-host ]; then echo '// edited' >>crates/evy-desktop/src/a.rs; fi
+END
+pushed "an edit during the last check" 0 "$rust"
+says "the edit" 'its files changed while it ran'
+git checkout -q -- crates/evy-desktop/src/a.rs
+echo : >"$STUB/check"
+pushed "the check that has no stamp" 0 "$(tail -n 1 <<<"$rust")"
 
 finish

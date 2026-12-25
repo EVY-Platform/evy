@@ -1,11 +1,13 @@
 name: Rules
 
 # The rules of docs/rules.md that need no build. This is its own workflow because it runs again
-# whenever a label changes: ci.yml would repeat every build. The `rules-change` label, which only the
-# owner applies, lets a needed increase of W3 or S2 through; every other rule still fails.
+# whenever a label changes: ci.yml would repeat every build. The `rules-change` label, which the
+# owner decides on, lets a needed increase of W3 or S2 through; every other rule still fails.
+#
+# `edited` covers a pull request that moves to another base branch, which W3 and S2 compare with.
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [dev]
 

@@ -1,8 +1,10 @@
 name: CI
 
+# The checks that are fast enough to wait for. The slow ones run before the push instead
+# (scripts/pre-push.sh). A push to dev runs every job and saves the build caches.
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   push:
     branches: [dev]
 
@@ -19,6 +21,36 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  # What a pull request affects: the jobs below that build skip the rest.
+  changes:
+    name: EVY Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      rust: ${{ steps.affected.outputs.rust }}
+      python: ${{ steps.affected.outputs.python }}
+      live: ${{ steps.affected.outputs.live }}
+    steps:
+      # Full history: the next step compares with the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Find what changed
+        id: affected
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          EVY_BASE: origin/${{ github.base_ref }}
+        run: |
+          options=()
+          if [ "$EVENT" != pull_request ]; then options=(--all); fi
+          groups=$(scripts/lib/affected.sh "${options[@]}")
+          for group in $groups; do echo "$group=true" >> "$GITHUB_OUTPUT"; done
+          echo "Affected: ${groups:-nothing that builds}" >> "$GITHUB_STEP_SUMMARY"
+
   formatting:
     name: EVY Formatting
     runs-on: ubuntu-24.04
@@ -54,6 +86,12 @@ jobs:
           . scripts/versions.env
           pipx install "prek==$PREK_VERSION"
 
+      - name: Cache the hooks' environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: prek-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pre-commit-config.yaml', 'scripts/versions.env') }}
+
       # gitleaks is a local hook only.
       - name: Run hooks
         env:
@@ -80,19 +118,30 @@ jobs:
 
   permission-tests:
     name: EVY Permission tests
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The training scripts call the host's reference binary, which the test script builds.
+      # The training scripts call the host's reference binary, which the test script builds: its
+      # dependencies are in the cache of the host's tests.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: linux
+          shared-key: Linux-tests-host
+          save: "false"
+
+      # The next step checks what it restores against the locks. versions.env has the Python version.
+      - name: Cache the training environment
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: training/permissions/artifacts/venv
+          key: training-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/versions.env', 'training/permissions/*.lock') }}
 
       - name: Install locked training dependencies
         run: scripts/check.sh --only python-env
@@ -100,152 +149,42 @@ jobs:
       - name: Type-check and test the training scripts and the Hermes hook
         run: scripts/check.sh --only python-tests
 
-  rust:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  clippy:
+    name: EVY Clippy ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: EVY Rust Linux
-            os: ubuntu-24.04
-          - name: EVY Rust macOS
-            os: macos-26
+          - os: Linux
+            runner: ubuntu-24.04
+          - os: macOS
+            runner: macos-26
     steps:
-      # Full history: "Coverage of changed lines" diffs against the base branch.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
 
-      - name: Verify xcodebuild
-        if: runner.os == 'macOS'
-        run: xcodebuild -version
-
-      # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
-          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
-          tools: nextest cargo-shear cargo-llvm-cov
-
-      - name: Check available disk space
-        run: df -h .
+          shared-key: ${{ matrix.os }}-clippy
 
       - name: Clippy
         run: scripts/check.sh --only clippy
 
-      # The workspace builds around this step turn on the host's `test-support` seams.
-      - name: Check the shipped app has no test seams
-        run: scripts/check.sh --only shipped
-
-      # Source scanning ignores cfg, so one platform covers both.
-      - name: Unused dependencies
-        if: runner.os == 'Linux'
-        run: scripts/check.sh --only shear
-
-      - name: Docs
-        if: runner.os == 'Linux'
-        run: scripts/check.sh --only docs
-
-      # From here on, cargo on Linux builds instrumented for coverage. The build stays in target/,
-      # so the cached dependencies, the classifier library and the screenshots keep their paths.
-      # Only the workspace crates are instrumented, which Cargo does not track:
-      # `clean --workspace` rebuilds them. `tr` strips the shell quotes, which $GITHUB_ENV would keep.
-      - name: Instrument for coverage
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          cargo llvm-cov show-env | tr -d "'" >> "$GITHUB_ENV"
-          cargo llvm-cov clean --workspace
-
-      - name: Test
-        run: scripts/check.sh --only tests doctests
-
-      # Reads the test binaries built above. On both legs, as each compiles its own platform's tests.
-      - name: Every ignored test has a job
-        run: scripts/check.sh --only ignored-tests
-
-      - name: Render screenshots
-        id: screenshots
-        run: scripts/check.sh --only screenshots
-
-      # Both read the profiles of the tests and the screenshots.
-      - name: Coverage floor
-        if: runner.os == 'Linux'
-        shell: bash
-        run: scripts/check.sh --only coverage | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # Runs even when the floor fails, so both results show.
-      - name: Coverage of changed lines
-        if: >-
-          ${{ !cancelled() && runner.os == 'Linux' && steps.screenshots.outcome == 'success'
-          && github.event_name == 'pull_request' }}
-        shell: bash
-        env:
-          EVY_BASE: origin/${{ github.base_ref }}
-        run: scripts/check.sh --only diff-cover | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # After the coverage report, which these runs are not part of. On one leg: the repeats take as
-      # long as the rest of the job, and Linux is the leg a pull request needs.
-      - name: Repeat the changed tests
-        if: runner.os == 'Linux' && github.event_name == 'pull_request'
-        shell: bash
-        env:
-          EVY_BASE: origin/${{ github.base_ref }}
-        run: scripts/check.sh --only stress | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Check remaining disk space
-        if: always()
-        run: df -h .
-
-  # Whether a pull request changes what the classifier is made of. A push to dev always measures it.
-  classifier-changes:
-    name: EVY Classifier changes
+  # What one platform covers for both: `shipped` reads the features of every platform, `shear` scans
+  # the sources, and the docs are the same.
+  rust-checks:
+    name: EVY Rust checks
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.classifier.outputs.run }}
-    steps:
-      # Full history: the next step diffs against the base branch.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Decide whether to measure the classifier
-        id: classifier
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EVY_BASE: origin/${{ github.base_ref }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A failing diff must fail the job, not skip the measurement.
-          changed=$(git diff --name-only "$EVY_BASE...HEAD" -- Cargo.lock training/permissions/experiment.json \
-            crates/evy-host/src/engine/classifier.rs crates/evy-host/src/engine/classifier config/classifier \
-            'config/contracts/permission-*.json')
-          if [ -n "$changed" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No change to the classifier: its cost was not measured." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-  # A release build for one test, which takes six to eight minutes: a job of its own, beside the
-  # others. On macOS, the platform its budgets were measured on.
-  classifier-cost:
-    name: EVY Classifier cost
-    needs: classifier-changes
-    if: needs.classifier-changes.outputs.run == 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -255,122 +194,128 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/rust-setup
         with:
-          tools: nextest
+          shared-key: linux-checks
+          tools: cargo-shear
 
-      - name: Classifier cost
-        run: scripts/check.sh --only classifier-cost
+      # Clippy and the docs build the whole workspace, which turns on the host's `test-support` seams.
+      - name: Check the shipped app has no test seams
+        run: scripts/check.sh --only shipped
 
-  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
-  # needs the real model and runs only locally (README). live_browser drives the Chrome that the
-  # runner image ships, at the path config/fixtures/host/live_browser.json names, and fails if it
-  # is not there. The job always starts, so it can become a required check; on a pull request that
-  # touches nothing it tests, it skips its steps.
-  # Three parts, each a profile of .config/nextest.toml, on a runner of its own: one after the other
-  # the tests take 16 to 20 minutes. "EVY Live (scripted model)" below is the one check for all three.
-  # The time limit: a part takes about 6 minutes on the runner, at most twice that when the runtimes
-  # are installed first, and up to 6 of its tests run 3 times more.
-  live-scripted-parts:
-    name: EVY Live ${{ matrix.part }}/3
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+      # Each runs even when one before it fails, so every result shows.
+      - name: Unused dependencies
+        if: ${{ !cancelled() }}
+        run: scripts/check.sh --only shear
+
+      - name: Docs
+        if: ${{ !cancelled() }}
+        run: scripts/check.sh --only docs
+
+  tests:
+    name: EVY Tests ${{ matrix.part }} ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os == 'macOS' && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        os: [Linux, macOS]
+        part: [host, desktop]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify xcodebuild
+        if: matrix.os == 'macOS'
+        run: xcodebuild -version
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ${{ matrix.os }}-tests-${{ matrix.part }}
+          tools: nextest
+
+      # One step for each part: rule B2 reads the check's name from the command, so it is written out.
+      - name: Test the host
+        if: matrix.part == 'host'
+        run: scripts/check.sh --only tests-host
+
+      - name: Test the desktop
+        if: matrix.part == 'desktop'
+        run: scripts/check.sh --only tests-desktop
+
+      # Those of the whole workspace, here because the desktop has one, and this job has built GPUI.
+      - name: Doctests
+        if: matrix.part == 'desktop'
+        run: scripts/check.sh --only doctests
+
+      - name: Render screenshots
+        if: matrix.part == 'desktop'
+        run: scripts/check.sh --only screenshots
+
+  # Three of the live tests that run on the scripted model (support/scripted_model.rs) and need no
+  # Ollama, on the installed Pi and Hermes: the live-smoke profile of .config/nextest.toml. The
+  # pre-push hook runs all of them. The browser test drives the Chrome that the runner image ships, at
+  # the path config/fixtures/host/live_browser.json names, and fails if it is not there.
+  live-smoke:
+    name: EVY Live smoke
+    needs: changes
+    if: needs.changes.outputs.live == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # actions: read lists and downloads the saved runtime installs.
     permissions:
       contents: read
       actions: read
     steps:
-      # Full history: the first step diffs against the base branch.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Decide whether to run
-        id: changes
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EVY_BASE: origin/${{ github.base_ref }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A failing diff must fail the job, not skip the tests. They build the host, never the desktop.
-          changed=$(git diff --name-only "$EVY_BASE...HEAD" -- ':!crates/evy-desktop')
-          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|rust-toolchain\.toml$|scripts/(check|fetch-classifier)\.sh$|\.github/)' <<<"$changed"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: Set up Rust
-        if: steps.changes.outputs.run == 'true'
         uses: ./.github/actions/rust-setup
         with:
-          shared-key: linux
+          shared-key: Linux-tests-host
+          save: "false"
           tools: nextest
 
       # .github/actions/runtime-installs says why and whose installs it trusts. Restored after
       # "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         id: installs
-        if: steps.changes.outputs.run == 'true'
         uses: ./.github/actions/runtime-installs
         with:
           mode: restore
 
-      # One step for each part: rule B2 reads the check's name from the command, so it is written out.
-      - name: Scripted-model live tests, part 1
-        if: steps.changes.outputs.run == 'true' && matrix.part == 1
-        run: scripts/check.sh --only live-scripted-1
-
-      - name: Scripted-model live tests, part 2
-        if: steps.changes.outputs.run == 'true' && matrix.part == 2
-        run: scripts/check.sh --only live-scripted-2
-
-      - name: Scripted-model live tests, part 3
-        if: steps.changes.outputs.run == 'true' && matrix.part == 3
-        run: scripts/check.sh --only live-scripted-3
-
-      # The step above ran each of them once. What repeats, and how often: the script's header.
-      - name: Repeat the changed live tests
-        if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request'
-        shell: bash
-        env:
-          EVY_BASE: origin/${{ github.base_ref }}
-          EVY_LIVE_PROFILE: live-scripted-${{ matrix.part }}
-        run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Live tests on both runtimes and the browser
+        run: scripts/check.sh --only live-smoke
 
       # When nothing was restored: saved even if a test failed, once all three installs are complete.
-      # By part 2 alone, whose tests use Pi, Hermes and the browser: three parts saving one artifact
-      # would overwrite each other. A fork's pull request saves nothing, as no run would take its artifact.
+      # A fork's pull request saves nothing, as no run would take its artifact.
       - name: Save the runtime installs
         if: >-
-          ${{ !cancelled() && matrix.part == 2 && steps.changes.outputs.run == 'true' && steps.installs.outputs.restored != 'true'
+          ${{ !cancelled() && steps.installs.outcome == 'success' && steps.installs.outputs.restored != 'true'
           && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/runtime-installs
         with:
           mode: save
 
-      - name: Disk left
-        if: always()
-        run: df -h .
-
-  # The check a pull request needs: it passes when every part above passed or skipped its steps.
-  live-scripted:
-    name: EVY Live (scripted model)
+  # The one check of this workflow a pull request needs, so it waits for every job above: add a new job
+  # to `needs`. A job is skipped when `changes` says that nothing it covers changed, and also when
+  # `changes` itself fails, so that one has to succeed.
+  ci:
+    name: EVY CI
     if: always()
-    needs: live-scripted-parts
+    needs: [changes, formatting, lint, permission-tests, clippy, rust-checks, tests, live-smoke]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Every part passed
+      - name: Every job passed or had nothing to check
         env:
-          RESULT: ${{ needs.live-scripted-parts.result }}
-        run: '[ "$RESULT" = success ]'
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS"

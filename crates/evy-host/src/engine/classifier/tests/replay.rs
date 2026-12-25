@@ -10,7 +10,7 @@
 //! `scripts/fetch-classifier.sh`. `EVY_TEST_PERMISSION_BUNDLE` replays a candidate bundle.
 //! The measurement of time and memory is ignored by default, and wants a release build and a process
 //! of its own: `cargo nextest run --release -p evy-host --lib --run-ignored only --profile
-//! classifier-cost --no-capture`. CI runs it on macOS.
+//! classifier-cost --no-capture`. The pre-push hook runs it.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -530,7 +530,7 @@ fn percentile(sorted: &[Duration], p: usize) -> Duration {
 /// be the system reading the library's file for the first time. Run alone, in its own process, so the
 /// memory is this test's, and in a release build, which the budgets are for.
 #[tokio::test]
-#[ignore = "measures time and memory in a release build; CI job: EVY Rust macOS"]
+#[ignore = "measures time and memory in a release build; run by the pre-push hook"]
 async fn classifier_cost() {
     #[derive(Deserialize)]
     struct Experiment {

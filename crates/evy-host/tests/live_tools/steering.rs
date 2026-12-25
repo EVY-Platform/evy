@@ -35,7 +35,7 @@ async fn next(stream: &mut PromptStream) -> Option<Next> {
 /// The turn takes the message and goes on: what the model said stays, the model gets the
 /// correction in the same turn, and no text of the agent's bridge appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Pi; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Pi; run by the pre-push hook"]
 async fn pi_a_reply_is_steered() {
     let h = Harness::new(PiAdapter::new).await;
     let conn = h.start().await;
@@ -74,7 +74,7 @@ async fn pi_a_reply_is_steered() {
 
 /// EVY only queues a message during a Hermes task because the pinned Hermes cannot take one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs Hermes; CI job: EVY Live (scripted model)"]
+#[ignore = "installs Hermes; run by the pre-push hook"]
 async fn hermes_does_not_advertise_steering_yet() {
     let h = Harness::new(HermesAdapter::new).await;
     let started = h.launch().await;
