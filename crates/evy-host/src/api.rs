@@ -106,6 +106,8 @@ pub enum StartRequest {
     /// [`Self::Start`], after the files of this store were moved aside, so that a new one is created. A
     /// new chat history also makes this computer a new one to my others.
     StartFresh(StoreName),
+    /// [`Self::Start`], with this agent instead of the saved one.
+    ChooseAgent(RuntimeKind),
     /// Taken at any time. An empty text removes the draft.
     SaveDraft(Draft),
 }

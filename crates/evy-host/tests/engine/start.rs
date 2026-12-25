@@ -23,7 +23,7 @@ impl Window {
         })
     }
 
-    fn with_config(
+    pub(super) fn with_config(
         fakes: &Fakes,
         config: impl Fn() -> anyhow::Result<HostConfig> + Send + 'static,
     ) -> Window {
@@ -52,9 +52,14 @@ impl Window {
 
     /// The host of the next result, once it is ready. Its clock is the system's.
     pub(super) async fn host(&mut self) -> Host {
+        self.host_on(RuntimeKind::Pi).await
+    }
+
+    /// [`Self::host`], when it runs on `kind`.
+    pub(super) async fn host_on(&mut self, kind: RuntimeKind) -> Host {
         let started = self.result().await.expect("EVY starts");
         let mut host = Host::of(started, Clock::manual().1);
-        host.wait_ready(RuntimeKind::Pi).await;
+        host.wait_ready(kind).await;
         host
     }
 
@@ -75,7 +80,7 @@ impl Window {
         assert!(reached, "{:?}, not {drafts:?}", self.drafts.borrow());
     }
 
-    async fn failure(&mut self) -> StartFailure {
+    pub(super) async fn failure(&mut self) -> StartFailure {
         self.result().await.expect_err("EVY started")
     }
 }

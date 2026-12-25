@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::actions::Quit;
 use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::desktop;
@@ -137,7 +138,7 @@ fn a_start_failure_shows_one_message_and_try_again(cx: &mut TestAppContext) {
     ] {
         starter.fail(cx, failure(part));
         let title = texts.titles.of(part);
-        assert_eq!(label(cx, "start-title").as_deref(), Some(title));
+        assert_eq!(label(cx, "start-title").as_deref(), title);
         // The second line leads to what is wrong: the file, or the error when there is none.
         let shown = match part {
             StartPart::InUse => None,
@@ -185,16 +186,33 @@ fn each_store_has_its_own_start_fresh_button(cx: &mut TestAppContext) {
         let effect = fresh.effect.replace("{file}", "store");
         assert_eq!(label(cx, "start-detail"), Some(effect));
         click(cx, "start-fresh-cancel");
-        assert_eq!(
-            label(cx, "start-title").as_deref(),
-            Some(texts.titles.of(part))
-        );
+        assert_eq!(label(cx, "start-title").as_deref(), texts.titles.of(part));
         click(cx, "start-fresh");
         click(cx, "start-fresh-confirm");
         assert_eq!(starter.asked(), [StartRequest::StartFresh(store)]);
     }
     starter.fail(cx, failure(StartPart::DataFolder));
     assert!(!has(cx, "start-fresh"), "I must not lose the folder");
+}
+
+#[gpui::test]
+fn an_invalid_agent_choice_offers_pi_and_hermes(cx: &mut TestAppContext) {
+    let (_view, cx, mut starter) = open(cx);
+    let said = "The saved agent choice is \"pie\", which is neither Pi nor Hermes.";
+    for (id, kind) in [
+        ("start-use-pi", RuntimeKind::Pi),
+        ("start-use-hermes", RuntimeKind::Hermes),
+    ] {
+        let error = anyhow::anyhow!(said);
+        starter.fail(cx, StartFailure::new(StartPart::AgentChoice, &error));
+        assert_eq!(label(cx, "start-title").as_deref(), Some(said));
+        assert!(!has(cx, "start-detail"));
+        assert!(!has(cx, "start-try-again"), "it would fail again");
+        assert!(has(cx, "start-copy"));
+        assert_eq!(label(cx, id), Some(format!("Use {kind}")));
+        click(cx, id);
+        assert_eq!(starter.asked(), [StartRequest::ChooseAgent(kind)]);
+    }
 }
 
 #[gpui::test]

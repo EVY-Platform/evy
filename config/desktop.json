@@ -121,7 +121,6 @@
       "in_use": "Another EVY is already using this data folder.",
       "chat_store": "EVY cannot open my chat history.",
       "permission_store": "EVY cannot open my saved permissions.",
-      "agent_choice": "EVY cannot use the saved agent choice.",
       "sync": "EVY cannot share conversations with my other computers.",
       "host": "EVY cannot start."
     },
@@ -129,6 +128,7 @@
     "folder": "{path} cannot be used. Nothing I type can be saved until this is fixed.",
     "actions": {
       "try_again": "Try again",
+      "choose": "Use {agent}",
       "copy": "Copy the details",
       "copied": "Copied",
       "cancel": "Cancel"

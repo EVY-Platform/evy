@@ -8,6 +8,8 @@
 //! It also keeps my drafts ([`Drafts`]): it saves the box when I stop typing, when a message comes
 //! back and when I quit, and fills it with what the last run left.
 
+use evy_contracts::fill;
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Draft, StartFailure, StartPart, StartRequest, StoreName};
 use evy_host::engine::EngineHandle;
 use gpui::{
@@ -383,7 +385,7 @@ impl StartView {
         let texts = &self.settings.start;
         let at = |template: &str| {
             let path = failure.path.as_ref()?.display().to_string();
-            Some(evy_contracts::fill(template, &[("path", &path)]))
+            Some(fill(template, &[("path", &path)]))
         };
         match failure.part {
             StartPart::InUse => None,
@@ -404,12 +406,24 @@ impl StartView {
     ) -> impl IntoElement + use<> {
         let texts = &self.settings.start;
         let actions = &texts.actions;
-        let mut buttons = vec![
-            Self::button("start-try-again", &actions.try_again, cx, |this, cx| {
+        let mut buttons = if failure.part == StartPart::AgentChoice {
+            let ids = [
+                ("start-use-pi", RuntimeKind::Pi),
+                ("start-use-hermes", RuntimeKind::Hermes),
+            ];
+            let choice = ids.map(|(id, kind)| {
+                let label = fill(&actions.choose, &[("agent", kind.display_name())]);
+                Self::button(id, &label, cx, move |this, cx| {
+                    this.start(StartRequest::ChooseAgent(kind), cx);
+                })
+            });
+            choice.into()
+        } else {
+            let again = Self::button("start-try-again", &actions.try_again, cx, |this, cx| {
                 this.start(StartRequest::Start, cx);
-            })
-            .primary(),
-        ];
+            });
+            vec![again.primary()]
+        };
         if let Some(store) = failure.part.store() {
             let label = &texts.fresh.of(store).action;
             buttons.push(Self::button("start-fresh", label, cx, move |this, cx| {
@@ -425,8 +439,12 @@ impl StartView {
             };
             buttons.push(Self::button("start-copy", label, cx, Self::copy_details));
         }
-        let title = texts.titles.of(failure.part).to_owned();
-        self.render_card(title, self.detail(failure), buttons)
+        // Without a title of its own, the error says it all.
+        let (title, detail) = match texts.titles.of(failure.part) {
+            Some(title) => (title, self.detail(failure)),
+            None => (failure.error.as_str(), None),
+        };
+        self.render_card(title.to_owned(), detail, buttons)
     }
 
     /// Asks once more before the files of `store` are moved aside.
@@ -440,7 +458,7 @@ impl StartView {
         let fresh = texts.fresh.of(store);
         let file = (failure.path.as_ref()).and_then(|path| path.file_name());
         let file = file.map_or_default(|name| name.to_string_lossy());
-        let effect = evy_contracts::fill(&fresh.effect, &[("file", &file)]);
+        let effect = fill(&fresh.effect, &[("file", &file)]);
         let buttons = vec![
             Self::button("start-fresh-confirm", &fresh.action, cx, move |this, cx| {
                 this.start(StartRequest::StartFresh(store), cx);

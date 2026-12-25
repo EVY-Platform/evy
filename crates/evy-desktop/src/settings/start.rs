@@ -56,7 +56,8 @@ pub struct FreshStart {
     pub effect: String,
 }
 
-/// The first line of the start screen, by the part that failed.
+/// The first line of the start screen, by the part that failed. The error of a wrong agent choice is a
+/// sentence for me already.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartTitles {
@@ -65,7 +66,6 @@ pub struct StartTitles {
     pub in_use: String,
     pub chat_store: String,
     pub permission_store: String,
-    pub agent_choice: String,
     pub sync: String,
     pub host: String,
 }
@@ -74,6 +74,8 @@ pub struct StartTitles {
 #[serde(deny_unknown_fields)]
 pub struct StartActions {
     pub try_again: String,
+    /// `{agent}`, for each when the saved one is neither.
+    pub choose: String,
     pub copy: String,
     /// The same button, once it copied.
     pub copied: String,
@@ -81,17 +83,17 @@ pub struct StartActions {
 }
 
 impl StartTitles {
-    pub fn of(&self, part: StartPart) -> &str {
-        match part {
+    pub fn of(&self, part: StartPart) -> Option<&str> {
+        Some(match part {
             StartPart::Settings => &self.settings,
             StartPart::DataFolder => &self.data_folder,
             StartPart::InUse => &self.in_use,
             StartPart::ChatStore => &self.chat_store,
             StartPart::PermissionStore => &self.permission_store,
-            StartPart::AgentChoice => &self.agent_choice,
+            StartPart::AgentChoice => return None,
             StartPart::Sync => &self.sync,
             StartPart::Host => &self.host,
-        }
+        })
     }
 }
 
@@ -111,7 +113,6 @@ impl StartSettings {
             ("in use title", &titles.in_use),
             ("chat store title", &titles.chat_store),
             ("permission store title", &titles.permission_store),
-            ("agent choice title", &titles.agent_choice),
             ("sync title", &titles.sync),
             ("host title", &titles.host),
             ("action try again", &actions.try_again),
@@ -126,6 +127,7 @@ impl StartSettings {
             ensure!(!text.is_empty(), "the start {what} text is empty");
         }
         for (what, template, name) in [
+            ("action choose", &actions.choose, "agent"),
             ("file", &self.file, "path"),
             ("folder", &self.folder, "path"),
             ("new chat history effect", &fresh.chat.effect, "file"),

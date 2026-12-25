@@ -222,10 +222,11 @@ impl Kept {
     }
 }
 
-/// What I asked to be done before the stores open.
+/// What I asked to be done with a start.
 enum Before {
     Nothing,
     MoveAside(StoreName),
+    Choose(RuntimeKind),
 }
 
 /// One attempt, made on a blocking thread.
@@ -244,16 +245,23 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
     let (requests_tx, requests) = mpsc::unbounded_channel();
     let (results, results_rx) = mpsc::unbounded_channel();
     let (saved, drafts) = watch::channel(Vec::new());
+    // What was given at launch is for the first EVY that runs. I may choose another there.
+    let mut started = false;
     let attempt: Attempt<H> = Box::new(move |kept, before| {
-        let config = config().map_err(failed(StartPart::Settings))?;
+        let mut config = config().map_err(failed(StartPart::Settings))?;
+        config.runtime = match before {
+            Before::Choose(kind) => Some(kind),
+            _ => config.runtime.filter(|_| !started),
+        };
         let (config, folder) = begin(config, kept.folder())?;
         kept.keep(folder.clone());
         kept.save(None)?;
         match before {
-            Before::Nothing => {}
+            Before::Nothing | Before::Choose(_) => {}
             Before::MoveAside(store) => folder.start_fresh(&config.layout(), store)?,
         }
         let opened = open(config, folder, &make_parts)?;
+        started = true;
         Ok((hand_over(opened.handle, opened.extra), opened.running))
     });
     let kept = Kept {
@@ -299,6 +307,7 @@ impl<H: Send + 'static> Starter<H> {
                 request = self.requests.recv(), if window => match request {
                     Some(StartRequest::Start) => self.start(Before::Nothing),
                     Some(StartRequest::StartFresh(store)) => self.start(Before::MoveAside(store)),
+                    Some(StartRequest::ChooseAgent(kind)) => self.start(Before::Choose(kind)),
                     Some(StartRequest::SaveDraft(draft)) => self.save(draft).await,
                     None => window = false,
                 },
@@ -398,36 +407,31 @@ fn panicked(panic: &(dyn Any + Send)) -> StartFailure {
     StartFailure::new(StartPart::Host, &error)
 }
 
-/// The runtime given at launch, else the saved one, else the default one. It is the saved one from
-/// then on.
+/// The runtime I chose for this start, which replaces the saved one whatever that is. Else the saved
+/// one, or the default one when none was saved.
 fn choose_runtime(
     config: &HostConfig,
     store: &Store,
     db: &Path,
 ) -> Result<RuntimeKind, StartFailure> {
-    let saved = saved_runtime(store, db)?;
-    let default = config.settings.host().default_runtime();
-    let chosen = config.runtime.or(saved).unwrap_or(default);
-    if saved != Some(chosen) {
-        (store.set_setting(settings_keys::selected_runtime(), chosen.as_str()))
-            .map_err(failed_at(StartPart::ChatStore, db))?;
-    }
-    Ok(chosen)
-}
-
-fn saved_runtime(store: &Store, db: &Path) -> Result<Option<RuntimeKind>, StartFailure> {
     let key = settings_keys::selected_runtime();
-    let read = store.get_setting(key);
-    let Some(word) = read.map_err(failed_at(StartPart::ChatStore, db))? else {
-        return Ok(None);
+    let failed = failed_at(StartPart::ChatStore, db);
+    let saved = store.get_setting(key).map_err(&failed)?;
+    let chosen = match (config.runtime, &saved) {
+        (Some(kind), _) => kind,
+        (None, None) => config.settings.host().default_runtime(),
+        (None, Some(word)) => {
+            return RuntimeKind::from_word(word).ok_or_else(|| {
+                let [one, other] = RuntimeKind::ALL;
+                let error = anyhow!(
+                    "The saved agent choice is {word:?}, which is neither {one} nor {other}."
+                );
+                StartFailure::new(StartPart::AgentChoice, &error)
+            });
+        }
     };
-    match RuntimeKind::from_word(&word) {
-        Some(kind) => Ok(Some(kind)),
-        None => Err(StartFailure::new(
-            StartPart::AgentChoice,
-            &anyhow!("the saved setting {key} is {word:?}, which names no runtime"),
-        )),
-    }
+    (store.set_setting(key, chosen.as_str())).map_err(&failed)?;
+    Ok(chosen)
 }
 
 /// Records each runtime's model identity. A change marks its cached sessions dirty, so its chats

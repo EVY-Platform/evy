@@ -4,12 +4,13 @@ use async_trait::async_trait;
 use evy_contracts::ACP;
 use evy_contracts::installs::Source;
 use evy_contracts::runtime_names::{Feature, Features};
-use evy_host::api::{ModelState, ModelStatus};
+use evy_host::api::{ModelState, ModelStatus, StartRequest};
 use evy_host::deps::provider::Resolved;
 use evy_host::log::LogSink;
 use evy_host::runtime::native_tools;
 use evy_host::runtime::pi::PiAdapter;
 
+use super::start::Window;
 use super::*;
 
 #[derive(Deserialize)]
@@ -603,55 +604,101 @@ async fn a_relative_data_dir_is_made_absolute() {
     assert_intact(&absolute);
 }
 
-/// The saved runtime is the one the next start uses. Any value EVY does not write fails the
-/// start, also when a runtime is given at launch, until the setting is put right.
+/// The saved runtime is the one the next start uses. Any value EVY does not write fails the start,
+/// until I pick one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_saved_runtime_evy_does_not_write_fails_the_start() {
+async fn an_invalid_agent_choice_asks_me_to_pick() {
     let fixture = HostFixture::new();
-    let key = settings_keys::selected_runtime();
     let default = evy_host::config::Settings::defaults()
         .host()
         .default_runtime();
-    let saved = default.other();
+    let picked = default.other();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
     assert_eq!(host.saved_runtime(), Some(default));
     assert_eq!(host.snap().selected_runtime, default);
     host.shutdown().await;
     drop(host);
 
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
-    let save = |value: &str| {
-        db.execute(
-            "INSERT INTO settings(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )
-        .unwrap()
-    };
-    let word = saved.as_str();
+    let word = picked.as_str();
     for wrong in [
         String::new(),
         format!("{word}x"),
         format!(" {word}"),
         word.to_uppercase(),
     ] {
-        save(&wrong);
-        for runtime in [None, Some(saved)] {
-            let opts = Opts {
-                runtime,
-                ..Opts::default()
-            };
-            let error = Host::try_start(&fixture.dir, &fixture.fakes, opts)
-                .err()
-                .unwrap_or_else(|| panic!("started on {wrong:?} with {runtime:?}"));
-            assert!(format!("{error:#}").contains(key), "{error:#}");
-        }
+        save_agent_choice(&fixture, &wrong);
+        let refused = Host::try_start(&fixture.dir, &fixture.fakes, Opts::default()).err();
+        let refused = refused.unwrap_or_else(|| panic!("started on {wrong:?}"));
+        assert_eq!(refused.part, StartPart::AgentChoice, "{refused}");
+        assert!(refused.error.contains(&format!("{wrong:?}")), "{refused}");
     }
 
-    save(word);
+    let mut window = Window::offline(&fixture.dir, &fixture.fakes);
+    window.ask(StartRequest::Start);
+    assert_eq!(window.failure().await.part, StartPart::AgentChoice);
+    window.ask(StartRequest::ChooseAgent(picked));
+    let mut host = window.host_on(picked).await;
+    assert_eq!(host.saved_runtime(), Some(picked));
+    host.shutdown().await;
+    drop((host, window));
+    lock_released(&fixture.dir, "the starter's lock").await;
+
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    let snap = host.wait_ready(saved).await;
-    assert_eq!(snap.selected_runtime, saved);
+    let snap = host.wait_ready(picked).await;
+    assert_eq!(snap.selected_runtime, picked);
+    host.shutdown().await;
+}
+
+/// Writes `word` as the saved runtime of a host that does not run.
+fn save_agent_choice(fixture: &HostFixture, word: &str) {
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
+    db.execute(
+        "UPDATE settings SET value = ?2 WHERE key = ?1",
+        [settings_keys::selected_runtime(), word],
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_choice_given_at_launch_replaces_an_invalid_one() {
+    let fixture = HostFixture::new();
+    fixture.ready().await.shutdown().await;
+    save_agent_choice(&fixture, "pie");
+    let given = || Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        ..Opts::default()
+    };
+    // One that cannot be saved is no choice.
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let fault = WriteFault::on_selected_runtime(&db, &[Write::Insert]);
+    let refused = Host::try_start(&fixture.dir, &fixture.fakes, given()).err();
+    assert_eq!(refused.expect("EVY started").part, StartPart::ChatStore);
+    drop(fault);
+
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, given());
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(host.saved_runtime(), Some(RuntimeKind::Hermes));
+    host.shutdown().await;
+}
+
+/// What was given at launch does not undo a switch I made since, when EVY starts again behind the same
+/// window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_choice_given_at_launch_is_for_the_first_start() {
+    let fixture = HostFixture::new();
+    let dir = fixture.dir.clone();
+    let mut window = Window::with_config(&fixture.fakes, move || {
+        let mut config = HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir));
+        config.runtime = Some(RuntimeKind::Pi);
+        Ok(config)
+    });
+    window.ask(StartRequest::Start);
+    let mut host = window.host_on(RuntimeKind::Pi).await;
+    host.switch(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+    drop(host);
+    window.ask(StartRequest::Start);
+    let mut host = window.host_on(RuntimeKind::Hermes).await;
     host.shutdown().await;
 }
 
