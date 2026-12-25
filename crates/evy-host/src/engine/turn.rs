@@ -554,8 +554,11 @@ impl Core {
                     self.retire_turn();
                     return;
                 }
-                Err(error) => {
+                Err(error) if database_failed(&error) => {
                     return self.store_failed(StoreName::Chat, &error);
+                }
+                Err(error) => {
+                    return self.fail_turn(format!("EVY could not begin this run: {error:#}"));
                 }
             }
             occurrence.prompt_text(&text)

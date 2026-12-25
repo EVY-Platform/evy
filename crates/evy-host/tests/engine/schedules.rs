@@ -107,6 +107,100 @@ async fn a_claim_that_cannot_be_saved_stops_evy() {
     assert!(fixture.fakes.pi.prompted().is_empty());
 }
 
+/// Gives the saved `schedule` a time zone this EVY does not know, as one that another version saved
+/// can have.
+fn lose_time_zone(fixture: &HostFixture, schedule: &Schedule) {
+    let db = rusqlite::Connection::open(store_file(fixture, StartPart::ChatStore)).unwrap();
+    let changed = db.execute(
+        "UPDATE schedules SET body = json_set(body, '$.recurrence.timezone', 'Nowhere/Else')
+         WHERE id = ?1",
+        [&schedule.id],
+    );
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// The chat store is not at fault: the schedule is reported once and the others run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_whose_next_time_cannot_be_computed_is_reported_and_the_others_run() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let now = now_ms();
+    let due_in = FX.history.scheduled_due_in_ms;
+    let lost = schedule_for(&host, Frequency::Hourly, now, now + due_in);
+    lose_time_zone(&fixture, &lost);
+    for _ in 0..2 {
+        let now = now_ms();
+        let other = schedule_for(&host, Frequency::Once, now, now + due_in);
+        host.pass_ms(due_in);
+        wait_until("the other schedule ran", || {
+            host.turn_ids(&other.conversation_id).len() == 1
+        })
+        .await;
+    }
+    host.shutdown().await;
+    assert_eq!(host.observed.failure().await, None);
+    let reported = format!("schedule {} cannot run: unknown IANA time zone", lost.id);
+    let said = |e: &&Event| matches!(e, Event::Log(line) if line.message == reported);
+    assert_eq!(host.seen.iter().filter(said).count(), 1);
+    assert!(host.turn_ids(&lost.conversation_id).is_empty());
+}
+
+/// The same while its run is being prepared, and when I stop that run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_schedule_can_no_longer_be_computed_fails_alone() {
+    for (stopped, said) in [
+        (false, "EVY could not begin this run: "),
+        (true, "recording a run for "),
+    ] {
+        let fixture = HostFixture::new();
+        let mut host = fixture.ready().await;
+        fixture.fakes.pi.hold_sessions().unwrap();
+        let now = now_ms();
+        let due_in = FX.history.scheduled_due_in_ms;
+        let lost = schedule_for(&host, Frequency::Once, now, now + due_in);
+        host.pass_ms(due_in);
+        host.wait_snap("the scheduled turn", |s| s.active_turn.is_some())
+            .await;
+        lose_time_zone(&fixture, &lost);
+        if stopped {
+            host.send(Command::CancelTurn);
+            host.wait_logged("cancelling the turn").await;
+        }
+        fixture.fakes.pi.release_sessions().unwrap();
+        host.wait_logged(said).await;
+        host.plant().await;
+        host.shutdown().await;
+        assert_eq!(host.observed.failure().await, None);
+        assert_eq!(fixture.fakes.pi.prompted().len(), 1, "only my own message");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_about_a_schedule_that_cannot_be_computed_is_reported() {
+    let hour = Duration::from_millis(u64::try_from(FX.scheduling.missed.hour_ms).unwrap());
+    let fixture = HostFixture::new();
+    // The question stays: no other look at the schedules takes it back.
+    let opts = Opts::tuned(|o| {
+        o.timing.scheduler.offline_gap = hour;
+        o.timing.scheduler.tick = hour;
+    });
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let first = now_ms() - FX.scheduling.missed.extra_ms;
+    let lost = schedule_for(&host, Frequency::Once, first, first);
+    host.clock.advance(hour);
+    host.wait_snap("a missed-run question", |s| s.missed_schedules.len() == 1)
+        .await;
+    lose_time_zone(&fixture, &lost);
+    host.send(Command::ResolveMissed {
+        version: lost.version,
+        run: true,
+    });
+    host.wait_logged("recording a missed-run decision: unknown IANA time zone")
+        .await;
+    host.shutdown().await;
+    assert_eq!(host.observed.failure().await, None);
+}
+
 /// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
 /// peer never connects, the host runs a due schedule itself once the grace is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -20,7 +20,7 @@ use super::turn_state::{ScheduledTurn, TurnPhase};
 use super::{Clock, Core};
 use crate::api::{MissedSchedule, ModelState, ScheduleRank, StoreName};
 use crate::channel;
-use crate::config::SchedulerSettings;
+use crate::config::{Component, SchedulerSettings};
 use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
 use crate::store::{Store, database_failed};
@@ -55,6 +55,8 @@ pub(super) struct Scheduler {
     /// The `open_since` of the latest scan, which the live cursors were measured from.
     live_since: i64,
     setup_retries: HashMap<Occurrence, (String, Instant)>,
+    /// The schedule versions whose next time cannot be computed, each logged once.
+    unplanned: HashSet<String>,
     offer: SchedulerOffer,
     pub(super) settings: SchedulerSettings,
 }
@@ -72,8 +74,33 @@ impl Scheduler {
             live_from: HashMap::new(),
             live_since: wall_time,
             setup_retries: HashMap::new(),
+            unplanned: HashSet::new(),
             offer: SchedulerOffer::default(),
         }
+    }
+
+    /// The occurrences of `schedule` that have no run: those missed before `live_since`, at most
+    /// `missed_listed` of them, and those due since, which are looked for only `with_live`.
+    fn due(
+        &mut self,
+        store: &Store,
+        schedule: &Schedule,
+        now: i64,
+        with_live: bool,
+    ) -> Result<(Vec<Occurrence>, Vec<Occurrence>)> {
+        let since = self.live_since;
+        let cursor = (self.missed_from.entry(schedule.version.clone()))
+            .or_insert(schedule.effective_ms.saturating_sub(1));
+        let until = now.min(since.saturating_sub(1));
+        let listed = self.settings.limits.missed_listed;
+        let missed = unrun(store, schedule, cursor, until, listed)?;
+        if !with_live {
+            return Ok((missed, Vec::new()));
+        }
+        let cursor = (self.live_from.entry(schedule.version.clone()))
+            .or_insert(schedule.effective_ms.max(since).saturating_sub(1));
+        let live = unrun(store, schedule, cursor, now, usize::MAX)?;
+        Ok((missed, live))
     }
 }
 
@@ -118,7 +145,7 @@ impl Core {
     fn run_recorded(&self, occurrence: &Occurrence, recorded: Result<bool>) {
         if let Err(error) = recorded {
             let error = error.context(format!("recording a run for {}", occurrence.schedule_id));
-            self.store_failed(StoreName::Chat, &error);
+            self.chat_store_said(Component::Scheduler, &error);
         }
     }
 
@@ -210,7 +237,7 @@ impl Core {
         match self.scan_schedules(now, &election) {
             Ok(due) => due,
             Err(error) => {
-                self.store_failed(StoreName::Chat, &error.context("checking schedules"));
+                self.chat_store_said(Component::Scheduler, &error.context("checking schedules"));
                 None
             }
         }
@@ -242,6 +269,9 @@ impl Core {
         scheduler
             .setup_retries
             .retain(|_, (version, _)| current.contains(version.as_str()));
+        scheduler
+            .unplanned
+            .retain(|version| current.contains(version.as_str()));
 
         // Election requires catch-up. Until then, discard stale questions without scanning runs.
         if !election.caught_up {
@@ -254,17 +284,19 @@ impl Core {
             .iter()
             .filter(|schedule| schedule.status == ScheduleStatus::Active)
         {
-            let cursor = scheduler
-                .missed_from
-                .entry(schedule.version.clone())
-                .or_insert(schedule.effective_ms.saturating_sub(1));
-            let occurrences = unrun(
-                &self.store,
-                schedule,
-                cursor,
-                now.min(open_since.saturating_sub(1)),
-                missed_listed,
-            )?;
+            let due = scheduler.due(&self.store, schedule, now, can_dispatch);
+            let (occurrences, mut live) = match due {
+                Ok(due) => due,
+                Err(error) if database_failed(&error) => return Err(error),
+                // Its own fault: the others still run.
+                Err(error) => {
+                    if scheduler.unplanned.insert(schedule.version.clone()) {
+                        let line = format!("schedule {} cannot run: {error:#}", schedule.id);
+                        self.log.error(Component::Scheduler, line);
+                    }
+                    continue;
+                }
+            };
             if !occurrences.is_empty() {
                 missed.push(MissedSchedule {
                     conversation_id: schedule.conversation_id.clone(),
@@ -283,11 +315,6 @@ impl Core {
                 .map(|run| (run.occurrence.clone(), Vec::new()));
             // Several occurrences can come due while nothing could run them. One run covers
             // them: the latest goes to the runtime and takes the older ones with it.
-            let cursor = scheduler
-                .live_from
-                .entry(schedule.version.clone())
-                .or_insert(schedule.effective_ms.max(open_since).saturating_sub(1));
-            let mut live = unrun(&self.store, schedule, cursor, now, usize::MAX)?;
             let latest = live.pop().map(|latest| (latest, live));
             for (occurrence, superseded) in queued.chain(latest) {
                 let waiting = scheduler
@@ -364,7 +391,7 @@ impl Core {
         };
         if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
             let error = error.context("recording a missed-run decision");
-            self.store_failed(StoreName::Chat, &error);
+            self.chat_store_said(Component::Scheduler, &error);
         }
     }
 
