@@ -1,0 +1,146 @@
+//! What a computer without Pi, Hermes and the browser server gets: each official installer runs for
+//! real, at the latest release, and EVY runs on what it left. "Computer" is the folder every live
+//! test shares (`home_dir` in `config/fixtures/host/live.json`), never the real home. It may hold the
+//! programs already: delete it to see them installed. Run with
+//! `scripts/check.sh --only live-install`.
+
+#![expect(clippy::unwrap_used, reason = "test code")]
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use evy_contracts::installs::Source;
+use evy_contracts::runtime_names::{Feature, RuntimeKind};
+use evy_host::config::HostConfig;
+use evy_host::deps::progress::ProgressSink;
+use evy_host::log::LogSink;
+use evy_host::runtime::hermes::HermesAdapter;
+use evy_host::runtime::pi::PiAdapter;
+use evy_host::runtime::{RuntimeAdapter, RuntimeDescription};
+use serde_json::Value;
+
+#[expect(dead_code, reason = "each test binary uses a different part")]
+mod support;
+use evy_test_support::processes::RuntimeGuard;
+use evy_test_support::timing::TIMING;
+use support::live::{ADAPTERS, Dir, HookRoute, fixture, host_config};
+use support::scripted_model::{ModelFixture, Remembers};
+
+/// The tool of `config/dependencies.json` that both runtimes start for the browser.
+const BROWSER_SERVER: &str = "chrome-devtools-mcp";
+
+/// How the status line starts while EVY installs something: `installing` in
+/// `config/install/messages.json`, up to the tool's name.
+static INSTALLING: LazyLock<String> = LazyLock::new(|| {
+    let messages: Value = fixture(
+        "messages.json",
+        include_str!("../../../config/install/messages.json"),
+    );
+    let (start, _) = (messages["installing"].as_str().unwrap())
+        .split_once("{tool}")
+        .unwrap();
+    start.to_owned()
+});
+
+fn adapter(kind: RuntimeKind, config: &HostConfig) -> Box<dyn RuntimeAdapter> {
+    match kind {
+        RuntimeKind::Pi => Box::new(PiAdapter::new(config)),
+        RuntimeKind::Hermes => Box::new(HermesAdapter::new(config)),
+    }
+}
+
+/// Prepares `runtime` and returns what the status line said meanwhile.
+async fn prepare(runtime: &dyn RuntimeAdapter) -> Vec<String> {
+    let (progress, mut steps) = ProgressSink::channel();
+    let prepared = runtime.prepare(&progress).await;
+    let steps = std::iter::from_fn(|| steps.try_recv().ok()).collect();
+    prepared.unwrap_or_else(|e| panic!("preparing {}: {e:#}\nafter {steps:#?}", runtime.kind()));
+    steps
+}
+
+/// The versions found are known, and a latest release has everything the table gives a version.
+fn assert_described(described: &RuntimeDescription) {
+    let kind = described.kind;
+    eprintln!("{kind}: {:?}, {:?}", described.versions, described.features);
+    assert!(
+        described.versions.contains_key(kind.features_program()),
+        "{described:#?}"
+    );
+    for feature in Feature::ALL {
+        assert_eq!(
+            described.features.has(feature),
+            kind.first_with(feature).is_some(),
+            "{feature:?}: {described:#?}"
+        );
+    }
+}
+
+/// The browser server is there with its version, and no program is from outside `computer`.
+fn assert_programs(runtime: &dyn RuntimeAdapter, computer: &Path) {
+    let programs = runtime.programs();
+    let server = programs.iter().find(|found| found.tool == BROWSER_SERVER);
+    assert!(
+        server.is_some_and(|found| found.version.is_some()),
+        "{programs:#?}"
+    );
+    for found in &programs {
+        assert!(found.program.starts_with(computer), "{found:#?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "runs the official installers; CI job: EVY Live install"]
+async fn the_official_installers_leave_both_runtimes_ready() {
+    let (script, _hold) = Remembers::new();
+    let model = ModelFixture::start(script).await;
+    for kind in RuntimeKind::ALL {
+        let dir = Dir::new();
+        let guard = RuntimeGuard::new([&dir.path]);
+        let config = host_config(&ADAPTERS.host_name, &dir.path, model.settings.clone(), kind);
+        let route = HookRoute::start().await;
+        let runtime = adapter(kind, &config);
+        eprintln!("{kind}: {:#?}", prepare(&*runtime).await);
+        assert_described(&runtime.describe());
+        assert_programs(&*runtime, config.install_home.as_ref().unwrap());
+
+        let started = (runtime.start(LogSink::stderr(), route.endpoint()).await)
+            .unwrap_or_else(|e| panic!("starting {kind}: {e:#}"));
+        assert_eq!(started.info.name, ADAPTERS.agents.of(kind));
+        let sessions = started.conn.list_sessions().await;
+        assert_eq!(
+            sessions.unwrap(),
+            Vec::<String>::new(),
+            "a new host has no chat"
+        );
+
+        started.conn.shutdown(TIMING.short_timeout()).await;
+        runtime.stop().await.unwrap();
+        guard.assert_none_left().await;
+    }
+}
+
+/// The second time EVY starts, it finds what the first left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "runs the official installers; CI job: EVY Live install"]
+async fn a_second_prepare_installs_nothing() {
+    let (script, _hold) = Remembers::new();
+    let model = ModelFixture::start(script).await;
+    for kind in RuntimeKind::ALL {
+        let dir = Dir::new();
+        let config = host_config(&ADAPTERS.host_name, &dir.path, model.settings.clone(), kind);
+        let first = adapter(kind, &config);
+        prepare(&*first).await;
+
+        let second = adapter(kind, &config);
+        let steps = prepare(&*second).await;
+        assert!(!steps.is_empty(), "{kind} reported nothing");
+        let installs = steps.iter().find(|step| step.starts_with(&*INSTALLING));
+        assert_eq!(installs, None, "{kind}: {steps:#?}");
+        let programs = second.programs();
+        assert!(!programs.is_empty(), "{kind} has no program");
+        for found in &programs {
+            assert_eq!(found.source, Source::Found, "{found:#?}");
+        }
+        assert_eq!(second.describe().versions, first.describe().versions);
+    }
+}

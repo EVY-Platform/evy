@@ -71,6 +71,7 @@ screenshots      coverage  cargo
 coverage         coverage  cargo-llvm-cov @profiles
 diff-cover       coverage  cargo-llvm-cov @profiles @base @changed
 stress           coverage  cargo-nextest jq @classifier @base @changed
+live-install     ci        cargo-nextest @classifier
 live-scripted-1  ci        cargo-nextest @classifier
 live-scripted-2  ci        cargo-nextest @classifier
 live-scripted-3  ci        cargo-nextest @classifier
@@ -157,6 +158,7 @@ check_stress() { scripts/stress-changed.sh; }
 
 # The ignored tests of the profiles in .config/nextest.toml, each on one line: scripts/ignored-tests.sh
 # reads the command.
+check_live_install() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-install; }
 check_live_scripted_1() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-1; }
 check_live_scripted_2() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-2; }
 check_live_scripted_3() { cargo nextest run --locked -p evy-host --run-ignored only --profile live-scripted-3; }

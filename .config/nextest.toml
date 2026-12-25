@@ -2,6 +2,13 @@
 # scripts/ignored-tests.sh (rule T2) reads the same filter to find the tests that no job runs, so a
 # filter stands here and nowhere else.
 
+# EVY Live install: the official installers, before the parts below, which find what it left. One at a
+# time, as both tests install into the same folder.
+[profile.live-install]
+default-filter = 'package(evy-host) & binary(live_install)'
+test-threads = 1
+fail-fast = false
+
 # EVY Live 1/3 to 3/3: the scripted-model live tests in three parts of about six minutes each on the
 # runner, where Hermes's approval tests alone take that long. The third filter leaves out what the
 # first selects, so a new test of live_approvals is in one part whatever its name. The tests share one

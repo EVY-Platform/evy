@@ -1,25 +1,39 @@
 name: Runtime installs
 description: >-
-  Restores or saves the programs the live tests share, as a workflow artifact named
+  Finds, restores or saves the programs the live tests share, as a workflow artifact named
   for their latest releases, so that a finished install serves every later run of the repository
 inputs:
   mode:
-    description: "`restore` (before the tests) or `save` (after them)"
+    description: "`find` (is there a finished install for the latest releases), `restore` or `save`"
     required: true
+  name:
+    description: "For `restore` and `save`: the artifact's name, as `find` gave it"
+    default: ""
+  run-id:
+    description: "For `restore`: the run that saved it"
+    default: ""
 outputs:
-  restored:
-    description: "`true` when a finished install was restored"
-    value: ${{ steps.restore.outputs.restored }}
+  name:
+    description: "From `find`: the artifact's name for the latest releases"
+    value: ${{ steps.name.outputs.name }}
+  run-id:
+    description: "From `find`: the run that saved a finished install under that name, or nothing"
+    value: ${{ steps.find.outputs.run-id }}
 
 # Why an artifact and not actions/cache: a cache saved by a pull request run can only be restored
 # by re-runs of that pull request, so until dev saves one every pull request installs from
 # scratch. An artifact can be listed and downloaded with the job's token from any run, so the
 # runtimes are downloaded once per set of releases instead of once per pull request.
 #
-# The artifact is named for a hash of the latest releases (scripts/latest-runtimes.sh) and of the
-# files that say how EVY installs them, and holds a tar of the folder that stands for the computer
-# in those tests (a tar keeps the modes, links and dot folders an artifact's zip would lose). Only artifacts made by runs of this repository's own code are used, never a
-# fork's. A run on a pull request takes the newest such artifact; a push to the default branch
+# One job of a run looks (`find`) and the others are told what it found: a release that comes out
+# meanwhile does not send them looking for an install nobody made.
+#
+# The name has a hash of the latest releases (scripts/latest-runtimes.sh), of the code and settings
+# that install them, so a change to those runs the installers again, and of the folder's absolute path,
+# which Hermes' launchers and dependency environments and Pi's links hold. The artifact is a tar of
+# the folder that stands for the computer in those tests (a tar keeps the modes, links and dot folders
+# an artifact's zip would lose). Only artifacts made by runs of this repository's own code are found,
+# never a fork's. A run on a pull request takes the newest such artifact; a push to the default branch
 # takes only one a push to the default branch made, so an install no review has
 # passed never reaches dev's runs or the build caches they save. EVY looks for the programs in what
 # is restored as on any computer, and installs the ones that are missing or do not run. The
@@ -27,37 +41,61 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Name the runtime installs
-      id: name
+    - name: Check the inputs
       shell: bash
       env:
-        SPECS: ${{ hashFiles('config/dependencies.json', 'config/install/**') }}
         MODE: ${{ inputs.mode }}
+        NAME: ${{ inputs.name }}
+        RUN_ID: ${{ inputs.run-id }}
       run: |
         case "$MODE" in
-          restore | save) ;;
+          find) ;;
+          save) [ -n "$NAME" ] || { echo "save needs a name" >&2; exit 1; } ;;
+          restore) [ -n "$NAME" ] && [ -n "$RUN_ID" ] || { echo "restore needs a name and a run-id" >&2; exit 1; } ;;
           *)
-            echo "mode must be restore or save, not '$MODE'" >&2
+            echo "mode must be find, restore or save, not '$MODE'" >&2
             exit 1
             ;;
         esac
-        if [ -z "$SPECS" ]; then
-          echo "No install specs found under config/install" >&2
+
+    - name: Say where the installs are
+      id: place
+      shell: bash
+      run: |
+        home_dir=$(jq -er .home_dir config/fixtures/host/live.json)
+        {
+          echo "path=$PWD/target/tmp/$home_dir"
+          echo "file=runtime-installs.tar.zst"
+        } >> "$GITHUB_OUTPUT"
+
+    # The summary has the versions, so that a run a new release broke shows its cause.
+    - name: Name the runtime installs
+      id: name
+      if: inputs.mode == 'find'
+      shell: bash
+      env:
+        INSTALLS: ${{ steps.place.outputs.path }}
+        INSTALLER: >-
+          ${{ hashFiles('config/dependencies.json', 'config/install/**', 'config/runtimes/hermes/launch.json',
+          'config/fixtures/host/live.json', 'crates/evy-host/src/deps/**', 'crates/evy-host/tests/live_install.rs') }}
+      run: |
+        if [ -z "$INSTALLER" ]; then
+          echo "Nothing found that says how the runtimes are installed" >&2
           exit 1
         fi
         releases=$(scripts/latest-runtimes.sh)
-        echo "$releases"
-        releases=$(printf '%s\n' "$SPECS" "$releases" | sha256sum | cut -d ' ' -f 1)
-        home_dir=$(jq -er .home_dir config/fixtures/host/live.json)
         {
-          echo "path=target/tmp/$home_dir"
-          echo "name=runtime-installs-$RUNNER_OS-$RUNNER_ARCH-$releases"
-          echo "file=runtime-installs.tar.gz"
-        } >> "$GITHUB_OUTPUT"
+          echo "The latest releases:"
+          echo '```'
+          echo "$releases"
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+        hash=$(printf '%s\n' "$INSTALLER" "$releases" "$INSTALLS" | sha256sum | cut -d ' ' -f 1)
+        echo "name=runtime-installs-$RUNNER_OS-$RUNNER_ARCH-$hash" >> "$GITHUB_OUTPUT"
 
-    - name: Restore the runtime installs
-      id: restore
-      if: inputs.mode == 'restore'
+    - name: Find the runtime installs
+      id: find
+      if: inputs.mode == 'find'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -66,71 +104,68 @@ runs:
         EVENT: ${{ github.event_name }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         NAME: ${{ steps.name.outputs.name }}
-        FILE: ${{ steps.name.outputs.file }}
-        INSTALLS: ${{ steps.name.outputs.path }}
       run: |
         [[ "$REPO_ID" =~ ^[0-9]+$ ]] || { echo "Cannot read the repository ID: $REPO_ID" >&2; exit 1; }
-        # Newest first: "<run id> <artifact id>" for each unexpired artifact of this name that a
-        # run of this repository's own code made.
+        # Newest first: the run of each unexpired artifact of this name that a run of this
+        # repository's own code made.
         candidates=$(gh api "repos/$GH_REPO/actions/artifacts?name=$NAME&per_page=100" --jq "
           [.artifacts[] | select((.expired | not)
             and .workflow_run.repository_id == $REPO_ID
             and .workflow_run.head_repository_id == $REPO_ID)]
-          | sort_by(.created_at) | reverse | .[] | \"\(.workflow_run.id) \(.id)\"")
-        chosen=""
-        while read -r run_id artifact_id; do
+          | sort_by(.created_at) | reverse | .[].workflow_run.id")
+        while read -r run_id; do
           [ -n "$run_id" ] || continue
           if [ "$EVENT" != pull_request ]; then
             made_by=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq '"\(.event) \(.head_branch)"')
             [ "$made_by" = "push $DEFAULT_BRANCH" ] || continue
           fi
-          chosen="$run_id $artifact_id"
-          break
-        done <<<"$candidates"
-        if [ -z "$chosen" ]; then
-          echo "No runtime installs saved for these releases yet: this run installs them." >> "$GITHUB_STEP_SUMMARY"
+          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Run $run_id installed them already." | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
-        fi
-        read -r run_id artifact_id <<<"$chosen"
+        done <<<"$candidates"
+        echo "No run has installed them yet: this one does." | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Restore the runtime installs
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        NAME: ${{ inputs.name }}
+        RUN_ID: ${{ inputs.run-id }}
+        INSTALLS: ${{ steps.place.outputs.path }}
+        FILE: ${{ steps.place.outputs.file }}
+      run: |
         download="$RUNNER_TEMP/runtime-installs-download"
         rm -rf "$download"
-        gh run download "$run_id" --name "$NAME" --dir "$download"
-        if [ ! -f "$download/$FILE" ]; then
-          echo "Artifact $artifact_id of run $run_id holds no $FILE" >&2
-          exit 1
-        fi
+        gh run download "$RUN_ID" --name "$NAME" --dir "$download"
         mkdir -p "$INSTALLS"
-        tar -xzf "$download/$FILE" -C "$INSTALLS"
+        zstd -dc "$download/$FILE" | tar -xf - -C "$INSTALLS"
         rm -rf "$download"
-        echo "restored=true" >> "$GITHUB_OUTPUT"
-        echo "Runtime installs restored from artifact $artifact_id of run $run_id." >> "$GITHUB_STEP_SUMMARY"
 
-    # Only with Hermes installed: its installer writes this file last. Saved even when a test failed,
-    # so a failure after the install does not leave the next runs to download the runtimes again.
-    - name: Check the runtime installs
-      id: complete
+    # Deleted first: the packages uv, pnpm and npm keep from what they installed, a quarter of the folder.
+    # Everything else stays, also what a start does not read, so that the tests run the install as its
+    # installer left it.
+    - name: Pack the runtime installs
       if: inputs.mode == 'save'
       shell: bash
       env:
-        INSTALLS: ${{ steps.name.outputs.path }}
-        FILE: ${{ steps.name.outputs.file }}
+        INSTALLS: ${{ steps.place.outputs.path }}
+        FILE: ${{ steps.place.outputs.file }}
       run: |
-        if [ ! -f "$INSTALLS/.hermes/hermes-agent/.hermes-bootstrap-complete" ]; then
-          echo "::warning::The Hermes install is missing or incomplete, so it is not saved."
-          exit 0
-        fi
-        tar -czf "$RUNNER_TEMP/$FILE" -C "$INSTALLS" .
-        echo "complete=true" >> "$GITHUB_OUTPUT"
+        rm -rf "$INSTALLS/.cache" "$INSTALLS/.npm" "$INSTALLS/.hermes/cache/uv" "$INSTALLS/.hermes/cache/pnpm"
+        tar -cf - -C "$INSTALLS" . | zstd -T0 -q -o "$RUNNER_TEMP/$FILE"
+        du -h "$RUNNER_TEMP/$FILE"
 
     # The tar is compressed already. Kept for seven days, so the runtimes are installed afresh at
     # least weekly: a release does not fix every package (npm resolves what pi-acp depends on at
     # install), and the installers keep being exercised.
     - name: Save the runtime installs
-      if: inputs.mode == 'save' && steps.complete.outputs.complete == 'true'
+      if: inputs.mode == 'save'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ steps.name.outputs.name }}
-        path: ${{ runner.temp }}/${{ steps.name.outputs.file }}
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/${{ steps.place.outputs.file }}
         if-no-files-found: error
         compression-level: 0
         retention-days: 7

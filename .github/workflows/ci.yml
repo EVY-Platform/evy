@@ -253,28 +253,25 @@ jobs:
       - name: Classifier cost
         run: scripts/check.sh --only classifier-cost
 
-  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
-  # needs the real model and runs only locally (README). live_browser drives the Chrome that the
-  # runner image ships, at the path config/fixtures/host/live_browser.json names, and fails if it
-  # is not there. The job always starts, so it can become a required check; on a pull request that
-  # touches nothing it tests, it skips its steps.
-  # Three parts, each a profile of .config/nextest.toml, on a runner of its own: one after the other
-  # the tests take 16 to 20 minutes. "EVY Live (scripted model)" below is the one check for all three.
-  # The time limit: a part takes about 6 minutes on the runner, at most twice that when the runtimes
-  # are installed first, and up to 6 of its tests run 3 times more.
-  live-scripted-parts:
-    name: EVY Live ${{ matrix.part }}/3
+  # What EVY Live 1/3 to 3/3 run on. Their latest releases are looked up once, here. When a run has
+  # installed them already (.github/actions/runtime-installs says whose installs it trusts), this
+  # job builds nothing and ends in a minute. Otherwise it runs the official installers through EVY's
+  # own code and saves what they left: one install for the three parts, as three at once are refused
+  # with HTTP 429. The job always starts; on a pull request that touches nothing the live
+  # tests cover, it and the parts skip their steps.
+  # The time limit: an install takes 5 to 10 minutes, and a build without a cache about as long.
+  live-install:
+    name: EVY Live install
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    # actions: read lists and downloads the saved runtime installs.
+    timeout-minutes: 40
+    # actions: read lists the saved runtime installs.
     permissions:
       contents: read
       actions: read
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+      name: ${{ steps.installs.outputs.name }}
+      run-id: ${{ steps.installs.outputs.run-id || github.run_id }}
     steps:
       # Full history: the first step diffs against the base branch.
       - name: Checkout
@@ -296,66 +293,127 @@ jobs:
           fi
           # A failing diff must fail the job, not skip the tests. They build the host, never the desktop.
           changed=$(git diff --name-only "$EVY_BASE...HEAD" -- ':!crates/evy-desktop')
-          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|rust-toolchain\.toml$|scripts/(check|fetch-classifier)\.sh$|\.github/)' <<<"$changed"; then
+          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|rust-toolchain\.toml$|scripts/(check|fetch-classifier|latest-runtimes)\.sh$|\.github/)' <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Set up Rust
+      - name: Look for the runtime installs
+        id: installs
         if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: find
+
+      - name: Set up Rust
+        if: steps.changes.outputs.run == 'true' && steps.installs.outputs.run-id == ''
         uses: ./.github/actions/rust-setup
         with:
           shared-key: linux
           tools: nextest
 
-      # .github/actions/runtime-installs says why and whose installs it trusts. Restored after
-      # "Set up Rust", whose cache deletes loose files under target/.
+      - name: Install the runtimes
+        if: steps.changes.outputs.run == 'true' && steps.installs.outputs.run-id == ''
+        run: scripts/check.sh --only live-install
+
+      # A changed test names the installs anew, so a run that changes one gets here.
+      - name: Repeat the changed install tests
+        if: >-
+          ${{ steps.changes.outputs.run == 'true' && steps.installs.outputs.run-id == ''
+          && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          EVY_BASE: origin/${{ github.base_ref }}
+          EVY_LIVE_PROFILE: live-install
+        run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Only once the tests passed on it. A fork's pull request saves one too, for its own parts.
+      - name: Save the runtime installs
+        if: steps.changes.outputs.run == 'true' && steps.installs.outputs.run-id == ''
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: save
+          name: ${{ steps.installs.outputs.name }}
+
+      - name: Disk left
+        if: always()
+        run: df -h .
+
+  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
+  # the installed Pi and Hermes, their tools, sessions and recovery, and EVY's hooks. live_model
+  # needs the real model and runs only locally (README). live_browser drives the Chrome that the
+  # runner image ships, at the path config/fixtures/host/live_browser.json names, and fails if it
+  # is not there. When EVY Live install found nothing to test, the parts skip their steps.
+  # Three parts, each a profile of .config/nextest.toml, on a runner of its own: one after the other
+  # the tests take 16 to 20 minutes. "EVY Live (scripted model)" below is the one check for all three.
+  # The time limit: a part takes about 6 minutes on the runner, and up to 6 of its tests run 3 times
+  # more.
+  live-scripted-parts:
+    name: EVY Live ${{ matrix.part }}/3
+    needs: live-install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    # actions: read downloads the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Full history: "Repeat the changed live tests" diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Rust
+        if: needs.live-install.outputs.run == 'true'
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+          tools: nextest
+
+      # After "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
-        id: installs
-        if: steps.changes.outputs.run == 'true'
+        if: needs.live-install.outputs.run == 'true'
         uses: ./.github/actions/runtime-installs
         with:
           mode: restore
+          name: ${{ needs.live-install.outputs.name }}
+          run-id: ${{ needs.live-install.outputs.run-id }}
 
       # One step for each part: rule B2 reads the check's name from the command, so it is written out.
       - name: Scripted-model live tests, part 1
-        if: steps.changes.outputs.run == 'true' && matrix.part == 1
+        if: needs.live-install.outputs.run == 'true' && matrix.part == 1
         run: scripts/check.sh --only live-scripted-1
 
       - name: Scripted-model live tests, part 2
-        if: steps.changes.outputs.run == 'true' && matrix.part == 2
+        if: needs.live-install.outputs.run == 'true' && matrix.part == 2
         run: scripts/check.sh --only live-scripted-2
 
       - name: Scripted-model live tests, part 3
-        if: steps.changes.outputs.run == 'true' && matrix.part == 3
+        if: needs.live-install.outputs.run == 'true' && matrix.part == 3
         run: scripts/check.sh --only live-scripted-3
 
       # The step above ran each of them once. What repeats, and how often: the script's header.
       - name: Repeat the changed live tests
-        if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: needs.live-install.outputs.run == 'true' && github.event_name == 'pull_request'
         shell: bash
         env:
           EVY_BASE: origin/${{ github.base_ref }}
           EVY_LIVE_PROFILE: live-scripted-${{ matrix.part }}
         run: scripts/check.sh --only live-stress | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # When nothing was restored: saved even if a test failed, once the Hermes install is complete.
-      # By part 2 alone, whose tests use Hermes: three parts saving one artifact
-      # would overwrite each other. A fork's pull request saves nothing, as no run would take its artifact.
-      - name: Save the runtime installs
-        if: >-
-          ${{ !cancelled() && matrix.part == 2 && steps.changes.outputs.run == 'true' && steps.installs.outputs.restored != 'true'
-          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: ./.github/actions/runtime-installs
-        with:
-          mode: save
-
       - name: Disk left
         if: always()
         run: df -h .
 
-  # The check a pull request needs: it passes when every part above passed or skipped its steps.
+  # The check a pull request needs: it passes when every part above passed or skipped its steps. The
+  # parts do not run when the install failed, and then it fails.
   live-scripted:
     name: EVY Live (scripted model)
     if: always()
