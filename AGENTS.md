@@ -72,8 +72,8 @@ failure. (r) means no check exists: nothing will catch you.
 Add a suppression, edit a check or a lint threshold, `#[ignore]` a test, delete a
 test to pass a check, or use `--no-verify`.
 
-W3 and S2 fail on any increase. Offset it; if it is needed, say so and leave the label to the owner.
-Never apply the `rules-change` label, or ask a tool to: only the owner does, in GitHub.
+W3 and S2 fail on any increase. Offset it; if it is needed, say so and ask the owner.
+Apply the `rules-change` label when the owner tells you to, never on your own judgement.
 
 ## Before you say done
 

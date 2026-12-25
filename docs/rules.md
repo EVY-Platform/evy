@@ -21,9 +21,9 @@ The standing rules are in [`AGENTS.md`](../AGENTS.md).
 - The same label lets a needed increase of W3 or S2 through: the `EVY Rules` job then prints each one
   as allowed and passes, and every other rule still fails. `scripts/check.sh` and local runs always
   fail on an increase.
-- Only the owner applies that label, in GitHub. This is a written rule: GitHub lets anyone with
-  triage rights apply it, an agent that uses the owner's `gh` login included, and nothing checks who
-  did.
+- The owner decides on that label, and applies it or tells an agent to. An agent never applies it on
+  its own judgement. This is a written rule: GitHub lets anyone with triage rights apply it, an agent
+  that uses the owner's `gh` login included, and nothing checks who did.
 
 ## Comments
 
