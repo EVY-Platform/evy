@@ -485,6 +485,7 @@ struct Knobs {
     fail_condemn: usize,
     fail_prepare: usize,
     fail_start: usize,
+    program_changed: usize,
     other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
@@ -624,6 +625,11 @@ impl FakeAdapter {
 
     pub fn fail_next_starts(&self, n: usize) {
         self.knobs().fail_start += n;
+    }
+
+    /// The next start finds another program than the last `prepare` did.
+    pub fn change_program(&self) {
+        self.knobs().program_changed += 1;
     }
 
     /// The next `n` agents speak a version of the protocol that EVY does not.
@@ -867,9 +873,12 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        if take(&mut self.knobs().fail_start) {
-            bail!("scripted start failure");
-        }
+        ensure!(
+            !take(&mut self.knobs().fail_start),
+            "scripted start failure"
+        );
+        let changed = take(&mut self.knobs().program_changed);
+        ensure!(!changed, super::ProgramsChanged);
         let features = self.features.read(&self.agent())?;
         super::native_tools::command_marks_in(&self.state_dir).create()?;
         let mut cmd = tokio::process::Command::new(&self.agent_bin);

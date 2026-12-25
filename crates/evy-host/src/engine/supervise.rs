@@ -35,7 +35,7 @@ use crate::deps::provider::Resolved;
 use crate::disk::{blocking, remove_path};
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
-use crate::runtime::{RuntimeAdapter, StartedRuntime};
+use crate::runtime::{ProgramsChanged, RuntimeAdapter, StartedRuntime};
 use crate::store::{Store, settings_keys};
 
 pub(super) enum Runtime {
@@ -329,6 +329,13 @@ impl Core {
         };
         if result.is_err() {
             self.forget_hook();
+        }
+        if let Err(e) = &result
+            && e.is::<ProgramsChanged>()
+        {
+            let line = format!("{e:#}; preparing {} again", self.kind);
+            self.log.warn(Component::Engine, line);
+            return self.launch(self.kind, why, Preparation::Ensure);
         }
         let result = match unfit_install(&result) {
             None => result,

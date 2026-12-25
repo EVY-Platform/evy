@@ -36,6 +36,7 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::log::LogSink;
 use crate::runtime::process::LeftRunning;
+pub(crate) use programs::ProgramsChanged;
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
 fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
@@ -170,6 +171,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// ([`UnfitInstall`](crate::acp::UnfitInstall)), and only for one that EVY installed.
     async fn condemn_install(&self) -> Result<()>;
 
+    /// Runs the programs the last `prepare` found, once. Every later start looks for them again, and
+    /// fails when they are others, so that the engine prepares the runtime again.
+    ///
     /// `hook` is where this launch's hook calls, with a token for this launch alone.
     async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
 

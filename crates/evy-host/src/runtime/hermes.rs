@@ -636,7 +636,7 @@ impl RuntimeAdapter for HermesAdapter {
     /// Hands the turns to the import script (`import`), run with Hermes' own Python. Importing an
     /// existing session id again fails with `revision_conflict`. Titles stay in EVY.
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        self.import_with(&self.programs.for_start().await?, session_id, turns)
+        self.import_with(&self.programs.in_use().await?, session_id, turns)
             .await
     }
 

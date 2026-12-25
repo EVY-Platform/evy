@@ -286,6 +286,22 @@ async fn a_supervised_restart_prepares_until_preparing_succeeds() {
     host.shutdown().await;
 }
 
+/// The owner replaced a program while the runtime ran: its features and dependencies are of the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_supervised_restart_prepares_again_when_a_program_changed() {
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
+    pi.change_program();
+    host.prompt(None, &FAKE.keywords.crash).await;
+    host.wait_snap("restarted once", |s| {
+        s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 1
+    })
+    .await;
+    assert_eq!(runs(pi), [0, 2, 3]);
+    host.shutdown().await;
+}
+
 /// The saved reinstall is of one version: I may have updated the agent since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_version_allows_another_reinstall() {
@@ -359,6 +375,19 @@ async fn a_copy_evy_installed_is_shown_and_reinstalled_once_and_the_owners_in_it
     assert!(shown(&snap), "{:?}", snap.programs);
     assert_eq!(runs(pi), [before[0] + 1, before[1] + 2, before[2] + 2]);
     host.shutdown().await;
+
+    // The same path and version, and a look that knows it is another file.
+    pi.run_from(pi_acp(Source::Found));
+    pi.speak_other_protocol_on_next_starts(1);
+    let before = runs(pi);
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    host.wait_snap("failed", |s| {
+        matches!(&s.runtime.state, RuntimeState::Failed { error }
+            if error.contains("EVY did not install /home/.local/bin/pi-acp"))
+    })
+    .await;
+    assert_eq!(runs(pi)[0], before[0], "nothing was condemned");
+    host.shutdown().await;
     fixture.assert_intact();
 }
 
@@ -386,19 +415,6 @@ async fn a_switch_to_a_runtime_that_does_not_fit_reinstalls_it_once_then_goes_ba
 
     host.switch(RuntimeKind::Pi).await;
     assert_eq!(runs(pi), [1, 3, 3]);
-    host.shutdown().await;
-
-    // The same path and version, and a look that knows it is another file.
-    pi.run_from(pi_acp(Source::Found));
-    pi.speak_other_protocol_on_next_starts(1);
-    let before = runs(pi);
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    host.wait_snap("failed", |s| {
-        matches!(&s.runtime.state, RuntimeState::Failed { error }
-            if error.contains("EVY did not install /home/.local/bin/pi-acp"))
-    })
-    .await;
-    assert_eq!(runs(pi)[0], before[0], "nothing was condemned");
     host.shutdown().await;
     fixture.assert_intact();
 }
