@@ -4,7 +4,8 @@
 //! pi-acp starts a `pi` per session, through EVY's launcher (`runtimes/pi/start-pi.sh`, its
 //! `PI_ACP_PI_COMMAND`): Pi and so its commands and file tools have the owner's `HOME` and `PATH`,
 //! while `PI_CODING_AGENT_DIR` keeps Pi's settings, sessions and sign-ins in EVY's data folder.
-//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]).
+//! Every tool call goes through EVY's hook, `runtimes/pi/evy-hook.ts` (see [`native_tools`]). The
+//! owner's edits of the profile there are kept.
 //!
 //! To stop a turn, send `session/cancel` and wait for `stopReason: "cancelled"` before closing
 //! stdin: closing it mid-turn leaves an unanswered user message in Pi's file.

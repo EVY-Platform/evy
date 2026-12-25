@@ -7,10 +7,11 @@
 //! Pi from discovering any other in its agent folder, Hermes' config enables the plugin with a
 //! hook timeout that outlasts EVY's wait for a decision. The enabled tool groups turn on the
 //! runtime's own tools (Pi's `defaultTools`, Hermes' ACP toolsets), and the browser's MCP server
-//! is always named beside EVY's. Hermes' saved command exceptions are emptied on every
-//! render.
+//! is always named beside EVY's.
 //!
-//! Lifecycle and file permissions stay with the adapters.
+//! What is rendered is a new profile. Of one that exists, EVY sets only the values the rules name
+//! (`config/runtimes/profile-rules.json`); the model the agent runs is read from it ([`binding`]
+//! is what a new one names). `profile_files.rs` applies the rules.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -487,6 +488,7 @@ pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     settings
 }
 
+/// EVY's copy of Pi's profile for this launch, as [`render_hermes`] is of Hermes'.
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
 pub(crate) fn render_pi(
     model: &ModelSettings,
@@ -545,7 +547,8 @@ pub(crate) fn hermes_config(model: &ModelSettings) -> Value {
     config
 }
 
-/// Hermes' `profiles/<profile>/config.yaml`.
+/// EVY's copy of Hermes' `profiles/<profile>/config.yaml` for this launch: a new profile as it is,
+/// and for one that exists the values EVY sets at every launch.
 pub(crate) fn render_hermes(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
@@ -553,10 +556,10 @@ pub(crate) fn render_hermes(
     timing: &ToolSettings,
 ) -> Result<String> {
     let mut config = hermes_config(model);
-    // A saved "always allow" never survives a start (the template's list is empty).
+    // A saved "always allow" never survives a launch: the rules set this list whole.
     config[&native_tools::hermes().allowlist_key] = json!([]);
-    // EVY's plugin alone: Hermes skips a plugin that fails to import, and the attach is what
-    // proves this one loaded.
+    // A plugin the owner enabled stays beside EVY's. Hermes skips one that fails to import, and
+    // the attach is what proves that EVY's loaded.
     config["plugins"] = json!({
         "enabled": [native_tools::hermes_plugin()],
         "hook_callback_timeout": hermes_hook_timeout(timing),

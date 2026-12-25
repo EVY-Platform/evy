@@ -10,7 +10,7 @@
 //!
 //! Every tool call goes through EVY's hook plugin, `runtimes/hermes/evy/` (see [`native_tools`]).
 //! Its hooks fire in the gateway, which runs the tools; each `hermes acp` process imports the
-//! plugin too and gets the same environment.
+//! plugin too and gets the same environment. The owner's edits of the profile are kept.
 
 mod cli;
 mod import;

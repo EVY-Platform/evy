@@ -1,6 +1,8 @@
 # Template for <hermes-data>/profiles/evy/config.yaml (HERMES_HOME of profile evy, inside EVY's data
-# folder). On every start EVY adds the model, the context, the tool servers and toolsets, and its
-# hook plugin (runtime/profiles.rs).
+# folder): what a new profile starts with, to which EVY adds the model, the context, the tool
+# servers and toolsets, and its hook plugin (runtime/profiles.rs). A profile that exists keeps the
+# owner's edits, and a change here does not reach it: config/runtimes/profile-rules.json names what
+# EVY sets at every start.
 # No .env / API key needed: the custom provider sends "Bearer no-key-required".
 model:
   provider: custom

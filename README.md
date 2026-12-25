@@ -53,6 +53,8 @@ EVY works out of the box and never reads a `.env` file. To change the model (`EV
 | macOS | `~/Library/Application Support/EVY/default` |
 | Linux | `$XDG_DATA_HOME/EVY/default` when `XDG_DATA_HOME` is an absolute path, else `~/.local/share/EVY/default` |
 
+Each agent keeps its own profile in the data directory: Pi's in `runtimes/pi/home/agent` and Hermes' in `runtimes/hermes/data/profiles/evy`. You can edit both, and EVY keeps your edits, including tools you add. At every start it sets only what its permission checks and its own tools need. EVY's defaults, and the model above, reach a new profile only. To change the model of an agent that has a profile, edit the profile too: EVY's status line says when the two differ.
+
 `--data-dir` takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
 
 ### Try syncing two hosts
