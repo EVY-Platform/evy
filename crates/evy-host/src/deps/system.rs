@@ -289,10 +289,7 @@ impl SystemTool {
         let argv: Vec<String> = std::iter::once(path_text(&program)?.to_owned())
             .chain(args.iter().cloned())
             .collect();
-        let ended = command::output(&argv, folder, env, settings.check_timeout).await?;
-        command::succeeded(settings, &argv, &ended)?;
-        let text = String::from_utf8_lossy(&ended.stdout);
-        let line = text.lines().next().context("it printed no version")?;
+        let line = command::printed_line(settings, &argv, folder, env, |line| Some(line)).await?;
         let version = (line.trim().strip_prefix(prefix))
             .and_then(|rest| rest.split_whitespace().next())
             .with_context(|| format!("it printed no version but {line:?}"))?;

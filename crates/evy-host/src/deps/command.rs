@@ -6,6 +6,9 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::process::Child;
+use tokio::time::{Instant, timeout_at};
 
 use crate::config::InstallSettings;
 use crate::process_group::{new_session, signal_group};
@@ -46,6 +49,82 @@ pub(crate) async fn output(
     env: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<Output> {
+    let child = spawn(argv, cwd, env)?;
+    let group = child.id();
+    if let Ok(output) = tokio::time::timeout(timeout, child.wait_with_output()).await {
+        output.with_context(|| format!("running {}", argv.join(" ")))
+    } else {
+        kill(group);
+        bail!("{} took longer than {timeout:?}", argv.join(" "))
+    }
+}
+
+/// What `wanted` takes from the first line `argv` prints that has it. It is an error when the command
+/// fails or ends without that line. After the line the command gets `check_settle` to end, and is then killed.
+// WORKAROUND(docs/upstream/hermes-version-goes-online.md): Hermes prints its version and folder at
+// once, but ends only after it has looked online for a newer version.
+pub(crate) async fn printed_line(
+    settings: &InstallSettings,
+    argv: &[String],
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    wanted: impl Fn(&str) -> Option<&str>,
+) -> Result<String> {
+    let mut child = spawn(argv, cwd, env)?;
+    let group = child.id();
+    let mut lines = BufReader::new(child.stdout.take().context("no output")?);
+    let mut errors = child.stderr.take().context("no error output")?;
+    // Read meanwhile, or a command that says much there would wait forever.
+    let errors = tokio::spawn(async move {
+        let mut text = Vec::new();
+        errors.read_to_end(&mut text).await.map(|_| text)
+    });
+    let mut deadline = Instant::now() + settings.check_timeout;
+    let mut found = None;
+    let mut stdout = Vec::new();
+    let ended = loop {
+        let start = stdout.len();
+        match timeout_at(deadline, lines.read_until(b'\n', &mut stdout)).await {
+            Ok(Ok(0)) => {
+                let end = async { anyhow::Ok((child.wait().await?, errors.await??)) };
+                break timeout_at(deadline, end).await.ok();
+            }
+            Ok(read) => read.with_context(|| format!("running {}", argv.join(" ")))?,
+            Err(_) => break None,
+        };
+        let line = String::from_utf8_lossy(&stdout[start..]);
+        if found.is_none()
+            && let Some(text) = wanted(line.trim_end())
+        {
+            found = Some(text.to_owned());
+            deadline = Instant::now() + settings.check_settle;
+        }
+    };
+    if let Some(ended) = ended {
+        let (status, stderr) = ended?;
+        let ended = Output {
+            status,
+            stdout,
+            stderr,
+        };
+        succeeded(settings, argv, &ended)?;
+        return found.with_context(|| format!("it printed only {:?}", said(&ended).trim()));
+    }
+    kill(group);
+    child.wait().await?;
+    found.with_context(|| {
+        let limit = settings.check_timeout;
+        format!("{} took longer than {limit:?}", argv.join(" "))
+    })
+}
+
+fn kill(group: Option<u32>) {
+    if let Some(group) = group {
+        signal_group(group, rustix::process::Signal::KILL);
+    }
+}
+
+fn spawn(argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<Child> {
     let (program, args) = argv.split_first().context("an empty command")?;
     let mut command = tokio::process::Command::new(program);
     command
@@ -58,16 +137,7 @@ pub(crate) async fn output(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     new_session(&mut command);
-    let child = command
+    command
         .spawn()
-        .with_context(|| format!("starting {program}"))?;
-    let group = child.id();
-    if let Ok(output) = tokio::time::timeout(timeout, child.wait_with_output()).await {
-        output.with_context(|| format!("running {program}"))
-    } else {
-        if let Some(group) = group {
-            signal_group(group, rustix::process::Signal::KILL);
-        }
-        bail!("{} took longer than {timeout:?}", argv.join(" "))
-    }
+        .with_context(|| format!("starting {program}"))
 }

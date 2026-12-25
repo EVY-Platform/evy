@@ -3,7 +3,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
@@ -20,6 +19,8 @@ use crate::disk::{path_text, write_atomic};
 pub(super) struct Dependencies {
     /// Fails in a `HERMES_HOME` without a dependency environment Hermes can run on.
     check: Vec<String>,
+    /// Begins the line `check` prints when Hermes runs.
+    check_prefix: String,
     install: Vec<String>,
     /// In `runtimes/hermes/`: the version of Hermes that EVY last ran `install` for.
     pub(super) record: String,
@@ -57,14 +58,19 @@ impl Cli<'_> {
             .collect())
     }
 
-    async fn output(&self, argv: &[String]) -> Result<Output> {
-        command::output(argv, &self.cwd, &self.env, self.settings.check_timeout).await
+    /// What follows `prefix` in the first line `argv` prints that begins with it.
+    async fn line(&self, argv: &[String], prefix: &str) -> Result<String> {
+        command::printed_line(self.settings, argv, &self.cwd, &self.env, |line| {
+            line.strip_prefix(prefix)
+        })
+        .await
     }
 
     /// What `args` prints, once it ended well.
     async fn printed(&self, args: &[String]) -> Result<String> {
         let argv = self.argv(args)?;
-        let ended = self.output(&argv).await?;
+        let limit = self.settings.check_timeout;
+        let ended = command::output(&argv, &self.cwd, &self.env, limit).await?;
         command::succeeded(self.settings, &argv, &ended)?;
         Ok(String::from_utf8_lossy(&ended.stdout).into_owned())
     }
@@ -80,15 +86,16 @@ impl Cli<'_> {
         progress: &ProgressSink,
     ) -> Result<()> {
         let check = self.argv(&dependencies.check)?;
-        let usable = self.output(&check).await?.status.success();
-        if usable && recorded(record)?.is_none_or(|installed| installed == version) {
+        let runs = async || self.line(&check, &dependencies.check_prefix).await;
+        let usable = runs().await;
+        if usable.is_ok() && recorded(record)?.is_none_or(|installed| installed == version) {
             return Ok(());
         }
         progress.report(&dependencies.step);
         let install = async {
             let argv = self.argv(&dependencies.install)?;
             command::run(self.settings, &argv, &self.cwd, &self.env).await?;
-            command::succeeded(self.settings, &check, &self.output(&check).await?)
+            runs().await.map(drop)
         };
         install
             .await
@@ -105,11 +112,12 @@ impl Cli<'_> {
         let command: Vec<String> = serde_json::from_str(command.trim())
             .with_context(|| format!("Hermes named no Python but {command:?}"))?;
         let python = command.into_iter().next();
-        let said = self.printed(&sources.source).await?;
-        let source = (said.lines()).find_map(|line| line.strip_prefix(&sources.source_prefix));
+        let source = self.argv(&sources.source)?;
+        let source = (self.line(&source, &sources.source_prefix).await)
+            .context("Hermes named no source folder")?;
         Ok((
             python.context("Hermes named no Python")?.into(),
-            (source.with_context(|| format!("Hermes named no source folder but {said:?}"))?).into(),
+            source.into(),
         ))
     }
 }

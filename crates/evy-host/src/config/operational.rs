@@ -177,6 +177,8 @@ pub struct InstallSettings {
     pub step_timeout: Duration,
     /// A check that runs what was installed fails after this long.
     pub check_timeout: Duration,
+    /// How long it may go on once it has printed what EVY asked.
+    pub check_settle: Duration,
     /// Detaching an app's disk image fails after this long.
     pub cleanup_timeout: Duration,
     pub default_browser_timeout: Duration,
@@ -326,6 +328,7 @@ impl Operational {
                 read_timeout: t.install.read_timeout,
                 step_timeout: t.install.step_timeout,
                 check_timeout: t.install.check_timeout,
+                check_settle: t.install.check_settle,
                 cleanup_timeout: t.install.cleanup_timeout,
                 default_browser_timeout: t.install.default_browser_timeout,
                 server_timeout: t.install.server_timeout,

@@ -226,6 +226,8 @@ pub struct InstallTiming {
     pub step_timeout: Duration,
     #[serde(rename = "check_timeout_ms", with = "ms")]
     pub check_timeout: Duration,
+    #[serde(rename = "check_settle_ms", with = "ms")]
+    pub check_settle: Duration,
     #[serde(rename = "cleanup_timeout_ms", with = "ms")]
     pub cleanup_timeout: Duration,
     #[serde(rename = "default_browser_timeout_ms", with = "ms")]
@@ -327,6 +329,11 @@ impl Timing {
                 self.sync.backoff_min,
                 self.sync.backoff_max,
                 "sync.backoff_min_ms must not exceed sync.backoff_max_ms",
+            ),
+            (
+                self.install.check_settle,
+                self.install.check_timeout,
+                "install.check_settle_ms must not exceed install.check_timeout_ms",
             ),
             (
                 self.install.server_poll,

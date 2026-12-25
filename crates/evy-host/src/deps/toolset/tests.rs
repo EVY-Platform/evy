@@ -41,6 +41,26 @@ async fn a_found_program_reports_its_version() {
     assert_eq!(computer.site.asked(), [""; 0]);
 }
 
+/// Hermes goes on after its version, to look online for a newer one.
+#[tokio::test]
+async fn a_program_that_goes_on_after_its_version_is_found_and_ended() {
+    let mut computer = Computer::new().await;
+    computer.make_fifo("go");
+    let (waits, notes) = FX.waiting_installer.split_last().unwrap();
+    let script = format!("{}\necho 'Hermes Agent v1.1.1'\n{waits}", notes.join("\n"));
+    computer.put(".local/bin/hermes", &script);
+    computer.limit_checks(FX.check_settle);
+    let programs = computer.ensure("hermes").await.unwrap();
+    let hermes = programs.get("hermes").unwrap();
+    assert_eq!(hermes.version.as_deref(), Some("1.1.1"));
+    assert_eq!(hermes.source, Source::Found);
+    let group = computer.installer().await.as_raw_pid().unsigned_abs();
+    waits::until("the program's group ends", TIMING.timeout(), || {
+        !group_alive(group)
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_program_that_prints_no_version_is_passed_over() {
     let computer = Computer::new().await;

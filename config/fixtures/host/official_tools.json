@@ -47,6 +47,7 @@
     "(read -r line < \"$HOME/go\") | cat"
   ],
   "step_limit_ms": 3000,
+  "check_settle_ms": 100,
   "npm_flags": "--ignore-scripts --no-audit --no-fund",
   "hermes_flags": "--skip-setup --skip-browser --skip-computer-use --no-gateway-service",
   "git": "#!/bin/sh\necho git version 2.55.0\n",
@@ -56,7 +57,7 @@
     "HERMES_HOME": "/elsewhere",
     "LANG": "en_US.UTF-8"
   },
-  "passed": ["HOME", "LANG", "PATH"],
+  "passed": ["HOME", "LANG", "PATH", "PYTHONUNBUFFERED"],
   "shell_adds": ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"],
   "system_path": "/usr/bin:/bin"
 }

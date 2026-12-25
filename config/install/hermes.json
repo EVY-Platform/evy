@@ -3,6 +3,9 @@
   "pass": [
     "HOME"
   ],
+  "set": {
+    "PYTHONUNBUFFERED": "1"
+  },
   "systems": {
     "macos": {
       "lookup": [

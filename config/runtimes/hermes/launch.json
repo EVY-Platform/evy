@@ -18,6 +18,7 @@
   "record": "gateway.json",
   "dependencies": {
     "check": ["--version"],
+    "check_prefix": "Hermes Agent v",
     "install": ["pm", "install", "--without", "agent-browser", "--without", "cua-driver"],
     "record": "dependencies.version",
     "step": "installing Hermes' dependencies in EVY's folder…",

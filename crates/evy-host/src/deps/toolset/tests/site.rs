@@ -40,6 +40,8 @@ pub(super) struct Fixture {
     /// Longer than it takes to write its process id, however busy the machine.
     #[serde(rename = "step_limit_ms", deserialize_with = "millis")]
     pub(super) step_limit: Duration,
+    #[serde(rename = "check_settle_ms", deserialize_with = "millis")]
+    pub(super) check_settle: Duration,
     pub(super) npm_flags: String,
     pub(super) hermes_flags: String,
     git: String,
@@ -250,6 +252,11 @@ impl Computer {
 
     pub(super) fn limit_steps(&mut self, limit: Duration) {
         let settings = Settings::defaults_with(|o| o.timing.install.step_timeout = limit);
+        self.config.settings = Arc::new(settings.unwrap());
+    }
+
+    pub(super) fn limit_checks(&mut self, settle: Duration) {
+        let settings = Settings::defaults_with(|o| o.timing.install.check_settle = settle);
         self.config.settings = Arc::new(settings.unwrap());
     }
 

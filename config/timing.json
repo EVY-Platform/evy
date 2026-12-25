@@ -70,6 +70,7 @@
     "read_timeout_ms": 120000,
     "step_timeout_ms": 1800000,
     "check_timeout_ms": 60000,
+    "check_settle_ms": 5000,
     "cleanup_timeout_ms": 30000,
     "default_browser_timeout_ms": 5000,
     "server_timeout_ms": 120000,
