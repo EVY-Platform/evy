@@ -1,6 +1,12 @@
 {
   "program": "ollama",
   "pass": ["HOME"],
+  "newest": {
+    "redirect": {
+      "url": "https://github.com/ollama/ollama/releases/latest",
+      "prefix": "https://github.com/ollama/ollama/releases/tag/v"
+    }
+  },
   "systems": {
     "macos": {
       "lookup": [

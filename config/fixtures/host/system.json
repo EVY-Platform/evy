@@ -1,5 +1,6 @@
 {
   "official": "https://ollama.com",
+  "releases": "https://github.com",
   "bind": "127.0.0.1:0",
   "downloads": {
     "macos": "/download/Ollama-darwin.zip",

@@ -422,7 +422,14 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_https_is_refused_at_load() {
-        for (tool, sources) in [("ollama", 2), ("node", 3), ("pi", 1), ("hermes", 1)] {
+        for (tool, sources) in [
+            ("ollama", 4),
+            ("node", 3),
+            ("pi", 2),
+            ("pi-acp", 1),
+            ("hermes", 3),
+            ("chrome-devtools-mcp", 1),
+        ] {
             let text = packaged(tool, &format!("config/install/{tool}.json")).unwrap();
             let named: BTreeSet<&str> = (text.split('"'))
                 .filter(|word| word.starts_with("https:"))
@@ -435,6 +442,15 @@ mod tests {
                 assert!(error.contains(&plain), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn a_tool_without_an_index_cannot_be_looked_up_in_it() {
+        let text = packaged("pi", "config/install/pi.json").unwrap();
+        let mut spec: Value = serde_json::from_str(text).unwrap();
+        spec["newest"] = json!("index");
+        let error = SystemSpec::load(&spec.to_string()).unwrap_err().to_string();
+        assert!(error.contains("no step with a release index"), "{error}");
     }
 
     #[test]

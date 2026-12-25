@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse as _, Redirect, Response};
 use evy_contracts::os::Os;
 use rustix::process::Pid;
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use crate::config::timing::millis;
 use crate::config::{Environment, Settings};
 use crate::deps::DEPENDENCIES_JSON;
 use crate::deps::download::Transport;
-use crate::deps::system::SystemSpec;
+use crate::deps::system::{SystemSpec, SystemTool};
 use crate::digest::sha256_hex;
 use crate::disk::write_atomic_executable;
 
@@ -28,6 +28,10 @@ use crate::disk::write_atomic_executable;
 pub(super) struct Fixture {
     /// The official sites, for which the local server stands.
     sites: Vec<String>,
+    /// By path: what is served as JSON.
+    published: BTreeMap<String, Value>,
+    /// By path: the path it leads to.
+    redirects: BTreeMap<String, String>,
     index: Value,
     /// The newest long-term release in `index`.
     pub(super) newest: String,
@@ -74,6 +78,7 @@ fn packaged(tool: &str) -> Value {
 pub(super) struct Site {
     /// By path. Its first part is the place of the site in `sites`.
     files: Mutex<BTreeMap<String, Vec<u8>>>,
+    redirects: Mutex<BTreeMap<String, String>>,
     asked: Mutex<Vec<String>>,
     /// Serves nothing any more.
     pub(super) gone: AtomicBool,
@@ -83,6 +88,9 @@ pub(super) struct Site {
 async fn answer(State(site): State<Arc<Site>>, uri: Uri) -> Response {
     let path = uri.path().to_owned();
     site.asked.lock().unwrap().push(path.clone());
+    if let Some(to) = site.redirects.lock().unwrap().get(&path) {
+        return Redirect::to(to).into_response();
+    }
     let file = site.files.lock().unwrap().get(&path).cloned();
     match file {
         Some(file) if !site.gone.load(Ordering::SeqCst) => file.into_response(),
@@ -94,6 +102,17 @@ impl Site {
     /// The paths asked for.
     pub(super) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
+    }
+
+    /// Has the address `path` lead to `to`.
+    pub(super) fn redirect(&self, path: &str, to: &str) {
+        (self.redirects.lock().unwrap()).insert(path.to_owned(), to.to_owned());
+    }
+
+    /// Serves `content` at `path`, which leads nowhere else.
+    pub(super) fn serve(&self, path: &str, content: impl Into<Vec<u8>>) {
+        self.redirects.lock().unwrap().remove(path);
+        (self.files.lock().unwrap()).insert(path.to_owned(), content.into());
     }
 
     /// Serves `content` in the place of every file named `name`.
@@ -149,7 +168,7 @@ impl Computer {
             sha256_hex(&packed)
         );
         let dist = format!("/0/dist/v{}", FX.newest);
-        let files = [
+        let mut files: BTreeMap<String, Vec<u8>> = [
             ("/0/dist/index.json".to_owned(), FX.index.to_string().into()),
             (format!("{dist}/{archive_name}"), packed),
             (format!("{dist}/SHASUMS256.txt"), sums.into()),
@@ -158,9 +177,14 @@ impl Computer {
                 "/2/install.sh".to_owned(),
                 lines(&FX.hermes_installer).into(),
             ),
-        ];
+        ]
+        .into();
+        for (path, answer) in &FX.published {
+            files.insert(path.clone(), answer.to_string().into());
+        }
         let site = Arc::new(Site {
-            files: Mutex::new(files.into()),
+            files: Mutex::new(files),
+            redirects: Mutex::default(),
             asked: Mutex::default(),
             gone: AtomicBool::new(false),
             archive_name,
@@ -168,6 +192,9 @@ impl Computer {
         let loopback = Settings::defaults().host().tool_bind().ip();
         let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
+        for (path, to) in &FX.redirects {
+            site.redirect(path, &format!("{server}{to}"));
+        }
         let app = Router::new().fallback(answer).with_state(site.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -259,6 +286,14 @@ impl Computer {
     pub(super) fn limit_checks(&mut self, settle: Duration) {
         let settings = Settings::defaults_with(|o| o.timing.install.check_settle = settle);
         self.config.settings = Arc::new(settings.unwrap());
+    }
+
+    /// `tool` alone, as its provider.
+    pub(super) fn tool(&self, tool: &str) -> SystemTool {
+        let path = format!("{}:{}", self.path("bin").display(), FX.system_path);
+        (self.registry)
+            .system_tool(tool, &self.config, &self.owner(&path), Vec::new())
+            .unwrap()
     }
 
     pub(super) fn toolset(&self, tool: &str) -> Toolset {

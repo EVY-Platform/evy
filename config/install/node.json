@@ -8,6 +8,7 @@
     "PATH": "/usr/bin:/bin"
   },
   "minimum": "22.19.0",
+  "newest": "index",
   "systems": {
     "macos": {
       "lookup": [

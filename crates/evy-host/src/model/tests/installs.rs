@@ -78,6 +78,10 @@ impl Provider for NoProgram {
         Ok(None)
     }
 
+    async fn newest(&self) -> Result<String> {
+        bail!("nothing is published here")
+    }
+
     async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Err((self.error)())
@@ -263,6 +267,10 @@ async fn an_installed_program_whose_server_stays_silent_is_started() {
                 version: None,
                 source: Source::InstalledByEvy,
             }))
+        }
+
+        async fn newest(&self) -> Result<String> {
+            bail!("nothing is published here")
         }
 
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {

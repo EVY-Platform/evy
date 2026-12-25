@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What "latest" is, for every check of the programs EVY installs: the releases their official
-# installers would install now, asked of the sources those installers ask. A lookup that fails is an
-# error, never an older answer.
+# installers would install now, asked where `newest` in config/install/<tool>.json says, as EVY itself
+# does (crates/evy-host/src/deps/system/published.rs). A lookup that fails is an error, never an older
+# answer.
 #
 #   scripts/latest-runtimes.sh    prints them all, one NAME=value a line
 #
@@ -9,9 +10,6 @@
 # HERMES_COMMIT is the commit of HERMES_TAG.
 
 LATEST_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PI_PACKAGE=@earendil-works/pi-coding-agent
-PI_RELEASES=https://pi.dev/api/installer/releases
-HERMES_REPOSITORY=NousResearch/hermes-agent
 
 # fetch <url> <file>: --retry covers timeouts, HTTP 429 and server errors, 1, 2, 4 then 8 seconds
 # apart or as the server's Retry-After says. No --fail: over HTTP/2, macOS' curl then reports a 429
@@ -41,12 +39,25 @@ matching() {
 
 VERSION_PATTERN='[0-9]+\.[0-9]+\.[0-9]+'
 
-# latest_npm <tool>: the version of the package that config/install/<tool>.json installs from npm.
-latest_npm() {
-    local package version
-    package=$(npm_package "$1") || return 1
-    version=$(npm view "$package" dist-tags.latest) || return 1
-    matching "$package" "$VERSION_PATTERN" "$version"
+# published <tool> <field>: what `newest` in config/install/<tool>.json says of it.
+published() {
+    jq -er --arg field "$2" '.newest | (.json // .redirect)[$field]' \
+        "$LATEST_ROOT/config/install/$1.json"
+}
+
+# latest_json <tool>: the version in the JSON its makers publish.
+latest_json() {
+    local url pointer answer version
+    url=$(published "$1" url) && pointer=$(published "$1" pointer) || return 1
+    answer=$(mktemp) || return 1
+    if ! fetch "$url" "$answer" >/dev/null ||
+        ! version=$(jq -er --arg pointer "$pointer" 'getpath($pointer | split("/")[1:])' "$answer"); then
+        echo "the latest $1 cannot be read from $url" >&2
+        rm -f "$answer"
+        return 1
+    fi
+    rm -f "$answer"
+    matching "$1" "$VERSION_PATTERN" "$version"
 }
 
 # npm_package <tool>: its name, as config/install/<tool>.json gives it to npm.
@@ -56,28 +67,21 @@ npm_package() {
         "$LATEST_ROOT/config/install/$1.json"
 }
 
+# PI_RELEASES has a folder for each release.
 latest_pi() {
-    local release version
-    release=$(mktemp) || return 1
-    if ! fetch "$PI_RELEASES/latest" "$release" >/dev/null ||
-        ! version=$(jq -er --arg name "$PI_PACKAGE" '.version as $version
-            | .packages[] | select(.name == $name and .version == $version) | .version' "$release"); then
-        echo "the latest Pi release, with $PI_PACKAGE in it, cannot be read" >&2
-        rm -f "$release"
-        return 1
-    fi
-    rm -f "$release"
-    PI_VERSION=$(matching Pi "$VERSION_PATTERN" "$version") || return 1
-    export PI_VERSION
+    PI_RELEASES=$(published pi url) || return 1
+    PI_RELEASES=${PI_RELEASES%/latest}
+    PI_VERSION=$(latest_json pi) || return 1
+    export PI_RELEASES PI_VERSION
 }
 
 latest_pi_acp() {
-    PI_ACP_VERSION=$(latest_npm pi-acp) || return 1
+    PI_ACP_VERSION=$(latest_json pi-acp) || return 1
     export PI_ACP_VERSION
 }
 
 latest_chrome_server() {
-    CHROME_SERVER_VERSION=$(latest_npm chrome-devtools-mcp) || return 1
+    CHROME_SERVER_VERSION=$(latest_json chrome-devtools-mcp) || return 1
     export CHROME_SERVER_VERSION
 }
 
@@ -103,14 +107,18 @@ latest_node() {
 
 # By the address the release page leads to, which needs no token and has no request limit.
 latest_hermes() {
-    local page refs
-    page=$(fetch "https://github.com/$HERMES_REPOSITORY/releases/latest" /dev/null) || return 1
-    HERMES_TAG=$(matching "Hermes" "v$VERSION_PATTERN" "${page##*/tag/}") || return 1
+    local url prefix page version refs
+    url=$(published hermes url) && prefix=$(published hermes prefix) || return 1
+    page=$(fetch "$url" /dev/null) || return 1
+    version=$(matching Hermes "$VERSION_PATTERN" "${page#"$prefix"}") || return 1
+    HERMES_TAG=v$version
+    HERMES_REPOSITORY=${url#https://github.com/}
+    HERMES_REPOSITORY=${HERMES_REPOSITORY%/releases/latest}
     # An annotated tag has a second line, `<tag>^{}`, for the commit it is on.
     refs=$(git ls-remote "https://github.com/$HERMES_REPOSITORY" \
         "refs/tags/$HERMES_TAG" "refs/tags/$HERMES_TAG^{}") || return 1
     HERMES_COMMIT=$(matching "Hermes commit" '[0-9a-f]{40}' "$(tail -n 1 <<<"$refs" | cut -f 1)") || return 1
-    export HERMES_TAG HERMES_COMMIT
+    export HERMES_REPOSITORY HERMES_TAG HERMES_COMMIT
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

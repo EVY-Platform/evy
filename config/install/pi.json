@@ -10,6 +10,9 @@
     "npm_config_globalconfig": "{work}/npmrc-global",
     "npm_config_update_notifier": "false"
   },
+  "newest": {
+    "json": { "url": "https://pi.dev/api/installer/releases/latest", "pointer": "/version", "max_bytes": 1048576 }
+  },
   "systems": {
     "macos": {
       "lookup": [

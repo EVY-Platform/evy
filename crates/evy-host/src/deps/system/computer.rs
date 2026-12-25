@@ -26,6 +26,8 @@ use crate::disk::write_atomic_executable;
 #[serde(deny_unknown_fields)]
 pub(super) struct Fixture {
     official: String,
+    /// Where its versions are published.
+    releases: String,
     bind: String,
     downloads: PerOs<String>,
     pub(super) version: String,
@@ -193,7 +195,7 @@ impl Computer {
         let text = Self::spec();
         let official = format!("{}{}", FX.official, FX.downloads.get(self.os));
         assert!(text.contains(&official), "{official} is not installed from");
-        let text = text.replace(&FX.official, &self.server);
+        let text = (text.replace(&FX.official, &self.server)).replace(&FX.releases, &self.server);
         assert!(
             !text.contains("https://"),
             "a test may not leave this machine"

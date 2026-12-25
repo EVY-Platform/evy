@@ -4,6 +4,7 @@
 
 mod latest;
 mod ownership;
+mod published;
 mod spec;
 
 use std::ffi::OsString;
@@ -29,6 +30,7 @@ use crate::config::{HostConfig, InstallSettings, create_private_dir};
 use crate::disk::{blocking, path_text, remove_if_present, remove_path};
 use latest::Site;
 use ownership::{Condemned, Installed};
+use published::{Asking, ensure_version};
 pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Evidence, Reinstall, SCRIPT, Steps, packaged_script};
 
@@ -247,9 +249,7 @@ impl SystemTool {
             }
             Evidence::Package { path, name } => package_version(program, path, name)?,
         };
-        // One number alone may be anything.
-        let dotted = version::parts(&version).is_ok_and(|parts| parts.len() > 1);
-        ensure!(dotted, "{version:?} is not a version");
+        ensure_version(&version)?;
         if let Some(minimum) = &self.spec.minimum {
             ensure!(
                 version::at_least(&version, minimum)?,
@@ -514,6 +514,16 @@ impl Provider for SystemTool {
             return Ok(Some(Resolved { source, ..found }));
         }
         Ok(Some(found))
+    }
+
+    async fn newest(&self) -> Result<String> {
+        let asking = Asking {
+            tool: &self.tool,
+            transport: self.spec.transport,
+            settings: &self.place.settings,
+            index: self.steps().index(),
+        };
+        self.spec.newest.version(&asking).await
     }
 
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {

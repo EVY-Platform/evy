@@ -10,6 +10,9 @@
     "npm_config_globalconfig": "{work}/npmrc-global",
     "npm_config_update_notifier": "false"
   },
+  "newest": {
+    "json": { "url": "https://registry.npmjs.org/chrome-devtools-mcp/latest", "pointer": "/version", "max_bytes": 1048576 }
+  },
   "systems": {
     "macos": {
       "lookup": ["{home}/.local/bin", "{root}/opt/homebrew/bin", "{root}/usr/local/bin"],

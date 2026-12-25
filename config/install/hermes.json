@@ -6,6 +6,12 @@
   "set": {
     "PYTHONUNBUFFERED": "1"
   },
+  "newest": {
+    "redirect": {
+      "url": "https://github.com/NousResearch/hermes-agent/releases/latest",
+      "prefix": "https://github.com/NousResearch/hermes-agent/releases/tag/v"
+    }
+  },
   "systems": {
     "macos": {
       "lookup": [

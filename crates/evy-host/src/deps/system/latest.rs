@@ -62,10 +62,20 @@ impl Latest {
         platform.with_context(|| format!("{} has no {processor} archive", self.archive))
     }
 
+    /// The version of the newest long-term release.
+    pub(super) async fn version(
+        &self,
+        transport: Transport,
+        settings: &InstallSettings,
+        tool: &str,
+    ) -> Result<String> {
+        let index = download::text(transport, settings, tool, &self.index, self.max_bytes).await?;
+        newest_long_term(&index)
+    }
+
     /// The newest release and its places. Installs nothing.
     pub(super) async fn newest(&self, site: &Site<'_>) -> Result<Newest> {
-        let index = self.fetch_text(site, &self.index, "index").await?;
-        let version = newest_long_term(&index)?;
+        let version = (self.version(site.transport, site.settings, site.tool)).await?;
         let named = [
             ("version", version.as_str()),
             ("platform", self.platform()?),
@@ -86,10 +96,12 @@ impl Latest {
     pub(super) async fn install(&self, site: &Site<'_>, newest: &Newest) -> Result<()> {
         let url = &newest.archive;
         let (_, name) = url.rsplit_once('/').context("the archive has no name")?;
-        let sums = self.fetch_text(site, &newest.sums, "sums").await?;
+        let (transport, limit) = (site.transport, self.max_bytes);
+        let sums = download::text(transport, site.settings, site.tool, &newest.sums, limit).await?;
         let published = published_sum(&sums, name)?;
         let archive = site.work.join(name);
-        let actual = self.fetch(site, name, url, &archive).await?;
+        let actual =
+            download::fetch(transport, site.settings, name, url, &archive, Some(limit)).await?;
         ensure!(
             actual.eq_ignore_ascii_case(published),
             "the download of {name} does not match the SHA-256 published beside it (expected \
@@ -115,18 +127,6 @@ impl Latest {
             return Err(error);
         }
         publish(&unpacked, &newest.to, &newest.link)
-    }
-
-    async fn fetch(&self, site: &Site<'_>, name: &str, url: &str, to: &Path) -> Result<String> {
-        let limit = Some(self.max_bytes);
-        download::fetch(site.transport, site.settings, name, url, to, limit).await
-    }
-
-    async fn fetch_text(&self, site: &Site<'_>, url: &str, name: &str) -> Result<String> {
-        let to = site.work.join(name);
-        self.fetch(site, site.tool, url, &to).await?;
-        let text = tokio::fs::read_to_string(&to).await;
-        text.with_context(|| format!("reading what {url} gave"))
     }
 }
 

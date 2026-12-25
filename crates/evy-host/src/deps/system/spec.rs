@@ -9,6 +9,7 @@ use evy_contracts::version;
 use serde::Deserialize;
 
 use super::latest::Latest;
+use super::published::Published;
 use crate::deps::download::Transport;
 
 /// The word of a command that stands for the whole text of its `script`.
@@ -40,6 +41,7 @@ pub(crate) struct SystemSpec {
     pub(super) set: BTreeMap<String, String>,
     /// The oldest version EVY can use. An older copy is passed over.
     pub(super) minimum: Option<String>,
+    pub(super) newest: Published,
     pub(super) systems: PerOs<Steps>,
     pub(super) check: Check,
     /// What makes room for EVY's own copy to be installed again.
@@ -69,6 +71,16 @@ pub(super) struct Steps {
     /// there itself.
     pub(super) destinations: Vec<String>,
     pub(super) steps: Vec<Step>,
+}
+
+impl Steps {
+    /// The step that installs the newest release of a release index.
+    pub(super) fn index(&self) -> Option<&Latest> {
+        self.steps.iter().find_map(|step| match &step.action {
+            Action::Latest(latest) => Some(latest),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,18 +151,18 @@ pub(super) enum Evidence {
 }
 
 impl SystemSpec {
-    /// A packaged spec: [`SystemSpec::parse`], and everything it downloads comes over https.
+    /// A packaged spec: [`SystemSpec::parse`], and everything it asks and downloads comes over https.
     pub(crate) fn load(text: &str) -> Result<SystemSpec> {
         let spec = SystemSpec::parse(text)?;
-        for os in Os::ALL {
-            for step in &spec.systems.get(os).steps {
-                for source in step.action.sources() {
-                    ensure!(
-                        source.starts_with("https://"),
-                        "{source} is not an https address"
-                    );
-                }
-            }
+        let steps = Os::ALL
+            .into_iter()
+            .flat_map(|os| &spec.systems.get(os).steps);
+        let sources = steps.flat_map(|step| step.action.sources());
+        for source in sources.chain(spec.newest.sources()) {
+            ensure!(
+                source.starts_with("https://"),
+                "{source} is not an https address"
+            );
         }
         Ok(spec)
     }
@@ -161,6 +173,11 @@ impl SystemSpec {
             version::parts(minimum).context("the minimum")?;
         }
         for os in Os::ALL {
+            ensure!(
+                !matches!(spec.newest, Published::Index) || spec.systems.get(os).index().is_some(),
+                "{} has no step with a release index",
+                os.as_str()
+            );
             let Steps {
                 lookup,
                 destinations,

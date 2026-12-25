@@ -29,6 +29,9 @@ pub trait Provider: fmt::Debug + Send + Sync {
     /// named is not the tool.
     async fn locate(&self, needs: &[PathBuf]) -> Result<Option<Resolved>>;
 
+    /// The latest version its makers published. Asks them, and changes nothing.
+    async fn newest(&self) -> Result<String>;
+
     /// Installs the tool, which [`Provider::locate`] did not find, and checks that it works. The error
     /// is what to tell me, and its chain what to log.
     async fn install(&self, needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved>;

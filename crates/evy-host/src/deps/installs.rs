@@ -265,6 +265,10 @@ mod tests {
             Ok(self.found.lock().unwrap().clone())
         }
 
+        async fn newest(&self) -> Result<String> {
+            bail!("nothing is published here")
+        }
+
         async fn install(&self, _needs: &[PathBuf], _progress: &ProgressSink) -> Result<Resolved> {
             bail!("it broke")
         }
