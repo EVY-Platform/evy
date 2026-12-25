@@ -609,13 +609,13 @@ async fn a_relative_data_dir_is_made_absolute() {
 async fn a_saved_runtime_evy_does_not_write_fails_the_start() {
     let fixture = HostFixture::new();
     let key = settings_keys::selected_runtime();
-    let fallback = evy_host::config::Settings::defaults()
+    let default = evy_host::config::Settings::defaults()
         .host()
         .default_runtime();
-    let saved = fallback.other();
+    let saved = default.other();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
-    assert_eq!(host.store.get_setting(key).unwrap(), None);
-    assert_eq!(host.snap().selected_runtime, fallback);
+    assert_eq!(host.saved_runtime(), Some(default));
+    assert_eq!(host.snap().selected_runtime, default);
     host.shutdown().await;
     drop(host);
 

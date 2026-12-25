@@ -398,6 +398,23 @@ fn panicked(panic: &(dyn Any + Send)) -> StartFailure {
     StartFailure::new(StartPart::Host, &error)
 }
 
+/// The runtime given at launch, else the saved one, else the default one. It is the saved one from
+/// then on.
+fn choose_runtime(
+    config: &HostConfig,
+    store: &Store,
+    db: &Path,
+) -> Result<RuntimeKind, StartFailure> {
+    let saved = saved_runtime(store, db)?;
+    let default = config.settings.host().default_runtime();
+    let chosen = config.runtime.or(saved).unwrap_or(default);
+    if saved != Some(chosen) {
+        (store.set_setting(settings_keys::selected_runtime(), chosen.as_str()))
+            .map_err(failed_at(StartPart::ChatStore, db))?;
+    }
+    Ok(chosen)
+}
+
 fn saved_runtime(store: &Store, db: &Path) -> Result<Option<RuntimeKind>, StartFailure> {
     let key = settings_keys::selected_runtime();
     let read = store.get_setting(key);
@@ -510,7 +527,7 @@ fn open<T>(
             )?)
         },
     )?;
-    let saved = saved_runtime(&store, &db)?;
+    let selected = choose_runtime(&config, &store, &db)?;
     let secret_key = layout.load_or_create_secret_key().map_err(&host)?;
     let (log, log_rx) = LogSink::channel();
     let (tool_server, tool_requests, permission_requests) =
@@ -524,20 +541,7 @@ fn open<T>(
         }
     }
 
-    let selected = config
-        .runtime
-        .or(saved)
-        .unwrap_or(config.settings.host().default_runtime());
     reconcile_identities(&store, &config, &log).map_err(&chats)?;
-    if let Some(kind) = config.runtime
-        && saved != Some(kind)
-        && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
-    {
-        log.warn(
-            Component::Engine,
-            format!("could not save the selected runtime: {e:#}"),
-        );
-    }
 
     let peers = PeerBook::open(folder.clone(), host_id_of(&secret_key), &config)?;
     let mut snap =
