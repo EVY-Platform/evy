@@ -26,7 +26,7 @@ use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
-use crate::disk::{path_text, write_atomic, write_atomic_private};
+use crate::disk::{path_text, write_atomic};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
@@ -34,6 +34,7 @@ use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
+use crate::runtime::profile_files::{ProfileFile, ProfileSet};
 use crate::runtime::programs::{NODE, ToolPrograms};
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
@@ -96,6 +97,8 @@ pub struct PiAdapter {
     /// lines.
     log: Mutex<LogSink>,
     group: Mutex<Option<u32>>,
+    /// Held while the profile is read and written.
+    profile: Mutex<()>,
 }
 
 impl PiAdapter {
@@ -117,6 +120,7 @@ impl PiAdapter {
             tools: None,
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
+            profile: Mutex::new(()),
         }
     }
 
@@ -283,13 +287,14 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Writes EVY's hook and Pi's profile, over whatever is there. In `settings.json`, `!skills/**`
+    /// Writes EVY's hook, and what EVY owns of Pi's profile ([`ProfileSet`]). In `settings.json`, `!skills/**`
     /// keeps the owner's `~/.agents/skills` out, `!extensions/**` keeps Pi from loading anything
     /// but EVY's hook, and `defaultTools` turns on the built-in tools of the enabled groups and no
     /// other. `mcp.json` supplies EVY's tools and the browser's server.
     /// `samplingParams.reasoning_effort: "none"` turns thinking off, and the provider needs a
     /// placeholder `apiKey`.
     fn write_config(&self, launch: &LaunchGroups, command_prefix: Option<&str>) -> Result<()> {
+        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -307,25 +312,29 @@ impl PiAdapter {
             &hook,
             command_prefix,
         )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.models),
-            profile.models_json.as_bytes(),
-        )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.settings),
-            profile.settings_json.as_bytes(),
-        )?;
+        let (names, rules) = (&PI_SESSION.layout, &profiles::PROFILE_RULES.pi);
+        let file = |name: &str, rules, evys| ProfileFile {
+            path: agent.join(name),
+            rules,
+            evys,
+        };
         // Pi's ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
-        // goes in Pi's own profile. The file holds this launch's credential and nothing older.
-        write_atomic_private(
-            &agent.join(&PI_SESSION.layout.mcp),
-            profile.mcp_json.as_bytes(),
-        )?;
-        write_atomic(
-            &agent.join(&PI_SESSION.layout.system_prompt),
-            profile.system_md.as_bytes(),
-        )?;
-        Ok(())
+        // goes in Pi's own profile.
+        let set = ProfileSet {
+            agent: RuntimeKind::Pi.display_name(),
+            files: vec![
+                file(&names.models, &rules.models, profile.models_json),
+                file(&names.settings, &rules.settings, profile.settings_json),
+                file(&names.mcp, &rules.mcp, profile.mcp_json),
+                file(
+                    &names.system_prompt,
+                    &rules.system_prompt,
+                    profile.system_md.to_owned(),
+                ),
+            ],
+        };
+        let [models, settings] = [&names.models, &names.settings].map(|name| agent.join(name));
+        set.settle(|trees| profiles::check_pi_profile((&models, &trees[0]), (&settings, &trees[1])))
     }
 
     async fn end_group(&self) {
@@ -446,7 +455,7 @@ impl RuntimeAdapter for PiAdapter {
         let programs = self.programs.for_start().await?;
         let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start().await?;
-        // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
+        // `prepare` has no command prefix, and the owner may have edited the profile since.
         let launch = self.launch_from(&programs, &hook, &groups)?;
         log.info(
             RuntimeKind::Pi.as_str(),

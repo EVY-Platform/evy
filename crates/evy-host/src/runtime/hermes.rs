@@ -37,13 +37,14 @@ use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
-use crate::disk::{path_text, write_atomic, write_atomic_private};
+use crate::disk::path_text;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
+use crate::runtime::profile_files::{ProfileFile, ProfileSet};
 use crate::runtime::programs::ToolPrograms;
 use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, profiles,
@@ -125,6 +126,8 @@ pub struct HermesAdapter {
     gateway: tokio::sync::Mutex<Option<Gateway>>,
     /// The sink handed to the last `start` or `cleanup`, for `stop` log lines.
     log: std::sync::Mutex<LogSink>,
+    /// Held while the profile is read and written.
+    profile: std::sync::Mutex<()>,
 }
 
 impl HermesAdapter {
@@ -147,6 +150,7 @@ impl HermesAdapter {
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
             log: std::sync::Mutex::new(LogSink::discard()),
+            profile: std::sync::Mutex::new(()),
         }
     }
 
@@ -278,25 +282,28 @@ impl HermesAdapter {
         Ok(())
     }
 
-    /// Write EVY's hook plugin and the EVY-managed profile config, and create Hermes' folders.
-    /// Overwrites both every time, so EVY's copy and settings always win. The groups are
-    /// `launch`'s.
+    /// Creates Hermes' folders, and writes EVY's hook plugin and what EVY owns of the profile
+    /// ([`ProfileSet`]). The groups are `launch`'s.
     ///
-    /// The profile enables EVY's plugin alone (`plugins.enabled`) and adds the toolsets of the
+    /// The profile enables EVY's plugin (`plugins.enabled`) and adds the toolsets of the
     /// enabled groups. Hermes skips a plugin that fails to import, so such a plugin never attaches
     /// a session.
     fn write_files(&self, launch: &LaunchGroups) -> Result<()> {
+        let _writing = (self.profile.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         self.create_folders()?;
         native_tools::write_hermes_plugin(&profile_dir(&self.layout.hermes_data()))?;
         let config =
             profiles::render_hermes(&self.model, self.tools.as_ref(), launch, &self.timing)?;
-        if self.tools.is_some() {
-            // Holds this launch's tool credential: owner-only.
-            write_atomic_private(&self.config_path(), config.as_bytes())?;
-        } else {
-            write_atomic(&self.config_path(), config.as_bytes())?;
-        }
-        Ok(())
+        let path = self.config_path();
+        let set = ProfileSet {
+            agent: RuntimeKind::Hermes.display_name(),
+            files: vec![ProfileFile {
+                path: path.clone(),
+                rules: &profiles::PROFILE_RULES.hermes.config,
+                evys: config,
+            }],
+        };
+        set.settle(|trees| profiles::check_hermes_profile(&path, &trees[0], &self.timing))
     }
 
     /// One readiness attempt: whether the gateway takes a client. The answer holds a ticket, so
@@ -602,8 +609,8 @@ impl RuntimeAdapter for HermesAdapter {
         let programs = self.programs.for_start().await?;
         self.features.read(programs.get(HERMES)?)?;
         let groups = self.native.for_start().await?;
-        // `prepare` normally wrote these already; rewriting drops anything the last run saved
-        // (such as a command exception) and restores EVY's copy of the plugin.
+        // `prepare` normally wrote these already. Writing them again takes out what the last run
+        // saved of EVY's values (such as a command exception) and restores EVY's copy of the plugin.
         let launch = self.launch_from(&programs, &hook, &groups)?;
         let started = Instant::now();
         let gateway = self.run_gateway(&launch.specs.gateway)?;

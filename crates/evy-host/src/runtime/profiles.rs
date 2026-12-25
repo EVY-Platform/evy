@@ -12,6 +12,7 @@
 //!
 //! Lifecycle and file permissions stay with the adapters.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -40,14 +41,14 @@ const PROFILE_RULES_JSON: &str = include_str!("../../../../config/runtimes/profi
 /// What EVY owns in each file of the profiles (`config/runtimes/profile-rules.json`).
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProfileRules {
+pub(crate) struct ProfileRules {
     pub pi: PiRules,
     pub hermes: HermesRules,
 }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PiRules {
+pub(crate) struct PiRules {
     pub models: FileRules,
     pub settings: FileRules,
     pub mcp: FileRules,
@@ -56,11 +57,11 @@ pub struct PiRules {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HermesRules {
+pub(crate) struct HermesRules {
     pub config: FileRules,
 }
 
-pub static PROFILE_RULES: LazyLock<ProfileRules> =
+pub(crate) static PROFILE_RULES: LazyLock<ProfileRules> =
     LazyLock::new(|| embedded("config/runtimes/profile-rules.json", PROFILE_RULES_JSON));
 
 /// A template parsed and checked once; a malformed template is a build defect (tested).
@@ -306,11 +307,8 @@ pub(crate) fn hermes_hook_timeout(tools: &ToolSettings) -> u64 {
 
 /// Hermes gives up on what it waits for at its own timeouts: the hook's answer must outlast
 /// everything before it, its own approval question EVY's wait for a decision, and Hermes
-/// refuses a hook timeout above its maximum.
-fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
-    let approvals = TEMPLATES.hermes["approvals"]["timeout"]
-        .as_u64()
-        .expect("checked at load");
+/// refuses a hook timeout above its maximum. `approvals` is `approvals.timeout` in `file`.
+fn check_hermes_timeouts(file: &str, approvals: &Value, tools: &ToolSettings) -> Result<()> {
     let hook = hermes_hook_timeout(tools);
     if hook > native_tools::hermes_max_hook_timeout_s() {
         bail!(
@@ -319,19 +317,31 @@ fn check_hermes_timeouts(tools: &ToolSettings) -> Result<()> {
             native_tools::hermes_max_hook_timeout_s()
         );
     }
+    let hook = json!(hook);
     for (what, seconds, wait) in [
-        ("plugins.hook_callback_timeout", hook, before_answer(tools)),
+        ("plugins.hook_callback_timeout", &hook, before_answer(tools)),
         ("approvals.timeout", approvals, tools.check_wait),
     ] {
-        if std::time::Duration::from_secs(seconds) <= wait {
+        let outlasts = (seconds.as_f64()).is_some_and(|seconds| seconds > wait.as_secs_f64());
+        if !outlasts {
             bail!(
-                "hermes/config.yaml: {what} ({seconds} s) must be longer than EVY's wait before \
-                 it answers ({} ms)",
+                "{file}: {what} ({seconds} s) must be longer than EVY's wait before it answers \
+                 ({} ms)",
                 wait.as_millis()
             );
         }
     }
     Ok(())
+}
+
+/// What EVY needs of Hermes' profile, before the `config.yaml` at `path` is written.
+pub(crate) fn check_hermes_profile(
+    path: &Path,
+    config: &Value,
+    tools: &ToolSettings,
+) -> Result<()> {
+    let approvals = &config["approvals"]["timeout"];
+    check_hermes_timeouts(&path.display().to_string(), approvals, tools)
 }
 
 /// What Hermes needs of the settings, checked when it starts.
@@ -344,7 +354,8 @@ pub(crate) fn check_hermes_settings(model: &ModelSettings, tools: &ToolSettings)
             environment::name(EnvTarget::OllamaContextLength)
         );
     }
-    check_hermes_timeouts(tools)
+    let approvals = &TEMPLATES.hermes["approvals"]["timeout"];
+    check_hermes_timeouts("hermes/config.yaml", approvals, tools)
 }
 
 /// What Pi needs of the settings, checked when it starts.
@@ -366,7 +377,10 @@ fn check_pi_context(model: &ModelSettings) -> Result<()> {
             model.ollama_context()
         );
     }
-    let budget = pi_budget();
+    check_pi_budget(pi_budget(), context)
+}
+
+fn check_pi_budget(budget: PiBudget, context: u64) -> Result<()> {
     if budget.max_output >= context {
         bail!(
             "Pi's output limit of {} tokens does not fit its {context}-token context",
@@ -385,12 +399,47 @@ fn check_pi_context(model: &ModelSettings) -> Result<()> {
     Ok(())
 }
 
+/// What EVY needs of Pi's profile, before `models.json` and `settings.json`, each with its path,
+/// are written.
+pub(crate) fn check_pi_profile(models: (&Path, &Value), settings: (&Path, &Value)) -> Result<()> {
+    let ((models_path, models), (settings_path, settings)) = (models, settings);
+    let [provider, id] = ["defaultProvider", "defaultModel"].map(|key| &settings[key]);
+    let entries = provider.as_str().and_then(|name| {
+        let provider = models.get("providers")?.get(name)?;
+        provider.get("models")?.as_array()
+    });
+    let entry = (entries.into_iter().flatten()).find(|entry| id.is_string() && entry["id"] == *id);
+    let Some(entry) = entry else {
+        let shown = |value: &Value| value.as_str().map_or(value.to_string(), str::to_owned);
+        bail!(
+            "Pi's settings.json selects {}/{}, which models.json does not define.",
+            shown(provider),
+            shown(id)
+        );
+    };
+    let tokens = |path: &Path, at: &Value, key: &str| {
+        (at[key].as_u64())
+            .with_context(|| format!("{}: {key} must be a token count", path.display()))
+    };
+    let compaction = &settings["compaction"];
+    let budget = PiBudget {
+        max_output: tokens(models_path, entry, "maxTokens")?,
+        reserve: tokens(settings_path, compaction, "reserveTokens")?,
+        keep_recent: tokens(settings_path, compaction, "keepRecentTokens")?,
+    };
+    let context = tokens(models_path, entry, "contextWindow")?;
+    check_pi_budget(budget, context).with_context(|| {
+        let (models, settings) = (models_path.display(), settings_path.display());
+        format!("{models} and {settings}")
+    })
+}
+
 /// `command_prefix` is `None` until a launch has one: no Pi runs on that profile.
 pub(crate) fn render_pi(
     model: &ModelSettings,
     tools: Option<&ToolEndpoint>,
     launch: &LaunchGroups,
-    hook: &std::path::Path,
+    hook: &Path,
     command_prefix: Option<&str>,
 ) -> Result<PiProfile> {
     let t = &*TEMPLATES;

@@ -17,6 +17,8 @@ use crate::runtime::tests::started;
 use evy_contracts::installs::Source;
 use serde_json::json;
 
+mod profile;
+
 impl PiAdapter {
     fn launch_now(&self) -> LaunchGroups {
         self.native.now()
@@ -31,7 +33,7 @@ struct Fixture {
     layout: Layout,
     /// Octal permission bits of the owner-only MCP config.
     private_mode: String,
-    stale_files: StaleFiles,
+    mine: Mine,
     model_override: ModelOverride,
     import: Import,
     native: Native,
@@ -64,6 +66,14 @@ struct LaunchCase {
     not_installed: String,
 }
 
+/// A model of the owner's own, in the profile.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mine {
+    address: String,
+    model: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostFixture {
@@ -88,13 +98,6 @@ struct Layout {
     system: String,
     settings: String,
     models: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StaleFiles {
-    mcp: String,
-    settings: String,
 }
 
 #[derive(Deserialize)]
@@ -329,58 +332,6 @@ async fn a_start_with_no_pi_found_runs_nothing() {
         "{error:#}"
     );
     assert!(a.group.lock().unwrap().is_none());
-}
-
-#[test]
-fn writes_the_tool_server_into_an_owner_only_mcp_config() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let endpoint = ToolEndpoint::fixture();
-    let a = adapter_in(tmp.path()).with_tools(endpoint.clone());
-    let path = tmp.path().join(&FX.layout.agent).join(&FX.layout.mcp);
-    // A file left by an earlier launch is replaced, not merged.
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-    a.write_config(&a.launch_now(), None).unwrap();
-    let written = std::fs::read_to_string(&path).unwrap();
-    let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-    let expected =
-        profiles::render_pi(&a.model, Some(&endpoint), &a.launch_now(), &hook, None).unwrap();
-    assert_eq!(written, expected.mcp_json);
-    let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
-    assert_eq!(
-        path.metadata().unwrap().permissions().mode() & 0o777,
-        private
-    );
-}
-
-#[test]
-fn writes_config_and_dirs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let l = &FX.layout;
-    let a = adapter_in(tmp.path());
-    a.write_config(&a.launch_now(), None).unwrap();
-    let agent = tmp.path().join(&l.agent);
-    assert!(agent.join(&l.sessions).is_dir());
-    assert!(tmp.path().join(&l.workspace).is_dir());
-    let hook = native_tools::write_pi_hook(&a.layout).unwrap();
-    let expected = profiles::render_pi(&a.model, None, &a.launch_now(), &hook, None).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(agent.join(&l.system)).unwrap(),
-        expected.system_md
-    );
-    // EVY-managed: overwritten on every start.
-    std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-    a.write_config(&a.launch_now(), None).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
-        expected.settings_json
-    );
-    assert_eq!(
-        std::fs::read_to_string(agent.join(&l.models)).unwrap(),
-        expected.models_json
-    );
 }
 
 #[tokio::test]

@@ -23,19 +23,19 @@ const ANY_NAME: &str = "*";
 /// What EVY owns in one file.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FileRules {
-    pub format: Format,
+pub(crate) struct FileRules {
+    pub(crate) format: Format,
     /// Only the owner may read it.
-    pub private: bool,
+    pub(crate) private: bool,
     /// Set from EVY's copy at every launch.
-    pub managed: Vec<Managed>,
+    pub(crate) managed: Vec<Managed>,
     /// Added from EVY's copy when absent.
-    pub required: Vec<KeyPath>,
+    pub(crate) required: Vec<KeyPath>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Format {
+pub(crate) enum Format {
     Json,
     Yaml,
     /// One value: the whole text.
@@ -45,7 +45,7 @@ pub enum Format {
 /// The names of the keys that lead to a value, written `a.b.c`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub struct KeyPath(Vec<String>);
+pub(crate) struct KeyPath(Vec<String>);
 
 impl TryFrom<String> for KeyPath {
     type Error = anyhow::Error;
@@ -63,16 +63,16 @@ impl TryFrom<String> for KeyPath {
 /// A value EVY sets at every launch. One that EVY's copy does not have is taken out of the file.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "ManagedRule")]
-pub struct Managed {
-    pub path: KeyPath,
-    pub launches: Launches,
-    pub owns: Owns,
+pub(crate) struct Managed {
+    pub(crate) path: KeyPath,
+    pub(crate) launches: Launches,
+    pub(crate) owns: Owns,
 }
 
 /// Which launches EVY's copy has the value in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Launches {
+pub(crate) enum Launches {
     All,
     Some,
 }
@@ -80,7 +80,7 @@ pub enum Launches {
 /// How much of the value at its path is EVY's. The entries are every one EVY can own, so that it
 /// can take out one this launch does not have with no record of what it wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Owns {
+pub(crate) enum Owns {
     Whole,
     /// Those of a list. One that starts with `*` stands for every text that ends like it.
     Entries(Vec<String>),
@@ -117,7 +117,7 @@ impl TryFrom<ManagedRule> for Managed {
 }
 
 /// The file `mine` as it must be for this launch, or EVY's copy when there is no file.
-pub fn apply(mine: Option<&Value>, evys: &Value, rules: &FileRules) -> Value {
+pub(crate) fn apply(mine: Option<&Value>, evys: &Value, rules: &FileRules) -> Value {
     let Some(mine) = mine else {
         return evys.clone();
     };
@@ -194,7 +194,7 @@ impl KeyPath {
         KeyPath(keys)
     }
 
-    pub fn get<'a>(&self, tree: &'a Value) -> Option<&'a Value> {
+    pub(crate) fn get<'a>(&self, tree: &'a Value) -> Option<&'a Value> {
         (self.0.iter()).try_fold(tree, |at, key| at.as_object()?.get(key))
     }
 
@@ -245,19 +245,19 @@ impl fmt::Display for KeyPath {
 
 /// One file of a profile.
 #[derive(Debug)]
-pub struct ProfileFile<'a> {
-    pub path: PathBuf,
-    pub rules: &'a FileRules,
+pub(crate) struct ProfileFile<'a> {
+    pub(crate) path: PathBuf,
+    pub(crate) rules: &'a FileRules,
     /// EVY's copy for this launch.
-    pub evys: String,
+    pub(crate) evys: String,
 }
 
 /// The files of one agent's profile, read, checked and written together.
 #[derive(Debug)]
-pub struct ProfileSet<'a> {
+pub(crate) struct ProfileSet<'a> {
     /// The agent's name, for the owner.
-    pub agent: &'a str,
-    pub files: Vec<ProfileFile<'a>>,
+    pub(crate) agent: &'a str,
+    pub(crate) files: Vec<ProfileFile<'a>>,
 }
 
 /// A file as it was read, and as it must be.
@@ -280,7 +280,7 @@ impl ProfileSet<'_> {
     /// the files, and what it returns is returned; when it fails, nothing is written.
     ///
     /// A file that someone edits meanwhile is read again, once.
-    pub fn settle<T>(&self, check: impl Fn(&[Value]) -> Result<T>) -> Result<T> {
+    pub(crate) fn settle<T>(&self, check: impl Fn(&[Value]) -> Result<T>) -> Result<T> {
         if let Attempt::Written(checked) = self.attempt(&check)? {
             return Ok(checked);
         }

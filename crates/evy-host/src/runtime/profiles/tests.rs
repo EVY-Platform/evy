@@ -70,7 +70,7 @@ fn parse_yaml(text: &str) -> Value {
 fn launch(groups: &[ToolGroup]) -> LaunchGroups {
     LaunchGroups {
         groups: groups.to_vec(),
-        browser: crate::runtime::browser::fixture_server(std::path::Path::new("installs")),
+        browser: crate::runtime::browser::fixture_server(Path::new("installs")),
     }
 }
 
@@ -281,8 +281,10 @@ fn both_runtimes_accept_the_packaged_settings() {
 /// plus the reply margin.
 #[test]
 fn hermes_timeouts_outlast_the_check_wait() {
+    let approvals = &TEMPLATES.hermes["approvals"]["timeout"];
+    let timeouts = |tools: &ToolSettings| check_hermes_timeouts("config.yaml", approvals, tools);
     let tools = Settings::defaults().tools();
-    check_hermes_timeouts(&tools).unwrap();
+    timeouts(&tools).unwrap();
     assert!(
         std::time::Duration::from_secs(hermes_hook_timeout(&tools))
             >= tools.body_wait + tools.check_wait + tools.reply_margin
@@ -290,15 +292,94 @@ fn hermes_timeouts_outlast_the_check_wait() {
     let mut slower = tools;
     slower.body_wait += tools.body_wait;
     assert!(hermes_hook_timeout(&slower) > hermes_hook_timeout(&tools));
-    let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
+    let seconds = approvals.as_u64().unwrap();
     let mut longer = tools;
     longer.check_wait = std::time::Duration::from_secs(seconds);
-    assert!(check_hermes_timeouts(&longer).is_err());
+    assert!(timeouts(&longer).is_err());
     // A wait that, with the reply margin, is a hook timeout Hermes would refuse.
     let mut beyond = tools;
     beyond.check_wait = std::time::Duration::from_secs(native_tools::hermes_max_hook_timeout_s());
-    let error = check_hermes_timeouts(&beyond).unwrap_err();
+    let error = timeouts(&beyond).unwrap_err();
     assert!(format!("{error:#}").contains("maximum"), "{error:#}");
+}
+
+#[test]
+fn a_hermes_profile_that_answers_for_me_too_early_is_refused() {
+    let tools = Settings::defaults().tools();
+    let path = Path::new("/profile/config.yaml");
+    let check = |timeout: Value| {
+        check_hermes_profile(path, &json!({"approvals": {"timeout": timeout}}), &tools)
+    };
+    let wait = tools.check_wait.as_secs();
+    check(json!(wait + 1)).unwrap();
+    for timeout in [json!(wait), json!("300"), json!(null), json!(-1)] {
+        let error = check(timeout.clone()).unwrap_err().to_string();
+        let start = format!("/profile/config.yaml: approvals.timeout ({timeout} s)");
+        assert!(error.starts_with(&start), "{error}");
+    }
+}
+
+#[test]
+fn a_pi_profile_whose_model_is_missing_or_too_small_is_refused() {
+    let pi = plain_pi(Settings::defaults().model(), None).unwrap();
+    let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+    let settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+    let paths = ["/agent/models.json", "/agent/settings.json"].map(Path::new);
+    let check = |models: &Value, settings: &Value| {
+        check_pi_profile((paths[0], models), (paths[1], settings)).map_err(|e| format!("{e:#}"))
+    };
+    check(&models, &settings).unwrap();
+
+    let other = |key: &str, value: Value| {
+        let mut settings = settings.clone();
+        settings[key] = value;
+        check(&models, &settings).unwrap_err()
+    };
+    let (provider, id) = (&settings["defaultProvider"], &settings["defaultModel"]);
+    let [provider, id] = [provider, id].map(|name| name.as_str().unwrap());
+    let says = |selected: String| {
+        format!("Pi's settings.json selects {selected}, which models.json does not define.")
+    };
+    assert_eq!(
+        other("defaultModel", json!("x:1b")),
+        says(format!("{provider}/x:1b"))
+    );
+    assert_eq!(
+        other("defaultProvider", json!("mine")),
+        says(format!("mine/{id}"))
+    );
+    assert_eq!(
+        other("defaultModel", json!(null)),
+        says(format!("{provider}/null"))
+    );
+
+    let entry = format!("/providers/{provider}/models/0");
+    let with = |key: &str, value: Value| {
+        let mut models = models.clone();
+        models.pointer_mut(&entry).unwrap()[key] = value;
+        check(&models, &settings).unwrap_err()
+    };
+    let small = with("contextWindow", json!(pi_budget().keep_recent));
+    assert!(
+        small.starts_with("/agent/models.json and /agent/settings.json: "),
+        "{small}"
+    );
+    assert!(small.contains("leave no room"), "{small}");
+    let output = with(
+        "maxTokens",
+        models.pointer(&entry).unwrap()["contextWindow"].clone(),
+    );
+    assert!(output.contains("does not fit"), "{output}");
+    let text = with("contextWindow", json!("65536"));
+    assert_eq!(
+        text,
+        "/agent/models.json: contextWindow must be a token count"
+    );
+    let compaction = other("compaction", json!({"reserveTokens": 1}));
+    assert_eq!(
+        compaction,
+        "/agent/settings.json: keepRecentTokens must be a token count"
+    );
 }
 
 /// The display label and context windows are presentation: changing them keeps every
