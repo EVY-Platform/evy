@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use evy_contracts::version;
 use serde::Deserialize;
 
 use crate::config::InstallSettings;
@@ -17,12 +18,15 @@ use crate::disk::{path_text, write_atomic};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Dependencies {
-    /// Fails in a `HERMES_HOME` without a dependency environment Hermes can run on.
+    /// The first version that keeps them in each `HERMES_HOME`. An older one has them in its own folder,
+    /// and no command that installs them.
+    since: String,
+    /// Fails in a `HERMES_HOME` without a dependency environment Hermes can run on. It must not go
+    /// online: `--version` does, in a home where it never ran.
     check: Vec<String>,
-    /// Begins the line `check` prints when Hermes runs.
-    check_prefix: String,
     install: Vec<String>,
-    /// In `runtimes/hermes/`: the version of Hermes that EVY last ran `install` for.
+    /// In `HERMES_HOME`, beside the dependency environments it is about: the version of Hermes that EVY
+    /// last ran `install` for.
     pub(super) record: String,
     /// What the status line says meanwhile.
     step: String,
@@ -75,9 +79,9 @@ impl Cli<'_> {
         Ok(String::from_utf8_lossy(&ended.stdout).into_owned())
     }
 
-    /// Installs the dependencies of this `HERMES_HOME` when Hermes cannot run on those it has, or
-    /// when EVY installed them for another version than `version`: Hermes starts on the old ones
-    /// after an update, and only then fails. `record` is where EVY keeps the version.
+    /// Installs the dependencies of this `HERMES_HOME`, unless Hermes runs on those it has and
+    /// `record` says that EVY installed them for `version`: Hermes starts on the old ones after an
+    /// update, and only then fails.
     pub(super) async fn ensure_dependencies(
         &self,
         dependencies: &Dependencies,
@@ -85,17 +89,18 @@ impl Cli<'_> {
         record: &Path,
         progress: &ProgressSink,
     ) -> Result<()> {
-        let check = self.argv(&dependencies.check)?;
-        let runs = async || self.line(&check, &dependencies.check_prefix).await;
-        let usable = runs().await;
-        if usable.is_ok() && recorded(record)?.is_none_or(|installed| installed == version) {
+        if !version::at_least(version, &dependencies.since)? {
+            return Ok(());
+        }
+        let usable = self.printed(&dependencies.check).await;
+        if usable.is_ok() && recorded(record)?.as_deref() == Some(version) {
             return Ok(());
         }
         progress.report(&dependencies.step);
         let install = async {
             let argv = self.argv(&dependencies.install)?;
             command::run(self.settings, &argv, &self.cwd, &self.env).await?;
-            runs().await.map(drop)
+            self.printed(&dependencies.check).await.map(drop)
         };
         install
             .await

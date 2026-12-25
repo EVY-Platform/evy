@@ -10,14 +10,14 @@
   "hermes_python": ".hermes/python",
   "hermes_command": [
     "#!/bin/sh",
-    "case \"$1\" in",
+    "case \"$*\" in",
+    "'acp --version') [ -e \"$HERMES_HOME/committed\" ] && exit; echo 'no dependencies' >&2; exit 1 ;;",
     "--version)",
-    "  [ -z \"$HERMES_HOME\" ] || [ -e \"$HERMES_HOME/committed\" ] || { echo 'no dependencies' >&2; exit 1; }",
     "  echo 'Hermes Agent v{version} (2026.12.1)'",
     "  echo 'Install directory: {source}'",
     "  exit ;;",
     "--print-runtime-command) echo '[\"{python}\", \"-I\"]'; exit ;;",
-    "pm) mkdir -p \"$HERMES_HOME\"; echo \"$*\" >> \"$HERMES_HOME/pm-calls\"; {pm}; exit ;;",
+    "'pm '*) mkdir -p \"$HERMES_HOME\"; echo \"$*\" >> \"$HERMES_HOME/pm-calls\"; {pm}; exit ;;",
     "esac",
     "{rest}"
   ],

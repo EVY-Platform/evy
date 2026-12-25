@@ -15,7 +15,7 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use evy_contracts::runtime_names::{Feature, RuntimeKind};
+use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{PI_SESSION, embedded, fill};
 use serde::Deserialize;
 use serde_json::Value;
@@ -499,14 +499,7 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
-        if self.features.get().has(Feature::SessionClose)
-            && let Err(e) = conn.close_session(session_id).await
-        {
-            log.warn(
-                RuntimeKind::Pi.as_str(),
-                format!("closing session {session_id} failed: {e:#}"),
-            );
-        }
+        super::close_session(RuntimeKind::Pi, self.features.get(), conn, session_id, &log).await;
         let Some(lookup) = self.session_lookup(session_id) else {
             return;
         };

@@ -267,6 +267,8 @@ async fn hermes_answers_from_imported_and_new_sessions_and_after_a_restart() {
     h.load(&conn, &first).await;
     h.recalls_history(&conn, &first).await;
     h.new_session_remembers(&conn).await;
+    // What `discard_session` sends, whose failure it only logs. The chat itself stays.
+    conn.close_session(&first).await.unwrap();
     h.stop(conn).await;
 
     let conn = h.start().await;

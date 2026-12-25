@@ -500,6 +500,12 @@ async fn a_home_that_has_its_dependencies_is_not_prepared_again() {
     a.prepare(&progress).await.unwrap();
     a.prepare(&progress).await.unwrap();
     assert_eq!(pm_calls(&a).len(), 2);
+
+    // A host that ended before it could say which version they are for installs them again.
+    let record = &LAUNCH.dependencies.record;
+    std::fs::remove_file(a.layout.hermes_data().join(record)).unwrap();
+    a.prepare(&progress).await.unwrap();
+    assert_eq!(pm_calls(&a).len(), 3);
 }
 
 #[tokio::test]
@@ -759,18 +765,21 @@ fn put_running(a: &HermesAdapter, version: &str) {
 #[tokio::test]
 async fn an_older_hermes_runs_without_session_close() {
     let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
-    for (version, closes) in [("1.0.7", false), ("1.0.8", true)] {
+    for (version, closes) in [("0.20.5", false), ("1.0.7", false), ("1.0.8", true)] {
         let tmp = tempfile::tempdir().unwrap();
         let a = quick(tmp.path(), packaged);
         put_running(&a, version);
         a.prepare(&ProgressSink::discard()).await.unwrap();
+        // It has the `pm` command from 1.0.0 on.
+        assert_eq!(pm_calls(&a).is_empty(), version == "0.20.5");
         let features = a.describe().features;
         assert_eq!(features.has(Feature::SessionClose), closes, "{version}");
         assert!(!features.has(Feature::Steering), "{version}");
         let (result, group, _) = started(&a).await;
         let runtime = result.unwrap();
-        let closed = runtime.conn.close_session("s").await;
-        assert_eq!(closed.is_ok(), closes, "{version}: {closed:?}");
+        a.discard_session(&runtime.conn, "s").await;
+        let asked = std::fs::read_to_string(a.workspace().join("closed"));
+        assert_eq!(asked.is_ok(), closes, "{version}: {asked:?}");
         drop(runtime);
         a.stop().await.unwrap();
         assert_nothing_left(&a, group).await;

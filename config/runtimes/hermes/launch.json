@@ -17,10 +17,10 @@
   "log": "hermes-gateway.log",
   "record": "gateway.json",
   "dependencies": {
-    "check": ["--version"],
-    "check_prefix": "Hermes Agent v",
+    "since": "1.0.0",
+    "check": ["acp", "--version"],
     "install": ["pm", "install", "--without", "agent-browser", "--without", "cua-driver"],
-    "record": "dependencies.version",
+    "record": "installs/evy-dependencies.version",
     "step": "installing Hermes' dependencies in EVY's folder…",
     "failure": "Hermes' dependencies could not be installed in EVY's folder"
   },

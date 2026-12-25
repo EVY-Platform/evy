@@ -28,7 +28,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::record::{ToolActivity, TurnBody, said};
-use evy_contracts::runtime_names::{Features, RUNTIMES, RuntimeKind, StreamFacts};
+use evy_contracts::runtime_names::{Feature, Features, RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
@@ -127,6 +127,23 @@ pub struct RuntimeDescription {
     pub versions: BTreeMap<String, String>,
     /// What EVY uses of the runtime: what the version found has (empty until one was found).
     pub features: Features,
+}
+
+/// Closes a session the engine has dropped, when the agent can: it holds resources for it until
+/// then. A failure is logged.
+async fn close_session(
+    kind: RuntimeKind,
+    features: Features,
+    conn: &AcpConnection,
+    session_id: &str,
+    log: &LogSink,
+) {
+    if features.has(Feature::SessionClose)
+        && let Err(e) = conn.close_session(session_id).await
+    {
+        let line = format!("closing session {session_id} failed: {e:#}");
+        log.warn(kind.as_str(), line);
+    }
 }
 
 #[derive(Debug)]

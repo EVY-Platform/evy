@@ -232,7 +232,7 @@ impl HermesAdapter {
         self.create_folders()?;
         let version = programs.get(HERMES)?.version.as_deref();
         let dependencies = &LAUNCH.dependencies;
-        let record = (self.layout.runtime_dir(RuntimeKind::Hermes)).join(&dependencies.record);
+        let record = self.layout.hermes_data().join(&dependencies.record);
         self.cli(programs)?
             .ensure_dependencies(
                 dependencies,
@@ -640,8 +640,10 @@ impl RuntimeAdapter for HermesAdapter {
             .await
     }
 
-    async fn discard_session(&self, _conn: &AcpConnection, _session_id: &str) {
-        // Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
+    /// Old imports stay in the profile; Hermes has no cheap per-session delete over ACP.
+    async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
+        let (kind, features) = (RuntimeKind::Hermes, self.features.get());
+        super::close_session(kind, features, conn, session_id, &self.log()).await;
     }
 
     async fn stop(&self) -> Result<process::LeftRunning> {
