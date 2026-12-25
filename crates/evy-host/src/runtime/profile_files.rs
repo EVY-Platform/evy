@@ -281,6 +281,19 @@ impl KeyPath {
         false
     }
 
+    /// The first value on the way to that of the path that is there and is no mapping.
+    fn blocked_at(&self, tree: &Value) -> Option<KeyPath> {
+        let (_, parents) = self.0.split_last()?;
+        let mut at = tree;
+        for (depth, key) in parents.iter().enumerate() {
+            at = at.get(key)?;
+            if !at.is_object() {
+                return Some(KeyPath(parents[..=depth].to_vec()));
+            }
+        }
+        None
+    }
+
     /// Sets the value. What is on the way and is no mapping becomes one.
     fn put(&self, tree: &mut Value, value: Value) {
         let mut at = tree;
@@ -413,6 +426,14 @@ impl ProfileFile<'_> {
         let mine = (read.as_deref())
             .map(|text| self.rules.format.parse(text))
             .transpose()?;
+        // EVY sets only some fields in such a list, so it cannot make up the mapping around it.
+        let lists = (self.rules.managed.iter())
+            .filter(|managed| matches!(managed.owns, Owns::Fields { .. }));
+        for list in lists {
+            if let Some(at) = mine.as_ref().and_then(|mine| list.path.blocked_at(mine)) {
+                bail!("the value at {at} is not a mapping");
+            }
+        }
         let tree = apply(mine.as_ref(), &evys, self.rules);
         Ok(Candidate {
             changed: mine.as_ref() != Some(&tree),

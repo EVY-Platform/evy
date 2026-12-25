@@ -196,6 +196,29 @@ fn a_model_change_puts_back_the_whole_of_a_provider_i_removed() {
 }
 
 #[test]
+fn a_model_change_refuses_providers_that_are_no_mapping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = adapter_in(tmp.path());
+    launch(&a).unwrap();
+    let provider = profiles::binding(RuntimeKind::Pi, &a.model).provider;
+    let files = || [&FX.layout.models, &FX.layout.settings].map(|file| read(&a, file));
+    for (providers, at) in [
+        (json!("mine"), "providers".to_owned()),
+        (json!({&provider: "mine"}), format!("providers.{provider}")),
+    ] {
+        edit(&a, &FX.layout.models, |mine| mine["providers"] = providers);
+        let mine = files();
+        let error = a.write_model(changed().model()).unwrap_err().to_string();
+        let why = format!(
+            "Pi's {} cannot be read: the value at {at} is not a mapping. EVY left it unchanged.",
+            FX.layout.models
+        );
+        assert_eq!(error, why);
+        assert_eq!(files(), mine);
+    }
+}
+
+#[test]
 fn a_tool_of_a_group_i_turned_off_is_taken_out_of_default_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = &FX.layout.settings;
