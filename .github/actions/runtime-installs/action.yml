@@ -1,7 +1,7 @@
 name: Runtime installs
 description: >-
-  Restores or saves the Hermes install the live tests share, as a workflow artifact named
-  for the runtime pins, so that a finished install serves every later run of the repository
+  Restores or saves the programs the live tests share, as a workflow artifact named
+  for their latest releases, so that a finished install serves every later run of the repository
 inputs:
   mode:
     description: "`restore` (before the tests) or `save` (after them)"
@@ -13,19 +13,17 @@ outputs:
 
 # Why an artifact and not actions/cache: a cache saved by a pull request run can only be restored
 # by re-runs of that pull request, so until dev saves one every pull request installs from
-# scratch. A cold install downloads the Hermes and pi-acp sources from codeload.github.com, which
-# EVY's installer requests without credentials; from a hosted runner's shared address those
-# requests can get HTTP 429. An artifact can be listed and downloaded with the job's token from
-# any run, so the runtimes are downloaded once per set of pins instead of once per pull request.
+# scratch. An artifact can be listed and downloaded with the job's token from any run, so the
+# runtimes are downloaded once per set of releases instead of once per pull request.
 #
-# The artifact is named for a hash of every file the install's identity is computed from, and
-# holds a tar of the installs folder (a tar keeps the modes, links and dot folders an artifact's
-# zip would lose). Only artifacts made by runs of this repository's own code are used, never a
+# The artifact is named for a hash of the latest releases (scripts/latest-runtimes.sh) and of the
+# files that say how EVY installs them, and holds a tar of the folder that stands for the computer
+# in those tests (a tar keeps the modes, links and dot folders an artifact's zip would lose). Only artifacts made by runs of this repository's own code are used, never a
 # fork's. A run on a pull request takes the newest such artifact; a push to the default branch
 # takes only one a push to the default branch made, so an install no review has
-# passed never reaches dev's runs or the build caches they save. EVY checks what it restores as it
-# checks its own installs: one whose marker names other pins or another folder, or whose version
-# checks fail, is rebuilt. The caller's job needs `actions: read`.
+# passed never reaches dev's runs or the build caches they save. EVY looks for the programs in what
+# is restored as on any computer, and installs the ones that are missing or do not run. The
+# caller's job needs `actions: read`.
 runs:
   using: composite
   steps:
@@ -33,7 +31,7 @@ runs:
       id: name
       shell: bash
       env:
-        PINS: ${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
+        SPECS: ${{ hashFiles('config/dependencies.json', 'config/install/**') }}
         MODE: ${{ inputs.mode }}
       run: |
         case "$MODE" in
@@ -43,14 +41,17 @@ runs:
             exit 1
             ;;
         esac
-        if [ -z "$PINS" ]; then
-          echo "No runtime pins found under config/runtimes" >&2
+        if [ -z "$SPECS" ]; then
+          echo "No install specs found under config/install" >&2
           exit 1
         fi
-        installs_dir=$(jq -er .installs_dir config/fixtures/host/live.json)
+        releases=$(scripts/latest-runtimes.sh)
+        echo "$releases"
+        releases=$(printf '%s\n' "$SPECS" "$releases" | sha256sum | cut -d ' ' -f 1)
+        home_dir=$(jq -er .home_dir config/fixtures/host/live.json)
         {
-          echo "path=target/tmp/$installs_dir"
-          echo "name=runtime-installs-$RUNNER_OS-$RUNNER_ARCH-$PINS"
+          echo "path=target/tmp/$home_dir"
+          echo "name=runtime-installs-$RUNNER_OS-$RUNNER_ARCH-$releases"
           echo "file=runtime-installs.tar.gz"
         } >> "$GITHUB_OUTPUT"
 
@@ -87,7 +88,7 @@ runs:
           break
         done <<<"$candidates"
         if [ -z "$chosen" ]; then
-          echo "No runtime installs saved for these pins yet: this run installs them." >> "$GITHUB_STEP_SUMMARY"
+          echo "No runtime installs saved for these releases yet: this run installs them." >> "$GITHUB_STEP_SUMMARY"
           exit 0
         fi
         read -r run_id artifact_id <<<"$chosen"
@@ -104,9 +105,8 @@ runs:
         echo "restored=true" >> "$GITHUB_OUTPUT"
         echo "Runtime installs restored from artifact $artifact_id of run $run_id." >> "$GITHUB_STEP_SUMMARY"
 
-    # Only with the install complete: EVY writes an install's marker last and removes a failed
-    # install. Saved even when a test failed, so a failure after the install does not leave the
-    # next runs to download the runtimes again.
+    # Only with Hermes installed: its installer writes this file last. Saved even when a test failed,
+    # so a failure after the install does not leave the next runs to download the runtimes again.
     - name: Check the runtime installs
       id: complete
       if: inputs.mode == 'save'
@@ -115,9 +115,7 @@ runs:
         INSTALLS: ${{ steps.name.outputs.path }}
         FILE: ${{ steps.name.outputs.file }}
       run: |
-        marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-        found=("$INSTALLS/hermes"-*/"$marker")
-        if [ ! -f "${found[0]}" ]; then
+        if [ ! -f "$INSTALLS/.hermes/hermes-agent/.hermes-bootstrap-complete" ]; then
           echo "::warning::The Hermes install is missing or incomplete, so it is not saved."
           exit 0
         fi
@@ -125,8 +123,8 @@ runs:
         echo "complete=true" >> "$GITHUB_OUTPUT"
 
     # The tar is compressed already. Kept for seven days, so the runtimes are installed afresh at
-    # least weekly: the pins do not fix every package (Pi's dependencies below its direct ones
-    # are resolved at install), and the download EVY's installer makes keeps being exercised.
+    # least weekly: a release does not fix every package (npm resolves what pi-acp depends on at
+    # install), and the installers keep being exercised.
     - name: Save the runtime installs
       if: inputs.mode == 'save' && steps.complete.outputs.complete == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

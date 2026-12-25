@@ -60,20 +60,13 @@ jobs:
           SKIP: gitleaks
         run: scripts/check.sh --only prek
 
-      # Pi loads its hook as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
-      # the hook's tests run on that Node.
-      - name: Read EVY's Node version
-        id: node
-        shell: bash
-        run: |
-          version=$(jq -er '.archives.node.url' config/runtimes/toolchain.json | sed -n 's|.*/dist/v\([0-9.]*\)/.*|\1|p')
-          [ -n "$version" ]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
+      # Pi loads its hook as TypeScript on the newest LTS of Node, which EVY installs: the hook's
+      # tests run on that Node.
       - name: Install Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.node.outputs.version }}
+          node-version: lts/*
+          check-latest: true
 
       - name: Type-check and test the Pi hook
         run: scripts/check.sh --only pi-hook
