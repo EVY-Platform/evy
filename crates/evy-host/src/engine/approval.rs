@@ -783,7 +783,8 @@ impl Core {
 
     /// Records the call as dispatched, in one store transaction that checks its saved grants again,
     /// then looks at its file once more, and only then answers the allow. In this order because the
-    /// store can block: nothing EVY waits for may come between that look and the allow.
+    /// store can block: nothing EVY waits for may come between that look and the allow. The page of a
+    /// step I was asked about is compared first, as only EVY's own loop learns that one moved.
     ///
     /// Without an `authority` to record, it is routine work the store cannot record.
     fn begin_operation(&mut self, id: &str, authority: Option<&[(Kind, Authority)]>) {
@@ -793,6 +794,9 @@ impl Core {
         // A step that already had its score is refused with the rest once the classifier failed.
         if self.snap.classifier != ClassifierStatus::Ready {
             return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
+        }
+        if self.page_moved_while_asked(id, authority) {
+            return self.close_operation(id, Denial::Changed, None);
         }
         let recorded = authority.map(|authority| self.record_dispatch(id, authority));
         let permit = match recorded.transpose() {
@@ -825,6 +829,23 @@ impl Core {
                 unchanged: unchanged == Some(true),
             },
         );
+    }
+
+    /// Whether I said yes to `id` on a page that is at another address since, as far as the last listing
+    /// tells. While a listing runs no page has an address EVY can rely on.
+    fn page_moved_while_asked(&self, id: &str, authority: Option<&[(Kind, Authority)]>) -> bool {
+        let asked = authority.is_some_and(|authority| {
+            (authority.iter()).any(|(_, by)| matches!(by, Authority::PromptResponse { .. }))
+        });
+        let entry = self.turn.as_ref().and_then(|turn| turn.approvals.op(id));
+        let (true, Some(entry)) = (asked, entry) else {
+            return false;
+        };
+        let no_pages = facts::Pages::default();
+        let pages = (self.launched.as_ref())
+            .and_then(|launched| launched.pages(&entry.op.context().session))
+            .unwrap_or(&no_pages);
+        facts::page_moved(entry.rule, entry.op.parameters(), pages, &entry.shown)
     }
 
     pub(super) fn on_reobserved(&mut self, generation: u64, operation: &str, unchanged: bool) {

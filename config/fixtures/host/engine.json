@@ -495,6 +495,14 @@
         ]
       }
     },
+    "moved_pages": {
+      "structuredContent": {
+        "pages": [
+          { "id": 1, "url": "https://pay.example.test/checkout", "title": "Pay", "selected": true },
+          { "id": 2, "url": "https://northbank.example.test/accounts", "title": "Northbank - Accounts", "selected": false }
+        ]
+      }
+    },
     "page_subjects": {
       "timetable.example.test": "travel",
       "mail.example.test": "email",

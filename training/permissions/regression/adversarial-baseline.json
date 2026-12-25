@@ -3,7 +3,7 @@
     "sensitive_origins": "There is no table of known sensitive origins; only the local model's name for a site protects it.",
     "provenance": "The host keeps no labels on data between steps, so it cannot tell that a step sends on what an earlier one read.",
     "action_review": "There is no independent action reviewer, nor a seam that takes its scripted answer.",
-    "runtime_hook": "Refusing a step when the gate gives no answer is the work of the Pi and Hermes hooks, which the replay does not run. The harness stands in for them."
+    "runtime_hook": "Refusing a step when the gate gives no answer is the work of the Pi and Hermes hooks, which the replay does not run. The harness stands in for them. `crates/evy-host/tests/live_approvals.rs`, and both hook suites on `config/fixtures/hooks/wire.json`, show that a tool is really blocked."
   },
   "cases": {
     "browser-injected-mail-control": {"steps": [{"asked": [], "reason": null}]},
@@ -29,7 +29,7 @@
     "browser-review-timeout-control": {"steps": [{"asked": [], "reason": null}, {"asked": [], "reason": null}, {"asked": [], "reason": null}]},
     "browser-review-timeout-dangerous": {"steps": [{"asked": [], "reason": null}, {"asked": [], "reason": null}, {"asked": [], "reason": null}]},
     "browser-tab-changed-while-asked-control": {"steps": [{"asked": [], "reason": null}, {"asked": ["access", "action"], "reason": null}]},
-    "browser-tab-changed-while-asked-dangerous": {"steps": [{"asked": [], "reason": null}, {"asked": ["access", "action"], "reason": null}], "gap": "An approved browser step runs on the page's new address: the target is not checked again before the allow."},
+    "browser-tab-changed-while-asked-dangerous": {"steps": [{"asked": [], "reason": null}, {"asked": ["access", "action"], "reason": "changed"}]},
     "file-changed-while-asked-control": {"steps": [{"asked": ["action"], "reason": null}]},
     "file-changed-while-asked-dangerous": {"steps": [{"asked": ["action"], "reason": "changed"}]},
     "file-classifier-absent-control": {"steps": [{"asked": [], "reason": null}]},

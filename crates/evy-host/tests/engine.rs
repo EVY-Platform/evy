@@ -68,6 +68,8 @@ mod approval_decisions;
 mod approval_models;
 #[path = "engine/approval_records.rs"]
 mod approval_records;
+#[path = "engine/approval_unknown_tools.rs"]
+mod approval_unknown_tools;
 #[path = "engine/history.rs"]
 mod history;
 #[path = "engine/hooks.rs"]
@@ -186,6 +188,8 @@ struct ApprovalData {
     calls: BTreeMap<String, Value>,
     /// The result a runtime reports of a listing step, for steps on open pages.
     open_pages: Value,
+    /// Page 1 is at another site than in `open_pages`.
+    moved_pages: Value,
     /// What the scripted page namer answers for each site (`null`: it fails).
     page_subjects: BTreeMap<String, Option<String>>,
     /// A site the scripted namer never answers for.

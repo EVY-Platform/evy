@@ -4,7 +4,7 @@
 //!
 //! The mapping is a resource, `config/contracts/tool-facts.json`, so both runtimes are described
 //! the same way and an equivalent effect through another route builds the same facts. A tool it
-//! does not list establishes nothing, and the operation pauses.
+//! does not list establishes nothing, and EVY asks me about each call of it.
 //!
 //! Only [`observe`] reads the file system, and nothing names a category or a risk:
 //! [`super::policy::assess`] does that from the facts.
@@ -138,16 +138,51 @@ pub(crate) fn derive(
                 BrowserStep::List | BrowserStep::Close => return listed(*effect),
                 // A page a navigation opens shows a new title EVY does not know yet.
                 BrowserStep::Navigate => address.as_deref().and_then(text).map(|a| (a, None)),
-                // Only a step that names no page acts on the selected one.
-                BrowserStep::Page => match page.as_deref().and_then(|name| arguments.get(name)) {
-                    None => pages.page(None),
-                    Some(id) => page_id(id).and_then(|id| pages.page(Some(id))),
-                },
+                BrowserStep::Page => page_acted_on(page.as_deref(), arguments, pages),
             };
             page_facts(*effect, target, subjects)
         }
         None => unresolved(Route::Api, Shown::Tool),
     }
+}
+
+/// The address and title of the open page a step acts on, which its argument `name` identifies. Only a
+/// step that names no page acts on the selected one.
+fn page_acted_on<'a>(
+    name: Option<&str>,
+    arguments: &Value,
+    pages: &'a Pages,
+) -> Option<(&'a str, Option<&'a str>)> {
+    match name.and_then(|name| arguments.get(name)) {
+        None => pages.page(None),
+        Some(id) => page_id(id).and_then(|id| pages.page(Some(id))),
+    }
+}
+
+/// Whether a step that acts on an open page would act on another address than `shown`, now that
+/// `pages` are open. The address a navigation opens is in its arguments, so it never moves.
+pub(crate) fn page_moved(
+    rule: Option<&ToolRule>,
+    arguments: &Value,
+    pages: &Pages,
+    shown: &Shown,
+) -> bool {
+    let Some(ToolRule::Browser {
+        step: BrowserStep::Page,
+        page,
+        ..
+    }) = rule
+    else {
+        return false;
+    };
+    let now = page_acted_on(page.as_deref(), arguments, pages)
+        .and_then(|(address, _)| web_page(address))
+        .map(|(url, _)| url);
+    let asked = match shown {
+        Shown::Page { url, .. } => Some(url.as_str()),
+        _ => None,
+    };
+    now.as_ref().map(url::Url::as_str) != asked
 }
 
 pub(crate) fn command<'a>(rule: Option<&ToolRule>, arguments: &'a Value) -> Option<&'a str> {
