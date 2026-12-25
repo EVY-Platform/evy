@@ -1,15 +1,16 @@
-//! How the engine ends: gracefully after `Command::Shutdown`, or at once as if the process died.
+//! How the engine ends: gracefully after `Command::Shutdown`, because a required part failed, or at
+//! once as if the process died. In each case it has stopped all of its own work by then.
 
-use super::Core;
 use super::supervise::Runtime;
-use crate::api::Event;
+use super::{Core, Exit};
+use crate::api::{Event, StartFailure, StoreName};
 use crate::config::Component;
 
 impl Core {
     /// Graceful, once the active turn has finished or was given up on after `shutdown_turn_wait`:
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
     /// release the lock. Ollama keeps running.
-    pub(super) async fn shutdown(&mut self) {
+    pub(super) async fn shutdown(&mut self) -> Option<StartFailure> {
         if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,
@@ -17,6 +18,38 @@ impl Core {
                 cancelled: true,
             });
         }
+        self.close().await;
+        None
+    }
+
+    /// Ends the loop with `exit`, unless something ended it before.
+    pub(super) fn end(&self, exit: Exit) {
+        self.stop.get_or_init(|| exit);
+    }
+
+    /// The store `name` returned `error` for something it had to do. EVY stops, and the start screen
+    /// takes over.
+    pub(super) fn store_failed(&self, name: StoreName, error: &anyhow::Error) {
+        let layout = self.config.layout();
+        let path = match name {
+            StoreName::Chat => layout.db(),
+            StoreName::Permissions => layout.permissions_db(),
+        };
+        self.end(Exit::Failed(StartFailure::at(name.part(), &path, error)));
+    }
+
+    /// Stops because of `failure`. Nothing more is saved: the turn and the line stay as the stores
+    /// have them, and the next start goes on from there.
+    pub(super) async fn fail(&mut self, failure: StartFailure) -> Option<StartFailure> {
+        self.log
+            .error(Component::Engine, format!("stopping: {failure}"));
+        self.turn = None;
+        self.close().await;
+        Some(failure)
+    }
+
+    /// Stops everything the engine runs.
+    async fn close(&mut self) {
         // Abort in-flight work (a launch task drops its connection, which kills the child).
         self.tasks.shutdown().await;
         self.switch = None;
@@ -46,18 +79,22 @@ impl Core {
 
     /// Drops everything at once, as if the process died: children are killed, nothing more is
     /// committed. A history read already running is still awaited: the lock must outlive it.
-    pub(super) async fn abort(&mut self, why: &str) {
+    pub(super) async fn abort(&mut self, why: &str) -> Option<StartFailure> {
         self.log
             .warn(Component::Engine, format!("stopping abruptly: {why}"));
-        self.tasks.abort_all();
         self.turn = None;
         self.runtime = Runtime::Stopped;
         self.switch = None;
-        self.sync.take();
+        self.tasks.shutdown().await;
+        self.model.shutdown().await;
+        if let Some(sync) = self.sync.take() {
+            sync.shutdown().await;
+        }
         self.history.join().await;
         self.folder.take();
         self.drain_logs();
         self.publish();
+        None
     }
 
     fn drain_logs(&mut self) {

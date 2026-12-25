@@ -28,6 +28,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::{
     ConversationHistory, ConversationSummary, ConversationTurn, StoreCounts, ToolView,
@@ -142,6 +143,8 @@ pub struct Store {
     conn: Mutex<Connection>,
     feed: broadcast::Sender<Record>,
     path: PathBuf,
+    /// Dropped last, when the connection is closed.
+    closed: DropGuard,
 }
 
 fn tables(conn: &Connection) -> rusqlite::Result<i64> {
@@ -266,7 +269,13 @@ impl Store {
             conn: Mutex::new(conn),
             feed,
             path: path.to_path_buf(),
+            closed: CancellationToken::new().drop_guard(),
         })
+    }
+
+    /// Cancelled once the last user of this store let go of it and its files are closed.
+    pub(crate) fn closed(&self) -> CancellationToken {
+        self.closed.token().clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {

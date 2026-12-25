@@ -9,11 +9,15 @@ use std::time::Duration;
 use anyhow::Result;
 use evy_contracts::runtime_names::RuntimeKind;
 use tokio::sync::mpsc;
+#[cfg(feature = "test-support")]
+use tokio::sync::oneshot;
 
 use super::clock::Clock;
 use super::history::Gate;
 use super::intent::steer::SteerReader;
 use super::intent::{self, IntentExtractor, PageNamer};
+#[cfg(feature = "test-support")]
+use crate::api::StartFailure;
 use crate::config::HostConfig;
 use crate::deps;
 use crate::deps::environment::HostEnvironment;
@@ -209,10 +213,17 @@ pub struct Observed {
     /// launch's hook does.
     pub hook: HookWatch,
     projected: mpsc::UnboundedReceiver<Projected>,
+    /// `None` for an engine of a starter, which gives its failures to the window.
+    pub(super) ended: Option<oneshot::Receiver<Option<StartFailure>>>,
 }
 
 #[cfg(feature = "test-support")]
 impl Observed {
+    /// Waits for the engine to be gone. `Some`: it stopped because a required part failed.
+    pub async fn failure(&mut self) -> Option<StartFailure> {
+        self.ended.take()?.await.ok()?
+    }
+
     /// The next operation the engine projects for the classifier (`None`: the engine is gone).
     pub async fn next_projected(&mut self) -> Option<Projected> {
         self.projected.recv().await
@@ -236,6 +247,7 @@ impl Observed {
         };
         Observed {
             projected,
+            ended: None,
             store: store.clone(),
             tool_endpoints: all(&|kind| {
                 let endpoint = tools.endpoint(kind);

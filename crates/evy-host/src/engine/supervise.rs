@@ -24,9 +24,9 @@ use tokio::time::Instant;
 use super::switch_state::{Held, Switch};
 use super::texts::TEXT;
 use super::turn_state::TurnEnd;
-use super::{Core, Exit, TaskMsg};
+use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
-use crate::api::RuntimeState;
+use crate::api::{RuntimeState, StoreName};
 use crate::channel;
 use crate::config::{Component, EngineSettings};
 use crate::deps::installs::MESSAGES;
@@ -429,11 +429,10 @@ impl Core {
 
     /// The runtime runs, so its install fits. Stops the host if that cannot be saved: a later
     /// repair would not be made.
-    fn forget_reinstall(&mut self) {
+    fn forget_reinstall(&self) {
         let key = settings_keys::reinstalled(self.kind);
         if let Err(e) = self.store.remove_setting(&key) {
-            self.log.error(Component::Engine, format!("{e:#}"));
-            self.stop = Some(Exit::Abort("a finished reinstall could not be saved"));
+            self.store_failed(StoreName::Chat, &e);
         }
     }
 

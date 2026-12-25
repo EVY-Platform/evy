@@ -6,10 +6,10 @@
 
 use anyhow::Result;
 
+use super::Core;
 use super::turn::Turn;
 use super::turn_state::Origin;
-use super::{Core, Exit};
-use crate::api::{ActiveTurn, PromptRefusal, WaitingPrompt};
+use crate::api::{ActiveTurn, PromptRefusal, StoreName, WaitingPrompt};
 use crate::config::Component;
 
 impl Turn {
@@ -72,8 +72,7 @@ impl Core {
         match changed {
             Ok(value) => Some(value),
             Err(e) => {
-                self.log.error(Component::Engine, format!("{e:#}"));
-                self.stop = Some(Exit::Abort("the waiting messages could not be saved"));
+                self.store_failed(StoreName::Chat, &e);
                 None
             }
         }
@@ -84,7 +83,7 @@ impl Core {
     /// half done. A message that cannot start is refused, and the next one gets its turn.
     pub(super) fn start_waiting(&mut self) {
         while self.turn.is_none()
-            && self.stop.is_none()
+            && self.stop.get().is_none()
             && let Some(prompt) = self.waiting.front().cloned()
             && self.admission_error().is_none()
         {

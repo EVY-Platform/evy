@@ -28,7 +28,7 @@ impl Core {
     /// Begins the next job that can begin. Called after every input, so a job that waits for a turn,
     /// a switch or a start begins as soon as that ended.
     pub(super) fn start_tool_work(&mut self) {
-        if self.closing.is_some() || self.stop.is_some() {
+        if self.closing.is_some() || self.stop.get().is_some() {
             return;
         }
         let Some(manager) = self.tools.manager.clone() else {

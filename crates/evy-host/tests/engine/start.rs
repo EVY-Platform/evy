@@ -27,8 +27,18 @@ impl Window {
         fakes: &Fakes,
         config: impl Fn() -> anyhow::Result<HostConfig> + Send + 'static,
     ) -> Window {
+        Self::with_store(fakes, config, |_| {})
+    }
+
+    /// `opened` gets the chat store of each attempt.
+    fn with_store(
+        fakes: &Fakes,
+        config: impl Fn() -> anyhow::Result<HostConfig> + Send + 'static,
+        opened: impl Fn(&Arc<Store>) + Send + 'static,
+    ) -> Window {
         let fakes = fakes.clone();
-        let (requests, results, drafts) = Engine::starter_with(config, move |_| {
+        let (requests, results, drafts) = Engine::starter_with(config, move |_, store| {
+            opened(store);
             let model = Arc::new(NoopModelManager::new());
             EngineParts::new(fakes.adapters(), model, SyncConfig::disabled())
                 .with_page_script(scripted_pages().0)
@@ -68,6 +78,67 @@ impl Window {
     async fn failure(&mut self) -> StartFailure {
         self.result().await.expect_err("EVY started")
     }
+}
+
+/// The stop has to outlast every write that began before it, or **Try again** would open a store that
+/// something still writes to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_start_screen_waits_for_the_last_writer() {
+    let fixture = HostFixture::new();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(Some(held));
+    let dir = fixture.dir.clone();
+    let config = move || Ok(HostConfig::new(&FX.hosts.a, &dir, idle_target(&dir)));
+    let mut window = Window::with_store(&fixture.fakes, config, move |store| {
+        let Some(held) = held.lock().unwrap().take() else {
+            return;
+        };
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || {
+            held.recv().unwrap();
+            store.set_setting("last", "written").unwrap();
+        });
+    });
+    window.ask(StartRequest::Start);
+    let mut host = window.host().await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let next = waiting::message(&chat, &FX.prompts.probe);
+    host.send_message(&next);
+    host.wait_line(&[&next]).await;
+    let fault = WriteFault::on(&db, "waiting_prompts", &[Write::Delete]);
+    host.send(Command::WithdrawWaiting {
+        message_id: next.message_id.clone(),
+    });
+    host.wait_done().await;
+    drop((fault, host));
+    // Asked for too early: nothing opens while the write is held.
+    window.ask(StartRequest::Start);
+    window.ask(StartRequest::SaveDraft(draft(
+        None,
+        None,
+        "typed meanwhile",
+    )));
+    window.saved(&[draft(None, None, "typed meanwhile")]).await;
+    assert!(window.results.try_recv().is_err(), "the store is in use");
+
+    go.send(()).unwrap();
+    let failure = window.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(db.clone()));
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    let written = (rusqlite::Connection::open(&db).unwrap()).query_row(
+        "SELECT value FROM settings WHERE key = 'last'",
+        [],
+        |row| row.get::<_, String>(0),
+    );
+    assert_eq!(written.unwrap(), "written");
+    fixture.fakes.pi.release_turns().unwrap();
+    window.ask(StartRequest::Start);
+    let mut host = window.host().await;
+    host.echoes_next(&next).await;
+    host.shutdown().await;
 }
 
 async fn stop(handle: EngineHandle) {

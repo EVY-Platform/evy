@@ -9,13 +9,14 @@ use std::any::Any;
 use std::fs::OpenOptions;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio_util::sync::CancellationToken;
 
 use super::data_folder::{self, Folder};
 use super::grants::PermissionStore;
@@ -70,10 +71,10 @@ impl Engine {
     #[cfg(feature = "test-support")]
     pub fn starter_with(
         config: impl Fn() -> Result<HostConfig> + Send + 'static,
-        make_parts: impl Fn(&HostConfig) -> EngineParts + Send + 'static,
+        make_parts: impl Fn(&HostConfig, &Arc<Store>) -> EngineParts + Send + 'static,
     ) -> StarterEnds<(EngineHandle, Observed)> {
         let observe = move |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
-            Ok(observe(make_parts(config), tools, store))
+            Ok(observe(make_parts(config, store), tools, store))
         };
         spawn_starter(config, observe, |handle, observed| (handle, observed))
     }
@@ -146,10 +147,14 @@ fn observed(
     config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed), StartFailure> {
-    start_inner(config, |config, tools, store| {
+    let (config, folder) = begin(config, None)?;
+    let opened = open(config, folder, |config, tools, store| {
         let parts = make_parts(config, tools, store)?;
         Ok(observe(parts, tools, store))
-    })
+    })?;
+    let mut observed = opened.extra;
+    observed.ended = Some(opened.running.ended);
+    Ok((opened.handle, observed))
 }
 
 #[cfg(feature = "test-support")]
@@ -167,8 +172,18 @@ fn observe(
 struct Opened<T> {
     handle: EngineHandle,
     extra: T,
-    /// Resolves once the engine is gone and has let go of everything it held.
-    ended: oneshot::Receiver<()>,
+    running: Running,
+}
+
+/// What the starter keeps of an engine it started.
+struct Running {
+    /// Resolves when the engine is gone: `Some` when a required part failed.
+    ended: oneshot::Receiver<Option<StartFailure>>,
+    /// Cancelled when nobody uses the chat store any more. The permission store closes with the engine
+    /// and its history reader, before `ended`.
+    closed: CancellationToken,
+    /// Stops the engine.
+    failures: mpsc::UnboundedSender<StartFailure>,
 }
 
 /// What the starter keeps between attempts.
@@ -217,7 +232,7 @@ enum Before {
 type Attempt<H> = Box<dyn FnMut(&Kept, Before) -> Attempted<H> + Send>;
 /// The attempt back, and what came of it.
 type Made<H> = (Attempt<H>, Attempted<H>);
-type Attempted<H> = Result<(H, oneshot::Receiver<()>), StartFailure>;
+type Attempted<H> = Result<(H, Running), StartFailure>;
 
 fn spawn_starter<T: 'static, H: Send + 'static>(
     config: impl Fn() -> Result<HostConfig> + Send + 'static,
@@ -239,7 +254,7 @@ fn spawn_starter<T: 'static, H: Send + 'static>(
             Before::MoveAside(store) => folder.start_fresh(&config.layout(), store)?,
         }
         let opened = open(config, folder, &make_parts)?;
-        Ok((hand_over(opened.handle, opened.extra), opened.ended))
+        Ok((hand_over(opened.handle, opened.extra), opened.running))
     });
     let kept = Kept {
         folder: Mutex::default(),
@@ -268,7 +283,9 @@ enum Step<H> {
     /// Nothing is open but the data folder.
     Idle(Attempt<H>),
     Opening(JoinHandle<Made<H>>),
-    Running(Attempt<H>, oneshot::Receiver<()>),
+    Running(Attempt<H>, Running),
+    /// The engine stopped because of the failure. Something may still use its stores.
+    Closing(Attempt<H>, StartFailure, CancellationToken),
     /// The attempt itself was lost.
     Broken,
 }
@@ -277,7 +294,7 @@ impl<H: Send + 'static> Starter<H> {
     /// Ends when the window is gone and nothing it started runs any more.
     async fn run(mut self) {
         let mut window = true;
-        while window || matches!(self.step, Step::Opening(_) | Step::Running(..)) {
+        while window || !matches!(self.step, Step::Idle(_) | Step::Broken) {
             tokio::select! {
                 request = self.requests.recv(), if window => match request {
                     Some(StartRequest::Start) => self.start(Before::Nothing),
@@ -312,39 +329,65 @@ impl<H: Send + 'static> Starter<H> {
         let kept = self.kept.clone();
         let saved = tokio::task::spawn_blocking(move || kept.save(Some(draft))).await;
         let saved = saved.unwrap_or_else(|e| Err(StartFailure::new(StartPart::Host, &e.into())));
-        if let Err(failure) = saved {
-            channel::tell(&self.results, Err(failure));
+        let Err(failure) = saved else {
+            return;
+        };
+        match &self.step {
+            // It says so when it has stopped.
+            Step::Running(_, engine) => channel::tell(&engine.failures, failure),
+            Step::Idle(_) | Step::Broken => channel::tell(&self.results, Err(failure)),
+            // The next draft tries again, and the failure on its way is told first.
+            Step::Opening(_) | Step::Closing(..) => {}
         }
     }
 
-    /// Waits for the attempt to end, or for the engine it started. `None`: it stopped as it was asked to.
+    /// Waits until the step ends, and takes the next one. Returns what there is to tell the window.
     async fn moved(step: &mut Step<H>) -> Option<Result<H, StartFailure>> {
-        match step {
+        // Nothing is taken out of `step` before the wait is over: a request can come first.
+        let failure = match step {
             Step::Idle(_) | Step::Broken => std::future::pending().await,
-            Step::Opening(work) => match work.await {
-                Ok((attempt, Ok((handle, ended)))) => {
-                    *step = Step::Running(attempt, ended);
-                    Some(Ok(handle))
-                }
-                Ok((attempt, Err(failure))) => {
-                    *step = Step::Idle(attempt);
-                    Some(Err(failure))
-                }
-                Err(e) => {
-                    *step = Step::Broken;
-                    Some(Err(StartFailure::new(StartPart::Host, &e.into())))
-                }
-            },
-            Step::Running(_, ended) => {
-                let said = ended.await;
-                if let Step::Running(attempt, _) = std::mem::replace(step, Step::Broken) {
-                    *step = Step::Idle(attempt);
-                }
-                if said.is_ok() {
-                    return None;
-                }
+            Step::Opening(work) => {
+                let made = work.await;
+                return Some(Self::opened(step, made));
+            }
+            Step::Running(_, engine) => (&mut engine.ended).await.unwrap_or_else(|_| {
                 let error = anyhow!("the engine ended without saying why");
-                Some(Err(StartFailure::new(StartPart::Host, &error)))
+                Some(StartFailure::new(StartPart::Host, &error))
+            }),
+            Step::Closing(_, failure, closed) => {
+                closed.cancelled().await;
+                Some(failure.clone())
+            }
+        };
+        let (next, told) = match (std::mem::replace(step, Step::Broken), failure) {
+            (Step::Running(attempt, engine), Some(failure)) => {
+                (Step::Closing(attempt, failure, engine.closed), None)
+            }
+            (Step::Running(attempt, _) | Step::Closing(attempt, ..), failure) => {
+                (Step::Idle(attempt), failure)
+            }
+            (other, failure) => (other, failure),
+        };
+        *step = next;
+        told.map(Err)
+    }
+
+    fn opened(
+        step: &mut Step<H>,
+        made: Result<Made<H>, tokio::task::JoinError>,
+    ) -> Result<H, StartFailure> {
+        match made {
+            Ok((attempt, Ok((handle, engine)))) => {
+                *step = Step::Running(attempt, engine);
+                Ok(handle)
+            }
+            Ok((attempt, Err(failure))) => {
+                *step = Step::Idle(attempt);
+                Err(failure)
+            }
+            Err(e) => {
+                *step = Step::Broken;
+                Err(StartFailure::new(StartPart::Host, &e.into()))
             }
         }
     }
@@ -503,6 +546,8 @@ fn open<T>(
     snap.waiting = waiting.changed().unwrap_or_default();
     let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
     let (commands_tx, commands) = mpsc::unbounded_channel();
+    let (failures_tx, failures) = mpsc::unbounded_channel();
+    let closed = store.closed();
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
@@ -538,6 +583,7 @@ fn open<T>(
         folder: Some(folder),
         log,
         commands,
+        failures,
         tasks_tx,
         tasks_rx,
         log_rx,
@@ -560,7 +606,7 @@ fn open<T>(
         switch: None,
         restart_failures: 0,
         closing: None,
-        stop: None,
+        stop: OnceLock::new(),
         commands_closed: false,
         refresh_at: None,
         store_changed: false,
@@ -586,7 +632,11 @@ fn open<T>(
     Ok(Opened {
         handle,
         extra,
-        ended,
+        running: Running {
+            ended,
+            closed,
+            failures: failures_tx,
+        },
     })
 }
 

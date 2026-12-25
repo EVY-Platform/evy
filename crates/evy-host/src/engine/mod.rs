@@ -69,10 +69,10 @@ use std::fs::File;
 use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
@@ -82,7 +82,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::TurnEvent;
-use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot};
+use crate::api::{Command, Commands, Event, HistoryRequest, HostSnapshot, StartFailure, StartPart};
 use crate::channel;
 use crate::config::{Component, HostConfig};
 use crate::host_rank::HostRankSample;
@@ -234,6 +234,8 @@ enum Input {
     },
     StoreChanged,
     Log(LogLine),
+    /// From a part that works beside the loop.
+    Failed(StartFailure),
     /// `false`: the watch's sender is gone.
     Peers(bool),
     Model(bool),
@@ -243,6 +245,8 @@ enum Input {
 enum Exit {
     Shutdown,
     Abort(&'static str),
+    /// A required part failed: the start screen says so.
+    Failed(StartFailure),
 }
 
 pub(crate) struct Core {
@@ -260,6 +264,7 @@ pub(crate) struct Core {
     log: LogSink,
 
     commands: mpsc::UnboundedReceiver<Command>,
+    failures: mpsc::UnboundedReceiver<StartFailure>,
     tasks_tx: mpsc::UnboundedSender<TaskMsg>,
     tasks_rx: mpsc::UnboundedReceiver<TaskMsg>,
     store_feed: broadcast::Receiver<Record>,
@@ -293,8 +298,8 @@ pub(crate) struct Core {
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
-    /// A required part failed while an input was handled: the loop ends with this.
-    stop: Option<Exit>,
+    /// Set while an input was handled: the loop ends with this. The first one counts.
+    stop: OnceLock<Exit>,
     /// Every sender was dropped after `Shutdown`: nothing more can arrive.
     commands_closed: bool,
     refresh_at: Option<Instant>,
@@ -321,38 +326,41 @@ impl Core {
         sync: SyncConfig,
         classifier: ClassifierSource,
         done: oneshot::Sender<()>,
-        ended: oneshot::Sender<()>,
+        ended: oneshot::Sender<Option<StartFailure>>,
     ) {
         self.startup(key, sync, classifier).await;
         let exit = loop {
-            self.reap_tasks();
-            self.publish();
-            let input = self.next_input().await;
-            // A question whose deadline passed is retired before any input can answer it.
-            self.expire_approvals();
-            if let Some(exit) = self.handle(input) {
-                break exit;
-            }
-            self.continue_switch();
-            self.steer_next();
-            self.start_waiting();
-            self.start_tool_work();
             if let Some(exit) = self.stop.take() {
                 break exit;
             }
             if self.closing.is_some() && self.turn.is_none() {
                 break Exit::Shutdown;
             }
+            self.reap_tasks();
+            self.publish();
+            let input = self.next_input().await;
+            // A question whose deadline passed is retired before any input can answer it.
+            self.expire_approvals();
+            if let Some(exit) = self.handle(input) {
+                self.end(exit);
+            }
+            if self.stop.get().is_none() {
+                self.continue_switch();
+                self.steer_next();
+                self.start_waiting();
+                self.start_tool_work();
+            }
         };
         self.history.signal_stop();
-        match exit {
+        let failure = match exit {
             Exit::Shutdown => self.shutdown().await,
             Exit::Abort(why) => self.abort(why).await,
-        }
+            Exit::Failed(failure) => self.fail(failure).await,
+        };
         // Whoever waits for the end may open the stores next: these are closed by then.
         drop(self);
         channel::answer(done, ());
-        channel::answer(ended, ());
+        channel::answer(ended, failure);
     }
 
     /// Starts sync, cleans up after both adapters, then prepares and starts the saved runtime.
@@ -443,6 +451,7 @@ impl Core {
         tokio::select! {
             biased;
             cmd = self.commands.recv(), if !self.commands_closed => Input::Command(cmd),
+            Some(failure) = self.failures.recv() => Input::Failed(failure),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
             () = check_left(waiting) => Input::CheckLeft,
@@ -467,8 +476,10 @@ impl Core {
             Input::Tool(Some(request)) => self.on_tool_request(request),
             Input::Permission(Some(request)) => self.on_permission(request),
             Input::Tool(None) | Input::Permission(None) => {
-                return Some(Exit::Abort("the tool server stopped"));
+                let error = anyhow!("the tool server stopped");
+                return Some(Exit::Failed(StartFailure::new(StartPart::Host, &error)));
             }
+            Input::Failed(failure) => return Some(Exit::Failed(failure)),
             Input::CheckLeft => self.on_check_left(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
