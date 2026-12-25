@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::{self, ToolAction};
@@ -96,6 +96,60 @@ pub enum Command {
     },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
+}
+
+/// Why EVY did not start, or stopped while it ran: the part that failed, its file when it has one, and
+/// the error as it was raised.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StartFailure {
+    pub part: StartPart,
+    pub path: Option<PathBuf>,
+    pub error: String,
+}
+
+impl StartFailure {
+    /// `error` with its causes, about `part`, which has no file.
+    pub fn new(part: StartPart, error: &anyhow::Error) -> StartFailure {
+        StartFailure {
+            part,
+            path: None,
+            error: format!("{error:#}"),
+        }
+    }
+
+    /// [`Self::new`] for a part whose file is `path`.
+    pub fn at(part: StartPart, path: &Path, error: &anyhow::Error) -> StartFailure {
+        StartFailure {
+            path: Some(path.to_owned()),
+            ..StartFailure::new(part, error)
+        }
+    }
+}
+
+impl fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl std::error::Error for StartFailure {}
+
+/// What EVY opens as it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPart {
+    Settings,
+    /// The folder EVY keeps its files in.
+    DataFolder,
+    /// Another EVY runs on this data folder.
+    InUse,
+    ChatStore,
+    PermissionStore,
+    /// The saved runtime selection names no runtime.
+    AgentChoice,
+    Sync,
+    /// Anything else of the host.
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

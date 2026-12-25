@@ -54,7 +54,7 @@ struct NonUnicode {
 #[serde(deny_unknown_fields)]
 struct Expect {
     name: Option<String>,
-    runtime_fallback: Option<RuntimeKind>,
+    default_runtime: Option<RuntimeKind>,
     ollama: Option<String>,
     management: Option<String>,
     runtime_base: Option<String>,
@@ -122,8 +122,8 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     if let Some(name) = &expect.name {
         assert_eq!(host.name(), name, "{why}");
     }
-    if let Some(kind) = expect.runtime_fallback {
-        assert_eq!(host.runtime_fallback(), kind, "{why}");
+    if let Some(kind) = expect.default_runtime {
+        assert_eq!(host.default_runtime(), kind, "{why}");
     }
     if let Some(ollama) = &expect.ollama {
         assert_eq!(&model.ollama().base(), ollama, "{why}");

@@ -285,3 +285,65 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_intact(&dir_a);
     assert_intact(&dir_b);
 }
+
+fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
+    let text = std::fs::read_to_string(DataLayout::new(dir).sync_addr()).expect("sync.addr");
+    let addrs: Vec<SocketAddr> = text.lines().map(|l| l.parse().unwrap()).collect();
+    assert!(!addrs.is_empty(), "no sync address in {}", dir.display());
+    addrs
+}
+
+/// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
+pub(super) async fn synced_pair(
+    tmp: &Path,
+    rank_a: Option<HostRank>,
+    rank_b: Option<HostRank>,
+) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
+    let [host_1, host_2] = &FX.layout.pair_hosts;
+    let (mut dir_a, mut dir_b) = (tmp.join(host_1), tmp.join(host_2));
+    if key_id(&dir_b) > key_id(&dir_a) {
+        std::mem::swap(&mut dir_a, &mut dir_b);
+    }
+    let (id_a, id_b) = (key_id(&dir_a), key_id(&dir_b));
+    assert!(id_b < id_a);
+    let [fake_a, fake_b] = &FX.layout.pair_fakes;
+    let (fakes_a, fakes_b) = (Fakes::new(&tmp.join(fake_a)), Fakes::new(&tmp.join(fake_b)));
+
+    let a = Host::ready(
+        &dir_a,
+        &fakes_a,
+        Opts {
+            peers: vec![id_b.clone()],
+            hooks: EngineHooks {
+                host_rank: rank_a,
+                ..EngineHooks::default()
+            },
+            ..Opts::synced(&FX.hosts.a)
+        },
+    )
+    .await;
+    let addrs = read_sync_addrs(&dir_a);
+
+    let mut b = Host::ready(
+        &dir_b,
+        &fakes_b,
+        Opts {
+            runtime: Some(RuntimeKind::Hermes),
+            peers: vec![id_a.clone()],
+            peer_addrs: BTreeMap::from([(id_a.clone(), addrs)]),
+            hooks: EngineHooks {
+                host_rank: rank_b,
+                ..EngineHooks::default()
+            },
+            ..Opts::synced(&FX.hosts.b)
+        },
+    )
+    .await;
+    b.wait_snap("B connected to A", |s| {
+        s.peers
+            .iter()
+            .any(|p| p.id == id_a && p.state == PeerState::Connected)
+    })
+    .await;
+    (a, b, fakes_a, fakes_b, dir_a, dir_b)
+}

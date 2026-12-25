@@ -1,8 +1,21 @@
-//! The data folder as the engine starts: created, and named by its real path.
+//! The data folder as the engine starts: created, named by its real path and locked.
 
 use anyhow::{Context as _, Result};
 
-use crate::config::{DataLayout, HostConfig};
+use crate::config::{DataLayout, HostConfig, HostLock};
+
+/// The data folder while this process uses it. No other EVY opens it before every share is gone.
+pub(super) struct Folder {
+    _lock: HostLock,
+}
+
+impl Folder {
+    pub(super) fn take(layout: &DataLayout) -> Result<Folder> {
+        Ok(Folder {
+            _lock: layout.lock()?,
+        })
+    }
+}
 
 /// Creates the data folder and its folders, and names it in `config` by its real path from then
 /// on. Runtime launches, hook files and installs need absolute paths, and the snapshot should

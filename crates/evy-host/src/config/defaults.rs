@@ -31,7 +31,7 @@ pub(crate) static DEV: LazyLock<DevResource> =
 pub(crate) struct HostResource {
     pub name: String,
     pub data_dir: DataDirResource,
-    pub runtime_fallback: RuntimeKind,
+    pub default_runtime: RuntimeKind,
     /// The native tool groups each managed runtime may use, each call checked by EVY. `browser` is
     /// required.
     pub native_tools:

@@ -128,7 +128,7 @@ fn run(cli: &Cli) -> Result<()> {
             // Dropping the runtime waits for its blocking work without limit; `main` has yet to
             // print the error.
             runtime.shutdown_background();
-            return Err(e.context(format!(
+            return Err(anyhow::Error::new(e).context(format!(
                 "could not start host {:?} in {}",
                 config.name,
                 config.data_dir.display()

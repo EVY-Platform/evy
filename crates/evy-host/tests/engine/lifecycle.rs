@@ -594,7 +594,7 @@ async fn a_saved_runtime_evy_does_not_write_fails_the_start() {
     let key = settings_keys::selected_runtime();
     let fallback = evy_host::config::Settings::defaults()
         .host()
-        .runtime_fallback();
+        .default_runtime();
     let saved = fallback.other();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
     assert_eq!(host.store.get_setting(key).unwrap(), None);

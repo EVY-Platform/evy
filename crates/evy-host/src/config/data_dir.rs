@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use evy_contracts::runtime_names::RuntimeKind;
 use iroh::SecretKey;
@@ -221,6 +221,22 @@ pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Another holder has the [`HostLock`] at this path.
+#[derive(Debug)]
+pub(crate) struct InUse(PathBuf);
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this data dir is in use by another EVY host ({})",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for InUse {}
+
 /// One process per data dir: an OS advisory lock on `host.lock` (`File::try_lock`), released when
 /// this value is dropped or the process dies.
 #[derive(Debug)]
@@ -247,10 +263,7 @@ impl HostLock {
                 file,
                 path: path.to_path_buf(),
             }),
-            Err(std::fs::TryLockError::WouldBlock) => bail!(
-                "this data dir is in use by another EVY host ({})",
-                path.display()
-            ),
+            Err(std::fs::TryLockError::WouldBlock) => Err(InUse(path.to_path_buf()).into()),
             Err(std::fs::TryLockError::Error(e)) => {
                 Err(e).with_context(|| format!("locking {}", path.display()))
             }

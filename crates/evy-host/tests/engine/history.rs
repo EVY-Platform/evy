@@ -253,3 +253,44 @@ async fn history_senders_dropped_while_running_leave_prompts_working() {
     lock_released(&fixture.dir, "the lock released").await;
     fixture.assert_intact();
 }
+
+/// A gate that holds each arrival until the test releases it, one per message.
+pub(super) struct Gate {
+    release: std::sync::mpsc::Sender<()>,
+    arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
+    pub(super) gate: evy_host::engine::Gate,
+}
+
+impl Gate {
+    pub(super) fn new() -> Gate {
+        let (release, held) = std::sync::mpsc::channel();
+        let (arrived, arrivals) = mpsc::unbounded_channel();
+        Gate {
+            release,
+            arrived: tokio::sync::Mutex::new(arrivals),
+            gate: evy_host::engine::Gate {
+                arrived,
+                release: Arc::new(Mutex::new(held)),
+            },
+        }
+    }
+
+    pub(super) fn hooks(&self) -> EngineHooks {
+        EngineHooks {
+            history_gate: Some(self.gate.clone()),
+            ..EngineHooks::default()
+        }
+    }
+
+    /// Waits until the next arrival is held at the gate.
+    pub(super) async fn wait_held(&self) {
+        timeout(TIMING.timeout(), self.arrived.lock().await.recv())
+            .await
+            .expect("nothing reached the gate")
+            .expect("the engine dropped the gate");
+    }
+
+    pub(super) fn release_one(&self) {
+        self.release.send(()).expect("the engine dropped the gate");
+    }
+}

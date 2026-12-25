@@ -38,7 +38,7 @@ impl Core {
         }
         self.runtime = Runtime::Stopped;
         self.history.join().await;
-        self.lock.take();
+        self.folder.take();
         self.log.info(Component::Engine, "stopped");
         self.drain_logs();
         self.publish();
@@ -55,7 +55,7 @@ impl Core {
         self.switch = None;
         self.sync.take();
         self.history.join().await;
-        self.lock.take();
+        self.folder.take();
         self.drain_logs();
         self.publish();
     }

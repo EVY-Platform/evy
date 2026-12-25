@@ -3,7 +3,7 @@
   "defaults": {
     "macos": {
       "name": "EVY",
-      "runtime_fallback": "pi",
+      "default_runtime": "pi",
       "ollama": "http://127.0.0.1:11434",
       "management": "local",
       "runtime_base": "http://127.0.0.1:11434/v1",
@@ -16,7 +16,7 @@
     },
     "linux": {
       "name": "EVY",
-      "runtime_fallback": "pi",
+      "default_runtime": "pi",
       "ollama": "http://127.0.0.1:11434",
       "management": "local",
       "runtime_base": "http://127.0.0.1:11434/v1",

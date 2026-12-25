@@ -8,7 +8,7 @@
     },
     "relative_to_data_home": "EVY/default"
   },
-  "runtime_fallback": "pi",
+  "default_runtime": "pi",
   "native_tools": {
     "pi": ["files", "shell", "browser"],
     "hermes": ["files", "shell", "browser"]

@@ -27,8 +27,8 @@ use evy_contracts::runtime_names::{BrowserTarget, RuntimeKind, ToolGroup};
 use evy_contracts::wire_name;
 use url::Url;
 
-pub(crate) use data_dir::create_private_dir;
 pub use data_dir::{DataLayout, HostLock, host_id, load_or_create_secret_key};
+pub(crate) use data_dir::{InUse, create_private_dir};
 pub use environment::Environment;
 use environment::ProgramSettings;
 pub use limits::Limits;
@@ -156,7 +156,7 @@ pub(crate) struct ToolSettings {
 pub struct HostSettings {
     name: String,
     data_dir: PathBuf,
-    runtime_fallback: RuntimeKind,
+    default_runtime: RuntimeKind,
     tool_bind: SocketAddr,
 }
 
@@ -173,8 +173,8 @@ impl HostSettings {
     }
 
     /// The runtime used when neither `--runtime` nor a saved selection says otherwise.
-    pub fn runtime_fallback(&self) -> RuntimeKind {
-        self.runtime_fallback
+    pub fn default_runtime(&self) -> RuntimeKind {
+        self.default_runtime
     }
 
     /// Where the MCP tool server listens (loopback; port zero lets the OS pick).
@@ -305,7 +305,7 @@ impl Settings {
         let host = HostSettings {
             name: HOST.name.clone(),
             data_dir,
-            runtime_fallback: HOST.runtime_fallback,
+            default_runtime: HOST.default_runtime,
             tool_bind,
         };
 
