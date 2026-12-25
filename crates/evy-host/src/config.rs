@@ -11,6 +11,7 @@ pub mod endpoints;
 pub mod environment;
 pub mod limits;
 pub mod operational;
+pub mod parts;
 pub mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};

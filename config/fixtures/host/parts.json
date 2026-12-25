@@ -1,0 +1,253 @@
+{
+  "refused": [
+    {
+      "why": "a part needs itself",
+      "list": [
+        {
+          "id": "ollama",
+          "name": "sync",
+          "required": "always",
+          "needs": [
+            "ollama"
+          ],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "a part needs itself",
+      "list": [
+        {
+          "id": "ollama",
+          "name": "sync",
+          "required": "always",
+          "needs": [
+            "local_model"
+          ],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        },
+        {
+          "id": "local_model",
+          "name": "sync",
+          "required": "always",
+          "needs": [
+            "ollama"
+          ],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "needs ollama, which is not in the list",
+      "list": [
+        {
+          "id": "local_model",
+          "name": "sync",
+          "required": "always",
+          "needs": [
+            "ollama"
+          ],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "is listed twice",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        },
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "has to end at tell_me",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "install"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "has to end at tell_me",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": []
+        }
+      ]
+    },
+    {
+      "why": "has to end at tell_me",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me",
+            "install",
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "has no quick look",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "model",
+            "limit": [
+              "model.request_timeout_ms"
+            ]
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "unknown variant `guess`",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "guess"
+          },
+          "fixes": [
+            "tell_me"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "unknown variant `guess`",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ],
+          "quick": {
+            "look": "guess"
+          }
+        }
+      ]
+    },
+    {
+      "why": "unknown variant `guess_ms`",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ],
+          "quick": {
+            "look": "model_listed",
+            "limit": [
+              "guess_ms"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "why": "unknown field `enforced`",
+      "list": [
+        {
+          "id": "sync",
+          "name": "sync",
+          "required": "always",
+          "needs": [],
+          "full": {
+            "check": "start"
+          },
+          "fixes": [
+            "tell_me"
+          ],
+          "enforced": false
+        }
+      ]
+    }
+  ]
+}

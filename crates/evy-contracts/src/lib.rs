@@ -13,6 +13,7 @@
 
 pub mod installs;
 pub mod os;
+pub mod parts;
 pub mod record;
 pub mod runtime_names;
 pub mod schedule;

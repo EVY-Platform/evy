@@ -1,0 +1,183 @@
+[
+  {
+    "id": "data_folder",
+    "name": "the folder EVY keeps its data in",
+    "required": "always",
+    "needs": [],
+    "full": {
+      "check": "start"
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
+    "id": "chat_store",
+    "name": "my saved chats",
+    "required": "always",
+    "needs": [],
+    "full": {
+      "check": "start"
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
+    "id": "permission_store",
+    "name": "the place EVY keeps my permissions",
+    "required": "always",
+    "needs": [],
+    "full": {
+      "check": "start"
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
+    "id": "settings",
+    "name": "EVY's settings",
+    "required": "always",
+    "needs": [],
+    "full": {
+      "check": "start"
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
+    "id": "sync",
+    "name": "the link to my other computers",
+    "required": "always",
+    "needs": [],
+    "full": {
+      "check": "start"
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "required": "model_on_this_computer",
+    "needs": [],
+    "quick": {
+      "look": "ollama_answers",
+      "limit": [
+        "model.request_timeout_ms"
+      ]
+    },
+    "full": {
+      "check": "ollama",
+      "limit": [
+        "model.request_timeout_ms"
+      ]
+    },
+    "fixes": [
+      "install",
+      "start_again",
+      "reinstall",
+      "put_back",
+      "tell_me"
+    ]
+  },
+  {
+    "id": "local_model",
+    "name": "the model EVY thinks with",
+    "required": "always",
+    "needs": [
+      "ollama"
+    ],
+    "quick": {
+      "look": "model_listed",
+      "limit": [
+        "model.request_timeout_ms"
+      ]
+    },
+    "full": {
+      "check": "model",
+      "limit": [
+        "model.pull_idle_timeout_ms",
+        "page_subject.timeout_ms"
+      ]
+    },
+    "fixes": [
+      "install",
+      "reinstall",
+      "download_again",
+      "tell_me"
+    ]
+  },
+  {
+    "id": "classifier",
+    "name": "the part that checks each step",
+    "required": "always",
+    "needs": [],
+    "quick": {
+      "look": "classifier_state"
+    },
+    "full": {
+      "check": "classifier"
+    },
+    "fixes": [
+      "start_again",
+      "download_again",
+      "tell_me"
+    ]
+  },
+  {
+    "id": "agent.pi",
+    "name": "Pi",
+    "required": "agent_in_use",
+    "needs": [],
+    "quick": {
+      "look": "agent_program",
+      "limit": [
+        "install.check_timeout_ms"
+      ]
+    },
+    "full": {
+      "check": "agent_session",
+      "limit": [
+        "acp.initialize_timeout_ms",
+        "approvals.attach_wait_ms"
+      ]
+    },
+    "fixes": [
+      "install",
+      "reinstall",
+      "put_back",
+      "other_agent",
+      "tell_me"
+    ]
+  },
+  {
+    "id": "agent.hermes",
+    "name": "Hermes",
+    "required": "agent_in_use",
+    "needs": [],
+    "quick": {
+      "look": "agent_program",
+      "limit": [
+        "install.check_timeout_ms"
+      ]
+    },
+    "full": {
+      "check": "agent_session",
+      "limit": [
+        "acp.initialize_timeout_ms",
+        "approvals.attach_wait_ms"
+      ]
+    },
+    "fixes": [
+      "install",
+      "reinstall",
+      "put_back",
+      "other_agent",
+      "tell_me"
+    ]
+  }
+]
