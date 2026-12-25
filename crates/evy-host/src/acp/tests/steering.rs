@@ -59,10 +59,10 @@ fn the_end_of_a_prompt_waits_for_the_answer_to_its_steer() {
 }
 
 #[test]
-fn a_connection_that_did_not_need_steering_does_not_steer() {
+fn an_agent_whose_version_has_no_steering_is_not_steered() {
     let session = &FX.permission.session;
     let mut w = wire();
-    w.conn.features = vec![Feature::SessionLoad];
+    w.conn.features = [Feature::SessionLoad].into_iter().collect();
     let (mut stream, _) = w.prompt(session);
     assert!(!w.conn.steer(session, TEXT));
     assert!(w.written().is_empty());

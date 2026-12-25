@@ -149,6 +149,9 @@ pub(crate) fn ready_snapshot() -> HostSnapshot {
     s.runtime.state = RuntimeState::Ready;
     s.refuses = None;
     s.model.state = ModelState::Ready;
+    s.features = [(RuntimeKind::Pi, "0.0.36"), (RuntimeKind::Hermes, "1.1.1")]
+        .map(|(kind, version)| (kind, kind.features_at(version).unwrap()))
+        .into();
     let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
     peer.state = PeerState::Connected;

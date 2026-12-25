@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
-use evy_contracts::fill;
+use evy_contracts::{fill, version};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,7 +14,6 @@ use crate::config::InstallSettings;
 use crate::deps::recipe::remove_path;
 use crate::deps::{command, download};
 use crate::disk::{blocking, path_text};
-use crate::text::version_parts;
 
 /// Its strings may also name `{version}`, the release's, and `{platform}`, this computer's.
 #[derive(Debug, Deserialize)]
@@ -136,7 +135,7 @@ fn newest_long_term(index: &str) -> Result<String> {
     let mut newest = Vec::new();
     for release in releases.iter().filter(|release| release.lts.is_string()) {
         let version = &release.version;
-        newest = newest.max(version_parts(version.trim_start_matches('v'))?);
+        newest = newest.max(version::parts(version.trim_start_matches('v'))?);
     }
     ensure!(!newest.is_empty(), "the index lists no long-term release");
     // Written again from its numbers, since it becomes part of paths.

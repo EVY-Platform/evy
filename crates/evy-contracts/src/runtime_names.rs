@@ -2,15 +2,15 @@
 //! drive, with what `config/contracts/runtimes.json` says of each runtime. The adapters behind
 //! the names are in `evy_host::runtime`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{fill, load, placeholders};
+use crate::{fill, load, placeholders, version};
 
 crate::wire_enum! {
     /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
@@ -31,8 +31,30 @@ crate::wire_enum! {
         Steering => "steering",
         /// `session/close`.
         SessionClose => "session_close",
-        /// `session/load`, which reopens a chat after a restart or an import. Every runtime has it.
+        /// `session/load`, which reopens a chat after a restart or an import. EVY runs no runtime
+        /// without it.
         SessionLoad => "session_load",
+    }
+}
+
+/// The features one version of a runtime has. Empty while no version is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Features(BTreeSet<Feature>);
+
+impl Features {
+    pub fn has(&self, feature: Feature) -> bool {
+        self.0.contains(&feature)
+    }
+
+    /// In the order of [`Feature::ALL`].
+    pub fn iter(&self) -> impl Iterator<Item = Feature> {
+        self.0.iter().copied()
+    }
+}
+
+impl FromIterator<Feature> for Features {
+    fn from_iter<T: IntoIterator<Item = Feature>>(features: T) -> Features {
+        Features(features.into_iter().collect())
     }
 }
 
@@ -49,17 +71,20 @@ impl RuntimeKind {
         }
     }
 
-    /// Whether EVY uses `feature` of this runtime. The contract decides, not what the installed
-    /// agent advertises.
-    pub fn supports(self, feature: Feature) -> bool {
-        RUNTIMES.features[&self][&feature]
+    /// The tool of `config/dependencies.json` whose version decides which features this runtime has.
+    pub fn features_program(self) -> &'static str {
+        &RUNTIMES.features[&self].program
     }
 
-    /// The features EVY uses of this runtime, in the order of [`Feature::ALL`].
-    pub fn features(self) -> Vec<Feature> {
-        (Feature::ALL.into_iter())
-            .filter(|feature| self.supports(*feature))
-            .collect()
+    /// The first version of [`Self::features_program`] with `feature`; `None` when no release has it.
+    pub fn first_with(self, feature: Feature) -> Option<&'static str> {
+        RUNTIMES.features[&self].first(feature)
+    }
+
+    /// What EVY uses of this runtime when its [`Self::features_program`] is of `version`. The contract
+    /// decides, not what the agent advertises.
+    pub fn features_at(self, version: &str) -> Result<Features> {
+        RUNTIMES.features[&self].at(version)
     }
 
     /// The runtime whose [`RuntimeKind::as_str`] is exactly `word`.
@@ -103,9 +128,57 @@ pub struct RuntimesContract {
     pub imported_session_prefix: String,
     pub tool_history: ToolHistory,
     mcp_tools: McpToolNames,
-    /// Every runtime states every feature ([`RuntimeKind::supports`]).
-    features: BTreeMap<RuntimeKind, BTreeMap<Feature, bool>>,
+    features: BTreeMap<RuntimeKind, FeatureTable>,
     pub streams: BTreeMap<RuntimeKind, StreamFacts>,
+}
+
+/// From which version on one runtime has each feature. It states every feature.
+#[derive(Debug, Deserialize)]
+struct FeatureTable {
+    program: String,
+    /// `None`: no release has it.
+    #[serde(flatten)]
+    since: BTreeMap<Feature, Option<String>>,
+}
+
+impl FeatureTable {
+    fn first(&self, feature: Feature) -> Option<&str> {
+        self.since[&feature].as_deref()
+    }
+
+    fn at(&self, version: &str) -> Result<Features> {
+        // Read also where no feature has a first version to compare it with.
+        version::parts(version)?;
+        let mut there = BTreeSet::new();
+        for feature in Feature::ALL {
+            if let Some(first) = self.first(feature)
+                && version::at_least(version, first)?
+            {
+                there.insert(feature);
+            }
+        }
+        Ok(Features(there))
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(!self.program.is_empty(), "no program is named");
+        for feature in Feature::ALL {
+            let name = feature.as_str();
+            let first = (self.since.get(&feature))
+                .with_context(|| format!("the feature {name} is not stated"))?;
+            if let Some(first) = first {
+                version::parts(first).with_context(|| format!("the first version of {name}"))?;
+            }
+        }
+        // Every import and every restart loads a session.
+        let needed = Feature::SessionLoad;
+        ensure!(
+            self.first(needed).is_some(),
+            "{} must have a first version: EVY cannot run a runtime without it",
+            needed.as_str()
+        );
+        Ok(())
+    }
 }
 
 /// How both runtimes name a tool of an MCP server.
@@ -189,21 +262,10 @@ impl RuntimesContract {
                 self.streams.contains_key(&kind),
                 "no stream facts for {kind:?}"
             );
-            let stated = self.features.get(&kind);
-            for feature in Feature::ALL {
-                ensure!(
-                    stated.is_some_and(|stated| stated.contains_key(&feature)),
-                    "{kind:?} does not state the feature {}",
-                    feature.as_str()
-                );
-            }
-            // Every import and every restart loads a session. It is declared so that the
-            // handshake checks that the agent can.
-            ensure!(
-                self.features[&kind][&Feature::SessionLoad],
-                "{kind:?} must have the feature {}: EVY cannot run a runtime without it",
-                Feature::SessionLoad.as_str()
-            );
+            let features = self.features.get(&kind);
+            (features.with_context(|| format!("no features for {kind:?}"))?)
+                .validate()
+                .with_context(|| format!("the features of {kind:?}"))?;
         }
         placeholders(&self.mcp_tools.name, &["server"])?;
         ensure!(
@@ -252,41 +314,78 @@ pub struct BrowserChoice {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
+    /// Why the packaged file does not load once `edit` changed Pi's features.
+    fn refused(edit: impl FnOnce(&mut Value)) -> String {
+        let mut file: Value = serde_json::from_str(RUNTIMES_JSON).unwrap();
+        edit(&mut file["features"]["pi"]);
+        let loaded = RuntimesContract::deserialize(&file)
+            .map_err(anyhow::Error::from)
+            .and_then(|contract| contract.validate());
+        format!("{:#}", loaded.unwrap_err())
+    }
+
+    /// Hermes got `session_close` in 1.0.8, its last feature so far.
     #[test]
-    fn every_runtime_states_every_feature() {
-        let whole: serde_json::Value = serde_json::from_str(RUNTIMES_JSON).unwrap();
-        let validated = |json: &serde_json::Value| {
-            RuntimesContract::deserialize(json)
-                .map_err(anyhow::Error::from)
-                .and_then(|contract| contract.validate())
-        };
-        validated(&whole).unwrap();
+    fn a_feature_is_on_from_its_first_version() {
+        let close = Feature::SessionClose;
+        for (version, on) in [
+            ("0.9.0", false),
+            ("1.0.7", false),
+            ("1.0.8", true),
+            ("1.0.8-rc.1", true),
+            ("1.0.10", true),
+            ("2.0.0", true),
+        ] {
+            let features = RuntimeKind::Hermes.features_at(version).unwrap();
+            assert_eq!(features.has(close), on, "{version}");
+            assert!(features.has(Feature::SessionLoad), "{version}");
+        }
         for kind in RuntimeKind::ALL {
             for feature in Feature::ALL {
-                let mut silent = whole.clone();
-                let stated = silent["features"][kind.as_str()].as_object_mut().unwrap();
-                let stated = stated.remove(feature.as_str()).unwrap();
-                assert_eq!(kind.supports(feature), stated);
-                assert_eq!(kind.features().contains(&feature), stated);
-                let error = validated(&silent).unwrap_err().to_string();
-                assert!(error.contains(feature.as_str()), "{error}");
+                let Some(first) = kind.first_with(feature) else {
+                    continue;
+                };
+                assert!(kind.features_at(first).unwrap().has(feature), "{first}");
             }
+            assert_eq!(kind.features_at("0.0.1").unwrap(), Features::default());
+            assert!(kind.features_at("latest").is_err());
         }
     }
 
     #[test]
-    fn a_runtime_that_cannot_load_sessions_is_rejected() {
-        for kind in RuntimeKind::ALL {
-            let mut json: serde_json::Value = serde_json::from_str(RUNTIMES_JSON).unwrap();
-            json["features"][kind.as_str()]["session_load"] = false.into();
-            let contract = RuntimesContract::deserialize(&json).unwrap();
-            let error = contract.validate().unwrap_err().to_string();
-            assert!(
-                error.contains("must have the feature session_load"),
-                "{error}"
-            );
+    fn a_feature_no_release_has_is_off_at_any_version() {
+        let hermes = RuntimeKind::Hermes;
+        assert_eq!(hermes.first_with(Feature::Steering), None);
+        for version in ["0.0.1", "1.1.1", "999.0.0"] {
+            let features = hermes.features_at(version).unwrap();
+            assert!(!features.has(Feature::Steering), "{version}");
         }
+    }
+
+    #[test]
+    fn every_runtime_states_every_feature() {
+        for feature in Feature::ALL {
+            let name = feature.as_str();
+            let silent = refused(|features| {
+                features.as_object_mut().unwrap().remove(name).unwrap();
+            });
+            assert!(silent.contains(name), "{silent}");
+            let odd = refused(|features| features[name] = json!("latest"));
+            assert!(odd.contains(name) && odd.contains("latest"), "{odd}");
+        }
+        let unknown = refused(|features| features["flying"] = json!("1.0.0"));
+        assert!(unknown.contains("flying"), "{unknown}");
+        let unnamed = refused(|features| features["program"] = json!(""));
+        assert!(unnamed.contains("no program"), "{unnamed}");
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_load_sessions_is_rejected() {
+        let error = refused(|features| features["session_load"] = Value::Null);
+        assert!(error.contains("session_load must have"), "{error}");
     }
 }

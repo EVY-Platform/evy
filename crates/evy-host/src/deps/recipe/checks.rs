@@ -4,10 +4,10 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
+use evy_contracts::version;
 
 use super::{Installer, MinimumCheck, Plan, Values};
 use crate::deps::command;
-use crate::text::version_at_least;
 
 impl Installer {
     /// Runs `plan`'s `install_checks` on the install in `dir`.
@@ -48,7 +48,7 @@ impl Installer {
         let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         let at_least = values.fill(&check.at_least)?;
         ensure!(
-            version_at_least(&found, &at_least)?,
+            version::at_least(&found, &at_least)?,
             "{label}: {} is {found}, EVY needs at least {at_least}",
             check.what
         );

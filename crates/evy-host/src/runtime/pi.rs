@@ -31,6 +31,7 @@ use crate::fresh::now_ms;
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::{CommandMark, MarkPlace};
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::programs::{NODE, ToolPrograms};
@@ -72,9 +73,8 @@ struct Launch {
 static LAUNCH: LazyLock<PiLaunch> =
     LazyLock::new(|| embedded("config/runtimes/pi/launch.json", LAUNCH_JSON));
 
-/// What EVY uses of Pi over ACP is its `features` in `config/contracts/runtimes.json`. `session/load`
-/// finds any `*.jsonl` under `agent/sessions/` by the id in its
-/// header and replays history as message chunks.
+/// `session/load` finds any `*.jsonl` under `agent/sessions/` by the id in its header and replays
+/// history as message chunks.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -85,6 +85,7 @@ pub struct PiAdapter {
     lifecycle: PiLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
+    features: FoundFeatures,
     /// Installs the browser, not Pi.
     installer: Installer,
     tools: Option<ToolEndpoint>,
@@ -105,6 +106,7 @@ impl PiAdapter {
         let layout = config.layout();
         PiAdapter {
             programs: ToolPrograms::new(PI_ACP, config, host.clone()),
+            features: FoundFeatures::new(RuntimeKind::Pi),
             native: NativeLaunch::new(RuntimeKind::Pi, config, host.clone()),
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
@@ -401,12 +403,15 @@ impl RuntimeAdapter for PiAdapter {
             versions: (found.all().iter())
                 .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
                 .collect(),
+            features: self.features.get(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Pi install…");
-        self.programs.ensure(progress).await?;
+        self.features.forget();
+        let programs = self.programs.ensure(progress).await?;
+        self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Pi settings…");
         self.write_config(&groups, None)
@@ -429,6 +434,7 @@ impl RuntimeAdapter for PiAdapter {
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
         let programs = self.programs.for_start().await?;
+        let features = self.features.read(programs.get(PI_ACP)?)?;
         let groups = self.native.for_start(&self.installer).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let launch = self.launch_from(&programs, &hook, &groups)?;
@@ -451,10 +457,9 @@ impl RuntimeAdapter for PiAdapter {
             record: &self.record_path(),
             log: &log,
         };
-        let needs = self.kind().features();
         let ready = started
             .finish(
-                async { (agent.initialize(&needs).await).context("starting Pi") },
+                async { (agent.initialize(features).await).context("starting Pi") },
                 self.stop(),
             )
             .await;
@@ -497,7 +502,7 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
-        if self.kind().supports(Feature::SessionClose)
+        if self.features.get().has(Feature::SessionClose)
             && let Err(e) = conn.close_session(session_id).await
         {
             log.warn(

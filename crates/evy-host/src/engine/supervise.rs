@@ -7,8 +7,8 @@
 //!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
 //!   active turn and restart after each [`EngineSettings::restart_backoff`] delay in turn, then
 //!   [`Runtime::Failed`]. `RestartRuntime` resets the counter.
-//! - **Repair:** a runtime whose agent is not the build EVY needs ([`UnfitInstall`]) is reinstalled
-//!   once, then fails ([`Core::repair`]).
+//! - **Repair:** a runtime whose agent is not one EVY can use ([`UnfitInstall`]) is reinstalled once,
+//!   then fails ([`Core::repair`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -300,6 +300,9 @@ impl Core {
 
     fn describe_runtime(&mut self) {
         self.snap.runtime.description = Some(self.adapter(self.kind).describe());
+        self.snap.features = (RuntimeKind::ALL.into_iter())
+            .map(|kind| (kind, self.adapter(kind).describe().features))
+            .collect();
     }
 
     pub(super) fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
@@ -323,12 +326,9 @@ impl Core {
         if result.is_err() {
             self.forget_hook();
         }
-        let unfit = (result.as_ref().err())
-            .and_then(|e| e.downcast_ref::<UnfitInstall>())
-            .cloned();
-        let result = match unfit {
+        let result = match unfit_install(&result) {
             None => result,
-            Some(unfit) => match self.beyond_repair(&unfit) {
+            Some(unfit) => match self.beyond_repair(self.kind, &unfit) {
                 None => return self.repair(&unfit, why),
                 // Starting the same build again would not help.
                 Some(e) if why == StartReason::Supervised => return self.fail_start(&e),
@@ -359,10 +359,13 @@ impl Core {
         }
     }
 
-    /// Why the runtime, whose agent is `unfit`, is not reinstalled: it was, and has not run since, or
-    /// EVY did not install it. `None` when it can be.
-    fn beyond_repair(&self, unfit: &UnfitInstall) -> Option<anyhow::Error> {
-        let kind = self.kind;
+    /// Why `kind`, whose agent is `unfit`, is not reinstalled: it was, and has not run since, or EVY
+    /// did not install it. `None` when it can be.
+    pub(super) fn beyond_repair(
+        &self,
+        kind: RuntimeKind,
+        unfit: &UnfitInstall,
+    ) -> Option<anyhow::Error> {
         let why = || -> Result<Option<String>> {
             if self.reinstalled(kind)? {
                 let why = format!("{unfit}. EVY reinstalled {kind} and it still does not fit.");
@@ -384,18 +387,12 @@ impl Core {
 
     /// The program `kind`'s agent is, when EVY did not install it.
     fn owners_program(&self, kind: RuntimeKind) -> Result<Option<PathBuf>> {
-        let adapter = self.adapter(kind);
-        let install = PathBuf::from(adapter.describe().install);
-        let programs = adapter.programs();
-        let Some(agent) = programs.iter().find(|found| found.program == install) else {
-            // It is in EVY's own folder.
-            return Ok(None);
-        };
+        let agent = agent(&*self.adapter(kind)).context("the agent was not found")?;
         let saved = self.store.installed_program(&agent.tool)?;
         let evys = saved.is_some_and(|saved| {
-            saved.program == install && saved.source == Source::InstalledByEvy
+            saved.program == agent.program && saved.source == Source::InstalledByEvy
         });
-        Ok((!evys).then_some(install))
+        Ok((!evys).then_some(agent.program))
     }
 
     /// Reinstalls the runtime, whose agent is `unfit`, and starts it again, for `why`.
@@ -407,11 +404,14 @@ impl Core {
     }
 
     /// Whether EVY reinstalled `kind` because its agent did not fit, and it has not run since. A
-    /// program elsewhere, or an install of other pins, is another one.
+    /// program elsewhere, or of another version, is another one.
     fn reinstalled(&self, kind: RuntimeKind) -> Result<bool> {
         let saved = self.store.get_setting(&settings_keys::reinstalled(kind));
         let saved = saved.context("reading what EVY reinstalled")?;
-        Ok(saved.is_some_and(|install| install == self.adapter(kind).describe().install))
+        let agent = agent(&*self.adapter(kind));
+        Ok(saved
+            .zip(agent)
+            .is_some_and(|(saved, agent)| [begun(&agent), ended(&agent)].contains(&saved)))
     }
 
     /// The runtime runs, so its install fits. Stops the host if that cannot be saved: a later
@@ -624,6 +624,42 @@ fn preparing(kind: RuntimeKind) -> String {
     format!("preparing {kind}…")
 }
 
+/// The agent of a preparation or a start that failed because EVY cannot use it.
+pub(super) fn unfit_install<T>(result: &Result<T>) -> Option<UnfitInstall> {
+    let error = result.as_ref().err()?;
+    error.downcast_ref::<UnfitInstall>().cloned()
+}
+
+/// The program of `adapter` that speaks ACP, as it was last looked for.
+fn agent(adapter: &dyn RuntimeAdapter) -> Option<Resolved> {
+    let tool = adapter.kind().features_program();
+    (adapter.programs().into_iter()).find(|program| program.tool == tool)
+}
+
+/// What is saved of a reinstall of `agent` until it is known which version it brought.
+fn begun(agent: &Resolved) -> String {
+    agent.program.display().to_string()
+}
+
+/// What is saved of the reinstall that brought `agent`.
+fn ended(agent: &Resolved) -> String {
+    let version = agent.version.as_deref().unwrap_or_default();
+    format!("{} {version}", agent.program.display())
+}
+
+/// Saves which version a reinstall of `target` that began has brought, if it has.
+fn end_reinstall(target: &dyn RuntimeAdapter, store: &Store) -> Result<()> {
+    let key = settings_keys::reinstalled(target.kind());
+    if let Some(agent) = agent(target)
+        && store
+            .get_setting(&key)?
+            .is_some_and(|saved| saved == begun(&agent))
+    {
+        store.set_setting(&key, &ended(&agent))?;
+    }
+    Ok(())
+}
+
 /// Does what `preparation` says for `target`, in the operation `op`, and saves which programs it
 /// then has, also when it failed: one may have been installed before another failed.
 pub(super) async fn prepare(
@@ -637,10 +673,11 @@ pub(super) async fn prepare(
         Preparation::Skip => return Ok(()),
         Preparation::Ensure => {}
         Preparation::Reinstall => {
+            let agent = agent(target).context("the agent to reinstall was not found")?;
             target.condemn_install().await?;
             // Only once the install is marked: a host that dies in between reinstalls again.
             let key = settings_keys::reinstalled(target.kind());
-            store.set_setting(&key, &target.describe().install)?;
+            store.set_setting(&key, &begun(&agent))?;
         }
     }
     let progress_tasks = tasks.clone();
@@ -651,7 +688,8 @@ pub(super) async fn prepare(
     let saved = (target.programs().into_iter())
         .map(|program| store.remember_program(program))
         .collect::<Result<_>>()
-        .map(|programs| channel::tell(tasks, TaskMsg::Programs(programs)));
+        .map(|programs| channel::tell(tasks, TaskMsg::Programs(programs)))
+        .and_then(|()| end_reinstall(target, store));
     match (prepared, saved) {
         (Err(failed), Err(unsaved)) => Err(failed.context(format!("{unsaved:#}"))),
         (prepared, saved) => prepared.and(saved),

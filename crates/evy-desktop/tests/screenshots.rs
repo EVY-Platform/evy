@@ -7,6 +7,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -22,6 +23,7 @@ use evy_host::api::{
     HostSnapshot, MissedSchedule, ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus,
     PromptRefusal, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolStatus, ToolView,
 };
+use evy_host::deps::provider::Resolved;
 use evy_host::engine::EngineHandle;
 use evy_host::fresh::now_ms;
 use evy_host::host_rank::HostRankSample;
@@ -59,6 +61,8 @@ struct Fixture {
     peer_direct_addr: String,
     log_lines: LogLines,
     model: String,
+    /// The version found of each tool Pi runs from.
+    versions_found: BTreeMap<String, String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -348,6 +352,19 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
     s
 }
 
+fn programs_found() -> BTreeMap<String, Resolved> {
+    let found = |(tool, version): (&String, &String)| {
+        let program = Resolved {
+            tool: tool.clone(),
+            program: format!("/Users/me/.local/bin/{tool}").into(),
+            version: Some(version.clone()),
+            source: Source::InstalledByEvy,
+        };
+        (tool.clone(), program)
+    };
+    FX.versions_found.iter().map(found).collect()
+}
+
 fn rich_snapshot(store: &Store) -> HostSnapshot {
     let now = now_ms();
     let mut s = base_snapshot(store);
@@ -359,26 +376,30 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
         position: 1,
         eligible: 2,
     };
+    s.programs = programs_found();
+    let pi_acp = &s.programs[RuntimeKind::Pi.features_program()];
+    let command = pi_acp.program.display().to_string();
+    let features = (RuntimeKind::Pi)
+        .features_at(&FX.versions_found[&pi_acp.tool])
+        .unwrap();
+    s.features = [(RuntimeKind::Pi, features.clone())].into();
     s.runtime.description = Some(RuntimeDescription {
         kind: RuntimeKind::Pi,
-        install: "~/Library/Application Support/EVY/a/runtimes/installs/pi-4c1e9a7d20b35f68".into(),
-        command: "…/pi-4c1e9a7d20b35f68/node/bin/node …/pi-4c1e9a7d20b35f68/pi-acp/dist/index.js"
-            .into(),
+        install: command.clone(),
+        command,
         session_cwd: "~/Library/Application Support/EVY/a/runtimes/pi/workspace".into(),
-        versions: [("pi", "1.8.0"), ("pi-acp", "69377cb5")]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
+        versions: FX.versions_found.clone(),
+        features: features.clone(),
     });
     s.runtime.agent = Some(AgentInfo {
         name: "pi-acp".into(),
-        version: "0.4.2".into(),
+        version: FX.versions_found["pi-acp"].clone(),
         protocol_version: 1,
         capabilities:
             r#"{"loadSession":true,"sessionCapabilities":{"close":{},"delete":{},"list":{}}}"#
                 .parse()
                 .expect("valid JSON"),
-        advertised: RuntimeKind::Pi.features(),
+        advertised: features.iter().collect(),
     });
     s.runtime.session_id = Some("evy-0193b6f1-02aa-7c3d-8e4f-a1b2c3d4e5f6".into());
     s.runtime.context_used = Some(3_412);
@@ -549,7 +570,7 @@ fn log_lines(scene: &Scene) {
         (
             LogLevel::Info,
             "acp",
-            "initialize: pi-acp 0.4.2, protocol 1 (312 ms)",
+            "initialize: pi-acp 0.0.36, protocol 1 (312 ms)",
         ),
         (LogLevel::Info, "engine", "runtime pi ready"),
         (LogLevel::Info, "sync", &FX.log_lines.peer_connected),

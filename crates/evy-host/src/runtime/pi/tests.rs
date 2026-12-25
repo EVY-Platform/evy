@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use evy_contracts::fill;
-use evy_contracts::runtime_names::{Feature, ToolGroup};
+use evy_contracts::runtime_names::{Feature, Features, ToolGroup};
 use evy_test_support::environment;
 use serde::Deserialize;
 
@@ -519,17 +519,35 @@ async fn a_failed_handshake_leaves_nothing_running() {
     assert!(!a.record_path().exists());
 }
 
-/// A pi-acp without steering. It stays until the engine condemns it, which leaves Pi and Node.js.
+/// The agent says that it has no steering, but its version has it.
 #[tokio::test]
-async fn a_bridge_without_steering_is_unfit_and_can_be_condemned() {
+async fn a_start_uses_what_the_version_of_pi_acp_has() {
     let tmp = tempfile::tempdir().unwrap();
     let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    assert_eq!(a.describe().features, Features::default());
+    let (result, _group, _) = started(&a).await;
+    let info = result.unwrap().info;
+    assert!(!info.advertised.contains(&Feature::Steering));
+    let all: Features = Feature::ALL.into_iter().collect();
+    assert_eq!(a.describe().features, all);
+    a.stop().await.unwrap();
+}
+
+/// Nothing is started. It stays until the engine condemns it, which leaves Pi and Node.js.
+#[tokio::test]
+async fn a_pi_acp_too_old_to_load_sessions_is_unfit_and_can_be_condemned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = launching_fake(tmp.path(), &FX.launch.bare_program);
+    fake_home::put_pi_acp_version(a.programs.home(), "0.0.8");
     let there = |place: &str| a.programs.home().join(place).exists();
-    let (result, group, _) = started(&a).await;
-    let error = result.expect_err("the start fails");
-    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
-    assert_eq!(unfit.why, Unfit::Lacks(Feature::Steering));
-    assert!(!group_alive(group.0));
+    let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    for error in [prepared, start.unwrap_err()] {
+        let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+        assert!(matches!(unfit.why, Unfit::TooOld(_)), "{unfit}");
+    }
+    assert!(a.group.lock().unwrap().is_none());
+    assert_eq!(a.describe().features, Features::default());
     assert!(there(&HOME.pi_acp));
     a.condemn_install().await.unwrap();
     assert!(!there(&HOME.pi_acp));

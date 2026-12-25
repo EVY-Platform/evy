@@ -17,6 +17,7 @@ pub mod record;
 pub mod runtime_names;
 pub mod schedule;
 pub mod utc;
+pub mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

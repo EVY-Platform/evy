@@ -58,13 +58,13 @@ fn log_refusal(log: &LogSink, session_id: &str, reason: &str) {
 }
 
 impl AcpConnection {
-    /// Fails unless EVY uses `feature` of this connection's agent. The caller asks
-    /// `RuntimeKind::supports` first, so a failure is a mistake in EVY.
+    /// Fails unless the version of this connection's agent has `feature`. The caller asks the
+    /// runtime's features first, so a failure is a mistake in EVY.
     pub(super) fn require(&self, feature: Feature) -> anyhow::Result<()> {
         let name = feature.as_str();
         ensure!(
-            self.features.contains(&feature),
-            "EVY does not use {name} of this runtime"
+            self.features.has(feature),
+            "this version of the runtime has no {name}"
         );
         Ok(())
     }
@@ -74,7 +74,7 @@ impl AcpConnection {
     ///
     /// The stream of that prompt then has one [`TurnEvent::Steered`]. One message at a time: another
     /// meanwhile is [`Steered::Refused`]. `false`, sending nothing, when no prompt runs there, it is
-    /// being cancelled, or the connection did not need [`Feature::Steering`], which is logged.
+    /// being cancelled, or the agent has no [`Feature::Steering`], which is logged.
     pub fn steer(&self, session_id: &str, text: &str) -> bool {
         if let Err(e) = self.require(Feature::Steering) {
             self.log.error(Component::Acp, format!("{e:#}"));

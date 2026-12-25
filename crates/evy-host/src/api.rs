@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use evy_contracts::APP_VERSION;
 use evy_contracts::installs::Source;
 use evy_contracts::record::{SteeringMessage, ToolActivity};
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_contracts::schedule::Occurrence;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -498,6 +498,8 @@ pub struct HostSnapshot {
     pub classifier: ClassifierStatus,
     /// The programs outside EVY's own folder that the runtimes prepared so far run from, by tool.
     pub programs: BTreeMap<String, Resolved>,
+    /// What the version found of each runtime has. Empty until the runtime was prepared.
+    pub features: BTreeMap<RuntimeKind, Features>,
 }
 
 /// The local permission classifier, which can add a check to any native step and never remove
@@ -541,7 +543,13 @@ impl HostSnapshot {
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),
             programs: BTreeMap::new(),
+            features: BTreeMap::new(),
         }
+    }
+
+    /// Whether EVY uses `feature` of `runtime`, as its version was last found.
+    pub fn has(&self, runtime: RuntimeKind, feature: Feature) -> bool {
+        (self.features.get(&runtime)).is_some_and(|features| features.has(feature))
     }
 
     /// The tool that fills each purpose on this host. Mine to choose is the agent runtime, so its

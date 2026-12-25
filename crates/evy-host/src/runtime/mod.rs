@@ -11,6 +11,7 @@ pub mod endpoints;
 pub mod fake;
 #[cfg(test)]
 mod fake_home;
+mod features;
 pub mod hermes;
 pub mod marks;
 pub mod native_tools;
@@ -27,7 +28,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::record::{ToolActivity, TurnBody, said};
-use evy_contracts::runtime_names::{RUNTIMES, RuntimeKind, StreamFacts};
+use evy_contracts::runtime_names::{Features, RUNTIMES, RuntimeKind, StreamFacts};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
@@ -123,6 +124,8 @@ pub struct RuntimeDescription {
     pub session_cwd: String,
     /// The version of each part found, e.g. `{"pi": "1.11.0", "pi-acp": "0.0.36"}`.
     pub versions: BTreeMap<String, String>,
+    /// What EVY uses of the runtime: what the version found has (empty until one was found).
+    pub features: Features,
 }
 
 #[derive(Debug)]
@@ -154,8 +157,8 @@ pub trait RuntimeAdapter: Send + Sync {
     /// it prepares a switch, and before it starts the model, which is given the same settings.
     fn check_settings(&self) -> Result<()>;
 
-    /// Install the runtime if missing and write config files. Safe while another runtime is
-    /// serving.
+    /// Install the runtime if missing, work out which features its version has and write config
+    /// files. Safe while another runtime is serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
     /// The programs outside EVY's own folder that the runtime runs from, as they were last looked for,
@@ -163,7 +166,7 @@ pub trait RuntimeAdapter: Send + Sync {
     fn programs(&self) -> Vec<Resolved>;
 
     /// Marks the install for a rebuild, which the next [`RuntimeAdapter::prepare`] does. For an
-    /// agent that `start` found to be no build EVY can use
+    /// agent that `prepare` or `start` found to be none EVY can use
     /// ([`UnfitInstall`](crate::acp::UnfitInstall)), and only for one that EVY installed.
     async fn condemn_install(&self) -> Result<()>;
 

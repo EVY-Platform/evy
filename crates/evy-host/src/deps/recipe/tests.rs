@@ -19,7 +19,7 @@ use evy_test_support::timing::TIMING;
 use evy_test_support::waits;
 
 use super::*;
-use crate::text::version_at_least;
+use evy_contracts::version;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,7 +564,7 @@ async fn two_hosts_installing_at_once_build_once() {
 fn versions_compare_part_by_part() {
     for case in &F.versions {
         assert_eq!(
-            version_at_least(&case.found, &case.minimum).unwrap(),
+            version::at_least(&case.found, &case.minimum).unwrap(),
             case.ok,
             "{} >= {}",
             case.found,

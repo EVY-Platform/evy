@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
 use evy_contracts::os::{Os, PerOs};
+use evy_contracts::version;
 use serde::Deserialize;
 
 use super::latest::Latest;
-use crate::text::version_parts;
 
 /// The scripts a step may write.
 pub(super) const SCRIPTS: [(&str, &str); 1] = [(
@@ -147,7 +147,7 @@ impl SystemSpec {
     pub(crate) fn parse(text: &str) -> Result<SystemSpec> {
         let spec: SystemSpec = serde_json::from_str(text)?;
         if let Some(minimum) = &spec.minimum {
-            version_parts(minimum).context("the minimum")?;
+            version::parts(minimum).context("the minimum")?;
         }
         for os in Os::ALL {
             let Steps { lookup, steps } = spec.systems.get(os);

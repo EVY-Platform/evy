@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use evy_contracts::runtime_names::Feature;
 use evy_contracts::{ACP, RPC};
 use serde_json::Value;
 
@@ -61,20 +60,20 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// The installed agent is not the build EVY needs, so only another install can help.
+/// The installed agent is not one EVY can use, so only another install can help.
 #[derive(Clone, Debug)]
 pub struct UnfitInstall {
-    /// The agent, as it names itself.
+    /// The agent, as it names itself, or its tool in `config/dependencies.json` when it never ran.
     pub agent: String,
     pub why: Unfit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unfit {
     /// It speaks this version of the protocol and not EVY's.
     Protocol(u32),
-    /// It does not advertise a feature EVY needs of its runtime.
-    Lacks(Feature),
+    /// Its version lacks a feature that EVY runs no runtime without: the whole sentence to say.
+    TooOld(String),
 }
 
 impl fmt::Display for UnfitInstall {
@@ -86,11 +85,7 @@ impl fmt::Display for UnfitInstall {
                 "{agent} speaks ACP protocol version {version}, EVY needs {}",
                 ACP.protocol_version
             ),
-            Unfit::Lacks(feature) => write!(
-                f,
-                "{agent} did not advertise {}, which EVY requires",
-                feature.as_str()
-            ),
+            Unfit::TooOld(sentence) => f.write_str(sentence),
         }
     }
 }

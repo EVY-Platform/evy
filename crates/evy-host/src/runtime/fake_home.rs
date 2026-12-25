@@ -84,7 +84,11 @@ pub(super) fn put_pi(home: &Path, adapter: &str) {
     put_node(home);
     put(home, &HOME.pi, &printing(&HOME.versions["pi"]));
     put(home, &HOME.pi_acp, adapter);
-    let package = serde_json::json!({ "version": HOME.versions["pi-acp"] });
+    put_pi_acp_version(home, &HOME.versions["pi-acp"]);
+}
+
+pub(super) fn put_pi_acp_version(home: &Path, version: &str) {
+    let package = serde_json::json!({ "version": version });
     write_atomic(
         &home.join(&HOME.pi_acp_package),
         package.to_string().as_bytes(),

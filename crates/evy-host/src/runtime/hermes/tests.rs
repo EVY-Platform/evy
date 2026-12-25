@@ -747,31 +747,74 @@ async fn acp_starts_once_while_the_gateway_becomes_ready() {
     }
 }
 
-/// The gateway is stopped with the start that failed. Hermes' folder may hold the owner's own
-/// profile, so what the engine condemns stays there too, for its installer to update.
-#[tokio::test]
-async fn an_acp_that_cannot_load_sessions_is_unfit_and_can_be_condemned() {
+/// Puts a Hermes of `version` whose gateway takes clients in the home of `a`.
+fn put_running(a: &HermesAdapter, version: &str) {
     let bin = &FX.fake_bin;
-    let tmp = tempfile::tempdir().unwrap();
+    let ready = [("ticket", bin.ticket.as_str()), ("ready", &bin.acp_started)];
+    let runs = format!("{}{}{}", bin.gateway, fill(&bin.attach, &ready), bin.acp);
+    seeded(a, "", "");
+    fake_home::put_hermes(a.programs.home(), version, &HOME.hermes_commits, &runs);
+}
+
+#[tokio::test]
+async fn an_older_hermes_runs_without_session_close() {
     let packaged = crate::config::Settings::defaults().hermes().ready_timeout;
-    let a = quick(tmp.path(), packaged);
-    let attach = fill(
-        &bin.attach,
-        &[("ticket", &bin.ticket), ("ready", &bin.never)],
+    for (version, closes) in [("1.0.7", false), ("1.0.8", true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = quick(tmp.path(), packaged);
+        put_running(&a, version);
+        a.prepare(&ProgressSink::discard()).await.unwrap();
+        let features = a.describe().features;
+        assert_eq!(features.has(Feature::SessionClose), closes, "{version}");
+        assert!(!features.has(Feature::Steering), "{version}");
+        let (result, group, _) = started(&a).await;
+        let runtime = result.unwrap();
+        let closed = runtime.conn.close_session("s").await;
+        assert_eq!(closed.is_ok(), closes, "{version}: {closed:?}");
+        drop(runtime);
+        a.stop().await.unwrap();
+        assert_nothing_left(&a, group).await;
+    }
+}
+
+/// Nothing is started, and no dependencies are installed for it.
+#[tokio::test]
+async fn a_copy_too_old_to_load_sessions_fails_and_names_its_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = hosted(tmp.path(), crate::config::Settings::defaults());
+    seeded(&a, "", "");
+    fake_home::put_hermes(a.programs.home(), "0.8.9", &HOME.hermes_commits, "");
+    let program = a.programs.home().join(&HOME.hermes);
+    let says = format!(
+        "Hermes at {} is version 0.8.9, and EVY needs 0.9.0 or later",
+        program.display()
     );
-    let acp = bin.acp.replace("loadSession", "other");
-    seeded(&a, &format!("{}{attach}{acp}", bin.gateway), "");
-    let (result, group, _) = started(&a).await;
-    let error = result.expect_err("the start fails");
-    let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
-    assert_eq!(unfit.why, Unfit::Lacks(Feature::SessionLoad));
-    assert_nothing_left(&a, group).await;
+    let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
+    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    for error in [prepared, start.unwrap_err()] {
+        assert_eq!(error.to_string(), says);
+        let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
+        assert_eq!(unfit.why, Unfit::TooOld(says.clone()));
+    }
+    assert_eq!(pm_calls(&a), [""; 0]);
+    assert!(a.gateway.lock().await.is_none());
+}
+
+/// Hermes' folder may hold the owner's own profile, so what the engine condemns stays there, for its
+/// installer to update.
+#[tokio::test]
+async fn a_condemned_hermes_stays_and_counts_as_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = crate::config::Settings::defaults;
+    let a = hosted(tmp.path(), settings());
+    seeded(&a, "", "");
+    a.prepare(&ProgressSink::discard()).await.unwrap();
     a.condemn_install().await.unwrap();
     let home = a.programs.home();
     for place in [&HOME.hermes, &HOME.hermes_python, &HOME.node] {
         assert!(home.join(place).exists(), "{place}");
     }
-    let next = quick(tmp.path(), packaged);
+    let next = hosted(tmp.path(), settings());
     let missing = next.programs.for_start().await.unwrap_err();
     assert!(
         missing.to_string().contains("not installed yet"),

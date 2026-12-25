@@ -2,6 +2,7 @@
   "installing": "installing {tool}: {step}",
   "named": "{variable} names {program}, which EVY cannot use",
   "missing": "{tool} is not installed yet",
+  "too_old": "{tool} at {program} is version {version}, and EVY needs {needed} or later",
   "owners": "{unfit}. EVY did not install {program}, so it does not replace it. Update it, or remove it so that EVY can install its own",
   "failed": "{tool} could not be installed: {reason}. {next}",
   "retried": "EVY can try again in {minutes}.",

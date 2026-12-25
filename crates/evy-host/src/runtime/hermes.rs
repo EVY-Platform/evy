@@ -41,6 +41,7 @@ use crate::disk::{path_text, write_atomic, write_atomic_private};
 use crate::log::LogSink;
 use crate::runtime::browser::{FirstStep, LaunchGroups, NativeLaunch};
 use crate::runtime::endpoints::{HookEndpoint, ToolEndpoint};
+use crate::runtime::features::FoundFeatures;
 use crate::runtime::marks::CommandMark;
 use crate::runtime::process::{self, LaunchSpec, StartedGroup};
 use crate::runtime::programs::ToolPrograms;
@@ -107,7 +108,6 @@ struct Gateway {
     group: u32,
 }
 
-/// What EVY uses of Hermes over ACP is its `features` in `config/contracts/runtimes.json`.
 #[expect(
     missing_debug_implementations,
     reason = "holds the tool endpoint's bearer token, which must not be printed"
@@ -118,6 +118,7 @@ pub struct HermesAdapter {
     lifecycle: HermesLifecycle,
     acp: AcpSettings,
     programs: ToolPrograms,
+    features: FoundFeatures,
     /// Installs the browser, not Hermes.
     installer: Installer,
     tools: Option<ToolEndpoint>,
@@ -138,6 +139,7 @@ impl HermesAdapter {
         let layout = config.layout();
         HermesAdapter {
             programs: ToolPrograms::new(HERMES, config, host.clone()),
+            features: FoundFeatures::new(RuntimeKind::Hermes),
             native: NativeLaunch::new(RuntimeKind::Hermes, config, host.clone()),
             installer: Installer::new(layout.installs_dir(), &config.settings, host),
             layout,
@@ -332,7 +334,7 @@ impl HermesAdapter {
         let mut command = spec.command();
         command.process_group(i32::try_from(group).context("a process group out of range")?);
         let (conn, info) =
-            AcpConnection::spawn(command, log.clone(), &self.acp, &self.kind().features()).await?;
+            AcpConnection::spawn(command, log.clone(), &self.acp, self.features.get()).await?;
         match conn.list_sessions().await {
             Ok(_) => Ok((conn, info)),
             Err(e) => {
@@ -570,12 +572,15 @@ impl RuntimeAdapter for HermesAdapter {
             versions: (found.all().iter())
                 .filter_map(|found| Some((found.tool.clone(), found.version.clone()?)))
                 .collect(),
+            features: self.features.get(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking the Hermes install…");
+        self.features.forget();
         let programs = self.programs.ensure(progress).await?;
+        self.features.read(programs.get(HERMES)?)?;
         self.ensure_dependencies(&programs, progress).await?;
         let groups = self.native.ensure(&self.installer, progress).await?;
         progress.report("writing Hermes config…");
@@ -600,6 +605,7 @@ impl RuntimeAdapter for HermesAdapter {
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
         let programs = self.programs.for_start().await?;
+        self.features.read(programs.get(HERMES)?)?;
         let groups = self.native.for_start(&self.installer).await?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and restores EVY's copy of the plugin.

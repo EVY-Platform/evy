@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use evy_contracts::fill;
 use evy_contracts::installs::Source;
 use evy_contracts::os::Os;
+use evy_contracts::version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
@@ -26,7 +27,6 @@ use super::recipe::{HostEnvironment, remove_path};
 use super::{command, download};
 use crate::config::{HostConfig, InstallSettings, create_private_dir};
 use crate::disk::{blocking, path_text, remove_if_present, write_atomic, write_atomic_executable};
-use crate::text::{version_at_least, version_parts};
 pub(crate) use spec::SystemSpec;
 use spec::{Action, Admin, Evidence, Reinstall, Steps, packaged_script};
 
@@ -263,11 +263,11 @@ impl SystemTool {
             Evidence::Package { path } => package_version(program, path)?,
         };
         // One number alone may be anything.
-        let dotted = version_parts(&version).is_ok_and(|parts| parts.len() > 1);
+        let dotted = version::parts(&version).is_ok_and(|parts| parts.len() > 1);
         ensure!(dotted, "{version:?} is not a version");
         if let Some(minimum) = &self.spec.minimum {
             ensure!(
-                version_at_least(&version, minimum)?,
+                version::at_least(&version, minimum)?,
                 "it is version {version}, and EVY needs {minimum} or newer"
             );
         }

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use evy_contracts::installs::Source;
 use evy_contracts::record::short_id;
-use evy_contracts::runtime_names::Feature;
+use evy_contracts::runtime_names::{Feature, Features, RuntimeKind};
 use evy_host::api::{
     Command, Commands, HostSnapshot, ModelState, PeerPathKind, PeerState, PurposeView,
     RuntimeState, ScheduleRank, SwitchStep,
@@ -280,7 +280,6 @@ impl DebugPanel {
         let mut rows = vec![
             kv(ui, "kind", r.kind.display_name()),
             kv_colored(ui, "state", state, color),
-            kv(ui, "features", feature_names(&r.kind.features())),
         ];
         match &r.description {
             Some(d) => {
@@ -295,8 +294,8 @@ impl DebugPanel {
             Some(a) => {
                 rows.push(kv(ui, "agent", format!("{} {}", a.name, a.version)));
                 rows.push(kv(ui, "protocol", format!("v{}", a.protocol_version)));
-                let unused = feature_names(&a.unused(&r.kind.features()));
-                rows.push(kv(ui, "advertised, not used", unused));
+                let advertised = feature_names(a.advertised.iter().copied());
+                rows.push(kv(ui, "advertised", advertised));
                 // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
                 rows.push(kv_mono(ui, "capabilities", format!("{:#}", a.capabilities)));
             }
@@ -340,10 +339,10 @@ impl DebugPanel {
             .into_any_element()
     }
 
-    /// Each purpose with its tool.
+    /// Each purpose with its tool, and what the version found of each runtime has.
     fn tools_section(&self) -> gpui::Div {
         let ui = self.settings;
-        let rows = match self.snapshot.purposes() {
+        let mut rows: Vec<_> = match self.snapshot.purposes() {
             Ok(purposes) => (purposes.into_iter())
                 .map(|p| kv(ui, p.purpose.replace('_', " "), tool_line(&p)))
                 .collect(),
@@ -354,6 +353,11 @@ impl DebugPanel {
                 ui.theme.palette.red,
             )],
         };
+        rows.extend(RuntimeKind::ALL.map(|kind| {
+            let features = self.snapshot.features.get(&kind).into_iter();
+            let names = feature_names(features.flat_map(Features::iter));
+            kv(ui, format!("{kind} features"), names)
+        }));
         section(ui, "Tools", rows)
     }
 
@@ -743,8 +747,8 @@ fn or_dash(s: &str) -> String {
     }
 }
 
-fn feature_names(features: &[Feature]) -> String {
-    let names: Vec<&str> = features.iter().map(|feature| feature.as_str()).collect();
+fn feature_names(features: impl Iterator<Item = Feature>) -> String {
+    let names: Vec<&str> = features.map(Feature::as_str).collect();
     or_dash(&names.join(", "))
 }
 
