@@ -65,9 +65,10 @@
     "touch \"$HOME/.hermes/hermes-agent/added\" \"$HOME/.local/bin/hermes-acp\"",
     "printf '#!/bin/sh\\n{runs}\\n' > \"$HOME/.local/bin/hermes\""
   ],
+  "homebrew": { "macos": "opt/homebrew", "linux": "home/linuxbrew/.linuxbrew" },
   "brew": [
     "echo \"brew $* keeps=$HOMEBREW_NO_INSTALL_CLEANUP\" >> \"$HOME/calls\"",
-    "cd \"$HOME/opt/homebrew/bin\" || exit 1",
+    "cd \"$HOME/{prefix}/bin\" || exit 1",
     "case \"$1\" in",
     "upgrade)",
     "  mkdir -p ../Cellar/node/26.15.1_1/bin",

@@ -282,14 +282,15 @@ async fn a_copy_evy_cannot_update_is_left_alone_with_the_reason() {
     refused(&computer, "hermes", link.clone()).await;
 
     // A formula of another line is not the one EVY upgrades.
-    computer.put("opt/homebrew/bin/brew", "exit 1");
-    let cellar = "opt/homebrew/Cellar/node@24/24.24.0/bin";
+    let homebrew = computer.homebrew();
+    computer.put(&format!("{homebrew}/bin/brew"), "exit 1");
+    let cellar = format!("{homebrew}/Cellar/node@24/24.24.0/bin");
     computer.put(&format!("{cellar}/npm"), "");
     let node = computer.put(&format!("{cellar}/node"), "echo v24.24.0");
-    symlink(&node, computer.path("opt/homebrew/bin/node")).unwrap();
-    let npm = node.with_file_name("npm");
-    symlink(npm, computer.path("opt/homebrew/bin/npm")).unwrap();
-    refused(&computer, "node", computer.path("opt/homebrew/bin/node")).await;
+    let bin = computer.path(&format!("{homebrew}/bin"));
+    symlink(&node, bin.join("node")).unwrap();
+    symlink(node.with_file_name("npm"), bin.join("npm")).unwrap();
+    refused(&computer, "node", bin.join("node")).await;
 
     put_hermes(&computer, OLD_HERMES);
     computer.set("EVY_HERMES", &link);
@@ -300,15 +301,17 @@ async fn a_copy_evy_cannot_update_is_left_alone_with_the_reason() {
 
 /// Node.js 26.9.0 from a Homebrew whose next one runs `runs`.
 fn put_brew(computer: &Computer, runs: &str) -> PathBuf {
-    let keg = "opt/homebrew/Cellar/node/26.9.0";
-    std::fs::create_dir_all(computer.path("opt/homebrew/bin")).unwrap();
+    let homebrew = computer.homebrew();
+    let keg = format!("{homebrew}/Cellar/node/26.9.0");
+    let bin = computer.path(&format!("{homebrew}/bin"));
+    std::fs::create_dir_all(&bin).unwrap();
     for (name, script) in [("node", "echo v26.9.0"), ("npm", "")] {
         let program = computer.put(&format!("{keg}/bin/{name}"), script);
-        symlink(program, computer.path(&format!("opt/homebrew/bin/{name}"))).unwrap();
+        symlink(program, bin.join(name)).unwrap();
     }
-    let brew = with(&FX.brew, "runs", runs);
-    computer.put("opt/homebrew/bin/brew", &brew);
-    computer.path("opt/homebrew/bin/node")
+    let brew = fill(&lines(&FX.brew), &[("prefix", homebrew), ("runs", runs)]);
+    computer.put(&format!("{homebrew}/bin/brew"), &brew);
+    bin.join("node")
 }
 
 #[tokio::test]
@@ -335,7 +338,7 @@ async fn a_homebrew_upgrade_that_does_not_work_goes_back_to_the_earlier_version(
     let failed = update(&computer, "node").await.unwrap_err();
     assert!(matches!(failed.after, AfterFailure::WentBack), "{failed:?}");
     assert_eq!(located(&computer, "node").await, before);
-    let cellar = computer.path("opt/homebrew/Cellar/node");
+    let cellar = computer.path(&format!("{}/Cellar/node", computer.homebrew()));
     assert_eq!(std::fs::read_dir(cellar).unwrap().count(), 1);
     let back = [
         "brew unlink node keeps=1",

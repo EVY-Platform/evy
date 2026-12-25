@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Redirect, Response};
-use evy_contracts::os::Os;
+use evy_contracts::os::{Os, PerOs};
 use rustix::process::Pid;
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,7 +47,9 @@ pub(super) struct Fixture {
     pub(super) pi_updater: Vec<String>,
     /// Leaves a Hermes that runs `{runs}`.
     pub(super) hermes_updater: Vec<String>,
-    /// Homebrew, whose new Node.js runs `{runs}`.
+    /// Where Homebrew installs itself.
+    homebrew: PerOs<String>,
+    /// The Homebrew in `{prefix}`, whose new Node.js runs `{runs}`.
     pub(super) brew: Vec<String>,
     /// Writes its process id, and ends once a line is written to `go`.
     pub(super) waiting_installer: Vec<String>,
@@ -226,6 +228,11 @@ impl Computer {
 
     pub(super) fn path(&self, below: &str) -> PathBuf {
         self.folder.path().join(below)
+    }
+
+    /// The folder of this computer's Homebrew, below its root.
+    pub(super) fn homebrew(&self) -> &'static str {
+        FX.homebrew.get(self.os)
     }
 
     /// The program `path`, which runs `script`.
