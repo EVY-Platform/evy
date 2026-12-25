@@ -68,8 +68,12 @@ pub mod settings_keys {
 
 /// Reads what a row holds as JSON. One that does not read is a failure of the database.
 fn stored<T: DeserializeOwned>(json: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(json)
-        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e)))
+    serde_json::from_str(json).map_err(|e| unreadable(e.into()))
+}
+
+/// A row holds something EVY never writes: that is a failure of the database.
+fn unreadable(error: anyhow::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, error.into())
 }
 
 /// Whether `error` came from the database, and not from something the store refuses to do.
@@ -517,7 +521,7 @@ impl Store {
                 id,
                 origin,
                 seq: seq as u64,
-                kind: kind.parse()?,
+                kind: kind.parse().map_err(unreadable)?,
                 body: stored(&body)?,
             });
         }
@@ -768,4 +772,27 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sync reads these rows for another computer. One it cannot read must stop EVY, not end every
+    /// session with that computer.
+    #[test]
+    fn a_record_of_a_kind_evy_never_writes_is_a_failure_of_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evy.db");
+        let store =
+            Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
+        let written = Connection::open(&path).unwrap().execute(
+            "INSERT INTO records(id, origin, seq, kind, body) VALUES ('r', 'o', 1, 'letter', '{}')",
+            [],
+        );
+        assert_eq!(written.unwrap(), 1);
+        let error = store.records_after("o", 0, 1).unwrap_err();
+        assert!(database_failed(&error), "{error:#}");
+        assert!(!record_refused(&error), "{error:#}");
+    }
 }
