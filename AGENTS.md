@@ -2,7 +2,7 @@
 
 A personal assistant on the owner's computers. `crates/evy-host` is the headless host, `crates/evy-desktop`
 its GPUI app and `crates/evy-contracts` the plain data of both. The host drives the Pi and Hermes agents
-through thin hooks in `runtimes/`. Settings and contracts are in `config/`; `README.md` has the rest.
+through thin hooks in `runtimes/`. Settings and contracts are in `config/`; `README.md` says how to run it and `docs/dev_notes.md` has the rest.
 
 ## Standing rules
 
