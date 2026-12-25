@@ -72,7 +72,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use evy_contracts::record::{Record, short_id};
 use evy_contracts::runtime_names::RuntimeKind;
 use futures::FutureExt as _;
@@ -417,7 +417,9 @@ impl Core {
             }
         }
 
-        self.refresh_grants();
+        if !self.refresh_grants() {
+            return;
+        }
         self.start_classifier(&classifier);
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
@@ -752,20 +754,13 @@ impl Core {
         if std::mem::take(&mut self.store_changed) {
             self.emit(Event::StoreChanged);
         }
-        // The last values stay shown when the store cannot be read.
-        match self.store.counts() {
+        match self.store.counts().context("counting the saved chats") {
             Ok(counts) => self.snap.counts = counts,
-            Err(e) => (self.log).warn(
-                Component::Engine,
-                format!("counting the saved chats: {e:#}"),
-            ),
+            Err(e) => self.store_failed(StoreName::Chat, &e),
         }
-        match self.store.cursors() {
+        match self.store.cursors().context("reading the sync cursors") {
             Ok(cursors) => self.snap.cursors = cursors,
-            Err(e) => (self.log).warn(
-                Component::Engine,
-                format!("reading the sync cursors: {e:#}"),
-            ),
+            Err(e) => self.store_failed(StoreName::Chat, &e),
         }
         if let Some(rx) = &mut self.peers_rx {
             self.snap.peers.clone_from(&rx.borrow_and_update());

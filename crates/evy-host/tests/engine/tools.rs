@@ -8,6 +8,7 @@ use evy_host::deps::fake::{FakeFailure, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
+use super::start::store_file;
 use super::*;
 
 const OLD: &str = "1.0.0";
@@ -450,6 +451,22 @@ async fn a_version_that_cannot_be_looked_up_is_shown_until_it_can() {
     assert_eq!(view(&snap, "node").failure, None);
     assert_eq!(view(&snap, "node").update, UpdateState::UpToDate);
     host.shutdown().await;
+}
+
+/// What a check learned, and where an updated tool is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_known_of_the_tools_that_cannot_be_saved_stops_evy() {
+    for table in ["tool_updates", "installed_programs"] {
+        let computer = Computer::new();
+        computer.tool("node").publish(NEW);
+        let mut host = computer.start().await;
+        let db = store_file(&computer.host, StartPart::ChatStore);
+        let _fault = WriteFault::on(&db, table, &[Write::Insert]);
+        host.first_check();
+        let failure = host.failure().await;
+        assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+        assert_eq!(failure.path, Some(db));
+    }
 }
 
 /// Whether or not the preparation succeeded: it may install one program before another fails.

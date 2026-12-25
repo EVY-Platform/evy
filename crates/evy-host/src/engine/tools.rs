@@ -16,7 +16,7 @@ use evy_contracts::installs::{ToolAction, UpdateState};
 
 use super::tools_state::{Answer, Change, Job, Running, ToolMsg, Uses};
 use super::{AfterStop, Core, Preparation, Runtime, StartReason, TaskMsg};
-use crate::api::ModelState;
+use crate::api::{ModelState, StoreName};
 use crate::channel;
 use crate::config::Component;
 use crate::deps::installs::MESSAGES;
@@ -338,11 +338,11 @@ impl Core {
         self.tools.found(looked);
     }
 
-    /// What `save` returned. A failure is logged: the next look or check saves it again.
+    /// What `save` returned. A failure stops EVY.
     fn save_tools<T>(&self, save: impl FnOnce(&Core) -> Result<T>) -> Option<T> {
         let saved = save(self).context("saving what is known of the tools");
         saved
-            .inspect_err(|e| self.log.error(Component::Engine, format!("{e:#}")))
+            .inspect_err(|e| self.store_failed(StoreName::Chat, e))
             .ok()
     }
 

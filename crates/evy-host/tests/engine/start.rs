@@ -201,6 +201,22 @@ async fn settings_that_do_not_resolve_create_nothing() {
     assert!(!fixture.dir.exists());
 }
 
+/// The numbers the app shows are read from the chat store after each change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn counts_that_cannot_be_read_stop_evy() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let path = store_file(&fixture, StartPart::ChatStore);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE runtime_sessions").unwrap();
+    host.send(Command::AddPeer(key_id(
+        &fixture.dir.with_file_name(&FX.layout.peers[0]),
+    )));
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert_eq!(failure.path, Some(path));
+}
+
 /// The lock is the starter's: no other EVY gets the folder while a failure is on screen, while
 /// EVY runs, or between the two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
