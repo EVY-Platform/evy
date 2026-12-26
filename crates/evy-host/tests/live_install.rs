@@ -1,7 +1,7 @@
-//! What a computer without Pi, Hermes and the browser server gets: each official installer runs for
-//! real, at the latest release, and EVY runs on what it left. "Computer" is the folder every live
-//! test shares (`home_dir` in `config/fixtures/host/live.json`), never the real home. It may hold the
-//! programs already: delete it to see them installed. Run with
+//! What a computer without Pi, Hermes, the browser server and the step checker's library gets: each
+//! official installer runs for real, at the latest release, and EVY runs on what it left. "Computer"
+//! is the folder every live test shares (`home_dir` in `config/fixtures/host/live.json`), never the
+//! real home. It may hold the programs already: delete it to see them installed. Run with
 //! `scripts/check.sh --only live-install`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
@@ -16,7 +16,7 @@ use evy_host::deps::environment::HostEnvironment;
 use evy_host::deps::manager::{ToolManager, WantedUpdate};
 use evy_host::deps::progress::ProgressSink;
 use evy_host::deps::provider::UpdateProgress;
-use evy_host::deps::registry;
+use evy_host::deps::{Purpose, registry};
 use evy_host::log::LogSink;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
@@ -105,11 +105,22 @@ fn assert_programs(runtime: &dyn RuntimeAdapter, computer: &Path) {
     }
 }
 
+/// The library of the step checker, which no runtime installs, comes from its official source into this
+/// host's own folder.
+async fn install_the_checkers_library(manager: &ToolManager) {
+    let library = registry().unwrap().chosen(Purpose::StepChecker).unwrap();
+    let (progress, mut steps) = ProgressSink::channel();
+    let changed = manager.install(library, &progress).await;
+    changed.result.unwrap();
+    assert!(steps.try_recv().is_ok(), "{library} was there already");
+}
+
 /// Every tool of the host but the model server is at the latest version its makers publish, and an
 /// update to that version changes nothing.
 async fn assert_an_update_changes_nothing(config: &HostConfig) {
     let owner = HostEnvironment::from_process();
     let manager = ToolManager::for_host(registry().unwrap(), config, &owner, None).unwrap();
+    install_the_checkers_library(&manager).await;
     let found = manager.look().await.unwrap();
     assert!(!found.is_empty());
     let newest = manager.newest().await;

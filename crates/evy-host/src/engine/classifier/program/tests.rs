@@ -15,7 +15,7 @@ asked() { read -r _ && n=$((n+1)); }
 clear() {
     echo '{"number":'$n',"answer":{"Ok":{"access":"clear","action":"clear","risk":null,"category":null,"verified":false}}}'
 }
-echo '{"ready":{"vectors":0,"max_drift":[]}}'
+echo '{"bundle":"'$bundle'","ready":{"vectors":0,"max_drift":[]}}'
 "#;
 
 struct Scripted {
@@ -27,6 +27,7 @@ impl Scripted {
     fn new(script: &str) -> Scripted {
         let folder = tempfile::tempdir().unwrap();
         let library = folder.path().join(&this_library().unwrap().0.file);
+        let script = format!("bundle={}\n{script}", bundle::digest());
         std::fs::write(library, script).unwrap();
         let mut settings: ClassifierSettings =
             serde_json::from_value(FX.settings["valid"].clone()).unwrap();
@@ -142,6 +143,27 @@ async fn the_next_classifier_waits_for_the_program_of_the_last() {
     drop(last);
     assert!(seat.try_lock().is_err(), "the next one has the place");
     assert!(next.await.is_ok());
+}
+
+/// Whatever else it says: its models, its library and its lines can all be others.
+#[tokio::test]
+async fn a_program_of_another_build_is_refused() {
+    for said in [
+        r#"{"ready":{"vectors":0,"max_drift":[]}}"#,
+        r#"{"bundle":"other","ready":{"vectors":0,"max_drift":[]}}"#,
+        r#"{"bundle":"other","ready":"as another build says it"}"#,
+        r#"{"bundle":"other","failed":{"fault":"library","reason":"not the pinned build"}}"#,
+    ] {
+        let script = Scripted::new(&format!("echo '{said}'; while read -r _; do :; done"));
+        let refused = script.start().await.err();
+        assert!(
+            matches!(&refused, Some(NotStarted::OtherBuild(path)) if path == Path::new("/bin/sh")),
+            "{refused:?}"
+        );
+        let cure = refused.map(|why| Unready::from(why).cure);
+        let update = REPAIR_TEXT.classifier.other_build.clone();
+        assert_eq!(cure, Some(Cure::Update(update)));
+    }
 }
 
 #[tokio::test]

@@ -21,7 +21,8 @@ use crate::config::Component;
 use crate::deps::manager::FailedChange;
 
 impl Core {
-    /// Starts the classifier with EVY. A computer that never had its library gets it first.
+    /// Starts the classifier with EVY. A computer that never had its library gets it first,
+    /// unless I stopped that: it then fails, and its message has the button that goes on.
     pub(super) fn start_checker(&mut self) {
         #[cfg(feature = "test-support")]
         if let ClassifierSource::Ready(scorer) = &self.checker.source {
@@ -32,7 +33,10 @@ impl Core {
         self.snap.classifier = ClassifierStatus::Starting;
         let missing = matches!(self.checker.source, ClassifierSource::Packaged)
             && !Classifier::has_library(&self.config);
-        if missing && library().is_some_and(|tool| self.tools.ask_for_fix(tool)) {
+        let holds = self.folder.local.holds();
+        let stopped = |tool: &str| holds.iter().any(|hold| hold.tool == tool);
+        let install = library().filter(|tool| missing && !stopped(tool));
+        if install.is_some_and(|tool| self.tools.ask_for_fix(tool)) {
             self.checker.awaits_library = true;
         } else {
             self.load_checker();

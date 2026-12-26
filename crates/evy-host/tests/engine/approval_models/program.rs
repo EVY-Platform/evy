@@ -4,7 +4,7 @@ use std::process::Stdio;
 
 use evy_host::engine::classifier_script::{Script, Start, Started};
 use rustix::process::{Pid, test_kill_process};
-use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::*;
 
@@ -115,22 +115,56 @@ async fn never_two_classifier_programs_at_once() {
     program.all_ended().await;
 }
 
-/// EVY closes the program's input when it ends, also when it is killed.
-#[tokio::test]
-async fn a_program_ends_with_its_input() {
-    let library = real_library().join(Script::library_file().unwrap());
-    let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_evy-classifier"))
+/// The program with `library`, as one EVY that is killed leaves it once its input closes.
+fn alone(library: &Path) -> tokio::process::Child {
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_evy-classifier"))
         .arg(library)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+async fn says_ready(program: &mut tokio::process::Child) {
     let mut said = BufReader::new(program.stdout.take().unwrap()).lines();
     let ready = timeout(TIMING.timeout(), said.next_line()).await;
     let ready = ready.expect("ready in time").unwrap().unwrap();
     assert!(ready.starts_with(r#"{"ready""#), "{ready}");
+}
+
+async fn ends(program: &mut tokio::process::Child) -> std::process::ExitStatus {
     drop(program.stdin.take());
     let ended = timeout(TIMING.timeout(), program.wait()).await;
-    assert!(ended.expect("it still runs").unwrap().success());
+    ended.expect("it still runs").unwrap()
+}
+
+/// EVY closes the program's input when it ends, also when it is killed.
+#[tokio::test]
+async fn a_program_ends_with_its_input() {
+    let mut program = alone(&real_library().join(Script::library_file().unwrap()));
+    says_ready(&mut program).await;
+    assert!(ends(&mut program).await.success());
+}
+
+#[tokio::test]
+async fn a_program_that_hangs_ends_with_its_input() {
+    for start in [Start::HangsStarting, Start::HangsScoring] {
+        let script = Hanging::new(&[start]);
+        let folder = script.0.path();
+        let mut program = alone(&folder.join(Script::library_file().unwrap()));
+        if start == Start::HangsScoring {
+            says_ready(&mut program).await;
+            let bundle: Value = serde_json::from_str(include_str!(
+                "../../../../../config/classifier/bundle/manifest.json"
+            ))
+            .unwrap();
+            let step = json!({"number": 1, "vector": bundle["golden"][0]["vector"]});
+            let input = program.stdin.as_mut().unwrap();
+            let line = format!("{step}\n");
+            input.write_all(line.as_bytes()).await.unwrap();
+        }
+        wait_until("the native call", || Script::hangs(folder).unwrap()).await;
+        ends(&mut program).await;
+    }
 }
