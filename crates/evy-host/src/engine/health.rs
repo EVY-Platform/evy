@@ -14,7 +14,7 @@ use evy_contracts::runtime_names::RuntimeKind;
 use tokio::time::Instant;
 
 use super::checks::Checked;
-use super::health_state::{Asker, FullCheck, HealthMsg, Run, Subject, When};
+use super::health_state::{Asker, FullCheck, HealthMsg, Run, Subject};
 use super::switch_state::Held;
 use super::texts::TEXT;
 use super::turn_state::AbortOnDrop;
@@ -402,19 +402,18 @@ impl Core {
     }
 
     /// A check of a model or an agent waits for the turn's end, since both answer one question at a
-    /// time, unless a use of the part just failed.
+    /// time.
     fn may_check(&self, subject: &Subject) -> bool {
         let Some(check) = self.health.of(subject) else {
             return false;
         };
-        let free = self.turn.is_none() || check.wanted == Some(When::AtOnce);
-        check.wanted.is_some()
+        check.wanted
             && check.running.is_none()
             && match subject {
                 Subject::Server { .. } => true,
                 Subject::Agent(_) => self.turn.is_none(),
                 Subject::EvysModel | Subject::AgentsModel { .. } => {
-                    free && !self.health.asks_a_model()
+                    self.turn.is_none() && !self.health.asks_a_model()
                 }
             }
     }
@@ -443,7 +442,7 @@ impl Core {
         };
         let until = self.clock.now() + limit;
         if let Some(check) = self.health.of_mut(subject) {
-            check.wanted = None;
+            check.wanted = false;
             check.running = Some(Run {
                 op,
                 until,
@@ -546,15 +545,11 @@ impl Core {
             self.log.info(Component::Engine, line);
             return;
         }
-        let when = match asker {
-            Asker::HeldCall => When::AtOnce,
-            Asker::Health | Asker::Owner => When::Free,
-        };
         for (of, subject) in self.subjects() {
             if of.id == part
                 && let Some(check) = self.health.of_mut(&subject)
             {
-                check.ask(when);
+                check.ask();
             }
         }
         if asker == Asker::Owner {

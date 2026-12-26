@@ -41,7 +41,7 @@ impl Core {
         }
         self.stop_turn(&unmade.told(), Denial::Unavailable, Denial::Unavailable);
         if matches!(cause, Cause::Prerequisite(Part::Model)) {
-            self.request_full_check(PartId::LocalModel, Asker::HeldCall);
+            self.request_full_check(PartId::LocalModel, Asker::Health);
         }
     }
 

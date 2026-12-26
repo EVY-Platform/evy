@@ -44,8 +44,8 @@ pub(super) enum Subject {
 /// The full check of one [`Subject`], and the quick looks after it.
 #[derive(Default)]
 pub(super) struct FullCheck {
-    /// It is to run, and when.
-    pub wanted: Option<When>,
+    /// It is to run, once what it asks is not busy with a turn.
+    pub wanted: bool,
     pub running: Option<Run>,
     /// The last result, or why a quick look failed after it.
     pub last: Option<Result<(), String>>,
@@ -54,15 +54,6 @@ pub(super) struct FullCheck {
     /// The last quick look failed.
     pub look_failed: bool,
     pub sub_checks: Vec<SubCheck>,
-}
-
-/// When a full check that is wanted runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum When {
-    /// Once what it asks is not busy with a turn.
-    Free,
-    /// Also during a turn: a held call got no answer.
-    AtOnce,
 }
 
 /// A full check that runs.
@@ -78,11 +69,9 @@ pub(super) struct Run {
 /// Who asks for a full check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Asker {
-    /// A use of the part failed. Only its health learns how the check ended.
+    /// A use of the part failed, and does not wait for this. Only the part's health learns how the
+    /// check ended.
     Health,
-    /// A held call, which the part did not answer. It is refused at its own deadline whether or not
-    /// this ends first: only the part's health learns how it ended.
-    HeldCall,
     /// I do, with [`Command::CheckPart`](crate::api::Command::CheckPart).
     Owner,
 }
@@ -123,7 +112,7 @@ impl Health {
         self.full.retain(|subject, _| subjects.contains(subject));
         for subject in subjects {
             (self.full.entry(subject.clone())).or_insert_with(|| FullCheck {
-                wanted: Some(When::Free),
+                wanted: true,
                 ..FullCheck::default()
             });
         }
@@ -176,7 +165,7 @@ impl Subject {
 impl FullCheck {
     /// It runs, or is about to.
     pub(super) fn is_due(&self) -> bool {
-        self.wanted.is_some() || self.running.is_some()
+        self.wanted || self.running.is_some()
     }
 
     pub(super) fn end(&mut self, result: Result<(), CheckFault>) {
@@ -192,10 +181,8 @@ impl FullCheck {
     }
 
     /// Asks for it, unless it runs: that result is as good.
-    pub(super) fn ask(&mut self, when: When) {
-        if self.running.is_none() {
-            self.wanted = self.wanted.max(Some(when));
-        }
+    pub(super) fn ask(&mut self) {
+        self.wanted |= self.running.is_none();
     }
 
     /// Takes the result of the quick look `op`, unless it was of what was there before. The full
@@ -213,7 +200,7 @@ impl FullCheck {
             Err(_) => return,
         }
         if failed_before != self.look_failed {
-            self.ask(When::Free);
+            self.ask();
         }
     }
 }
