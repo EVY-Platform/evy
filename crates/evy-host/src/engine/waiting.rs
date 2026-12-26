@@ -42,9 +42,7 @@ impl Core {
             return self.refuse_prompt(prompt, PromptRefusal::TooLong { limit: max }, &why);
         }
         match self.waiting.add(&prompt) {
-            // What blocks the work can be the model that would read it.
-            Ok(true) if self.blocked().is_none() => self.read_steer(prompt),
-            Ok(true) => {}
+            Ok(true) => self.may_steer(prompt),
             Ok(false) => {
                 let limit = self.config.settings.engine().limits.max_waiting;
                 let refusal = PromptRefusal::LineFull { limit };

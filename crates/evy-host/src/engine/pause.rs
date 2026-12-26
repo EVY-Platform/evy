@@ -148,10 +148,9 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        turn.steering.cut();
-        let (sent, generation) = (turn.steering.landed(), turn.generation);
+        let (withdrawn, generation) = (turn.steering.cut(), turn.generation);
         self.end_calls_of(generation);
-        if let Some((message_id, true)) = sent {
+        if let Some(message_id) = withdrawn {
             self.drop_withdrawn(&message_id);
         }
     }
@@ -317,6 +316,11 @@ impl Core {
             turn.base = base;
         }
         turn.phase = TurnPhase::Session { op, _open: open };
+        // A reading for the generation before would never be taken.
+        if let Some(message_id) = turn.steering.cut() {
+            self.drop_withdrawn(&message_id);
+        }
+        self.read_put_off();
     }
 
     /// The turn waits for the agent's own chat, to go on in it.

@@ -15,6 +15,8 @@ mod again;
 mod door;
 #[path = "pausing/fix.rs"]
 mod fix;
+#[path = "pausing/messages.rs"]
+mod messages_meanwhile;
 #[path = "pausing/own_tools.rs"]
 mod own_tools;
 #[path = "pausing/scheduled.rs"]
@@ -287,27 +289,6 @@ async fn an_agent_crash_mid_reply_pauses_the_task() {
     let reply = host.prompt(Some(&chat), &FX.recall.code.ask).await;
     assert_eq!(reply.ok(), FX.recall.code.answer);
     assert!(pi.imports().is_empty(), "it went on in its own chat");
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
-#[tokio::test]
-async fn messages_sent_during_a_pause_wait_behind_the_task() {
-    let (fixture, model, mut host) = breakable(Opts {
-        steer: steer::reader("now").0,
-        ..Opts::default()
-    })
-    .await;
-    let (chat, _) = host.streaming(&FX.prompts.long).await;
-    host.break_for(&model, &chat).await;
-    let next = message(&chat, &FX.prompts.probe);
-    host.send_message(&next);
-    host.wait_line(&[&next]).await;
-    fixture.fakes.pi.release_turns().unwrap();
-    model.works();
-    assert!(host.finish(&chat).await.turn_id.is_some());
-    host.echoes_next(&next).await;
-    assert_eq!(fixture.fakes.pi.steered().unwrap(), [""; 0]);
     host.shutdown().await;
     fixture.assert_intact();
 }
