@@ -254,7 +254,7 @@ impl CheckedOp {
 
 /// Where a step's score is. Nothing runs without one.
 enum Score {
-    /// The classifier is starting.
+    /// The classifier is asked next.
     Waiting,
     /// The classifier was asked, for the `attempt`th time. Dropped on retirement, which cancels it.
     Asked {

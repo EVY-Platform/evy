@@ -119,7 +119,6 @@
   "unchecked": {
     "score": "EVY tried twice to check this step and couldn’t, so the step didn’t run and EVY stopped this task. I can try again.",
     "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",
-    "any_score": "EVY can’t check steps, so the step didn’t run and EVY stopped this task.",
     "inputs": "EVY has no way to check a step like this one, so the step didn’t run and EVY stopped this task.",
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",

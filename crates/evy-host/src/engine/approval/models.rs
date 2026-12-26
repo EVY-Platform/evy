@@ -291,8 +291,8 @@ impl Core {
         self.start_naming();
     }
 
-    /// Load the classifier the engine was given, off the loop. Steps are held until it is ready, and
-    /// refused if it fails (see [`classifier`]).
+    /// Load the classifier the engine was given, off the loop. No task starts before it is ready
+    /// ([`Core::blocked`]).
     pub(in crate::engine) fn start_classifier(&mut self, source: &ClassifierSource) {
         match source {
             #[cfg(feature = "test-support")]
@@ -356,14 +356,6 @@ impl Core {
             }
             Err(reason) => self.classifier_failed(reason),
         }
-        let held: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
-            (turn.approvals.ops.iter())
-                .map(|entry| entry.op.id().to_owned())
-                .collect()
-        });
-        for id in held {
-            self.start_scoring(&id, 1);
-        }
     }
 
     fn classifier_failed(&mut self, reason: String) {
@@ -403,8 +395,8 @@ impl Core {
         Some(inputs)
     }
 
-    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. While
-    /// the classifier starts the step waits; if it failed the step is refused.
+    /// Have the classifier score the held step `id`, off the loop, for the `attempt`th time. It is
+    /// there: a step that arrives without it is refused, and its failure ends the task.
     pub(super) fn start_scoring(&mut self, id: &str, attempt: u32) {
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -413,14 +405,8 @@ impl Core {
         let Some(entry) = turn.approvals.op(id) else {
             return;
         };
-        let scorer = match &self.snap.classifier {
-            ClassifierStatus::Starting => return,
-            ClassifierStatus::Ready => self.approvals.classifier.clone(),
-            ClassifierStatus::Failed(_) => None,
-        };
-        let Some(scorer) = scorer else {
-            return self.refuse_unchecked(Unmade::AnyScore, CLASSIFIER);
-        };
+        let scorer = (self.approvals.classifier.clone())
+            .expect("a step is held only while the classifier works");
         let generation = turn.generation;
         let inputs = entry.inputs.clone();
         let timeout = self.config.settings.classifier().timeout;

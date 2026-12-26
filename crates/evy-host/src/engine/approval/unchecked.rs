@@ -14,8 +14,6 @@ pub(super) enum Unmade {
     Score,
     /// Its score, before the step's deadline.
     ScoreInTime,
-    /// Any score: the classifier did not start, or failed.
-    AnyScore,
     /// Its score: its facts give the classifier no inputs.
     Inputs,
     /// Its page's subject, after a second try.
@@ -35,7 +33,6 @@ impl Unmade {
         let text = match self {
             Unmade::Score => &texts.score,
             Unmade::ScoreInTime => &texts.score_in_time,
-            Unmade::AnyScore => &texts.any_score,
             Unmade::Inputs => &texts.inputs,
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,

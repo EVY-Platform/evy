@@ -109,7 +109,6 @@ pub(super) struct TurnErrors {
 pub(super) struct Unchecked {
     pub score: String,
     pub score_in_time: String,
-    pub any_score: String,
     pub inputs: String,
     pub page: String,
     pub page_in_time: String,
