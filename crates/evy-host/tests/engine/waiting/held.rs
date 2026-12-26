@@ -2,7 +2,7 @@
 //! never enters the line.
 
 use evy_contracts::parts::PartHealth;
-use evy_host::api::SwitchStep;
+use evy_host::api::{SwitchStep, TurnStage};
 
 use super::*;
 use crate::tools::{Computer, NEW};
@@ -186,4 +186,31 @@ async fn a_scheduled_task_stays_out_of_the_waiting_line() {
 
     let host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
     assert_eq!(host.snap().waiting, []);
+}
+
+/// My message waits, is in a task whose chat opens, and is with the agent.
+#[tokio::test]
+async fn the_snapshot_tells_waiting_from_sent() {
+    let (fixture, mut host, chat) = working(Opts::default()).await;
+    let pi = &fixture.fakes.pi;
+    let stage = |s: &HostSnapshot| s.active_turn.as_ref().map(|turn| turn.stage);
+    assert_eq!(stage(&host.snap()), Some(TurnStage::Sent));
+    let next = message(&new_id(), &FX.prompts.probe);
+    host.send_message(&next);
+    host.wait_line(&[&next]).await;
+    assert_eq!(pi.prompted().len(), 1);
+
+    pi.hold_sessions().unwrap();
+    assert!(host.stop(&chat).await.cancelled);
+    host.wait_started().await;
+    let snap = host.wait_line(&[]).await;
+    assert_eq!(stage(&snap), Some(TurnStage::Preparing));
+    assert_eq!(pi.prompted().len(), 1);
+
+    pi.release_sessions().unwrap();
+    host.wait_snap("sent", |s| stage(s) == Some(TurnStage::Sent))
+        .await;
+    waits::until("the prompt", TIMING.timeout(), || pi.prompted().len() == 2).await;
+    host.shutdown().await;
+    fixture.assert_intact();
 }

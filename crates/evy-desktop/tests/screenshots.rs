@@ -684,6 +684,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         snapshot.messages = vec![missed];
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: conversation.into(),
             message_id: None,
             runtime: RuntimeKind::Pi,
@@ -747,6 +748,7 @@ fn replying(scene: &mut Scene, runtime: RuntimeKind, prompt: &str, chunks: &[&st
         s.runtime.kind = runtime;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: ferry().into(),
             message_id: None,
             runtime,
@@ -829,6 +831,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
         *s = snapshot;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: new_chat.into(),
             message_id: None,
             runtime: RuntimeKind::Pi,

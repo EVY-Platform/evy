@@ -8,7 +8,8 @@ use anyhow::Result;
 
 use super::Core;
 use super::turn::Turn;
-use crate::api::{ActiveTurn, PromptRefusal, StoreName, WaitingPrompt};
+use super::turn_state::TurnPhase;
+use crate::api::{ActiveTurn, PromptRefusal, StoreName, TurnStage, WaitingPrompt};
 use crate::config::Component;
 
 impl Turn {
@@ -20,6 +21,10 @@ impl Turn {
             runtime: self.runtime,
             user_text: self.user_text.clone(),
             started_at_ms: self.started_at_ms,
+            stage: match self.phase {
+                TurnPhase::Streaming { .. } => TurnStage::Sent,
+                _ => TurnStage::Preparing,
+            },
             cancelling: self.cancelling,
             scheduled: self.scheduled.is_some(),
         }

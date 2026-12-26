@@ -943,9 +943,20 @@ pub struct ActiveTurn {
     pub runtime: RuntimeKind,
     pub user_text: String,
     pub started_at_ms: i64,
+    pub stage: TurnStage,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+}
+
+/// How far a turn has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStage {
+    /// It has my message, and the agent does not yet.
+    Preparing,
+    /// The prompt went to the agent.
+    Sent,
 }
 
 /// A message I send. While EVY is working it waits, until its turn starts or the running one takes

@@ -455,6 +455,7 @@ pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
     move |s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: conversation,
             message_id: None,
             runtime: RuntimeKind::Pi,
