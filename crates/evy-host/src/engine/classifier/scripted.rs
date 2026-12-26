@@ -22,8 +22,12 @@ pub enum Start {
     HangsStarting,
     /// It is ready, and never answers.
     HangsScoring,
+    /// It answers once, which proves that it works, and never again.
+    HangsLater,
     /// Its packaged models do not verify.
     Damaged,
+    /// Its library is the pinned one, and does not open.
+    Unopened,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -97,18 +101,18 @@ impl Script {
             .append(true)
             .open(notes_of(path))?;
         log.write_all(&note)?;
-        if start == Start::HangsStarting {
-            hang();
-        }
-        if start == Start::Damaged {
-            return Ok(Err(LoadError::Malformed("scripted".to_owned())));
-        }
+        let answers = match start {
+            Start::HangsStarting => hang(),
+            Start::Damaged => return Ok(Err(LoadError::Malformed("scripted".to_owned()))),
+            Start::Unopened => return Ok(Err(LoadError::Opening("scripted".to_owned()))),
+            Start::HangsScoring => Some(0),
+            Start::HangsLater => Some(1),
+            Start::Works => None,
+        };
         Ok(bundle::embedded().and_then(|bundle| {
             Loaded::new(bundle, |bundle| {
-                Ok(Scripted {
-                    models: native::Models::load(&self.library, bundle)?,
-                    hangs: start == Start::HangsScoring,
-                })
+                let models = native::Models::load(&self.library, bundle)?;
+                Ok(Scripted { models, answers })
             })
         }))
     }
@@ -138,14 +142,19 @@ fn hang() -> ! {
 
 struct Scripted {
     models: native::Models,
-    hangs: bool,
+    /// How many vectors it scores before it hangs. `None`: it does not.
+    answers: Option<usize>,
 }
 
 impl Scorer for Scripted {
     fn raw(&mut self, head: Head, batch: &[Vec<String>]) -> Result<Vec<f64>, String> {
-        // The golden vectors come in one batch, a step alone.
-        if self.hangs && batch.len() == 1 {
-            hang();
+        // The golden vectors come in one batch, a step alone, to one head after the other.
+        if batch.len() == 1 && head == Head::ALL[0] {
+            match &mut self.answers {
+                Some(0) => hang(),
+                Some(left) => *left -= 1,
+                None => {}
+            }
         }
         self.models.raw(head, batch)
     }

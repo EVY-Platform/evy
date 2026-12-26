@@ -1,7 +1,10 @@
 //! The program that scores each step: one that hangs is ended, and never are there two.
 
+use std::process::Stdio;
+
 use evy_host::engine::classifier_script::{Script, Start, Started};
 use rustix::process::{Pid, test_kill_process};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 use super::*;
 
@@ -110,4 +113,24 @@ async fn never_two_classifier_programs_at_once() {
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
     program.all_ended().await;
+}
+
+/// EVY closes the program's input when it ends, also when it is killed.
+#[tokio::test]
+async fn a_program_ends_with_its_input() {
+    let library = real_library().join(Script::library_file().unwrap());
+    let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_evy-classifier"))
+        .arg(library)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(program.stdout.take().unwrap()).lines();
+    let ready = timeout(TIMING.timeout(), said.next_line()).await;
+    let ready = ready.expect("ready in time").unwrap().unwrap();
+    assert!(ready.starts_with(r#"{"ready""#), "{ready}");
+    drop(program.stdin.take());
+    let ended = timeout(TIMING.timeout(), program.wait()).await;
+    assert!(ended.expect("it still runs").unwrap().success());
 }

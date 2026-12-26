@@ -36,8 +36,10 @@ evy_contracts::wire_enum! {
     /// Which part of the classifier did not pass its checks.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Fault {
-        /// The native library is missing, is not the pinned build or does not open.
+        /// The native library is missing or is not the pinned build.
         Library => "library",
+        /// It is the pinned build, and this computer does not open it.
+        Opening => "opening",
         /// The packaged models do not verify, or the library refuses them.
         Bundle => "bundle",
         /// The golden vectors do not score as they were exported.
@@ -72,8 +74,12 @@ pub(crate) enum LoadError {
     Checksum(Head),
     /// A value outside this field's vocabulary.
     UnknownValue(String),
-    /// The native library is not the pinned build, cannot be read or lacks a symbol.
+    /// There is no native library.
+    NoLibrary,
+    /// It is not the pinned build or cannot be read, or none is pinned for this computer.
     Library(String),
+    /// It is the pinned build, and does not open or lacks a symbol.
+    Opening(String),
     /// The native library refused a model.
     Native(Head, String),
     /// Native probabilities drifted beyond the contract's tolerance from the exported ones.
@@ -91,7 +97,8 @@ pub(crate) enum LoadError {
 impl LoadError {
     pub(super) fn fault(&self) -> Fault {
         match self {
-            LoadError::Library(_) => Fault::Library,
+            LoadError::NoLibrary | LoadError::Library(_) => Fault::Library,
+            LoadError::Opening(_) => Fault::Opening,
             LoadError::Parity { .. } | LoadError::Decision { .. } => Fault::Vectors,
             LoadError::Missing(_)
             | LoadError::Malformed(_)
@@ -143,7 +150,9 @@ impl fmt::Display for LoadError {
             LoadError::UnknownValue(field) => {
                 write!(f, "{field} has a value outside its vocabulary")
             }
+            LoadError::NoLibrary => f.write_str("its library is missing"),
             LoadError::Library(e) => write!(f, "native classifier library: {e}"),
+            LoadError::Opening(e) => write!(f, "its library does not open: {e}"),
             LoadError::Native(head, e) => write!(f, "the {head} model did not load: {e}"),
             LoadError::Parity { head, drift } => {
                 write!(

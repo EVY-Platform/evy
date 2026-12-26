@@ -186,23 +186,29 @@ async fn fixes_that_run_out_tell_me_what_was_tried() {
     host.shutdown().await;
 }
 
+/// EVY does not say that it downloaded what it did not, also when the whole library does not open.
 #[tokio::test]
 async fn a_whole_library_is_not_downloaded_again() {
-    let program = Hanging::new(&[Start::HangsStarting]);
-    let tool = library_tool();
-    let fixture = HostFixture::new();
-    let opts = Opts {
-        tools: Some(manager(&fixture, &tool)),
-        ..program.opts(TIMING.settle(), TIMING.timeout())
-    };
-    let mut host = starts(&fixture, opts);
-    let record = record(&host.offers(&["try_again"]).await);
-    assert_eq!(record.len(), 2, "{record:?}");
-    assert_eq!(record[1], line(FixKind::DownloadAgain, &fits()));
-    assert_eq!(program.started().len(), 2);
-    assert_eq!(tool.installs(), 0);
-    host.shutdown().await;
-    program.all_ended().await;
+    for (start, limit) in [
+        (Start::HangsStarting, TIMING.settle()),
+        (Start::Unopened, TIMING.timeout()),
+    ] {
+        let program = Hanging::new(&[start]);
+        let tool = library_tool();
+        let fixture = HostFixture::new();
+        let opts = Opts {
+            tools: Some(manager(&fixture, &tool)),
+            ..program.opts(limit, TIMING.timeout())
+        };
+        let mut host = starts(&fixture, opts);
+        let record = record(&host.offers(&["try_again"]).await);
+        assert_eq!(record.len(), 2, "{record:?}");
+        assert_eq!(record[1], line(FixKind::DownloadAgain, &fits()));
+        assert_eq!(program.started().len(), 2);
+        assert_eq!(tool.installs(), 0);
+        host.shutdown().await;
+        program.all_ended().await;
+    }
 }
 
 /// It is no failure that a new computer has none.

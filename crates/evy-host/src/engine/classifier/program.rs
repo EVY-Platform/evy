@@ -1,8 +1,8 @@
-//! EVY's side of the program `evy-classifier`: starting it, one vector after the other, and ending it.
+//! EVY's side of the program `evy-classifier`: starting it, one question after the other, and ending it.
 //!
-//! At most one runs for a [`Classifier`], and it is ended whenever what it says next could belong to an
-//! earlier question: an answer that did not come in time, one nobody waits for any more, or one that
-//! cannot be read. The next question starts another.
+//! At most one runs for an engine. It is ended when it gives no usable reply in time or nobody waits for
+//! its reply any more, and the next question starts another. A reply has the number of its question, so
+//! none stands for another step's.
 
 use std::fmt;
 use std::os::unix::process::CommandExt as _;
@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, ensure};
 use async_trait::async_trait;
 use evy_contracts::parts::REPAIR_TEXT;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use tokio::time::timeout;
@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use super::bundle;
 use super::heads::Fault;
 use super::native::this_library;
-use super::serve::{Answer, Hello};
+use super::serve::{Hello, Question, Reply};
 use super::{ParityReport, Score, verified};
 use crate::config::HostConfig;
 use crate::config::defaults::ClassifierSettings;
@@ -70,12 +70,8 @@ impl Unready {
 pub(crate) enum NotStarted {
     /// It is not beside EVY's own program.
     NoProgram(PathBuf),
-    NoLibrary,
     /// It says that its models did not load.
-    Refused {
-        fault: Fault,
-        reason: String,
-    },
+    Refused { fault: Fault, reason: String },
     /// It said nothing for this long.
     Late(Duration),
     /// It could not be started, or ended before it was ready.
@@ -88,7 +84,6 @@ impl fmt::Display for NotStarted {
             NotStarted::NoProgram(path) => {
                 write!(f, "its program is missing: {}", path.display())
             }
-            NotStarted::NoLibrary => f.write_str("its library is missing"),
             NotStarted::Refused { reason, .. } => f.write_str(reason),
             NotStarted::Late(limit) => write!(f, "it was not ready within {limit:?}"),
             NotStarted::Ended(e) => write!(f, "it did not start: {e}"),
@@ -101,16 +96,12 @@ impl From<NotStarted> for Unready {
         let reason = why.to_string();
         let cure = match why {
             NotStarted::NoProgram(_) => Cure::Update(REPAIR_TEXT.classifier.no_program.clone()),
-            NotStarted::NoLibrary
-            | NotStarted::Refused {
-                fault: Fault::Library,
-                ..
-            } => Cure::Library,
-            // The library was the pinned one by then.
-            NotStarted::Refused {
-                fault: Fault::Bundle | Fault::Vectors,
-                ..
-            } => return Unready::damaged(reason),
+            NotStarted::Refused { fault, .. } => match fault {
+                Fault::Library => Cure::Library,
+                // The library was the pinned one by then.
+                Fault::Bundle | Fault::Vectors => return Unready::damaged(reason),
+                Fault::Opening => Cure::StartAgain,
+            },
             NotStarted::Late(_) | NotStarted::Ended(_) => Cure::StartAgain,
         };
         Unready { reason, cure }
@@ -172,7 +163,7 @@ impl Classifier {
     }
 
     /// Asks the program, or a new one when the last was ended.
-    async fn ask(&self, vector: &[String]) -> Result<Prediction, String> {
+    async fn ask(&self, vector: Vec<String>) -> Result<Prediction, String> {
         let _place =
             (self.places.try_acquire()).map_err(|_full| String::from("the classifier is busy"))?;
         let mut kept = self.program.lock().await;
@@ -187,10 +178,7 @@ impl Classifier {
             .map_err(|_elapsed| String::from("the classifier did not answer in time"))?
             .map_err(|e| format!("the classifier's program: {e:#}"))?;
         *kept = Some(program);
-        match answer {
-            Answer::Prediction(prediction) => Ok(prediction),
-            Answer::Error(e) => Err(format!("the classifier failed: {e}")),
-        }
+        answer.map_err(|e| format!("the classifier failed: {e}"))
     }
 }
 
@@ -219,10 +207,11 @@ fn library_in(folder: &Path) -> Result<PathBuf, NotStarted> {
 #[async_trait]
 impl Score for Classifier {
     async fn score(&self, vector: Vec<String>) -> Result<Prediction, String> {
+        // The host's own word, never the program's.
+        let verified = verified(&vector);
         Ok(Prediction {
-            // The host's own word, never the program's.
-            verified: verified(&vector),
-            ..self.ask(&vector).await?
+            verified,
+            ..self.ask(vector).await?
         })
     }
 
@@ -274,16 +263,18 @@ impl Launch {
         if !self.program.exists() {
             return Err(NotStarted::NoProgram(self.program.clone()));
         }
-        let ended = |e: anyhow::Error| NotStarted::Ended(format!("{e:#}"));
-        let seat = self.seat.clone().lock_owned().await;
-        let mut program = Program::spawn(&self.program, &self.library, seat).map_err(ended)?;
-        let hello = timeout(self.timeout, program.line())
+        let start = async {
+            let seat = self.seat.clone().lock_owned().await;
+            let mut program = Program::spawn(&self.program, &self.library, seat)?;
+            let hello = program.hello().await?;
+            anyhow::Ok((program, hello))
+        };
+        let (program, hello) = timeout(self.timeout, start)
             .await
             .map_err(|_elapsed| NotStarted::Late(self.timeout))?
-            .map_err(ended)?;
+            .map_err(|e| NotStarted::Ended(format!("{e:#}")))?;
         match hello {
             Hello::Ready(parity) => Ok((program, parity)),
-            Hello::Failed { .. } if !self.library.exists() => Err(NotStarted::NoLibrary),
             Hello::Failed { fault, reason } => Err(NotStarted::Refused { fault, reason }),
         }
     }
@@ -296,6 +287,8 @@ struct Program {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// How many questions it was asked.
+    asked: u64,
     /// Given back after [`Drop::drop`] waited for the end of `child`.
     _seat: OwnedMutexGuard<()>,
 }
@@ -316,15 +309,34 @@ impl Program {
             child,
             input: ChildStdin::from_std(input)?,
             output: BufReader::new(ChildStdout::from_std(output)?),
+            asked: 0,
             _seat: seat,
         })
     }
 
-    async fn ask(&mut self, vector: &[String]) -> Result<Answer> {
-        let mut line = serde_json::to_vec(vector)?;
+    /// What it says first. One that failed ends by itself, which this waits for.
+    async fn hello(&mut self) -> Result<Hello> {
+        let hello = self.line().await?;
+        if let Hello::Failed { .. } = hello {
+            self.output.read_to_end(&mut Vec::new()).await?;
+        }
+        Ok(hello)
+    }
+
+    /// Its answer to `vector`. After an error it is not to be asked again.
+    async fn ask(&mut self, vector: Vec<String>) -> Result<Result<Prediction, String>> {
+        self.asked += 1;
+        let number = self.asked;
+        let mut line = serde_json::to_vec(&Question { number, vector })?;
         line.push(b'\n');
         self.input.write_all(&line).await?;
-        self.line().await
+        let reply: Reply = self.line().await?;
+        ensure!(
+            reply.number == number,
+            "it answered question {} and not {number}",
+            reply.number
+        );
+        Ok(reply.answer)
     }
 
     async fn line<T: DeserializeOwned>(&mut self) -> Result<T> {

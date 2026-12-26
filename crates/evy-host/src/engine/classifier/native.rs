@@ -4,8 +4,8 @@
 //!
 //! The file's digest must be the one `config/install/catboost.json` pins before it is opened. Only the
 //! handful of calls the classifier needs are resolved. Every handle is created, used and deleted
-//! on one thread of the classifier's program: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
-//! and the compiler keeps it on that thread. The library stays loaded for the life of the
+//! on one thread of the classifier's program: [`Models`] holds raw pointers, so it is neither `Send`
+//! nor `Sync` and the compiler keeps it on that thread. The library stays loaded for the life of the
 //! process (the function pointers must never outlive it).
 
 #![expect(
@@ -75,9 +75,7 @@ pub(super) fn this_library() -> Result<(&'static Build, &'static str), LoadError
 
 fn file_sha256(path: &Path) -> Result<String, LoadError> {
     let file = std::fs::File::open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            LoadError::Library(format!("{} is missing", path.display()))
-        }
+        std::io::ErrorKind::NotFound => LoadError::NoLibrary,
         _ => LoadError::Library(format!("cannot read {}: {e}", path.display())),
     })?;
     let (digest, _) = sha256_hex_read(file)
@@ -108,7 +106,7 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
     // SAFETY: `library` is a live dlopen handle and `name` is NUL-terminated.
     let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
     if pointer.is_null() {
-        return Err(LoadError::Library(format!(
+        return Err(LoadError::Opening(format!(
             "no {} ({})",
             name.to_string_lossy(),
             dl_error()
@@ -135,7 +133,7 @@ impl Api {
         // SAFETY: a checked path; the handle is kept for the process lifetime.
         let library = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if library.is_null() {
-            return Err(LoadError::Library(dl_error()));
+            return Err(LoadError::Opening(dl_error()));
         }
         // SAFETY: each type is the declaration in the pinned c_api.h.
         unsafe {
@@ -400,6 +398,6 @@ mod tests {
         assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");
         std::fs::remove_file(&library).unwrap();
         let result = Loaded::native(bundle(), &library).err();
-        assert!(matches!(result, Some(LoadError::Library(_))), "{result:?}");
+        assert!(matches!(result, Some(LoadError::NoLibrary)), "{result:?}");
     }
 }

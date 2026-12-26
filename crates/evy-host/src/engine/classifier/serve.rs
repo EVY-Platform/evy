@@ -1,5 +1,5 @@
 //! What the program `evy-classifier` does: it loads the models, says whether they passed their checks,
-//! and then answers one projected vector after the other. Everything is one line of JSON.
+//! and then answers one question after the other. Everything is one line of JSON.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -18,15 +18,26 @@ pub(super) enum Hello {
     Failed { fault: Fault, reason: String },
 }
 
-/// The line for each vector.
+/// Each line in: a projected vector.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Answer {
-    Prediction(Prediction),
-    Error(String),
+#[serde(deny_unknown_fields)]
+pub(super) struct Question {
+    /// How many EVY asked this program, with this one.
+    pub number: u64,
+    pub vector: Vec<String>,
+}
+
+/// The line that answers a [`Question`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Reply {
+    /// The question's, so that no reply can stand for another one's.
+    pub number: u64,
+    pub answer: Result<Prediction, String>,
 }
 
 /// Loads the packaged models with the native `library`, then answers `input` on `output` until it closes.
+/// One that cannot load says why and ends.
 pub fn run(library: &Path, input: impl BufRead, output: impl Write) -> io::Result<()> {
     #[cfg(feature = "test-support")]
     if let Some(script) = super::scripted::Script::read(library)? {
@@ -38,7 +49,7 @@ pub fn run(library: &Path, input: impl BufRead, output: impl Write) -> io::Resul
 
 fn serve<S: Scorer>(
     loaded: Result<Loaded<S>, LoadError>,
-    mut input: impl BufRead,
+    input: impl BufRead,
     mut output: impl Write,
 ) -> io::Result<()> {
     let mut loaded = match loaded {
@@ -48,22 +59,15 @@ fn serve<S: Scorer>(
                 fault: e.fault(),
                 reason: e.to_string(),
             };
-            say(&mut output, &failed)?;
-            // EVY ends it. One that exits by itself could be killed in the middle of that.
-            io::copy(&mut input, &mut io::sink())?;
-            return Ok(());
+            return say(&mut output, &failed);
         }
     };
     say(&mut output, &Hello::Ready(loaded.parity.clone()))?;
     for line in input.lines() {
-        let scored = serde_json::from_str(&line?)
-            .map_err(|e| format!("not a vector: {e}"))
-            .and_then(|vector| loaded.score(vector));
-        let answer = match scored {
-            Ok(predictions) => Answer::Prediction(predictions.prediction()),
-            Err(e) => Answer::Error(e),
-        };
-        say(&mut output, &answer)?;
+        // A line that is no question has no number to answer to, and ends the program.
+        let Question { number, vector } = serde_json::from_str(&line?)?;
+        let answer = loaded.score(vector).map(|scored| scored.prediction());
+        say(&mut output, &Reply { number, answer })?;
     }
     Ok(())
 }
@@ -89,48 +93,45 @@ mod tests {
     }
 
     #[test]
-    fn each_line_is_answered_and_a_bad_one_does_not_end_the_program() {
+    fn each_question_is_answered_with_its_number_until_a_line_is_none() {
         let vector = &FX.predictions[0].vector;
         let expected = start(FakeScorer::new())
             .unwrap()
             .score(vector.clone())
             .unwrap()
             .prediction();
+        let ask = |number, vector: &[String]| {
+            let vector = vector.to_vec();
+            serde_json::to_string(&Question { number, vector }).unwrap()
+        };
         let asked = [
-            String::from("not json"),
-            serde_json::to_string(&vector[1..]).unwrap(),
-            serde_json::to_string(vector).unwrap(),
+            ask(7, &vector[1..]),
+            ask(8, vector),
+            String::from("not a question"),
+            ask(9, vector),
         ];
         let mut output = Vec::new();
-        serve(
-            start(FakeScorer::new()),
-            asked.join("\n").as_bytes(),
-            &mut output,
-        )
-        .unwrap();
+        let loaded = start(FakeScorer::new());
+        serve(loaded, asked.join("\n").as_bytes(), &mut output).unwrap_err();
         let said = lines(&output);
-        assert_eq!(said.len(), 1 + asked.len(), "{said:?}");
+        assert_eq!(said.len(), 3, "{said:?}");
         assert!(
             matches!(serde_json::from_value(said[0].clone()), Ok(Hello::Ready(_))),
             "{said:?}"
         );
-        for refused in &said[1..3] {
-            assert!(refused["error"].is_string(), "{refused}");
-        }
-        assert_eq!(
-            said[3]["prediction"],
-            serde_json::to_value(expected).unwrap()
-        );
+        let [refused, scored] = [1, 2].map(|at| Reply::deserialize(&said[at]).unwrap());
+        assert_eq!(refused.number, 7);
+        assert!(refused.answer.is_err(), "{refused:?}");
+        assert_eq!(scored.number, 8);
+        assert_eq!(scored.answer, Ok(expected));
     }
 
-    /// A missing library is the only fault that another library can end.
+    /// Only another library can end the first, and only another EVY the second.
     #[test]
-    fn a_program_that_cannot_load_says_which_part_is_to_blame_and_waits_for_its_end() {
+    fn a_program_that_cannot_load_says_which_part_is_to_blame() {
         let folder = tempfile::tempdir().unwrap();
         let mut output = Vec::new();
-        let mut input = &b"[]\n"[..];
-        run(&folder.path().join("absent"), &mut input, &mut output).unwrap();
-        assert!(input.is_empty(), "it ended before its input did");
+        run(&folder.path().join("absent"), &b""[..], &mut output).unwrap();
         let said = lines(&output);
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(said[0]["failed"]["fault"], "library");

@@ -7,8 +7,15 @@ use evy_test_support::timing::TIMING;
 use super::*;
 use crate::engine::classifier::tests::FX;
 
-/// Asks for the ready line of a program with nothing to check, and ends the script's line.
-const READY: &str = r#"echo '{"ready":{"vectors":0,"max_drift":[]}}'
+/// A program with nothing to check says that it is ready. After it, `asked` waits for the next question
+/// and `clear` answers that one: nothing speaks against the step, but it was not verified.
+const READY: &str = r#"
+n=0
+asked() { read -r _ && n=$((n+1)); }
+clear() {
+    echo '{"number":'$n',"answer":{"Ok":{"access":"clear","action":"clear","risk":null,"category":null,"verified":false}}}'
+}
+echo '{"ready":{"vectors":0,"max_drift":[]}}'
 "#;
 
 struct Scripted {
@@ -46,46 +53,53 @@ fn vector() -> Vec<String> {
     FX.predictions[0].vector.clone()
 }
 
-/// The answer to one line, which says that nothing speaks against the step but that it was not verified.
-const CLEAR: &str = r#"echo '{"prediction":{"access":"clear","action":"clear","risk":null,"category":null,"verified":false}}'"#;
-
 #[tokio::test]
 async fn whether_a_step_was_verified_is_the_hosts_word() {
-    let script = Scripted::new(&format!("{READY}while read -r _; do {CLEAR}; done"));
+    let script = Scripted::new(&format!("{READY}while asked; do clear; done"));
     let classifier = script.start().await.unwrap();
     assert!(verified(&vector()));
     let prediction = classifier.score(vector()).await.unwrap();
     assert!(prediction.verified);
 }
 
-/// The first program ends at its first vector, says something that is no answer, or never answers.
+/// The first program ends at its first question, stops in the middle of its reply, says something that is
+/// no reply, or answers another question.
 #[tokio::test]
 async fn a_program_that_gives_no_answer_is_replaced_for_the_next_question() {
     for (first, why) in [
         ("exit 0", "it ended"),
+        ("printf %s \"$(clear)\"; exit 0", "it ended"),
         ("echo 'no answer'", "it said"),
-        ("while read -r _; do :; done", "did not answer in time"),
+        ("n=2; clear", "it answered question 2 and not 1"),
     ] {
-        let mut script = Scripted::new(&format!(
-            "{READY}if mkdir \"$0.once\" 2>/dev/null; then read -r _; {first}; fi\n\
-             while read -r _; do {CLEAR}; done"
+        let script = Scripted::new(&format!(
+            "{READY}if mkdir \"$0.once\" 2>/dev/null; then asked; {first}; fi\n\
+             while asked; do clear; done"
         ));
-        if why.contains("in time") {
-            script.settings.timeout = TIMING.settle();
-        }
         let classifier = script.start().await.unwrap();
         let failed = classifier.score(vector()).await.unwrap_err();
         assert!(failed.contains(why), "{failed}");
-        let limit = classifier.limit(&script.settings);
-        let prediction = timeout(limit, classifier.score(vector())).await;
-        assert!(prediction.unwrap().is_ok(), "after {first}");
+        assert!(classifier.score(vector()).await.is_ok(), "after {first}");
     }
+}
+
+/// The reply that is left over from one step would clear the next one.
+#[tokio::test]
+async fn a_second_reply_to_one_question_does_not_score_the_next() {
+    let script = Scripted::new(&format!("{READY}while asked; do clear; clear; done"));
+    let classifier = script.start().await.unwrap();
+    assert!(classifier.score(vector()).await.is_ok());
+    let failed = classifier.score(vector()).await.unwrap_err();
+    assert!(
+        failed.contains("it answered question 1 and not 2"),
+        "{failed}"
+    );
 }
 
 #[tokio::test]
 async fn an_error_is_an_answer_and_the_program_stays() {
     let script = Scripted::new(&format!(
-        "{READY}read -r _; echo '{{\"error\":\"no score\"}}'; read -r _; {CLEAR}"
+        "{READY}asked; echo '{{\"number\":1,\"answer\":{{\"Err\":\"no score\"}}}}'; asked; clear"
     ));
     let classifier = script.start().await.unwrap();
     let failed = classifier.score(vector()).await.unwrap_err();
@@ -95,7 +109,7 @@ async fn an_error_is_an_answer_and_the_program_stays() {
 
 #[tokio::test]
 async fn one_question_more_than_the_queue_holds_is_refused() {
-    let script = Scripted::new(&format!("{READY}while read -r _; do :; done"));
+    let script = Scripted::new(&format!("{READY}while asked; do :; done"));
     let classifier = Arc::new(script.start().await.unwrap());
     let ask = || {
         let classifier = Arc::clone(&classifier);
@@ -119,7 +133,7 @@ async fn one_question_more_than_the_queue_holds_is_refused() {
 /// A step that was given up can still hold the last classifier when a fix starts the next one.
 #[tokio::test]
 async fn the_next_classifier_waits_for_the_program_of_the_last() {
-    let script = Scripted::new(&format!("{READY}while read -r _; do :; done"));
+    let script = Scripted::new(&format!("{READY}while asked; do :; done"));
     let (shell, seat) = (PathBuf::from("/bin/sh"), Seat::default());
     let last = script.start_in(shell.clone(), seat.clone()).await.unwrap();
     let mut next = std::pin::pin!(script.start_in(shell, seat.clone()));
