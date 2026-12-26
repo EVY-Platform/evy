@@ -21,7 +21,7 @@ mod own_tools;
 mod scheduled;
 
 /// What EVY says of a task that waits for `why`.
-fn paused_text(why: &str) -> String {
+pub(super) fn paused_text(why: &str) -> String {
     fill(&REPAIR_TEXT.paused.paused, &[("why", why)])
 }
 

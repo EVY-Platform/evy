@@ -65,6 +65,7 @@ pub(super) async fn paused_for_the_fix(host: &mut Host) -> String {
     let reply = hook.check("page", call("public_page")).await;
     assert!(denied(&reply, reason("paused")), "{reply}");
     host.paused(&chat).await;
+    assert_eq!(host.said_in(&chat).await, [pausing::paused_text(WHY)]);
     chat
 }
 

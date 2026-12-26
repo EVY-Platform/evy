@@ -6,9 +6,9 @@
 //!
 //! One turn runs at a time per host (`turn.rs`); a prompt sent meanwhile waits in line
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
-//! `supervise.rs`, what EVY does for a part that failed in `fixes.rs`, runtime switches in `switch.rs`, updates of the installed tools in `tools.rs`,
-//! peers in `peers.rs`, saved chats and permission history in `history.rs`, native tool calls in
-//! `approval.rs` and `hooks.rs`.
+//! `supervise.rs`, what EVY does for a part that failed in `fixes.rs`, runtime switches in
+//! `switch.rs`, updates of the installed tools in `tools.rs`, peers in `peers.rs`, saved chats and
+//! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
 
 mod admission;
 mod approval;
