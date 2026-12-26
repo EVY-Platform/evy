@@ -62,7 +62,7 @@ pub(super) fn refusal(blocked: &Blocked) -> (PromptRefusal, String) {
         ),
         Blocked::Updating { tool } => (PromptRefusal::Updating, later(format!("updating {tool}"))),
         Blocked::Failed { parts } => {
-            let why = format!("EVY can't answer right now: {}", troubles(parts));
+            let why = format!("EVY can't answer right now: {}.", troubles(parts));
             (PromptRefusal::RuntimeFailed, why)
         }
         Blocked::GettingReady { .. } => {

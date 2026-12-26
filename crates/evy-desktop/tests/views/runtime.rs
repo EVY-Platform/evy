@@ -322,11 +322,16 @@ fn the_status_line_says_when_no_step_can_be_checked(cx: &mut TestAppContext) {
     let checker = |health| vec![part(PartId::Classifier, name, health)];
     let model = ready_snapshot().model.model;
     assert_eq!(status(&app, cx), format!("Ready · {model}"));
+    // The step checker gives its reason as whole sentences.
     let why = "its library is missing. Run `fetch` and start EVY again";
-    have_parts(&fx, cx, checker(failed(why)));
-    assert_eq!(
-        status(&app, cx),
-        format!("The part that checks each step is not working: {why}")
+    have_parts(&fx, cx, checker(failed(&format!("{why}."))));
+    let trouble = format!("The part that checks each step is not working: {why}");
+    assert_eq!(status(&app, cx), trouble);
+    let refused = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+    let refused = refused.expect("a message is refused");
+    assert!(
+        refused.starts_with(&format!("{trouble}. Have it")),
+        "{refused}"
     );
     have_parts(&fx, cx, checker(PartHealth::Ready));
     assert_eq!(status(&app, cx), format!("Ready · {model}"));

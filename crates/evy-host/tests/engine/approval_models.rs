@@ -399,6 +399,10 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
         assert!(why.contains(says), "{why}");
         let refused = host.refused(None, &FX.approvals.prompt).await;
         assert!(refused.contains(&why), "{refused}");
+        assert!(
+            !refused.contains(".."),
+            "the reason ends the sentence once: {refused}"
+        );
         assert!(fixture.fakes.pi.prompted().is_empty());
         host.shutdown().await;
     }

@@ -216,7 +216,8 @@ impl PartStatus {
             PartHealth::Ready => None,
             PartHealth::Checking => Some(fill(&states.not_ready, &[("name", &name)])),
             PartHealth::Failed { reason } => {
-                let values = [("name", &*name), ("reason", reason)];
+                // A reason that ends with a sentence of its own brings that sentence's stop.
+                let values = [("name", &*name), ("reason", reason.trim_end_matches('.'))];
                 Some(fill(&states.not_working, &values))
             }
         }
