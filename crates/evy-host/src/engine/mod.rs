@@ -8,8 +8,11 @@
 //! (`waiting.rs`) or joins it (`steer.rs`). Starting, stopping and restarting the runtime is in
 //! `supervise.rs`, what EVY does for a part that failed in `fixes.rs`, runtime switches in
 //! `switch.rs`, updates of the installed tools in `tools.rs`, peers in `peers.rs`, saved chats and
-//! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`.
+//! permission history in `history.rs`, native tool calls in `approval.rs` and `hooks.rs`, my accounts
+//! in `accounts.rs`.
 
+mod accounts;
+mod accounts_state;
 mod admission;
 mod approval;
 pub(crate) mod audit;
@@ -166,6 +169,7 @@ enum TaskMsg {
         op: u64,
     },
     Tools(ToolMsg),
+    Accounts(accounts_state::AccountsMsg),
     Health(health_state::HealthMsg),
     Fix(fixes_state::FixMsg),
     /// A preparation looked for its programs, whether or not it succeeded, and they are saved.
@@ -329,6 +333,7 @@ pub(crate) struct Core {
     host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tools: Tools,
+    accounts: accounts_state::Accounts,
     health: health_state::Health,
     fixes: fixes_state::Fixes,
     tool_server: ToolServer,
@@ -437,6 +442,7 @@ impl Core {
             return;
         }
         self.start_classifier(&classifier);
+        self.load_accounts();
 
         // Ollama is given the runtime's context when it starts and keeps it, so settings the runtime
         // refuses must not reach it. The launch below fails on them and says why.
@@ -561,6 +567,8 @@ impl Core {
                 self.resolve_permission(&request, decision);
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
+            Command::ConnectGoogle => self.connect_google(None),
+            Command::DisconnectGoogle { email } => self.disconnect_google(email),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
@@ -582,6 +590,7 @@ impl Core {
         match msg {
             TaskMsg::Progress { op, step } => self.on_progress(op, step),
             TaskMsg::Tools(msg) => self.on_tools(msg),
+            TaskMsg::Accounts(msg) => self.on_accounts(msg),
             TaskMsg::Health(msg) => self.on_health(msg),
             TaskMsg::Fix(msg) => self.on_fix(msg),
             TaskMsg::Prepared { op } => self.on_prepared(op),
@@ -751,6 +760,7 @@ impl Core {
         self.snap.active_turn = self.turn.as_ref().map(Turn::shown);
         self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         self.snap.parts = self.part_health();
+        self.snap.google = self.accounts.shown();
         self.snap.blocked = self.blocked();
         self.snap.no_switch = self.no_switch(self.snap.blocked.as_ref());
         self.show_tools();

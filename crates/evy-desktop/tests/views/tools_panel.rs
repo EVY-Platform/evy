@@ -1,12 +1,14 @@
 //! The Tools panel: what each tool's row says and offers, and what its buttons send.
 
+use evy_contracts::accounts::{GoogleAccount, GoogleAccounts};
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
 use evy_desktop::settings::{AppAction, desktop};
-use evy_host::api::{Command, HostSnapshot};
+use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::fresh::now_ms;
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 
+use crate::fixture::FX;
 use crate::harness::{
     binding, click, disabled, drag_divider, element_bounds, has, label, open_app, ready_snapshot,
 };
@@ -345,4 +347,98 @@ fn the_panel_says_when_no_engine_takes_its_command(cx: &mut TestAppContext) {
     assert!(!has(cx, "tools-engine-gone"));
     click(cx, "check-tools");
     assert!(has(cx, "tools-engine-gone"));
+}
+
+const HOME: &str = "home@example.com";
+const WORK: &str = "work@example.com";
+
+fn google(emails: &[&str]) -> GoogleAccounts {
+    let accounts = emails.iter().map(|email| GoogleAccount {
+        email: (*email).into(),
+        signed_out: false,
+    });
+    GoogleAccounts {
+        set_up: true,
+        accounts: accounts.collect(),
+        ..GoogleAccounts::default()
+    }
+}
+
+#[gpui::test]
+fn an_account_is_connected_on_googles_page_and_the_panel_says_how_it_went(cx: &mut TestAppContext) {
+    let (_app, cx, mut fx) = open_app(cx, with(vec![pi()]));
+    toggle(cx);
+    // This copy of EVY has no Google client.
+    assert!(
+        label(cx, "google-purpose")
+            .unwrap()
+            .contains("no Google client")
+    );
+    assert!(!has(cx, "connect-google"));
+
+    fx.set_snapshot(|s| s.google = google(&[]));
+    cx.run_until_parked();
+    assert!(!has(cx, "google-signing-in") && !has(cx, "google-failure"));
+    click(cx, "connect-google");
+    assert_eq!(fx.commands(), vec![Command::ConnectGoogle]);
+    let page = FX.sign_in_page.as_str();
+    fx.send(Event::OpenPage(page.parse().unwrap()));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
+
+    fx.set_snapshot(|s| s.google.signing_in = true);
+    cx.run_until_parked();
+    assert!(has(cx, "google-signing-in"));
+    // I closed the page, and ask for it again.
+    click(cx, "connect-google");
+    assert_eq!(fx.commands(), vec![Command::ConnectGoogle]);
+
+    fx.set_snapshot(|s| {
+        s.google = GoogleAccounts {
+            failure: Some("Google said no.".into()),
+            ..google(&[HOME, WORK])
+        };
+        s.google.accounts[1].signed_out = true;
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        label(cx, "google-failure").as_deref(),
+        Some("Google said no.")
+    );
+    assert!(has(cx, &format!("email-account-{HOME}")));
+    assert!(!has(cx, &format!("signed-out-account-{HOME}")));
+    assert!(has(cx, &format!("signed-out-account-{WORK}")));
+}
+
+#[gpui::test]
+fn an_account_is_removed_only_once_i_confirm(cx: &mut TestAppContext) {
+    let mut snapshot = with(vec![removable()]);
+    snapshot.google = google(&[HOME, WORK]);
+    let (_app, cx, mut fx) = open_app(cx, snapshot);
+    let button = |kind: &str, email: &str| format!("{kind}-account-{email}");
+    toggle(cx);
+    click(cx, &button("remove", HOME));
+    assert!(!has(cx, &button("confirm-remove", WORK)));
+    click(cx, &button("cancel-remove", HOME));
+    assert!(!has(cx, &button("confirm-remove", HOME)));
+
+    // One question at a time: a tool's takes the place of an account's.
+    click(cx, &button("remove", HOME));
+    click(cx, "remove-tool-pi");
+    assert!(!has(cx, &button("confirm-remove", HOME)));
+    assert!(has(cx, "confirm-remove-tool-pi"));
+    assert_eq!(fx.commands(), Vec::new());
+
+    click(cx, &button("remove", WORK));
+    click(cx, &button("confirm-remove", WORK));
+    let removed = Command::DisconnectGoogle { email: WORK.into() };
+    assert_eq!(fx.commands(), vec![removed]);
+
+    // A question about an account that is gone goes with it.
+    click(cx, &button("remove", HOME));
+    fx.set_snapshot(|s| s.google = google(&[WORK]));
+    cx.run_until_parked();
+    fx.set_snapshot(|s| s.google = google(&[HOME, WORK]));
+    cx.run_until_parked();
+    assert!(!has(cx, &button("confirm-remove", HOME)));
 }

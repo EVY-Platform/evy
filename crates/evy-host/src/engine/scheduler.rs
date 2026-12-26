@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::recover_state::step_digest;
-use super::turn_state::{ScheduledTurn, TurnPhase};
+use super::turn_state::{ScheduledTurn, TURN_GONE};
 use super::{Clock, Core};
 use crate::api::{PeerStatus, ScheduleRank, StoreName};
 use crate::channel;
@@ -443,6 +443,9 @@ impl Core {
         if request.reply.is_closed() {
             return;
         }
+        if let Tool::Account(action) = request.tool {
+            return self.on_account_request(action, request);
+        }
         let ToolRequest {
             stamp,
             tool,
@@ -459,19 +462,11 @@ impl Core {
     }
 
     fn call_tool(&mut self, stamp: Stamp, tool: Tool, arguments: Value) -> Result<Value> {
-        let running = (self.launched.as_ref()).is_some_and(|run| run.number == stamp.launch);
-        let turn = self
-            .turn
-            .as_mut()
-            .filter(|turn| {
-                running
-                    && Some(turn.generation) == stamp.turn
-                    && !turn.cancelling
-                    && self.closing.is_none()
-                    && matches!(turn.phase, TurnPhase::Streaming { .. })
-            })
-            .ok_or_else(|| anyhow!("The turn that requested this tool is no longer active."))?;
         let now = self.clock.now_ms();
+        let live = self.closing.is_none();
+        let turn = (self.turn.as_mut())
+            .filter(|turn| live && turn.asks(stamp, self.launched.as_ref()))
+            .ok_or_else(|| anyhow!(TURN_GONE))?;
         // Any other call in between, or a failed one, ends the repeat (see below).
         let last_change = turn.last_change.take();
         let change = match tool {
@@ -502,6 +497,7 @@ impl Core {
                 return Ok(serde_json::to_value(schedules)?);
             }
             Tool::Change(change) => change,
+            Tool::Account(_) => bail!("This tool is not about schedules."),
         };
         if turn.scheduled.is_some() {
             bail!("A scheduled turn cannot create, change or run schedules.");

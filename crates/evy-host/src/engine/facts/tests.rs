@@ -2,6 +2,7 @@ use super::fixture::{self, fixture_paths};
 use super::*;
 use crate::engine::policy::table::{AccessLabel, ActionLabel, Risk};
 use crate::engine::policy::{Operation, TurnContext, assess};
+use crate::tools::google::scripts::ScriptedGoogle;
 use evy_contracts::runtime_names::RuntimeKind;
 
 /// `config/fixtures/host/tool-facts.json`.
@@ -121,6 +122,7 @@ fn tool_facts_name_exactly_the_tools_the_groups_turn_on() {
         ToolRule::File { .. } => ToolGroup::Files,
         ToolRule::Shell { .. } => ToolGroup::Shell,
         ToolRule::Browser { .. } => ToolGroup::Browser,
+        ToolRule::Account { .. } => panic!("EVY's own server has the account tools"),
     };
     for runtime in RuntimeKind::ALL {
         for group in [ToolGroup::Files, ToolGroup::Shell] {
@@ -202,7 +204,8 @@ fn browser_step(
         shown: String::new(),
     };
     let rule = TOOL_FACTS.rule(paths.runtime, tool);
-    derive(paths, rule, arguments, &no_file, pages, subjects)
+    let google = ScriptedGoogle::default().service();
+    derive(paths, rule, arguments, &no_file, pages, subjects, &google)
 }
 
 fn known(pages: &Pages) -> BTreeMap<String, String> {

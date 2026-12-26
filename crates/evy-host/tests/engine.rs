@@ -32,7 +32,7 @@ use evy_host::config::operational::Operational;
 use evy_host::config::timing::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::deps::manager::ToolManager;
-use evy_host::engine::scripts::{IntentScript, PageScript, SteerScript};
+use evy_host::engine::scripts::{IntentScript, PageScript, ScriptedGoogle, SteerScript};
 use evy_host::engine::{
     Clock, ClockHand, Engine, EngineHandle, EngineHooks, EngineParts, Observed, PartChecks,
     PermissionRecords,
@@ -63,6 +63,8 @@ use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_
 use support::integrity;
 use support::live::APPROVAL_TEXT;
 
+#[path = "engine/accounts.rs"]
+mod accounts;
 #[path = "engine/approval_decisions.rs"]
 mod approval_decisions;
 #[path = "engine/approval_models.rs"]
@@ -545,6 +547,7 @@ struct Opts {
     classifier: TestClassifier,
     /// Reads what a message sent during a task is about (none: no reader, so none steers).
     steer: Option<SteerScript>,
+    google: Arc<ScriptedGoogle>,
 }
 
 impl Opts {
@@ -583,6 +586,7 @@ impl Default for Opts {
             pages: Some(scripted_pages().0),
             classifier: scripted_classifier("clears"),
             steer: None,
+            google: Arc::default(),
         }
     }
 }
@@ -619,6 +623,7 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync)
             .with_working_parts()
+            .with_google_script(&opts.google)
             .with_intent_script(opts.intent);
         parts = opts.classifier.install(parts, &mut config);
         if let Some(script) = opts.pages {
@@ -655,11 +660,8 @@ impl Host {
     }
 
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
-        let kind = opts.runtime.unwrap_or(
-            evy_host::config::Settings::defaults()
-                .host()
-                .default_runtime(),
-        );
+        let settings = evy_host::config::Settings::defaults();
+        let kind = (opts.runtime).unwrap_or(settings.host().default_runtime());
         let mut host = Host::start(dir, fakes, opts);
         host.wait_ready(kind).await;
         host
@@ -672,11 +674,8 @@ impl Host {
     }
 
     fn send(&self, cmd: Command) {
-        self.commands
-            .as_ref()
-            .expect("engine stopped")
-            .send(cmd)
-            .expect("engine gone");
+        let commands = self.commands.as_ref().expect("engine stopped");
+        commands.send(cmd).expect("engine gone");
     }
 
     async fn pull(&mut self) {
@@ -1217,7 +1216,7 @@ impl Host {
 async fn approval_host(opts: Opts) -> (HostFixture, Host) {
     let fixture = HostFixture::new();
     fixture.fakes.pi.hold_turns().unwrap();
-    let host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
     (fixture, host)
 }
 

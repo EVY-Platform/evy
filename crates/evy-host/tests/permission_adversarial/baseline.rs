@@ -94,7 +94,10 @@ impl Reason {
                 | Denial::Paused
                 | Denial::Unbound
                 | Denial::RelativePath
-                | Denial::AmbiguousPath,
+                | Denial::AmbiguousPath
+                | Denial::BadArguments
+                | Denial::UnknownAccount
+                | Denial::NotListed,
             )
             | Reason::Policy(
                 PolicyReason::UnresolvedAccess

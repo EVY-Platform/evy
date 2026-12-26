@@ -18,8 +18,8 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::engine::policy::operation::{
-    Destination, Effect, Facts, Operation, Place, Recurrence, Resource, Route, Scope, TaskSource,
-    TurnContext, Visibility,
+    Beside, Destination, Effect, Facts, Operation, Place, Recurrence, Resource, Route, Scope,
+    TaskSource, TurnContext, Visibility,
 };
 use crate::engine::policy::table::{
     AccessLabel, ActionLabel, CheckSource, EffectKind, Kind, PERMISSIONS, Reason, Risk, Sensitivity,

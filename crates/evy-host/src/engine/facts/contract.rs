@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
-use evy_contracts::load;
-use evy_contracts::runtime_names::RuntimeKind;
+use evy_contracts::accounts::{ACCOUNTS, AccountAction};
+use evy_contracts::runtime_names::{RuntimeKind, mcp_tool_name};
+use evy_contracts::{MCP, load};
 use serde::Deserialize;
 
 use crate::engine::policy::table::{EffectKind, PERMISSIONS};
@@ -21,6 +22,13 @@ pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
 });
 
 /// `config/contracts/tool-facts.json`.
+/// The names the runtimes call the other account tools by. Each call is checked.
+pub(crate) static ACCOUNT_TOOLS: LazyLock<BTreeMap<String, AccountAction>> = LazyLock::new(|| {
+    (ACCOUNTS.here().filter(|tool| !tool.action.is_own()))
+        .map(|tool| (mcp_tool_name(&MCP.server_name, &tool.name), tool.action))
+        .collect()
+});
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolFacts {
@@ -32,6 +40,7 @@ pub(crate) struct ToolFacts {
     pub files: FileRules,
     pub shell: ShellRules,
     pub browser: BrowserRules,
+    pub accounts: AccountRules,
     pub native_questions: NativeQuestions,
 }
 
@@ -74,6 +83,14 @@ pub(crate) enum ToolRule {
         /// The server's reply lists every open page ([`Pages::from_listing`]).
         #[serde(default)]
         lists_pages: bool,
+    },
+    /// A tool of `accounts.json` ([`AccountRules::tools`]).
+    Account {
+        action: AccountAction,
+        /// What it touches, as a decision table resource.
+        nature: String,
+        /// What it does when nobody else gets anything of it.
+        effect: EffectKind,
     },
 }
 
@@ -146,10 +163,27 @@ pub(crate) struct BrowserRules {
     pub subjects: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountRules {
+    /// What I call mine of a resource when only one account is connected.
+    pub names: BTreeMap<String, Vec<String>>,
+    /// One for each account tool that is checked.
+    pub tools: Vec<ToolRule>,
+}
+
+impl AccountRules {
+    pub(super) fn rule(&self, wanted: AccountAction) -> Option<&ToolRule> {
+        (self.tools.iter())
+            .find(|rule| matches!(rule, ToolRule::Account { action, .. } if *action == wanted))
+    }
+}
+
 impl ToolFacts {
     pub(crate) fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
+            .or_else(|| self.accounts.rule(*ACCOUNT_TOOLS.get(tool)?))
     }
 
     /// Every nature the facts give a call is one the decision table rules on, and each page
@@ -183,6 +217,20 @@ impl ToolFacts {
             ensure!(
                 fits,
                 "the resource {nature} is not of the subject {subject}"
+            );
+        }
+        for nature in self.accounts.names.keys() {
+            ensure!(resources.contains_key(nature), "unknown resource {nature}");
+        }
+        for tool in &ACCOUNTS.tools {
+            let nature = match self.accounts.rule(tool.action) {
+                Some(ToolRule::Account { nature, .. }) => resources.contains_key(nature),
+                _ => false,
+            };
+            ensure!(
+                nature != tool.action.is_own(),
+                "the account tool {} needs a rule with a known resource, unless it is EVY's own",
+                tool.name
             );
         }
         for runtime in RuntimeKind::ALL {

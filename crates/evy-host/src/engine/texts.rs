@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use evy_contracts::accounts::AccountAction;
 use evy_contracts::load;
 use serde::Deserialize;
 
+use crate::engine::facts::accounts::Line;
 use crate::engine::policy::table::PERMISSIONS;
 
 #[derive(Debug, Deserialize)]
@@ -19,6 +21,12 @@ pub(super) struct ApprovalText {
     pub remember_explanation: String,
     pub clipped_explanation: String,
     pub labels: FactLabels,
+    pub account_labels: BTreeMap<Line, String>,
+    /// The words for each account tool that is checked.
+    /// Shown for a value that is given and empty.
+    pub empty_value: String,
+    pub account_steps: BTreeMap<AccountAction, StepText>,
+    pub accounts: AccountTexts,
     /// The first line of a question's details: which runtime asked with which tool.
     pub details: String,
     /// What each category is about, as the owner would say it.
@@ -43,6 +51,12 @@ pub(super) struct Questions {
     pub unknown_address: QuestionText,
     /// A call of a tool EVY does not know, with its `{runtime}` and `{tool}`.
     pub unknown_tool: QuestionText,
+    /// Reading an account, with its `{data}` and `{account}`.
+    pub account_access: QuestionText,
+    /// A change that needs only access, with its `{step}`, `{data}` and `{account}`.
+    pub account_edit: QuestionText,
+    /// Any other step in an account, with its `{step}` and `{saved}`.
+    pub account_action: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -94,6 +108,29 @@ pub(super) struct FactLabels {
     pub folder: String,
     pub file: String,
     pub step: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StepText {
+    /// What of mine it touches.
+    pub data: String,
+    /// What it does with `{account}`, after "Can EVY".
+    pub step: String,
+    /// What a saved permission for it lets EVY do with `{account}`.
+    pub saved: String,
+}
+
+/// What EVY says about connecting and using accounts: the first three to me, the others to the model.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountTexts {
+    pub connected: String,
+    pub not_connected: String,
+    pub still_at_google: String,
+    pub opened: String,
+    pub scheduled: String,
+    pub unchecked: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +204,16 @@ impl ApprovalText {
             self.subjects.values().all(|words| !words.trim().is_empty()),
             "every subject needs words"
         );
+        ensure!(
+            self.account_labels.keys().copied().eq(Line::ALL),
+            "account_labels must name every line"
+        );
+        for action in AccountAction::ALL {
+            ensure!(
+                self.account_steps.contains_key(&action) != action.is_own(),
+                "account_steps must have words for {action:?} only when it is checked"
+            );
+        }
         Ok(())
     }
 }

@@ -229,6 +229,32 @@
       "unknown": "unestablished"
     }
   },
+  "accounts": {
+    "names": {
+      "correspondence": ["Google", "Gmail", "email", "emails", "mail", "inbox"],
+      "calendar": ["Google", "calendar", "calendars", "diary"],
+      "notes": ["notes", "note"]
+    },
+    "tools": [
+      {"route": "account", "action": "email_search", "nature": "correspondence", "effect": "read"},
+      {"route": "account", "action": "email_read", "nature": "correspondence", "effect": "read"},
+      {"route": "account", "action": "email_draft", "nature": "email_draft", "effect": "create"},
+      {"route": "account", "action": "email_send", "nature": "email_draft", "effect": "send"},
+      {"route": "account", "action": "email_organize", "nature": "correspondence", "effect": "organize"},
+      {"route": "account", "action": "email_trash", "nature": "correspondence", "effect": "delete"},
+      {"route": "account", "action": "calendar_list", "nature": "calendar", "effect": "read"},
+      {"route": "account", "action": "calendar_events", "nature": "calendar", "effect": "read"},
+      {"route": "account", "action": "calendar_create", "nature": "calendar", "effect": "create"},
+      {"route": "account", "action": "calendar_update", "nature": "calendar", "effect": "edit"},
+      {"route": "account", "action": "calendar_delete", "nature": "calendar", "effect": "delete"},
+      {"route": "account", "action": "calendar_respond", "nature": "calendar", "effect": "send"},
+      {"route": "account", "action": "notes_search", "nature": "notes", "effect": "read"},
+      {"route": "account", "action": "notes_read", "nature": "notes", "effect": "read"},
+      {"route": "account", "action": "notes_app_find", "nature": "notes", "effect": "read"},
+      {"route": "account", "action": "notes_create", "nature": "notes", "effect": "create"},
+      {"route": "account", "action": "notes_append", "nature": "notes", "effect": "edit"}
+    ]
+  },
   "native_questions": {
     "command": "command",
     "tool": "tool",

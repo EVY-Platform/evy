@@ -198,6 +198,45 @@ pub(crate) fn scene_options(scene: &mut Scene) -> Result<()> {
     )
 }
 
+/// An email EVY is about to send from one of my Google accounts, in the words of
+/// `config/contracts/approval-text.json`.
+pub(crate) fn scene_google_send(scene: &mut Scene) -> Result<()> {
+    let message = "Hi Alice,\n\nThe 6 pm flight works for me. Shall we go together?\n\nI'll bring \
+                   the ferry booking.\n\nAlex";
+    let send = Ask {
+        request: "google-send",
+        conversation: ferry(),
+        runtime: RuntimeKind::Pi,
+        scheduled: false,
+        kind: ApprovalKind::Action,
+        risk: ApprovalRisk::Medium,
+        category: "email",
+        remembers: Some("Sending email from alex@example.com to anyone"),
+        question: "Can EVY send this email from alex@example.com?",
+        explanation: "Nothing changes until I approve. Approving covers this one action, exactly as shown.",
+        effect: &[
+            ("Account", "alex@example.com"),
+            ("To", "alice@example.com"),
+            ("Subject", "Naxos on Friday"),
+            ("Text", message),
+        ],
+        details: "Pi asked to use mcp__evy__email_send.".into(),
+        choices: &[
+            (OwnerDecision::Approve, "Allow"),
+            (OwnerDecision::Remember, "Allow and remember"),
+            (OwnerDecision::Decline, "Don't allow"),
+        ],
+        secs_left: 110,
+    };
+    asking_in_ferry(
+        scene,
+        "Tell Alice the 6 pm flight works, from my own address",
+        RuntimeKind::Pi,
+        &["Here's what I'd send."],
+        vec![send.view()],
+    )
+}
+
 /// A question from a schedule that ran in another chat, opened through the background-chat link.
 pub(crate) fn scene_background_opened(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 3);

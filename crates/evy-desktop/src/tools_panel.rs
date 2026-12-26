@@ -1,6 +1,10 @@
-//! The Tools panel: every tool EVY uses, its version and what EVY does with it now, and the buttons
-//! to install, update or remove one. The host decides which of those it offers; the panel draws them.
+//! The Tools panel: my accounts EVY can use, then every tool it uses, its version and what EVY does
+//! with it now, and the buttons to install, update or remove one. The host decides which of those it
+//! offers; the panel draws them.
 
+mod accounts;
+
+use evy_contracts::accounts::GoogleAccounts;
 use evy_contracts::fill;
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
 use evy_host::api::{Command, Commands};
@@ -26,31 +30,51 @@ pub struct ToolsPanel {
     settings: &'static DesktopSettings,
     commands: Commands,
     tools: Vec<ToolView>,
-    /// The tool whose removal I have to confirm.
-    removing: Option<String>,
+    google: GoogleAccounts,
+    /// The removal I have to confirm.
+    removing: Option<Removal>,
     /// The last command found no engine.
     engine_gone: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Removal {
+    Tool(String),
+    /// The Google account of this address.
+    Account(String),
+}
+
 impl ToolsPanel {
-    pub fn new(commands: Commands, tools: Vec<ToolView>, cx: &Context<Self>) -> Self {
+    pub fn new(
+        commands: Commands,
+        tools: Vec<ToolView>,
+        google: GoogleAccounts,
+        cx: &Context<Self>,
+    ) -> Self {
         ToolsPanel {
             settings: current(cx),
             commands,
             tools,
+            google,
             removing: None,
             engine_gone: false,
         }
     }
 
-    pub fn set_tools(&mut self, tools: &[ToolView], cx: &mut Context<Self>) {
-        if self.tools == tools {
+    pub fn set(&mut self, tools: &[ToolView], google: &GoogleAccounts, cx: &mut Context<Self>) {
+        if self.tools == tools && self.google == *google {
             return;
         }
         self.tools = tools.to_vec();
-        let removable = |name: &String| {
-            let tool = self.tools.iter().find(|tool| tool.tool == *name);
-            tool.is_some_and(|tool| tool.actions.contains(&ToolAction::Remove))
+        self.google = google.clone();
+        let removable = |removal: &Removal| match removal {
+            Removal::Tool(name) => {
+                let tool = self.tools.iter().find(|tool| tool.tool == *name);
+                tool.is_some_and(|tool| tool.actions.contains(&ToolAction::Remove))
+            }
+            Removal::Account(email) => {
+                (self.google.accounts.iter()).any(|account| account.email == *email)
+            }
         };
         self.removing = self.removing.take().filter(removable);
         cx.notify();
@@ -69,7 +93,7 @@ impl ToolsPanel {
     /// Asks the engine for `action`, except a removal, which I confirm first.
     fn act(&mut self, action: ToolAction, tool: String, cx: &mut Context<Self>) {
         if action == ToolAction::Remove {
-            self.removing = Some(tool);
+            self.removing = Some(Removal::Tool(tool));
             cx.notify();
         } else {
             self.removing = None;
@@ -82,10 +106,15 @@ impl ToolsPanel {
         if event.click_count() > 1 {
             return;
         }
-        if let Some(tool) = self.removing.take() {
-            let action = ToolAction::Remove;
-            self.send(Command::ChangeTool { tool, action }, cx);
-        }
+        let command = match self.removing.take() {
+            Some(Removal::Tool(tool)) => Command::ChangeTool {
+                tool,
+                action: ToolAction::Remove,
+            },
+            Some(Removal::Account(email)) => Command::DisconnectGoogle { email },
+            None => return,
+        };
+        self.send(command, cx);
     }
 
     fn render_check(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -235,19 +264,10 @@ impl ToolsPanel {
         let t = &self.settings.theme;
         let texts = &self.settings.tools_panel.actions;
         let id = |action: &str| SharedString::from(format!("{action}-tool-{}", tool.tool));
-        let row = h_flex().pt(t.spacing.xs).gap(t.spacing.md);
-        if self.removing.as_ref() == Some(&tool.tool) {
-            let confirm = Button::new(id("confirm-remove"))
-                .small()
-                .label(texts.confirm_remove.as_str())
-                .on_click(cx.listener(|this, event, _, cx| this.confirm_removal(event, cx)));
-            let cancel = Button::new(id("cancel-remove"))
-                .small()
-                .ghost()
-                .label(texts.cancel.as_str())
-                .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx)));
-            return Some(row.child(confirm).child(cancel).into_any_element());
+        if self.removing == Some(Removal::Tool(tool.tool.clone())) {
+            return Some(self.render_confirmation(id, cx));
         }
+        let row = h_flex().pt(t.spacing.xs).gap(t.spacing.md);
         let buttons = tool.actions.iter().map(|action| {
             let (action, name) = (*action, tool.tool.clone());
             let button = match action {
@@ -261,6 +281,31 @@ impl ToolsPanel {
                 .on_click(cx.listener(move |this, _, _, cx| this.act(action, name.clone(), cx)))
         });
         (!tool.actions.is_empty()).then(|| row.children(buttons).into_any_element())
+    }
+
+    /// The buttons that take the place of Remove once I pressed it. `id` names each.
+    fn render_confirmation(
+        &self,
+        id: impl Fn(&str) -> SharedString,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = &self.settings.theme;
+        let texts = &self.settings.tools_panel.actions;
+        let confirm = Button::new(id("confirm-remove"))
+            .small()
+            .label(texts.confirm_remove.as_str())
+            .on_click(cx.listener(|this, event, _, cx| this.confirm_removal(event, cx)));
+        let cancel = Button::new(id("cancel-remove"))
+            .small()
+            .ghost()
+            .label(texts.cancel.as_str())
+            .on_click(cx.listener(|this, _, _, cx| this.cancel_removal(cx)));
+        h_flex()
+            .pt(t.spacing.xs)
+            .gap(t.spacing.md)
+            .child(confirm)
+            .child(cancel)
+            .into_any_element()
     }
 }
 
@@ -309,6 +354,7 @@ impl Render for ToolsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(self.render_accounts(cx))
                     .children(tools),
             )
     }

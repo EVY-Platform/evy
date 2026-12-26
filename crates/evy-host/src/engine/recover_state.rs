@@ -29,6 +29,7 @@ pub(super) fn step_words(tool: &str, shown: &Shown) -> String {
         Shown::Command { command, .. } => command.clone(),
         Shown::File { path } => format!("{tool} {path}"),
         Shown::Page { url, .. } => format!("{tool} {url}"),
+        Shown::Account(step) => step.words(tool),
         Shown::Tool | Shown::Unknown => tool.to_owned(),
     }
 }

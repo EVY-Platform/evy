@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use super::accounts_state::Accounts;
 use super::data_folder::{self, Folder};
 use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
@@ -621,6 +622,7 @@ fn open<T>(
         context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
+        accounts: Accounts::new(parts.google),
         health: Health::new(parts.checks, first_look),
         fixes,
         tool_server,

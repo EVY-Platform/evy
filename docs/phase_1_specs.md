@@ -392,7 +392,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 
 | Task | What the profile needs | Candidates |
 | --- | --- | --- |
-| Summarise emails | Mailbox read access during a turn | The email channel's mailbox, or an IMAP / JMAP MCP server |
+| Summarise emails | Mailbox read access during a turn | [EVY's Gmail tools](#calendar-or-notes) |
 | Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, or my own browser through [its MCP server](#browsers) |
 | Quiz me | Conversation state, channels and EVY's schedule tool | Native, plus the schedule tool |
 | Design a presentation | The runtime creates a five-slide deck in a format I can open. I can open the file from chat or receive it as a channel attachment. | Runtime file tools and the existing attachment flow. |
@@ -447,7 +447,14 @@ Banking, passwords and the other protected subjects [stay protected](#permission
 
 I can use an iCloud calendar during a task through [`caldav-mcp`](https://github.com/langmail/caldav-mcp) with an app password, or read local notes through [`mcpvault`](https://github.com/bitbonsai/mcpvault). [Calendars](tools.md#calendars)
 
-Those recipes cover manual calendar setup and a local vault. For the signed-in account journey, prototype a Google Calendar read connector and a Microsoft OneNote read/write connector behind MCP. Register native OAuth clients, request delegated scopes in the system browser and bind the callback to the pending request and runtime profile. Store renewable credentials in the profile's OS-backed secret store. Test provider consent and any required app verification with a user outside the development team. [Google authorisation](https://developers.google.com/identity/protocols/oauth2/native-app) · [Consent and verification](https://developers.google.com/workspace/guides/configure-oauth-consent) · [OneNote page updates](https://learn.microsoft.com/en-us/graph/onenote-update-page)
+Those recipes cover manual calendar setup and a local vault. For the signed-in account journey, EVY's own MCP server has tools for Gmail, Google Calendar and Apple's notes, on both runtimes. [How they work](dev_notes.md#google-accounts-and-apple-notes)
+
+- I connect several Google accounts, personal and work. Each tool call names one of them, and each saved permission is for one of them.
+- One OAuth client ships with EVY. The sign-ins are the host's, in the computer's own secret store, so they stay when I switch runtimes.
+- EVY reads the Apple notes a Google account syncs through Gmail, and writes notes with the Notes app of a Mac.
+- Google Keep is left out: its API is only for administrators of a Google Workspace.
+
+Still to do: register that client and pass Google's verification, resume the request by itself after a sign-in, confirm a high-risk step on my own device, and a Microsoft OneNote connector. Test provider consent and any required app verification with a user outside the development team. [Google authorisation](https://developers.google.com/identity/protocols/oauth2/native-app) · [Consent and verification](https://developers.google.com/workspace/guides/configure-oauth-consent) · [OneNote page updates](https://learn.microsoft.com/en-us/graph/onenote-update-page)
 
 With one signed-in account, read Thursday's events in the user's zone. With two, let the user select the calendar. On a fresh phone complete sign-in, resume the original turn once, and read the same events. For notes, resolve the chosen page, append the quiz score with a run identifier and verify by reading it back. Repeat from a schedule after token renewal. Disconnect the selected integration, verify its next scheduled use asks for access, then switch to another profile with a valid provider login and check that it honours the revocation.
 

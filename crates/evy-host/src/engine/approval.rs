@@ -524,6 +524,7 @@ impl Core {
             observed,
             pages,
             &self.approvals.page_subjects,
+            &self.accounts.google,
         );
         let no_command = matches!(rule, Some(ToolRule::Shell { .. }))
             && facts::command(rule, &request.arguments).is_none();
@@ -914,11 +915,8 @@ impl Core {
                 staged: entry.staged,
                 rule,
                 state: CallState::Running,
-                detail: Some(Detail {
-                    tool: entry.tool,
-                    arguments: entry.op.into_parameters(),
-                    target: entry.target,
-                }),
+                unsure: false,
+                detail: Some(Detail::of(entry.tool, entry.op, entry.target)),
             }),
         };
         self.drop_questions_of(id);

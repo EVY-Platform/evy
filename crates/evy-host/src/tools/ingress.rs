@@ -128,7 +128,7 @@ fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
         .strip_prefix(' ')
 }
 
-fn same_secret(candidate: &str, expected: &str) -> bool {
+pub(super) fn same_secret(candidate: &str, expected: &str) -> bool {
     candidate.len() == expected.len()
         && candidate
             .bytes()

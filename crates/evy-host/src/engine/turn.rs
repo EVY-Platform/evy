@@ -36,6 +36,7 @@ use crate::log::LogSink;
 use crate::runtime::{HistoryTurn, RuntimeAdapter};
 use crate::store::{RuntimeSession, Store, database_failed};
 use crate::tools::Change;
+use crate::tools::ingress::Stamp;
 use crate::tools::permissions::CheckReply;
 
 pub(super) struct Turn {
@@ -73,6 +74,14 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// Whether it is replying, and a tool call with `stamp` is its own, from the launch that runs now.
+    pub(super) fn asks(&self, stamp: Stamp, launched: Option<&Launched>) -> bool {
+        launched.is_some_and(|launched| launched.number == stamp.launch)
+            && Some(self.generation) == stamp.turn
+            && !self.cancelling
+            && matches!(self.phase, TurnPhase::Streaming { .. })
+    }
+
     /// The session whose prompt is streaming.
     pub(super) fn streaming_session(&self) -> Option<&str> {
         match &self.phase {

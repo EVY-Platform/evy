@@ -72,7 +72,7 @@ impl Working {
         };
         let fake = fake(&fixture, kind);
         fake.hold_turns().unwrap();
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
         let chat = host.begin(None, TASK).await;
         host.wait_chunk(&chat).await;
         Working {

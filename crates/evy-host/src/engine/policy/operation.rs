@@ -208,7 +208,7 @@ impl Destination {
         self.place
     }
 
-    #[cfg(test)]
+    /// Everyone who receives it, with `, ` between them.
     pub(crate) fn identity(&self) -> Option<&str> {
         self.identity.as_deref()
     }
@@ -241,6 +241,21 @@ pub(crate) struct Resource {
     /// says which thing a request means, never what the thing is, so a model's description is
     /// never one.
     pub names: Vec<String>,
+    /// For what is in an account.
+    #[serde(default)]
+    pub beside: Beside,
+}
+
+/// What tells a request about one of my accounts, or one service of it, from a request about another.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Beside {
+    /// The addresses of my other accounts.
+    pub accounts: Vec<String>,
+    /// The words for the service this is in, such as "email".
+    pub service: Vec<String>,
+    /// The words only the other services go by.
+    pub services: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

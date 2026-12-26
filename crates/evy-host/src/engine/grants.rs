@@ -378,7 +378,6 @@ impl PermissionStore {
 
     /// The owner disconnected `account`: every grant for it stops counting. Returns
     /// how many were in force.
-    #[cfg(test)]
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
         self.audited(|tx| {
             let grants: Vec<(String, String, String)> = {
