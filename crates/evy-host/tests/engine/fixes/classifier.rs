@@ -212,6 +212,20 @@ async fn a_whole_library_is_not_downloaded_again() {
     }
 }
 
+/// The classifier has no other check than its status, which still says why it failed when a fix begins.
+#[tokio::test]
+async fn a_fix_is_not_judged_by_the_failure_from_before_it() {
+    let program = Hanging::new(&[Start::Unopened, Start::HangsStarting]);
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, program.opts(TIMING.settle(), TIMING.timeout()));
+    let record = record(&host.offers(&["try_again"]).await);
+    let why = format!("it was not ready within {:?}", TIMING.settle());
+    assert_eq!(record[0], line(FixKind::StartAgain, &failed(&why)));
+    assert_eq!(program.started().len(), 2);
+    host.shutdown().await;
+    program.all_ended().await;
+}
+
 /// It is there when EVY starts, and the first fix finds out that it is not any more.
 #[tokio::test]
 async fn a_program_that_goes_missing_is_told_as_such() {
@@ -235,6 +249,33 @@ async fn a_program_that_goes_missing_is_told_as_such() {
     host.nothing_ran(&fixture);
     host.shutdown().await;
     program.all_ended().await;
+}
+
+#[tokio::test]
+async fn a_stopped_download_of_the_library_is_not_made_at_the_next_start() {
+    let library = Library::new(Some("not a library"));
+    library.is_published();
+    let _never = library.tool.hold_next_install();
+    let fixture = HostFixture::new();
+    let mut host = starts(&fixture, library.opts(&fixture));
+    wait_until("the download", || library.tool.installs() == 1).await;
+    let message = host.offers(&[STOP]).await;
+    host.press(&message, STOP);
+    let held = host.offers(&["go_on"]).await;
+    host.shutdown().await;
+    std::fs::remove_file(library.place()).unwrap();
+
+    let mut host = starts(&fixture, library.opts(&fixture));
+    let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
+    host.wait_snap("the classifier has no library", failed)
+        .await;
+    assert_eq!(host.offers(&["go_on"]).await.id, held.id);
+    assert_eq!(library.tool.installs(), 1);
+    assert!(!library.place().exists());
+    host.press(&held, "go_on");
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(library.tool.installs(), 2);
+    host.shutdown().await;
 }
 
 /// It is no failure that a new computer has none.
