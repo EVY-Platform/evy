@@ -110,6 +110,26 @@
     ]
   },
   {
+    "id": "claude",
+    "name": "Claude, which I chose for some of EVY's questions",
+    "required": "host_asks_claude",
+    "needs": [],
+    "quick": {
+      "limit": [
+        "checks.server_answer_ms"
+      ]
+    },
+    "full": {
+      "check": "claude",
+      "limit": [
+        "intent.timeout_ms"
+      ]
+    },
+    "fixes": [
+      "tell_me"
+    ]
+  },
+  {
     "id": "classifier",
     "name": "the part that checks each step",
     "required": "always",

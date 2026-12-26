@@ -22,12 +22,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
+use crate::config::claude::CLAUDE;
 use crate::config::{AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle};
-use crate::deps::InstallHolds;
 use crate::deps::environment::HostEnvironment;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::deps::toolset::Programs;
+use crate::deps::{InstallHolds, command};
 use crate::disk::{path_text, write_atomic};
 use crate::fresh::now_ms;
 use crate::log::LogSink;
@@ -42,6 +43,7 @@ use crate::runtime::{
     HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime, native_tools, pi_session,
     profiles, valid_session_id,
 };
+use crate::text::shell_word;
 
 const LAUNCH_JSON: &str = include_str!("../../../../config/runtimes/pi/launch.json");
 
@@ -154,7 +156,7 @@ impl PiAdapter {
 
     /// pi-acp's command and environment; `launch` is `None` only to describe it.
     ///
-    /// The environment is the allow-list plus that of
+    /// The environment is the allow-list, a Claude login I exported when I chose Claude, and that of
     /// `config/runtimes/pi/launch.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
     /// `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it. `HOME` is `<pi-home>`, where pi-acp keeps its
     /// session map (`$HOME/.pi/pi-acp/`). `NPM_CONFIG_OFFLINE` and `NODE_ENV` are for pi-acp only:
@@ -188,7 +190,8 @@ impl PiAdapter {
         let set: Vec<(String, String)> = (LAUNCH.env.iter())
             .map(|(name, value)| (name.clone(), fill(value, &values)))
             .collect();
-        let mut env = self.programs.owner().child(&[], &path, &set)?;
+        let pass = profiles::passed(&self.model, &CLAUDE.pi.pass);
+        let mut env = self.programs.owner().child(pass, &path, &set)?;
         env.extend(HookEndpoint::launch_env(launch.map(|(hook, _)| hook)));
         env.extend(launch.map(|(_, mark)| ((&mark.variable).into(), (&mark.value).into())));
         Ok(LaunchSpec {
@@ -248,6 +251,49 @@ impl PiAdapter {
                 RuntimeKind::Pi.as_str(),
             )
             .await
+    }
+
+    /// Writes the files of `set`, of which the first is `models.json` and the second `settings.json`.
+    fn settle(&self, set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
+        let claude = profiles::chats_with_claude(&self.model);
+        let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
+        set.settle(|trees| {
+            profiles::check_pi_profile(claude, (models, &trees[0]), (settings, &trees[1]))
+        })
+    }
+
+    /// Fails with what I have to run when `model` is Claude and Pi is not signed in to it. The login
+    /// is Pi's own, in its folder: EVY never reads it.
+    async fn check_signed_in(&self, programs: &Programs, model: &ModelBinding) -> Result<()> {
+        if !profiles::is_claude(model) {
+            return Ok(());
+        }
+        let pi = path_text(&programs.get(PI)?.program)?;
+        let agent = self.agent_dir();
+        let values = [
+            ("provider", CLAUDE.provider.as_str()),
+            ("pi", &shell_word(pi)),
+            ("agent", &shell_word(path_text(&agent)?)),
+        ];
+        let args = CLAUDE.pi.signed_in.iter().map(|arg| fill(arg, &values));
+        let argv: Vec<String> = std::iter::once(pi.to_owned()).chain(args).collect();
+        let spec = self.spec(programs, &self.owner_path()?, None)?;
+        let settings = self.programs.install_settings();
+        let ended = command::output(
+            settings,
+            &argv,
+            &spec.cwd,
+            &spec.env,
+            settings.check_timeout,
+        )
+        .await?;
+        ensure!(
+            ended.status.success(),
+            "Pi is not signed in to Claude, which I chose for the chat. I can run this in a terminal, \
+             then start EVY again: {}",
+            fill(&CLAUDE.pi.sign_in, &values)
+        );
+        Ok(())
     }
 
     /// Finds the files of a session to discard: the imported file, or else the native file whose
@@ -326,7 +372,7 @@ impl PiAdapter {
                 ),
             ],
         };
-        let model = settle(&set)?;
+        let model = self.settle(&set)?;
         // Only in a folder the set accepted: one that is a link may lead to the owner's own profile.
         let sessions = agent.join(&PI_SESSION.layout.sessions_dir);
         create_folder(&sessions.join(&LAUNCH.import_dir))?;
@@ -356,12 +402,6 @@ impl PiAdapter {
 
 fn create_folder(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
-}
-
-/// Settles a set whose first two files are `models.json` and `settings.json`.
-fn settle(set: &ProfileSet<'_>) -> Result<profiles::PiModel> {
-    let [models, settings] = [0, 1].map(|file| set.files[file].path.as_path());
-    set.settle(|trees| profiles::check_pi_profile((models, &trees[0]), (settings, &trees[1])))
 }
 
 fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
@@ -406,10 +446,6 @@ impl RuntimeAdapter for PiAdapter {
     fn file_home(&self) -> Option<PathBuf> {
         // The launcher gives Pi this `HOME`, and Pi expands `~` with it.
         native_tools::owner_home(self.programs.owner())
-    }
-
-    fn context_window(&self) -> u64 {
-        self.model.pi_context()
     }
 
     fn check_settings(&self) -> Result<()> {
@@ -463,7 +499,7 @@ impl RuntimeAdapter for PiAdapter {
             ],
         };
         if set.files.iter().any(|file| file.path.exists()) {
-            settle(&set)?;
+            self.settle(&set)?;
         }
         Ok(())
     }
@@ -493,6 +529,7 @@ impl RuntimeAdapter for PiAdapter {
         let groups = self.native.for_start().await?;
         // `prepare` has no command prefix, and the owner may have edited the profile since.
         let launch = self.launch_from(&programs, &endpoints, &groups)?;
+        self.check_signed_in(&programs, &launch.model).await?;
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting {}", launch.spec.describe()),

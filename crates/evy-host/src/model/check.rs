@@ -129,7 +129,7 @@ impl ModelChecks {
         let asked = Instant::now();
         let chat: Chat = (self.post(&target.address, OLLAMA.paths.chat, &ask)).await?;
         let took = asked.elapsed();
-        if chat.message.content.trim().trim_end_matches('.') != question.answer {
+        if !question.is_answered_by(&chat.message.content) {
             return Err(ModelFault::WrongAnswer);
         }
         let limit = self.answer_limit;

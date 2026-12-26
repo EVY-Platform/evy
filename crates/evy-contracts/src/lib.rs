@@ -599,6 +599,7 @@ pub struct StorageContract {
 pub struct SettingsKeys {
     pub selected_runtime: String,
     pub name: String,
+    pub chat_model_prefix: String,
     /// The runtime's name follows it.
     pub reinstalled_prefix: String,
 }

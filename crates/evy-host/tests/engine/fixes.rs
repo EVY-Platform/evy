@@ -78,6 +78,7 @@ fn part_of(asked: &Checked) -> PartId {
     match asked {
         Checked::Server { .. } => OLLAMA,
         Checked::Model(_) => MODEL,
+        Checked::Claude => PartId::Claude,
         Checked::Agent { .. } => PI,
     }
 }

@@ -8,6 +8,7 @@
 
 pub(crate) mod answers;
 pub mod check;
+pub mod claude;
 mod install;
 mod servers;
 

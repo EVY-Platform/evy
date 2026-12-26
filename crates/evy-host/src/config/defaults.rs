@@ -96,6 +96,13 @@ pub(crate) struct PlainQuestion {
     pub answer: String,
 }
 
+impl PlainQuestion {
+    /// Whether `said` is the answer, with or without a full stop.
+    pub(crate) fn is_answered_by(&self, said: &str) -> bool {
+        said.trim().trim_end_matches('.') == self.answer
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelIdentityResource {
@@ -218,6 +225,12 @@ pub(crate) enum EnvTarget {
     Model,
     OllamaContextLength,
     PiContextLength,
+    ChatModel,
+    RequestsModel,
+    PagesModel,
+    SteeringModel,
+    ClaudeModel,
+    ClaudeBinary,
     DataDir,
     DataHome,
     OllamaBinary,

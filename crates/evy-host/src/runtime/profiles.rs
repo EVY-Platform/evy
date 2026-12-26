@@ -21,6 +21,7 @@ use evy_contracts::runtime_names::{ModelBinding, RuntimeKind};
 use evy_contracts::{SESSIONS, embedded};
 use serde_json::{Map, Value, json};
 
+use crate::config::claude::{CLAUDE, Layer};
 use crate::config::defaults::EnvTarget;
 use crate::config::{ModelSettings, ToolSettings, environment};
 use crate::digest::sha256_hex;
@@ -242,6 +243,9 @@ pub fn identity_digest(kind: RuntimeKind, binding: &ModelBinding) -> String {
 
 /// The binding of a profile as EVY writes a new one from its settings.
 pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
+    if chats_with_claude(model) {
+        return claude_binding(model.layers().claude_model());
+    }
     let (provider, context) = match kind {
         RuntimeKind::Pi => (&TEMPLATES.pi_provider, model.pi_context()),
         RuntimeKind::Hermes => (&TEMPLATES.hermes_provider, model.ollama_context()),
@@ -252,6 +256,30 @@ pub fn binding(kind: RuntimeKind, model: &ModelSettings) -> ModelBinding {
         address: Some(model.runtime_base().as_str().to_owned()),
         context: Some(context),
     }
+}
+
+/// Whether the agents chat with Claude in place of the local model.
+pub(crate) fn chats_with_claude(model: &ModelSettings) -> bool {
+    model.layers().is_claude(Layer::Chat)
+}
+
+/// Which of the owner's variables reach an agent: `login`, only when it chats with Claude.
+pub(crate) fn passed<'a>(model: &ModelSettings, login: &'a [String]) -> &'a [String] {
+    if chats_with_claude(model) { login } else { &[] }
+}
+
+/// Each agent knows Anthropic's address and the model's context itself.
+fn claude_binding(model: &str) -> ModelBinding {
+    ModelBinding {
+        provider: CLAUDE.provider.clone(),
+        model: model.to_owned(),
+        address: None,
+        context: None,
+    }
+}
+
+pub(crate) fn is_claude(binding: &ModelBinding) -> bool {
+    binding.provider == CLAUDE.provider
 }
 
 /// What Pi's profile says of the model Pi runs.
@@ -396,13 +424,24 @@ fn check_pi_budget(budget: PiBudget, context: u64) -> Result<()> {
 }
 
 /// What EVY needs of Pi's profile, before `models.json` and `settings.json`, each with its path,
-/// are written. Returns the model they select.
+/// are written. Returns the model they select. `claude`: I chose Claude for the chat, whose provider
+/// is Pi's own and so is not in `models.json`.
 pub(crate) fn check_pi_profile(
+    claude: bool,
     models: (&Path, &Value),
     settings: (&Path, &Value),
 ) -> Result<PiModel> {
     let ((models_path, models), (settings_path, settings)) = (models, settings);
     let [provider, id] = ["defaultProvider", "defaultModel"].map(|key| &settings[key]);
+    if claude
+        && provider == &CLAUDE.provider
+        && let Some(id) = id.as_str()
+    {
+        return Ok(PiModel {
+            binding: claude_binding(id),
+            api: CLAUDE.pi.api.clone(),
+        });
+    }
     let selected = provider.as_str().zip(id.as_str()).and_then(|(name, id)| {
         let provider = models.get("providers")?.get(name)?;
         let mut entries = provider.get("models")?.as_array()?.iter();
@@ -466,8 +505,9 @@ pub(crate) fn pi_models(model: &ModelSettings) -> Value {
 pub(crate) fn pi_settings(model: &ModelSettings) -> Value {
     let t = &*TEMPLATES;
     let mut settings = t.pi_settings.clone();
-    settings["defaultProvider"] = json!(t.pi_provider);
-    settings["defaultModel"] = json!(model.id());
+    let binding = binding(RuntimeKind::Pi, model);
+    settings["defaultProvider"] = json!(binding.provider);
+    settings["defaultModel"] = json!(binding.model);
     settings
 }
 
@@ -521,11 +561,17 @@ pub(crate) fn render_pi(
 /// Hermes' `config.yaml` with EVY's model, and nothing of a launch.
 pub(crate) fn hermes_config(model: &ModelSettings) -> Value {
     let mut config = TEMPLATES.hermes.clone();
+    let binding = binding(RuntimeKind::Hermes, model);
     let m = &mut config["model"];
-    m["default"] = json!(model.id());
-    m["base_url"] = json!(model.runtime_base().as_str());
-    m["context_length"] = json!(model.ollama_context());
-    m["ollama_num_ctx"] = json!(model.ollama_context());
+    m["provider"] = json!(binding.provider);
+    m["default"] = json!(binding.model);
+    if let Some(address) = binding.address {
+        m["base_url"] = json!(address);
+    }
+    if let Some(context) = binding.context {
+        m["context_length"] = json!(context);
+        m["ollama_num_ctx"] = json!(context);
+    }
     config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
     config
 }

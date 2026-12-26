@@ -1,6 +1,6 @@
 //! Which check of a held step could not be made, why, and what the chat says of the task it ends.
 
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::parts::{PartId, REPAIR_TEXT};
 
 use crate::engine::intent::Failure;
 
@@ -29,6 +29,7 @@ impl Unmade {
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
             Unmade::Request => match cause {
+                Cause::Prerequisite(PartId::Claude) => &texts.request_unanswered_by_claude,
                 Cause::Prerequisite(_) => &texts.request_unanswered,
                 Cause::Elsewhere => &texts.request_not_asked,
                 Cause::Unusable => &texts.request,
@@ -38,43 +39,34 @@ impl Unmade {
     }
 }
 
-/// A part of EVY that a check needs.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Part {
-    Classifier,
-    /// The agent's own model, which reads my request and names pages.
-    Model,
-}
-
 /// Why a check could not be made.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Cause {
-    /// The part itself did not answer.
-    Prerequisite(Part),
+    /// The part itself did not answer: the classifier, or the model that was asked.
+    Prerequisite(PartId),
     /// The model's address is not this computer's, so it was not asked.
     Elsewhere,
     /// Nothing is wrong with the part: what it was asked or what it answered cannot be used.
     Unusable,
 }
 
-pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(Part::Classifier);
+pub(super) const CLASSIFIER: Cause = Cause::Prerequisite(PartId::Classifier);
 
-impl From<Failure> for Cause {
-    fn from(failure: Failure) -> Cause {
+impl Cause {
+    /// Why the model that is the part `asked` gave no answer that can be used.
+    pub(super) fn of(failure: Failure, asked: PartId) -> Cause {
         match failure {
             Failure::NotLoopback => Cause::Elsewhere,
-            failure if failure.is_of_the_model() => Cause::Prerequisite(Part::Model),
+            failure if failure.is_of_the_model() => Cause::Prerequisite(asked),
             _ => Cause::Unusable,
         }
     }
-}
 
-impl Cause {
     /// For the log.
     pub(super) fn words(self) -> &'static str {
         match self {
-            Cause::Prerequisite(Part::Classifier) => "the classifier did not answer",
-            Cause::Prerequisite(Part::Model) => "the model did not answer",
+            Cause::Prerequisite(PartId::Classifier) => "the classifier did not answer",
+            Cause::Prerequisite(_) => "the model did not answer",
             Cause::Elsewhere => "the model's address is not this computer's",
             Cause::Unusable => "what the check needs cannot be used",
         }

@@ -47,6 +47,8 @@ wire_enum! {
         AgentInUse => "agent_in_use",
         /// While the model's address is this computer.
         ModelOnThisComputer => "model_on_this_computer",
+        /// While Claude answers one of the host's own questions.
+        HostAsksClaude => "host_asks_claude",
     }
 }
 
@@ -76,6 +78,8 @@ wire_enum! {
         Ollama => "ollama",
         /// The model answers a plain question in time.
         Model => "model",
+        /// Claude Code answers a plain question in time, on the owner's login.
+        Claude => "claude",
         /// Its load, which proves its library and its answers.
         Classifier => "classifier",
         /// A session opens, and EVY's hook attaches from it.
@@ -94,6 +98,8 @@ wire_enum! {
         ModelLoads => "checks.model_load_ms",
         /// The slowest answer EVY can work with: the limit of the call that names a page.
         ModelAnswers => "page_subject.timeout_ms",
+        /// Claude Code starts and answers: the limit of the call that reads a request.
+        ClaudeAnswers => "intent.timeout_ms",
     }
 }
 
@@ -113,6 +119,7 @@ impl Limit {
             Limit::ServerAnswers => checks.server_answer,
             Limit::ModelLoads => checks.model_load,
             Limit::ModelAnswers => settings.engine().page_subject.timeout,
+            Limit::ClaudeAnswers => settings.engine().intent.timeout,
         }
     }
 

@@ -18,6 +18,7 @@ use evy_contracts::os::{Os, PerOs};
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{Command, Event};
 use evy_host::config::DataLayout;
+use evy_host::runtime::profiles;
 use evy_host::store::InsertOutcome;
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
@@ -78,7 +79,7 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
     host.expects_approvals = true;
     let layout = DataLayout::new(&dir.path);
     let file = workspace(&layout, to).join(&SWITCH.file);
-    let model = live_settings().model().id().to_owned();
+    let model = profiles::binding(to, live_settings().model()).model;
     // The turns arrive as a paired host's records, so the test controls what they hold.
     let peer = Dir::new();
     let mut seq = 0;
@@ -165,7 +166,8 @@ async fn chat_on_pi() {
     let turns = host.store.turns(&reply.conversation_id).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].model, live_settings().model().id());
+    let model = profiles::binding(RuntimeKind::Pi, live_settings().model()).model;
+    assert_eq!(turns[0].model, model);
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
         .wait_snap("counts refreshed", TIMING.short_timeout(), |s| {

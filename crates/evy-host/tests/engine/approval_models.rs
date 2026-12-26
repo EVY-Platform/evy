@@ -534,6 +534,7 @@ pub(super) fn unchecked(why: &str) -> &'static str {
         "page_in_time" => &texts.page_in_time,
         "request" => &texts.request,
         "request_unanswered" => &texts.request_unanswered,
+        "request_unanswered_by_claude" => &texts.request_unanswered_by_claude,
         "request_not_asked" => &texts.request_not_asked,
         other => panic!("no text for {other}"),
     }

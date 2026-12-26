@@ -5,13 +5,19 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use evy_contracts::OLLAMA;
+use reqwest::StatusCode;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Environment;
 use crate::config::defaults::EnvTarget;
+use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::environment::name;
 use crate::config::timing::millis;
+use crate::deps::environment::HostEnvironment;
+use crate::disk::write_atomic_executable;
 use crate::engine::intent::steer::SteerAbout;
 use crate::engine::scripts::{SteerScript, Unanswered};
 
@@ -202,12 +208,19 @@ fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
     .unwrap()
 }
 
+/// For settings that choose it for no layer.
+fn no_claude(settings: &Settings) -> Claude {
+    Claude::new(settings, "/".into(), HostEnvironment::from_vars([]))
+}
+
+fn reader(settings: &Settings) -> ModelReader {
+    ModelReader::new(settings, no_claude(settings))
+}
+
 async fn extract_with(reply: Reply) -> (Result<Candidates, Failure>, Arc<Fake>) {
     let fake = Fake::new(reply);
     let endpoint = serve(fake.clone()).await;
-    let result = OllamaExtractor::new(&settings(&endpoint, None))
-        .run(&FX.input.text)
-        .await;
+    let result = reader(&settings(&endpoint, None)).run(&FX.input.text).await;
     (result, fake)
 }
 
@@ -225,9 +238,7 @@ async fn name_with(
 ) -> (Result<String, Failure>, Arc<Fake>) {
     let fake = Fake::new(reply);
     let endpoint = serve(fake.clone()).await;
-    let result = OllamaExtractor::new(&settings(&endpoint, timeout))
-        .name_page(page)
-        .await;
+    let result = reader(&settings(&endpoint, timeout)).name_page(page).await;
     (result, fake)
 }
 
@@ -296,12 +307,8 @@ async fn page_subject_a_remote_origin_receives_nothing() {
     let endpoint = serve(fake.clone()).await;
     let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
     let settings = settings(&endpoint, None);
-    let extractor = OllamaExtractor::with(
-        remote,
-        settings.model().id(),
-        settings.engine(),
-        settings.model().timing(),
-    );
+    let extractor = OllamaAnswers::with(remote, settings.model().id(), settings.model().timing());
+    let extractor = ModelReader::with(extractor, &settings, no_claude(&settings));
     assert_eq!(
         extractor.name_page(&page()).await,
         Err(Failure::NotLoopback)
@@ -314,7 +321,7 @@ async fn intent_request_is_one_fresh_tool_free_deterministic_chat() {
     let reply = FX.replies.valid.to_string();
     let fake = Fake::new(Reply::Content(reply.clone()));
     let settings = settings(&serve(fake.clone()).await, None);
-    let result = OllamaExtractor::new(&settings).run(&FX.input.text).await;
+    let result = reader(&settings).run(&FX.input.text).await;
     assert_eq!(result.unwrap(), Candidates::parse(&reply).unwrap());
     let chats = fake.chats.lock().unwrap();
     let [body] = chats.as_slice() else {
@@ -393,7 +400,7 @@ async fn intent_oversized_reply_gives_nothing() {
 async fn intent_a_reply_that_never_comes_times_out() {
     let fake = Fake::new(Reply::Never);
     let endpoint = serve(fake).await;
-    let extractor = OllamaExtractor::new(&settings(&endpoint, Some(FX.fake.timeout)));
+    let extractor = reader(&settings(&endpoint, Some(FX.fake.timeout)));
     let started = tokio::time::Instant::now();
     assert_eq!(extractor.run(&FX.input.text).await, Err(Failure::Timeout));
     assert!(started.elapsed() < FX.fake.delay);
@@ -427,12 +434,15 @@ async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
         settings.model().ollama().management(),
         OllamaManagement::External
     );
-    let extractor = OllamaExtractor::new(&settings);
+    let extractor = reader(&settings);
     assert_eq!(
         extractor.run(&FX.input.text).await,
         Err(Failure::NotLoopback)
     );
-    assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
+    assert_eq!(
+        OllamaAnswers::new(&settings).probe().await.failure,
+        Some(Failure::NotLoopback)
+    );
     assert!(
         futures::FutureExt::now_or_never(listener.accept()).is_none(),
         "nothing connected to the agent's origin"
@@ -455,9 +465,7 @@ async fn intent_the_encoded_budget_is_counted_apart_from_my_text() {
         let fake = Fake::new(Reply::Content(FX.replies.malformed.clone()));
         let endpoint = serve(fake.clone()).await;
         let message = character.repeat(bytes);
-        let result = OllamaExtractor::new(&settings(&endpoint, None))
-            .run(&message)
-            .await;
+        let result = reader(&settings(&endpoint, None)).run(&message).await;
         let what = format!("{bytes} of {character:?}");
         let chats = fake.chats.lock().unwrap();
         if sent {
@@ -475,9 +483,7 @@ async fn intent_the_encoded_budget_is_counted_apart_from_my_text() {
 async fn intent_probe_tells_missing_weights_from_an_unsupported_build() {
     let ready = Fake::new(Reply::Status(StatusCode::NOT_FOUND));
     let endpoint = serve(ready.clone()).await;
-    let probe = OllamaExtractor::new(&settings(&endpoint, None))
-        .probe()
-        .await;
+    let probe = OllamaAnswers::new(&settings(&endpoint, None)).probe().await;
     assert_eq!(probe.failure, None);
     assert_eq!(probe.version.as_deref(), Some(FX.fake.version.as_str()));
     assert_eq!(probe.digest.as_deref(), Some(FX.fake.digest.as_str()));
@@ -491,9 +497,7 @@ async fn intent_probe_tells_missing_weights_from_an_unsupported_build() {
         ..Arc::into_inner(Fake::new(Reply::Status(StatusCode::NOT_FOUND))).unwrap()
     });
     let endpoint = serve(missing).await;
-    let probe = OllamaExtractor::new(&settings(&endpoint, None))
-        .probe()
-        .await;
+    let probe = OllamaAnswers::new(&settings(&endpoint, None)).probe().await;
     assert_eq!(probe.failure, Some(Failure::MissingWeights));
 
     let old = Arc::new(Fake {
@@ -501,9 +505,7 @@ async fn intent_probe_tells_missing_weights_from_an_unsupported_build() {
         ..Arc::into_inner(Fake::new(Reply::Status(StatusCode::NOT_FOUND))).unwrap()
     });
     let endpoint = serve(old).await;
-    let probe = OllamaExtractor::new(&settings(&endpoint, None))
-        .probe()
-        .await;
+    let probe = OllamaAnswers::new(&settings(&endpoint, None)).probe().await;
     assert_eq!(probe.failure, Some(Failure::Unsupported));
     assert!(probe.digest.is_some());
 }
@@ -515,12 +517,16 @@ async fn intent_unreachable_ollama_gives_nothing() {
         .local_addr()
         .unwrap();
     let endpoint = fill(&FX.fake.endpoint, &[("addr", &addr.to_string())]);
-    let extractor = OllamaExtractor::new(&settings(&endpoint, None));
+    let settings = settings(&endpoint, None);
+    let extractor = reader(&settings);
     assert_eq!(
         extractor.run(&FX.input.text).await,
         Err(Failure::Unreachable)
     );
-    assert_eq!(extractor.probe().await.failure, Some(Failure::Unreachable));
+    assert_eq!(
+        OllamaAnswers::new(&settings).probe().await.failure,
+        Some(Failure::Unreachable)
+    );
 }
 
 /// `config/fixtures/host/steer.json` (the sections these tests read).
@@ -579,7 +585,7 @@ async fn steer_with(
 ) -> (SteerReading, Arc<Fake>) {
     let fake = Fake::new(reply);
     let endpoint = serve(fake.clone()).await;
-    let reading = OllamaExtractor::new(&settings(&endpoint, timeout))
+    let reading = reader(&settings(&endpoint, timeout))
         .read(question.clone())
         .await;
     (reading, fake)
@@ -679,12 +685,12 @@ async fn steer_a_remote_origin_receives_nothing() {
     let fake = Fake::new(says_now());
     let endpoint = serve(fake.clone()).await;
     let settings = settings(&endpoint, None);
-    let extractor = OllamaExtractor::with(
+    let extractor = OllamaAnswers::with(
         OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap()),
         settings.model().id(),
-        settings.engine(),
         settings.model().timing(),
     );
+    let extractor = ModelReader::with(extractor, &settings, no_claude(&settings));
     assert_eq!(
         extractor.read(steer_question()).await,
         unsure(Failure::NotLoopback)
@@ -715,4 +721,47 @@ async fn steer_readers_without_a_model_answer_as_the_real_one_does() {
     }
     assert_eq!(read("soon").await, unsure(Failure::InvalidReply));
     assert_eq!(read("").await, unsure(Failure::Unreachable));
+}
+
+/// A layer whose owner chose Claude asks Claude Code and never Ollama; the others are as before.
+#[tokio::test]
+async fn each_layer_asks_the_model_chosen_for_it() {
+    let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
+    let endpoint = serve(fake.clone()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("claude");
+    let printed = json!({ "is_error": false, "structured_output": { "subject": "banking" } });
+    let script = format!("#!/bin/sh\ncat > \"$0.input\"\necho '{printed}'\n");
+    write_atomic_executable(&program, script.as_bytes()).unwrap();
+    let env = Environment::empty()
+        .with(name(EnvTarget::OllamaUrl), &endpoint)
+        .with(name(EnvTarget::Model), &FX.fake.agent_model)
+        .with(name(EnvTarget::PagesModel), "claude")
+        .with(name(EnvTarget::ClaudeBinary), &program);
+    let settings = Settings::resolve(&env).unwrap();
+    let path = evy_test_support::environment::search_path();
+    let owner = HostEnvironment::from_vars([("PATH".into(), path)]);
+    let claude = Claude::new(&settings, folder.path().to_owned(), owner);
+
+    let reader = ModelReader::new(&settings, claude);
+    assert_eq!(reader.name_page(&page()).await.as_deref(), Ok("banking"));
+    assert_eq!(fake.hits(), 0);
+    let asked = std::fs::read_to_string(folder.path().join("claude.input")).unwrap();
+    assert!(asked.contains(&FX.page.address), "{asked}");
+    let long = "a".repeat(settings.engine().intent.limits.max_request_bytes);
+    assert_eq!(reader.run(&long).await, Err(Failure::OversizedRequest));
+
+    *fake.reply.lock().unwrap() = says_now();
+    let steered = reader.read(steer_question()).await;
+    assert_eq!(steered.failure, None);
+    assert_eq!(fake.hits(), 1);
+
+    std::fs::remove_file(&program).unwrap();
+    let gone = reader.name_page(&page()).await;
+    assert_eq!(
+        gone,
+        Err(Failure::MissingWeights),
+        "Ollama does not stand in"
+    );
+    assert_eq!(fake.hits(), 1);
 }

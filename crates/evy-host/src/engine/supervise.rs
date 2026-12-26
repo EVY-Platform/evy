@@ -31,7 +31,7 @@ use super::{Core, TaskMsg};
 use crate::acp::{AcpConnection, Stopped, UnfitInstall};
 use crate::api::{OtherModel, RuntimeState, StoreName};
 use crate::channel;
-use crate::config::{Component, EngineSettings};
+use crate::config::{Component, EngineSettings, ModelSettings, claude};
 use crate::deps::installs::MESSAGES;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
@@ -139,6 +139,7 @@ impl Core {
         let status = &mut self.snap.runtime;
         status.agent = None;
         status.other_model = None;
+        status.model = None;
         status.session_id = None;
         status.context_used = None;
         status.context_size = None;
@@ -265,6 +266,7 @@ impl Core {
         let endpoints = self.issue_launch(kind);
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
+        let model = self.config.settings.model().clone();
         let store = self.store.clone();
         let pinned = self.config.layout().pinned_installs_dir();
         let work = async move {
@@ -274,7 +276,7 @@ impl Core {
                 return TaskMsg::Started { op, result };
             }
             if prepares {
-                if let Err(e) = prepare(&*target, preparation, &store, &tx, op).await {
+                if let Err(e) = prepare(&*target, preparation, &model, &store, &tx, op).await {
                     let result = Err(e.context(format!("preparing {kind}")));
                     return TaskMsg::Started { op, result };
                 }
@@ -532,6 +534,7 @@ impl Core {
                 self.store_failed(StoreName::Chat, &error);
             }
         }
+        self.snap.runtime.model = Some(agents.clone());
         let evys = profiles::binding(kind, self.config.settings.model());
         self.snap.runtime.other_model = (evys != *agents).then(|| OtherModel {
             agents: agents.clone(),
@@ -817,6 +820,7 @@ fn end_reinstall(target: &dyn RuntimeAdapter, store: &Store) -> Result<()> {
 pub(super) async fn prepare(
     target: &dyn RuntimeAdapter,
     preparation: Preparation,
+    model: &ModelSettings,
     store: &Store,
     tasks: &mpsc::UnboundedSender<TaskMsg>,
     op: u64,
@@ -832,6 +836,7 @@ pub(super) async fn prepare(
             store.set_setting(&key, &begun(&agent))?;
         }
     }
+    settle_chat_model(target, model, store)?;
     let progress_tasks = tasks.clone();
     let progress = ProgressSink::new(move |step| {
         channel::tell(&progress_tasks, TaskMsg::Progress { op, step });
@@ -845,6 +850,23 @@ pub(super) async fn prepare(
         (Err(failed), Err(unsaved)) => Err(unsaved.context(format!("{failed:#}"))),
         (prepared, saved) => prepared.and(saved),
     }
+}
+
+/// Puts the model I chose for the chat in `target`'s profile, once for each time the choice changes: a
+/// model I set in the profile myself stays until then.
+fn settle_chat_model(
+    target: &dyn RuntimeAdapter,
+    model: &ModelSettings,
+    store: &Store,
+) -> Result<()> {
+    let key = settings_keys::chat_model(target.kind());
+    let saved = store.get_setting(&key)?;
+    let chosen = model.layers().chat_choice();
+    if saved.as_deref().unwrap_or(claude::Source::Local.as_str()) == chosen {
+        return Ok(());
+    }
+    (target.write_model(model)).context("setting the model it chats with")?;
+    store.set_setting(&key, &chosen)
 }
 
 /// Frees what the pinned copies in `folder` take: the runtimes run from the programs found. One that

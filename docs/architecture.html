@@ -361,8 +361,9 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/audit.rs"><code>engine/audit.rs</code></a></td><td>The rows of the permission history: who decided and why.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent.rs"><code>engine/intent.rs</code></a></td><td>Owner intent candidates and their checks.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/contract.rs"><code>engine/intent/contract.rs</code></a></td><td>The prompts, reply schemas and limits of the two local-model questions.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/intent/reader.rs"><code>engine/intent/reader.rs</code></a></td><td>The host's three questions, asked of the model chosen for each.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/coverage.rs"><code>engine/intent/coverage.rs</code></a></td><td>Matches the owner's request with an operation's verified facts.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama intent extractor.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama's answers to those questions.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>The CatBoost classifier worker that scores every native operation, and its startup.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/classifier/heads.rs"><code>engine/classifier/heads.rs</code></a></td><td>The four heads, what scores them, and why they may not load.</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings, cached sessions and the history reads the UI gets.</td></tr>
@@ -380,6 +381,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout, and what the agent says of itself.</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td><td>Validates <code>session/request_permission</code> and guarantees one answer.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama startup, model downloads and status.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/model/claude.rs"><code>model/claude.rs</code></a></td><td>One question to the owner's Claude Code, in a development build.</td></tr>
         <tr><td><a href="../crates/evy-host/src/model/install.rs"><code>model/install.rs</code></a></td><td>The program to start when no server answers, and what the host remembers of it.</td></tr>
         <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td></tr>
         <tr><td><a href="../crates/evy-host/src/sync/frame.rs"><code>sync/frame.rs</code></a></td><td>What two hosts say to each other in a session, and how it is written on the stream.</td></tr>
@@ -389,6 +391,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings, renders <code>.env.example</code> and defines <code>HostConfig</code>.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/data_dir.rs"><code>config/data_dir.rs</code></a></td><td>The data folder: its paths, the single-process lock and the host key.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/claude.rs"><code>config/claude.rs</code></a></td><td>Which layers ask Claude in place of the local model.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/environment.rs"><code>config/environment.rs</code></a></td><td>Captures permitted variables and parses their values.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and derives the runtime model URL and the loopback tool URLs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations and retry delays.</td></tr>
@@ -473,6 +476,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <tbody>
         <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>The runtime of a new host (<code>default_runtime</code>), native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes, and the arguments and variables <code>ollama serve</code> starts with.</td></tr>
+        <tr><td><a href="../config/claude.json"><code>config/claude.json</code></a></td><td>The Claude model, and how Pi, Hermes and Claude Code are given it and its login. For <a href="dev_notes.md#using-claude-while-you-develop">development builds</a> only.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, the texts of the Tools panel, formatting, worker threads and shutdown limits.</td></tr>
@@ -500,7 +504,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_attempts</code></td><td>Tracks each host’s attempt by occurrence and version, so restart can find unfinished local dispatches.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_results</code>, <code>visible_turns</code></td><td>Maps completed turn IDs to occurrences. Chat reads and session history use the view to hide competing replies after sync.</td><td>Derived</td></tr>
-        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code>, one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>) and the program EVY installed again because it <a href="#features">did not fit</a>, until that runtime runs (<code>reinstalled.pi</code> and <code>reinstalled.hermes</code>).</td><td>No</td></tr>
+        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code>, one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>), what each runtime's profile was last given to chat with (<code>chat_model.pi</code> and <code>chat_model.hermes</code>, development builds) and the program EVY installed again because it <a href="#features">did not fit</a>, until that runtime runs (<code>reinstalled.pi</code> and <code>reinstalled.hermes</code>).</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
         <tr><td class="k"><code>waiting_prompts</code></td><td>The messages in the <a href="#steering">line</a>, in order: ID, chat, text and <code>turn_id</code>. That is the turn it started or steered, and empty while it waits. The row is removed when the turn is saved or ends otherwise.</td><td>No</td></tr>
         <tr><td class="k"><code>task_operations</code></td><td>What each task that has not ended asked to do, in order: the operation, its tool, a digest of the call, whether it only reads, my answer when it may have happened, and for EVY's own tools what they answered. The rows are removed with the task's waiting messages.</td><td>No</td></tr>
@@ -532,6 +536,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 ├── local.json                 which stores were made, drafts, saved stops and my other computers
 ├── evy.db                     SQLite, WAL, synchronous=FULL
 ├── sync.addr                  the sync socket addresses this host bound
+├── models.json                which layers ask Claude, when I wrote it (development builds)
 ├── logs/host.log              host log (the debug panel keeps the last 500 lines)
 ├── logs/ollama.log            output of an ollama serve this host started
 ├── logs/hermes-gateway.log    output of the Hermes gateway
@@ -1209,7 +1214,7 @@ sequenceDiagram
 
 <section id="model">
   <h2>Model and Ollama</h2>
-  <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both.</p>
+  <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both. A development build can <a href="dev_notes.md#using-claude-while-you-develop">use Claude</a> for the chat and for each of the host's own questions.</p>
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>
@@ -1323,7 +1328,7 @@ stateDiagram-v2
         <tr><td>Shared decision time · total <code>check</code> wait · attach wait</td><td class="n">2 min · 125 s · 10 s</td><td><a href="../crates/evy-host/src/engine/approval.rs"><code>engine/approval.rs</code></a>, <a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td></tr>
         <tr><td>Questions waiting for me at once · requests of a runtime that wait for EVY · permission request size</td><td class="n">1 · 16 · 1 MiB</td><td><a href="../crates/evy-host/src/engine/approval.rs"><code>engine/approval.rs</code></a>, <a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a>, <a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td></tr>
         <tr><td>Permission history shown · audit rows kept</td><td class="n">200 · 10,000</td><td><a href="../crates/evy-host/src/engine/operations.rs"><code>engine/operations.rs</code></a></td></tr>
-        <tr><td>Intent extraction · request · response</td><td class="n">30 s · 32 KiB · 8 KiB</td><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td></tr>
+        <tr><td>Intent extraction · request · response</td><td class="n">30 s · 32 KiB · 8 KiB</td><td><a href="../crates/evy-host/src/engine/intent/reader.rs"><code>engine/intent/reader.rs</code></a></td></tr>
         <tr><td>Recorded tool calls per turn · each input or output</td><td class="n">32 · 32 KiB</td><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a>, <a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td></tr>
         <tr><td>Sync dial attempt · backoff</td><td class="n">2 s · 250 ms to 5 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>
         <tr><td>Sync handshake · grace per shutdown step</td><td class="n">10 s · 3 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>

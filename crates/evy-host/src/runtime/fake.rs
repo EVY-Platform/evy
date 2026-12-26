@@ -201,7 +201,6 @@ pub struct FakeAdapter {
     knobs: Mutex<Knobs>,
     features: FoundFeatures,
     acp: AcpSettings,
-    context_window: u64,
 }
 
 impl FakeAdapter {
@@ -229,7 +228,6 @@ impl FakeAdapter {
             knobs: Mutex::new(Knobs::default()),
             features: FoundFeatures::new(kind),
             acp: Settings::defaults().engine().acp.clone(),
-            context_window: Settings::defaults().model().ollama_context(),
         }
     }
 
@@ -569,10 +567,6 @@ impl RuntimeAdapter for FakeAdapter {
 
     fn stream(&self) -> &'static evy_contracts::runtime_names::StreamFacts {
         &FAKE.streams[&self.kind]
-    }
-
-    fn context_window(&self) -> u64 {
-        self.context_window
     }
 
     fn check_settings(&self) -> Result<()> {

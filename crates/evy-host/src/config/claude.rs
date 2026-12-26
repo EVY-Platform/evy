@@ -1,0 +1,280 @@
+//! Which model each layer of EVY asks: the local one, or Claude on the owner's own subscription.
+//!
+//! Claude is for development on the owner's computer: a release build refuses it. A layer's choice
+//! comes from its environment variable, else from `models.json` in the data folder. A layer chosen in
+//! neither is local.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use anyhow::{Context as _, Result, bail};
+use evy_contracts::{embedded, wire_enum};
+use serde::Deserialize;
+
+use super::data_dir::DataLayout;
+use super::defaults::EnvTarget;
+use super::environment::{self, Environment};
+
+const CLAUDE_JSON: &str = include_str!("../../../../config/claude.json");
+
+pub(crate) static CLAUDE: LazyLock<ClaudeResource> =
+    LazyLock::new(|| embedded("config/claude.json", CLAUDE_JSON));
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClaudeResource {
+    model: String,
+    /// What Pi and Hermes both call Anthropic.
+    pub provider: String,
+    pub pi: PiClaude,
+    pub hermes: HermesClaude,
+    pub code: ClaudeCode,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PiClaude {
+    /// The protocol Pi writes in its session files.
+    pub api: String,
+    /// The owner's variables that can hold a login in place of Pi's own.
+    pub pass: Vec<String>,
+    /// Pi's arguments that say, by their exit code, whether it is signed in to `{provider}`.
+    pub signed_in: Vec<String>,
+    /// What the owner runs to sign the `{pi}` whose folder is `{agent}` in.
+    pub sign_in: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HermesClaude {
+    /// The owner's variables Hermes needs to find the login of Claude Code.
+    pub pass: Vec<String>,
+}
+
+/// Claude Code, which answers the host's own questions.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClaudeCode {
+    pub program: String,
+    /// Of one question without tools, settings or a saved session. The user turn is its input.
+    pub args: Vec<String>,
+    /// The owner's variables it needs to find its login.
+    pub pass: Vec<String>,
+    pub max_output_bytes: usize,
+    pub plain: PlainClaude,
+}
+
+/// How Claude is asked the plain question of `config/model.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlainClaude {
+    pub system: String,
+    pub schema: serde_json::Value,
+}
+
+wire_enum! {
+    /// A use of a model that has a choice of its own.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum Layer {
+        /// The agent's own model, in Pi and in Hermes.
+        Chat => "chat",
+        /// Reads what I asked for, which decides what a step may do.
+        Requests => "requests",
+        /// Names what a web page is about.
+        Pages => "pages",
+        /// Reads whether a message sent during a task is about it.
+        Steering => "steering",
+    }
+}
+
+wire_enum! {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Source {
+        Local => "local",
+        Claude => "claude",
+    }
+}
+
+impl Layer {
+    fn variable(self) -> EnvTarget {
+        match self {
+            Layer::Chat => EnvTarget::ChatModel,
+            Layer::Requests => EnvTarget::RequestsModel,
+            Layer::Pages => EnvTarget::PagesModel,
+            Layer::Steering => EnvTarget::SteeringModel,
+        }
+    }
+}
+
+/// `models.json` of a data folder. What it leaves out is not chosen there.
+#[derive(Debug, Default, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    claude_model: Option<String>,
+    /// Every other key, so one that is no layer is an error.
+    #[serde(flatten)]
+    layers: BTreeMap<Layer, Source>,
+}
+
+impl Saved {
+    fn read(data_dir: &Path) -> Result<Saved> {
+        let path = DataLayout::new(data_dir).models_file();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Saved::default()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        serde_json::from_str(&text).with_context(|| format!("{} is not valid", path.display()))
+    }
+}
+
+/// The choice of every layer, and the Claude model of those that chose Claude.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerModels {
+    /// The layers that ask Claude. The others ask the local model.
+    claude: Vec<Layer>,
+    claude_model: String,
+}
+
+impl LayerModels {
+    /// `allowed` is false in a release build.
+    pub(super) fn resolve(
+        env: &Environment,
+        data_dir: Option<&Path>,
+        allowed: bool,
+    ) -> Result<LayerModels> {
+        let saved = data_dir.map_or_else(|| Ok(Saved::default()), Saved::read)?;
+        let mut claude = Vec::new();
+        for layer in Layer::ALL {
+            let saved = saved.layers.get(&layer).copied();
+            if source(env, layer.variable())?.or(saved) == Some(Source::Claude) {
+                claude.push(layer);
+            }
+        }
+        if !allowed && !claude.is_empty() {
+            let layers: Vec<&str> = claude.iter().map(|layer| layer.as_str()).collect();
+            bail!(
+                "only a development build of EVY uses Claude, and it is chosen for {} (by an EVY_*_MODEL variable or models.json in the data folder)",
+                layers.join(", ")
+            );
+        }
+        let claude_model = environment::model(env, EnvTarget::ClaudeModel)?
+            .or(saved.claude_model)
+            .unwrap_or_else(|| CLAUDE.model.clone());
+        Ok(LayerModels {
+            claude,
+            claude_model,
+        })
+    }
+
+    pub fn is_claude(&self, layer: Layer) -> bool {
+        self.claude.contains(&layer)
+    }
+
+    /// Whether one of the host's own questions goes to Claude Code.
+    pub(crate) fn host_asks_claude(&self) -> bool {
+        self.claude.iter().any(|layer| *layer != Layer::Chat)
+    }
+
+    /// The choice for the chat in one word, which changes with it.
+    pub(crate) fn chat_choice(&self) -> String {
+        if self.is_claude(Layer::Chat) {
+            format!("{}:{}", Source::Claude.as_str(), self.claude_model)
+        } else {
+            Source::Local.as_str().to_owned()
+        }
+    }
+
+    pub fn claude_model(&self) -> &str {
+        &self.claude_model
+    }
+}
+
+fn source(env: &Environment, target: EnvTarget) -> Result<Option<Source>> {
+    let Some((name, text)) = env.text(target)? else {
+        return Ok(None);
+    };
+    let known = Source::ALL
+        .into_iter()
+        .find(|source| source.as_str() == text);
+    match known {
+        Some(source) => Ok(Some(source)),
+        None => bail!(
+            "{name} must be {} or {}",
+            Source::Local.as_str(),
+            Source::Claude.as_str()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(
+        env: &[(&str, &str)],
+        saved: Option<&str>,
+        allowed: bool,
+    ) -> Result<LayerModels, String> {
+        let folder = tempfile::tempdir().unwrap();
+        if let Some(saved) = saved {
+            let path = DataLayout::new(folder.path()).models_file();
+            std::fs::write(path, saved).unwrap();
+        }
+        let env = Environment::from_pairs(env.iter().copied());
+        LayerModels::resolve(&env, Some(folder.path()), allowed).map_err(|e| format!("{e:#}"))
+    }
+
+    #[test]
+    fn every_layer_is_local_until_one_is_chosen() {
+        for allowed in [true, false] {
+            let models = resolve(&[], None, allowed).unwrap();
+            assert_eq!(models.claude, []);
+            assert!(!models.host_asks_claude());
+        }
+    }
+
+    #[test]
+    fn a_variable_wins_over_the_saved_choice() {
+        let saved = r#"{ "chat": "claude", "pages": "claude", "claude_model": "claude-saved" }"#;
+        let models = resolve(&[], Some(saved), true).unwrap();
+        assert_eq!(models.claude, [Layer::Chat, Layer::Pages]);
+        assert_eq!(models.claude_model(), "claude-saved");
+
+        let env = [
+            ("EVY_CHAT_MODEL", "local"),
+            ("EVY_REQUESTS_MODEL", "claude"),
+            ("EVY_STEERING_MODEL", "claude"),
+            ("EVY_CLAUDE_MODEL", "claude-set"),
+        ];
+        let models = resolve(&env, Some(saved), true).unwrap();
+        let expected = [Layer::Requests, Layer::Pages, Layer::Steering];
+        assert_eq!(models.claude, expected);
+        assert_eq!(models.claude_model(), "claude-set");
+        assert!(models.host_asks_claude());
+
+        let only_chat = resolve(&[("EVY_CHAT_MODEL", "claude")], None, true).unwrap();
+        assert!(only_chat.is_claude(Layer::Chat) && !only_chat.host_asks_claude());
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_read_is_an_error_that_names_it() {
+        let wrong = resolve(&[("EVY_PAGES_MODEL", "sonnet")], None, true).unwrap_err();
+        assert!(wrong.contains("EVY_PAGES_MODEL"), "{wrong}");
+        for saved in [r#"{ "chats": "claude" }"#, r#"{ "chat": "qwen" }"#, "{"] {
+            let wrong = resolve(&[], Some(saved), true).unwrap_err();
+            assert!(wrong.contains("models.json"), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_release_build_refuses_claude() {
+        let saved = r#"{ "steering": "claude" }"#;
+        let refused = resolve(&[], Some(saved), false).unwrap_err();
+        assert!(refused.contains("steering"), "{refused}");
+        let env = [("EVY_STEERING_MODEL", "local")];
+        assert!(resolve(&env, Some(saved), false).is_ok());
+    }
+}

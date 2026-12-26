@@ -192,10 +192,12 @@ pub struct Unchecked {
     pub inputs: String,
     pub page: String,
     pub page_in_time: String,
-    /// With the message given back, as are the next two.
+    /// With the message given back, as are the next three.
     pub request: String,
     /// The model itself did not answer.
     pub request_unanswered: String,
+    /// Nor did Claude, whom I chose for it.
+    pub request_unanswered_by_claude: String,
     /// The model's address is not this computer's, so it was not asked.
     pub request_not_asked: String,
 }
@@ -297,6 +299,10 @@ pub struct Reasons {
     pub late: String,
     /// `{program}` was found there before.
     pub gone: String,
+    /// `{program}` is not on this computer.
+    pub no_claude: String,
+    /// `{error}`: Claude Code's own words.
+    pub claude_refused: String,
     /// `{address}`
     pub silent: String,
     /// `{error}`: the server's own words.
@@ -371,6 +377,7 @@ crate::wire_enum! {
         Sync => "sync",
         Ollama => "ollama",
         LocalModel => "local_model",
+        Claude => "claude",
         Classifier => "classifier",
         Pi => "agent.pi",
         Hermes => "agent.hermes",

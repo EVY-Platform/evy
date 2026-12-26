@@ -103,6 +103,20 @@ fn i_can_send_while_evy_gets_ready(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_claude_model_the_agent_chats_with_is_shown(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let agents = ModelBinding {
+        provider: "anthropic".into(),
+        model: "claude-tested".into(),
+        address: None,
+        context: None,
+    };
+    fx.set_snapshot(|s| s.runtime.model = Some(agents));
+    cx.run_until_parked();
+    assert_eq!(status(&app, cx), "Ready · claude-tested");
+}
+
+#[gpui::test]
 fn a_different_agent_model_is_shown(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     let evys = ModelBinding {

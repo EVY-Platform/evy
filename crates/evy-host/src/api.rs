@@ -720,6 +720,8 @@ pub struct RuntimeStatus {
     pub agent: Option<AgentInfo>,
     /// Set when the agent's profile names another model than EVY's settings.
     pub other_model: Option<OtherModel>,
+    /// The model the agent runs, as its profile says. `None` until it runs.
+    pub model: Option<ModelBinding>,
     /// Native session of the active or last turn.
     pub session_id: Option<String>,
     /// Context window use from the last `usage_update`.
@@ -739,6 +741,7 @@ impl RuntimeStatus {
             description: None,
             agent: None,
             other_model: None,
+            model: None,
             session_id: None,
             context_used: None,
             context_size: None,

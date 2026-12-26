@@ -8,7 +8,7 @@
 //! of evidence must occur in the owner's own text, outside anything the owner merely quoted.
 //!
 //! A step whose turn could not be read does not run. The extractor is
-//! [`ollama::OllamaExtractor`]: one tool-free call to a local Ollama for each reading.
+//! [`reader::ModelReader`]: one tool-free question to the model of its layer for each reading.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use async_trait::async_trait;
@@ -23,6 +23,7 @@ pub mod benchmark;
 pub(crate) mod contract;
 pub(crate) mod coverage;
 pub(crate) mod ollama;
+pub(crate) mod reader;
 pub(crate) mod steer;
 
 /// The extractor's proposal for one owner turn. Zero or many requests are both valid.

@@ -6,11 +6,12 @@
 use std::sync::Arc;
 
 use super::reading::{Intent, Reading};
-use super::unchecked::{CLASSIFIER, Unmade};
+use super::unchecked::{CLASSIFIER, Cause, Unmade};
 use super::{Approvals, Classified, Naming, OpState, Score};
 use crate::api::ClassifierStatus;
 use crate::channel;
 use crate::config::Component;
+use crate::config::claude::Layer;
 use crate::engine::facts::{self, PageQuery};
 use crate::engine::health_state::Asker;
 use crate::engine::intent::{Failure, coverage};
@@ -21,7 +22,6 @@ use crate::engine::texts::TEXT;
 use crate::engine::turn_state::AbortOnDrop;
 use crate::engine::{ClassifierSource, Core, Projected, TaskMsg, classifier, hook_set};
 use evy_contracts::fill;
-use evy_contracts::parts::PartId;
 use tokio::time::Instant;
 
 impl Approvals {
@@ -70,9 +70,9 @@ impl Core {
     /// arrives ([`begin_intent`](Self::begin_intent)).
     ///
     /// Every interactive turn that uses a native tool is read; scheduled turns never reach here.
-    /// Extraction shares the agent's model, which answers one request at a time, so starting it
-    /// with the turn would delay the agent's first reply by the whole extraction. A turn that
-    /// uses no native tool needs no extraction at all.
+    /// Extraction shares the agent's model, unless I chose another for it, and that model answers one
+    /// request at a time. Starting it with the turn would delay the agent's first reply by the whole
+    /// extraction. A turn that uses no native tool needs no extraction at all.
     pub(in crate::engine) fn defer_intent(&mut self, text: String) {
         let turn = self
             .turn
@@ -182,7 +182,7 @@ impl Core {
             format!("could not read what was asked in this turn ({failure})"),
         );
         if failure.is_of_the_model() {
-            self.request_full_check(PartId::LocalModel, Asker::Health);
+            self.request_full_check(self.part_of(Layer::Requests), Asker::Health);
         }
         // With no step left waiting, the next one has the message read.
         let Some(deadline) = held_until else {
@@ -190,7 +190,8 @@ impl Core {
         };
         let unsent = matches!(failure, Failure::OversizedRequest | Failure::NotLoopback);
         if attempt > 1 || unsent || retry_ends > deadline {
-            return self.refuse_unchecked(Unmade::Request, failure.into());
+            let cause = Cause::of(failure, self.part_of(Layer::Requests));
+            return self.refuse_unchecked(Unmade::Request, cause);
         }
         self.start_reading(text, attempt + 1);
     }
@@ -211,8 +212,8 @@ impl Core {
 
     /// Ask the local model what each site a held browser step waits for is about, off the loop: once
     /// per site, and once more after a failure. Not while the owner's request is being read: both use
-    /// the agent's model, which answers one call at a time, so a naming would spend its short timeout
-    /// waiting.
+    /// the agent's model, unless I chose another for one of them, and that model answers one call at a
+    /// time, so a naming would spend its short timeout waiting.
     pub(super) fn start_naming(&mut self) {
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -234,7 +235,8 @@ impl Core {
                     ..
                 }) => {
                     if self.clock.now() + timeout > deadline {
-                        return self.refuse_unchecked(Unmade::PageInTime, (*failure).into());
+                        let cause = Cause::of(*failure, self.part_of(Layer::Pages));
+                        return self.refuse_unchecked(Unmade::PageInTime, cause);
                     }
                     attempt + 1
                 }
@@ -333,7 +335,8 @@ impl Core {
             return;
         }
         if attempt > 1 {
-            return self.refuse_unchecked(Unmade::Page, failure.into());
+            let cause = Cause::of(failure, self.part_of(Layer::Pages));
+            return self.refuse_unchecked(Unmade::Page, cause);
         }
         let failed = Naming {
             attempt,

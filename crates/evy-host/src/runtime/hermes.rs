@@ -30,6 +30,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, AgentInfo};
+use crate::config::claude::CLAUDE;
 use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
@@ -210,7 +211,8 @@ impl HermesAdapter {
         let set: Vec<(String, String)> = (LAUNCH.env.iter())
             .map(|(name, value)| (name.clone(), fill(value, &values)))
             .collect();
-        self.programs.owner().child(&[], &[], &set)
+        let pass = profiles::passed(&self.model, &CLAUDE.hermes.pass);
+        self.programs.owner().child(pass, &[], &set)
     }
 
     /// The Hermes of `programs`, for the commands that end by themselves.
@@ -584,10 +586,6 @@ impl RuntimeAdapter for HermesAdapter {
     /// EVY takes only absolute paths from Hermes (`files.rules` in the tool facts).
     fn file_home(&self) -> Option<PathBuf> {
         None
-    }
-
-    fn context_window(&self) -> u64 {
-        self.model.ollama_context()
     }
 
     fn check_settings(&self) -> Result<()> {

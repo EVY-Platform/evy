@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use super::checks::{CheckFault, PartChecks};
 use super::turn_state::AbortOnDrop;
 use crate::model::check::{ModelFault, ModelTarget};
+use crate::model::claude::ClaudeFault;
 
 pub(super) struct Health {
     pub checks: Arc<dyn PartChecks>,
@@ -30,6 +31,8 @@ pub(super) enum Subject {
     Server { gave_up: bool },
     /// EVY's own model.
     EvysModel,
+    /// Claude, for the host's own questions.
+    Claude,
     /// The agent of this launch.
     Agent(u64),
     /// The model only the agent's profile names.
@@ -180,6 +183,7 @@ impl FullCheck {
                 fault,
                 ModelFault::Silent { .. } | ModelFault::ServerLate | ModelFault::NotListed { .. }
             ),
+            (_, Err(CheckFault::Claude(fault))) => matches!(fault, ClaudeFault::NoProgram { .. }),
             (_, Ok(()) | Err(CheckFault::Session(_))) => false,
         };
         self.last = Some(result.map_err(|fault| fault.reason()));

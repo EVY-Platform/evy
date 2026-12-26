@@ -93,7 +93,9 @@ impl ChatView {
         }
         let model = || match &s.runtime.other_model {
             Some(other) => other_model(runtime, other),
-            None => s.model.model.clone(),
+            None => (s.runtime.model.as_ref())
+                .map_or(&s.model.model, |agents| &agents.model)
+                .clone(),
         };
         let scheduled = s.active_turn.as_ref().is_some_and(|turn| turn.scheduled);
         match &s.runtime.state {

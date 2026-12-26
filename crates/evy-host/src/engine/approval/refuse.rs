@@ -3,10 +3,11 @@
 //! [`Core::refuse_unchecked`].
 
 use evy_contracts::Denial;
+use evy_contracts::parts::PartId;
 use tokio::sync::oneshot;
 
 use super::native::answer_native;
-use super::unchecked::{CLASSIFIER, Cause, Part, Unmade};
+use super::unchecked::{CLASSIFIER, Cause, Unmade};
 use super::{Asks, OpState, deny};
 use crate::acp::PermissionReply;
 use crate::config::Component;
@@ -51,7 +52,7 @@ impl Core {
             && turn.approvals.end_error.is_none()
         {
             turn.told = Some(told.clone());
-            if matches!(cause, Cause::Prerequisite(Part::Model)) {
+            if matches!(cause, Cause::Prerequisite(part) if part != PartId::Classifier) {
                 let unchecked = turn.approvals.waiting_steps();
                 turn.life.not_started.extend(unchecked);
                 self.retire_approvals(Denial::Unavailable, Denial::Unavailable);

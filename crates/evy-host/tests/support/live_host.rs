@@ -14,6 +14,7 @@ use evy_host::deps::environment::HostEnvironment;
 use evy_host::engine::{Engine, EngineParts, HostChecks};
 use evy_host::log::LogLevel;
 use evy_host::model::OllamaManager;
+use evy_host::model::claude::Claude;
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
@@ -112,7 +113,8 @@ impl Host {
                 let mut parts = EngineParts::new(adapters, model, *sync)
                     .with_intent_script(Arc::new(move |_| answer(finds_nothing())))
                     .with_steer_script(Arc::new(move |_, _| answer("now".to_owned())));
-                parts.checks = Arc::new(HostChecks::new(&config.settings));
+                let claude = Claude::new(&config.settings, config.data_dir.clone(), owner);
+                parts.checks = Arc::new(HostChecks::new(&config.settings, claude));
                 Engine::start_with_observed(config, parts).expect("engine start")
             }
         };

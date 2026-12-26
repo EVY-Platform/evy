@@ -342,7 +342,8 @@ fn a_pi_profile_whose_model_is_missing_or_too_small_is_refused() {
     let settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
     let paths = ["/agent/models.json", "/agent/settings.json"].map(Path::new);
     let check = |models: &Value, settings: &Value| {
-        check_pi_profile((paths[0], models), (paths[1], settings)).map_err(|e| format!("{e:#}"))
+        check_pi_profile(false, (paths[0], models), (paths[1], settings))
+            .map_err(|e| format!("{e:#}"))
     };
     check(&models, &settings).unwrap();
 
@@ -409,7 +410,7 @@ fn a_new_profile_names_the_model_of_the_settings() {
         let model = settings.model();
         let path = Path::new("file");
         let (models, own) = (pi_models(model), pi_settings(model));
-        let pi = check_pi_profile((path, &models), (path, &own)).unwrap();
+        let pi = check_pi_profile(false, (path, &models), (path, &own)).unwrap();
         assert_eq!(pi.binding, binding(RuntimeKind::Pi, model));
         let provider = &models["providers"][&TEMPLATES.pi_provider];
         assert_eq!(json!(pi.api), provider["api"]);

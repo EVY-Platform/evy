@@ -13,17 +13,28 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::ollama::OllamaExtractor;
+use super::ollama::OllamaAnswers;
 pub use super::ollama::Probe;
+use super::reader::ModelReader;
 use super::steer::{STEER, SteerQuestion, SteerReader as _};
 use super::{Candidates, PageQuestion};
 use crate::config::Settings;
+pub use crate::config::claude::Layer;
+use crate::deps::environment::HostEnvironment;
 use crate::engine::facts;
 pub use crate::engine::intent::Failure;
 use crate::engine::intent::contract::{INTENT, PAGE_SUBJECT};
 use crate::engine::intent::coverage::match_intent;
 use crate::engine::policy::table::{PERMISSIONS, Sensitivity};
 use crate::engine::policy::{Decision, Operation, assess, decide};
+use crate::model::claude::Claude;
+
+/// The reader the host uses.
+fn reader(settings: &Settings) -> ModelReader {
+    let cwd = std::env::temp_dir();
+    let claude = Claude::new(settings, cwd, HostEnvironment::from_process());
+    ModelReader::new(settings, claude)
+}
 
 pub fn versions() -> (String, String) {
     (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
@@ -51,7 +62,7 @@ pub async fn name_page(settings: &Settings, address: &str, title: Option<&str>) 
         address,
         title: title.map(str::to_owned),
     };
-    let namer = OllamaExtractor::new(settings);
+    let namer = reader(settings);
     let started = Instant::now();
     let subject = namer.name_page(&question).await;
     Ok(Naming {
@@ -77,7 +88,7 @@ pub struct SteerSample {
 /// Ask the host's steer reader once whether `message`, sent while EVY works on `task`, is about
 /// that task.
 pub async fn read_steer(settings: &Settings, task: &str, message: &str) -> SteerSample {
-    let reader = OllamaExtractor::new(settings);
+    let reader = reader(settings);
     let question = SteerQuestion {
         task: task.to_owned(),
         message: message.to_owned(),
@@ -99,8 +110,12 @@ pub fn asks_to_read(subject: &str) -> Option<bool> {
     Some(rule.sensitivity > Sensitivity::None)
 }
 
-pub async fn probe(settings: &Settings) -> Probe {
-    OllamaExtractor::new(settings).probe().await
+/// Whether the local model can run here. Claude, when it answers `layer`, is not asked: `None`.
+pub async fn probe(settings: &Settings, layer: Layer) -> Option<Probe> {
+    if settings.model().layers().is_claude(layer) {
+        return None;
+    }
+    Some(OllamaAnswers::new(settings).probe().await)
 }
 
 pub struct Extraction {
@@ -121,7 +136,7 @@ impl fmt::Debug for Extraction {
 
 /// Run the host's extractor once on `message`.
 pub async fn extract(settings: &Settings, message: &str) -> Extraction {
-    let extractor = OllamaExtractor::new(settings);
+    let extractor = reader(settings);
     let started = Instant::now();
     let result = extractor.run(message).await;
     let elapsed = started.elapsed();

@@ -60,10 +60,13 @@ fn parse_runtime(s: &str) -> Result<RuntimeKind> {
 }
 
 impl Cli {
-    /// The configuration of this start: the flags over the environment over the packaged defaults.
-    fn resolve(&self) -> Result<HostConfig> {
-        let settings = Settings::resolve(&Environment::from_process());
-        self.host_config(settings.context("invalid configuration")?)
+    /// The configuration of this start: the flags over `env` over the packaged defaults.
+    fn resolve(&self, mut env: Environment) -> Result<HostConfig> {
+        // What is saved in the data folder is part of the settings.
+        if let Some(dir) = &self.data_dir {
+            env = env.with("EVY_DATA_DIR", dir);
+        }
+        self.host_config(Settings::resolve(&env).context("invalid configuration")?)
     }
 
     /// Flags over `settings` (already the environment over the packaged defaults).
@@ -106,7 +109,7 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<()> {
     if cli.print_id {
-        let key = (cli.resolve()?.layout())
+        let key = (cli.resolve(Environment::from_process())?.layout())
             .load_or_create_secret_key()
             .context("cannot read the host key")?;
         println!("{}", host_id(&key));
@@ -124,7 +127,7 @@ fn run(cli: &Cli) -> Result<()> {
     let (requests, results, drafts) = {
         let _enter = runtime.enter();
         let cli = cli.clone();
-        Engine::starter(move || cli.resolve())
+        Engine::starter(move || cli.resolve(Environment::from_process()))
     };
     let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
     runtime.spawn(forward_signals(signal_tx));
@@ -191,6 +194,8 @@ async fn forward_signals(signals: mpsc::UnboundedSender<&'static str>) {
 mod tests {
     use std::sync::LazyLock;
 
+    use evy_host::config::claude::Layer;
+
     use super::*;
 
     #[derive(serde::Deserialize)]
@@ -252,6 +257,21 @@ mod tests {
         assert_eq!(plain.sync_bind, None);
         assert!(plain.peers.is_empty());
         assert_eq!(plain.name, Settings::defaults().host().name());
+    }
+
+    #[test]
+    fn the_choices_saved_in_the_given_data_folder_count() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(
+            folder.path().join("models.json"),
+            r#"{ "pages": "claude" }"#,
+        )
+        .unwrap();
+        let dir = folder.path().to_str().unwrap();
+        let env = Environment::from_pairs([("EVY_DATA_DIR", "/elsewhere")]);
+        let config = Cli::parse_from(["evy", "--data-dir", dir]).resolve(env);
+        let settings = config.unwrap().settings;
+        assert!(settings.model().layers().is_claude(Layer::Pages));
     }
 
     #[test]
