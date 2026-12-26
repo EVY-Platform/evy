@@ -108,6 +108,7 @@ fn save_in(conn: &Connection, message: &EvyMessage) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use evy_contracts::messages::MessageButton;
+    use evy_test_support::faults::{Write, WriteFault};
 
     use super::*;
     use crate::config::Settings;
@@ -155,12 +156,8 @@ mod tests {
         assert_eq!(store.messages_of("chat").unwrap(), [closed, second]);
     }
 
-    #[test]
-    fn a_message_is_found_by_what_it_says_unless_it_is_older() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = Settings::defaults();
-        let store = Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap();
-        let said = |text: &str, created_at_ms| EvyMessage {
+    fn said(text: &str, created_at_ms: i64) -> EvyMessage {
+        EvyMessage {
             id: text.to_owned(),
             revision: 1,
             conversation_id: "chat".to_owned(),
@@ -172,7 +169,32 @@ mod tests {
             buttons: Vec::new(),
             details: None,
             open: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_fix_and_its_message_are_saved_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::defaults();
+        let store = Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap();
+        let message = said("EVY is fixing it", 5);
+        let fault = WriteFault::on(store.path(), "evy_fixes", &[Write::Insert]);
+        store.save_fix(&message, "one").unwrap_err();
+        assert_eq!(store.messages_of("chat").unwrap(), []);
+        drop(fault);
+        store.save_fix(&message, "one").unwrap();
+        assert_eq!(
+            store.messages_of("chat").unwrap(),
+            std::slice::from_ref(&message)
+        );
+        assert_eq!(store.fix_record(&message.id).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_message_is_found_by_what_it_says_unless_it_is_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::defaults();
+        let store = Store::open(&dir.path().join("evy.db"), &settings.engine().store).unwrap();
         let (none_ran, unreached) = (said("none ran it", 5), said("not reached", 6));
         store.save_message(&none_ran).unwrap();
         store.save_message(&unreached).unwrap();

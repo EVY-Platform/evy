@@ -5,10 +5,8 @@
 //! installed first when it is nowhere on this computer (`install.rs`). A missing model is pulled into
 //! it. Any other origin is **externally managed**: probed only. EVY never spawns, pulls into or
 //! follows a redirect away from it; an unreachable service or a missing model is reported.
-//!
-//! The answers of `/api/version`, `/api/tags`, `/api/ps` and `/api/pull` are the structs below
-//! (checked against Ollama 0.40.21).
 
+pub(crate) mod answers;
 pub mod check;
 mod install;
 mod servers;
@@ -22,9 +20,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use evy_contracts::OLLAMA;
 use futures::StreamExt as _;
-use serde::Deserialize;
 use tokio::process::Child;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -41,6 +38,7 @@ use crate::log::LogSink;
 use crate::process_group::new_session;
 use crate::runtime::process::stop_group;
 use crate::store::Store;
+use answers::{PsResponse, PullProgress, TagsResponse, VersionResponse};
 use install::{ServerTool, installing};
 
 #[async_trait]
@@ -777,115 +775,6 @@ fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
         .with_context(|| format!("spawning {} serve", binary.display()))
 }
 
-/// `qwen3.5` and `qwen3.5:latest` name the same model; tags compare exactly otherwise.
-fn same_model(a: &str, b: &str) -> bool {
-    fn norm(s: &str) -> String {
-        let last = s.rsplit('/').next().unwrap_or(s);
-        if last.contains(':') {
-            s.to_string()
-        } else {
-            format!("{s}:{}", OLLAMA.implicit_tag)
-        }
-    }
-    norm(a) == norm(b)
-}
-
-#[derive(Deserialize)]
-struct VersionResponse {
-    version: String,
-}
-
-/// `GET /api/tags`. Also read by local intent extraction to find its own model.
-#[derive(Deserialize, Default)]
-pub(crate) struct TagsResponse {
-    #[serde(default)]
-    models: Vec<TagModel>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct TagModel {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    model: String,
-    #[cfg(feature = "test-support")]
-    #[serde(default)]
-    pub(crate) digest: Option<String>,
-    #[serde(default)]
-    details: Option<TagDetails>,
-}
-
-#[derive(Deserialize)]
-struct TagDetails {
-    #[serde(default)]
-    runner: Option<String>,
-}
-
-impl TagsResponse {
-    pub(crate) fn find(&self, model: &str) -> Option<&TagModel> {
-        self.models
-            .iter()
-            .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct PsResponse {
-    #[serde(default)]
-    models: Vec<PsModel>,
-}
-
-#[derive(Deserialize)]
-struct PsModel {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    model: String,
-    #[serde(default)]
-    context_length: Option<u64>,
-    #[serde(default)]
-    runner: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Default)]
-struct PsStatus {
-    loaded: bool,
-    runner: Option<String>,
-    context_length: Option<u64>,
-}
-
-impl PsResponse {
-    fn status_of(&self, model: &str) -> PsStatus {
-        self.models
-            .iter()
-            .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
-            .map_or_default(|m| PsStatus {
-                loaded: true,
-                runner: m.runner.clone(),
-                context_length: m.context_length,
-            })
-    }
-}
-
-/// One line of `POST /api/pull`, which answers 200 and streams NDJSON, errors included:
-///
-/// ```text
-/// {"status":"pulling manifest"}
-/// {"status":"pulling <digest>","digest":"sha256:…","total":N,"completed":M}
-/// {"status":"success"}           or, still with HTTP 200:   {"error":"…"}
-/// ```
-#[derive(Deserialize)]
-struct PullProgress {
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    completed: Option<u64>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
 /// What a [`NoopModelManager`] was asked, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelStep {
@@ -901,6 +790,7 @@ pub struct NoopModelManager {
     steps: Mutex<Vec<ModelStep>>,
     failures: OnceLock<mpsc::UnboundedSender<StartFailure>>,
     holds: InstallHolds,
+    pause_gate: Mutex<Option<Arc<Notify>>>,
 }
 
 impl NoopModelManager {
@@ -921,7 +811,13 @@ impl NoopModelManager {
             steps: Mutex::default(),
             failures: OnceLock::new(),
             holds: InstallHolds::default(),
+            pause_gate: Mutex::default(),
         }
+    }
+
+    /// The next `pause` ends once this is notified.
+    pub fn hold_next_pause(&self) -> Arc<Notify> {
+        lock(&self.pause_gate).insert(Arc::default()).clone()
     }
 
     /// Its server says it is of `version`.
@@ -978,6 +874,10 @@ impl ModelManager for NoopModelManager {
     async fn pause(&self, step: String) {
         lock(&self.steps).push(ModelStep::Pause);
         self.show_update(step);
+        let gate = lock(&self.pause_gate).take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
     }
 
     fn show_update(&self, step: String) {

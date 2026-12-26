@@ -148,8 +148,10 @@ impl Core {
             let values = [("trouble", &*troubles.join(". "))];
             lines.push(fill(&texts.working, &values));
         }
-        let ended = fix.mends.iter().filter_map(|m| Some(m.told(m.end()?)));
-        lines.extend(ended);
+        lines.extend(fix.mends.iter().filter_map(|mend| match &mend.state {
+            State::Parked => Some(mend.told(&End::Told { because: None })),
+            _ => Some(mend.told(mend.end()?)),
+        }));
         let progress: Vec<String> = (going.iter())
             .filter_map(|mend| {
                 let step = match mend.target {

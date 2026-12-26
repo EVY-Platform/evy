@@ -1,5 +1,8 @@
 //! What ends a fix that would go on for ever, and what waits for one.
 
+use evy_contracts::installs::{ToolActivity, ToolView};
+use evy_host::deps::fake::FakeTool;
+
 use super::asked::{Chrome, needs_chrome};
 use super::*;
 use crate::tools::{Computer, NEW};
@@ -104,6 +107,12 @@ async fn a_break_just_outside_the_window_starts_the_list() {
     bench.end(host).await;
 }
 
+/// Whether EVY began the update of `tool`. It stops the agent for it first.
+fn updates(host: &Host, tool: &FakeTool) -> bool {
+    let begun = |tool: &ToolView| matches!(tool.activity, ToolActivity::Updating { .. });
+    host.snap().tools.iter().any(begun) || tool.updates() > 0
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_of_evys_own_waits_for_a_pause_a_question_and_a_fix() {
     for asks in [true, false] {
@@ -128,13 +137,13 @@ async fn an_update_of_evys_own_waits_for_a_pause_a_question_and_a_fix() {
         host.paused(&chat).await;
         let run = bench.run().await;
         host.checked(Host::first_check).await;
-        assert_eq!(node.updates(), 0, "during a pause and a fix");
+        assert!(!updates(&host, node), "during a pause and a fix");
         chrome.is_there();
         if asks {
             run.succeeds();
             host.unsure().await;
             host.held_then_withdrawn().await;
-            assert_eq!(node.updates(), 0, "during a question");
+            assert!(!updates(&host, node), "during a question");
             assert!(host.stop(&chat).await.cancelled);
         } else {
             assert!(host.stop(&chat).await.cancelled);
@@ -142,11 +151,43 @@ async fn an_update_of_evys_own_waits_for_a_pause_a_question_and_a_fix() {
             host.wait_ready(RuntimeKind::Pi).await;
             host.press(&host.snap().messages[0], "nothing");
             host.wait_logged("came too late: nothing").await;
-            assert_eq!(node.updates(), 0, "during a fix");
+            assert!(!updates(&host, node), "during a fix");
             run.succeeds();
         }
         host.updated("node").await;
         host.wait_ready(RuntimeKind::Pi).await;
         host.shutdown().await;
     }
+}
+
+/// The task is not in hand before every part works, and nothing is left to do for the one that failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_of_evys_own_waits_for_a_question_of_the_last_run() {
+    let computer = Computer::new();
+    let node = computer.tool("node");
+    node.publish(NEW);
+    computer.host.fakes.pi.hold_turns().unwrap();
+    let bench = Bench::new(&[]);
+    let opts = || Opts {
+        checks: Some(bench.checks.clone()),
+        ..Opts::default()
+    };
+    let mut host = computer.start_with(opts()).await;
+    let (chat, hook) = host.streaming(&FX.prompts.greeting).await;
+    let reply = hook.check("write", call("workspace_write")).await;
+    assert!(allowed(&reply), "{reply}");
+    bench.break_part(&host, MODEL);
+    host.paused(&chat).await;
+    let question = host.unsure().await;
+    host.shutdown().await;
+
+    let mut host = computer.start_broken(opts()).await;
+    host.offers(&["try_again"]).await;
+    assert_eq!(host.unsure().await, question);
+    host.checked(Host::first_check).await;
+    host.held_then_withdrawn().await;
+    assert!(!updates(&host, node), "during a question");
+    host.press(&question, "skip");
+    host.updated("node").await;
+    host.shutdown().await;
 }

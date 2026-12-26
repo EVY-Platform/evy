@@ -763,7 +763,8 @@ async fn a_new_chat_history_keeps_a_stop() {
     let fixture = HostFixture::new();
     set_up(&fixture).await;
     let mut local = local_file(&fixture);
-    local["holds"] = json!([{"tool": "ollama", "why": "stopped"}]);
+    // Of the agent that is not in use: the stop of a part that works after all is over.
+    local["holds"] = json!([{"tool": "hermes", "why": "stopped"}]);
     let kept = draft(None, None, &FX.prompts.greeting);
     local["drafts"] = json!([kept]);
     let path = DataLayout::new(&fixture.dir).local_file();
@@ -772,7 +773,7 @@ async fn a_new_chat_history_keeps_a_stop() {
     let mut window = Window::open(&fixture);
     window.ask(StartRequest::StartFresh(StoreName::Chat));
     let mut host = window.started().await;
-    host.wait_logged("ollama waits for me").await;
+    host.wait_logged("hermes waits for me").await;
     let logged = |event: &&Event| matches!(event, Event::Log(_));
     assert_eq!(host.seen.iter().filter(logged).count(), 2);
     host.shutdown().await;

@@ -301,6 +301,11 @@ impl FakeAdapter {
         self.knobs().release = Some(version.to_owned());
     }
 
+    /// The agent is not installed any more.
+    pub fn take_away(&self) {
+        self.condemned.store(true, Ordering::SeqCst);
+    }
+
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
         self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
@@ -316,8 +321,9 @@ impl FakeAdapter {
         self.knobs().fail_prepare += 1;
     }
 
-    /// The next `prepare` installs the agent, for which I close the password prompt.
+    /// The agent is gone, and I close the password prompt of its next install.
     pub fn close_next_prompt(&self) {
+        self.take_away();
         self.knobs().close_prompt += 1;
     }
 
@@ -602,16 +608,16 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted prepare failure");
         }
-        let program = self.kind.features_program();
-        if self.holds.reason(program).is_some() {
-            bail!("the install of {program} is held");
-        }
-        if take(&mut self.knobs().close_prompt) {
-            self.prompts.fetch_add(1, Ordering::SeqCst);
-            self.holds.hold(program, HoldReason::ClosedPrompt);
-            bail!("I closed the password prompt");
-        }
         if self.condemned.load(Ordering::SeqCst) {
+            let program = self.kind.features_program();
+            if self.holds.reason(program).is_some() {
+                bail!("the install of {program} is held");
+            }
+            if take(&mut self.knobs().close_prompt) {
+                self.prompts.fetch_add(1, Ordering::SeqCst);
+                self.holds.hold(program, HoldReason::ClosedPrompt);
+                bail!("I closed the password prompt");
+            }
             self.reinstall();
         }
         self.features.read(&self.agent())?;
