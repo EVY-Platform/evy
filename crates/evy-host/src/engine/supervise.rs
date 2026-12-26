@@ -116,7 +116,7 @@ impl Core {
     /// Take the current connection out of `Running` (a planned stop: its exit is never
     /// supervised). The runtime becomes `Stopped` until the caller sets something else.
     pub(super) fn take_conn(&mut self) -> Option<Arc<AcpConnection>> {
-        self.forget_hook();
+        self.revoke_launch();
         match std::mem::replace(&mut self.runtime, Runtime::Stopped) {
             Runtime::Running(conn) => Some(conn),
             _ => None,
@@ -146,7 +146,7 @@ impl Core {
         kind: RuntimeKind,
         then: AfterStop,
     ) {
-        self.forget_hook();
+        self.revoke_launch();
         let op = self.next_op();
         match &then {
             AfterStop::Start { kind, .. } => self.show_starting(*kind),
@@ -244,7 +244,7 @@ impl Core {
         };
 
         let target = self.adapter(kind);
-        let hook = self.issue_hook(kind);
+        let endpoints = self.issue_launch(kind);
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
         let store = self.store.clone();
@@ -264,7 +264,7 @@ impl Core {
                 channel::tell(&tx, TaskMsg::Prepared { op });
             }
             let result = target
-                .start(log, hook)
+                .start(log, endpoints)
                 .await
                 .with_context(|| format!("starting {kind}"));
             let result = result.map(Box::new);
@@ -333,7 +333,7 @@ impl Core {
             }
         };
         if result.is_err() {
-            self.forget_hook();
+            self.revoke_launch();
         }
         if let Err(e) = &result
             && e.is::<ProgramsChanged>()
@@ -516,7 +516,7 @@ impl Core {
             Component::Engine,
             format!("{kind} stopped unexpectedly: {reason}"),
         );
-        self.forget_hook();
+        self.revoke_launch();
         self.snap.runtime.agent = None;
         let started_at_ms = self.snap.runtime.started_at_ms.take();
         let settled = self.config.settings.engine().restart_settled.as_millis();

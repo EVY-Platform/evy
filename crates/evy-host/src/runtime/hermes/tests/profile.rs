@@ -5,7 +5,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::*;
 
 fn launch(a: &HermesAdapter) -> Result<ModelBinding> {
-    a.write_files(&a.launch_now())
+    a.write_files(&a.launch_now(), None)
+}
+
+/// [`launch`], with EVY's tools at `tools`.
+fn launch_with(a: &HermesAdapter, tools: &ToolEndpoint) -> Result<ModelBinding> {
+    a.write_files(&a.launch_now(), Some(tools))
 }
 
 fn read(a: &HermesAdapter) -> String {
@@ -31,8 +36,8 @@ fn push(list: &mut Value, entry: &str) {
 fn a_new_tool_server_changes_only_its_lines_of_the_environment() {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = ToolEndpoint::fixture();
-    let a = adapter(tmp.path()).with_tools(endpoint.clone());
-    launch(&a).unwrap();
+    let a = adapter(tmp.path());
+    launch_with(&a, &endpoint).unwrap();
     let config = read(&a);
     assert_eq!(config, rendered(&a, Some(&endpoint)));
     assert!(!config.contains(&endpoint.authorization()));
@@ -42,8 +47,8 @@ fn a_new_tool_server_changes_only_its_lines_of_the_environment() {
     let mine = "# mine\nMINE=1\n";
     std::fs::write(a.env_path(), format!("{mine}{}", env())).unwrap();
     let rotated = ToolEndpoint::rotated_fixture();
-    let next = adapter(tmp.path()).with_tools(rotated.clone());
-    launch(&next).unwrap();
+    let next = adapter(tmp.path());
+    launch_with(&next, &rotated).unwrap();
     assert_eq!(read(&next), config);
     let evys = profiles::hermes_env(Some(&rotated));
     assert_eq!(env(), format!("{mine}{evys}"));
@@ -60,15 +65,15 @@ fn a_new_tool_server_changes_only_its_lines_of_the_environment() {
 fn a_token_in_the_config_gives_way_to_the_reference() {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = ToolEndpoint::fixture();
-    let a = adapter(tmp.path()).with_tools(endpoint.clone());
-    launch(&a).unwrap();
+    let a = adapter(tmp.path());
+    launch_with(&a, &endpoint).unwrap();
     let evys = tree(&a);
     let server = endpoint.server_name();
     edit(&a, |mine| {
         let headers = json!({"Authorization": endpoint.authorization()});
         mine["mcp_servers"][server] = json!({"url": endpoint.url(), "headers": headers});
     });
-    launch(&a).unwrap();
+    launch_with(&a, &endpoint).unwrap();
     assert_eq!(tree(&a), evys);
 }
 
@@ -207,8 +212,8 @@ fn a_server_i_added_stays() {
 fn a_server_evy_does_not_render_this_launch_is_taken_out() {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = ToolEndpoint::fixture();
-    let a = adapter(tmp.path()).with_tools(endpoint.clone());
-    launch(&a).unwrap();
+    let a = adapter(tmp.path());
+    launch_with(&a, &endpoint).unwrap();
     assert!(tree(&a)["mcp_servers"][endpoint.server_name()].is_object());
     let a = adapter(tmp.path());
     launch(&a).unwrap();
@@ -248,7 +253,7 @@ async fn a_profile_that_fails_its_check_stops_the_launch_and_is_left_alone() {
     ] {
         std::fs::write(a.config_path(), mine).unwrap();
         let hook = HookEndpoint::fixture();
-        let error = a.start(LogSink::discard(), hook).await.unwrap_err();
+        let error = a.start(LogSink::discard(), hook.into()).await.unwrap_err();
         assert!(format!("{error:#}").contains(why), "{error:#}");
         assert!(a.gateway.lock().await.is_none());
         assert_eq!(read(&a), mine);

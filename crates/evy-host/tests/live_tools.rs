@@ -247,7 +247,7 @@ async fn pi_sends_a_prompt_longer_than_32768_tokens_whole() {
     adapter.prepare(&ProgressSink::discard()).await.unwrap();
     let route = HookRoute::start().await;
     let conn = adapter
-        .start(LogSink::discard(), route.endpoint())
+        .start(LogSink::discard(), route.endpoint().into())
         .await
         .unwrap()
         .conn;

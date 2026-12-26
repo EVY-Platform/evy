@@ -8,8 +8,10 @@ use std::time::Duration;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
-use evy_contracts::PREFLIGHT;
+use evy_contracts::{MCP, PREFLIGHT};
 use tokio::time::Instant;
+
+use crate::fresh::secret;
 
 /// What the engine had published when a request's token was checked, before its body was read.
 ///
@@ -32,19 +34,34 @@ pub(super) type IngressSlot = Arc<Mutex<Ingress>>;
 pub(super) struct Ingress {
     /// Reads the engine's clock.
     pub now: Box<dyn Fn() -> Instant + Send>,
-    /// The token of the launch whose hook may call the permission route. Never one of the
-    /// MCP credentials.
-    pub token: Option<String>,
+    /// The credentials of the launch that runs now. `None`: neither route opens.
+    pub tokens: Option<Tokens>,
     pub stamp: Stamp,
     /// The reasons the permission route logged a refusal for since that launch started.
     pub refused: HashSet<&'static str>,
+}
+
+/// What one launch presents, each on its own route. The model can use the token of the MCP route, so
+/// that one opens nothing else.
+pub(super) struct Tokens {
+    pub hook: String,
+    pub tools: String,
+}
+
+impl Tokens {
+    pub(super) fn fresh() -> Tokens {
+        Tokens {
+            hook: secret(),
+            tools: secret(),
+        }
+    }
 }
 
 impl Default for Ingress {
     fn default() -> Ingress {
         Ingress {
             now: Box::new(Instant::now),
-            token: None,
+            tokens: None,
             stamp: Stamp::default(),
             refused: HashSet::new(),
         }
@@ -58,16 +75,32 @@ pub(super) struct Refused {
     pub why: &'static str,
 }
 
-/// The stamp of a hook whose token the `Authorization` header carries, compared without
-/// stopping at the first difference.
+/// The stamp of a hook whose token the `Authorization` header carries.
 pub(super) fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, Refused> {
+    caller(ingress, headers, &PREFLIGHT.authorization_scheme, |t| {
+        &t.hook
+    })
+}
+
+/// The stamp of a model's MCP client, by the same rules.
+pub(super) fn tools_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<Stamp, Refused> {
+    caller(ingress, headers, &MCP.authorization_scheme, |t| &t.tools)
+}
+
+/// Compared without stopping at the first difference.
+fn caller(
+    ingress: &IngressSlot,
+    headers: &HeaderMap,
+    scheme: &str,
+    token: impl Fn(&Tokens) -> &str,
+) -> Result<Stamp, Refused> {
     refuse_browser(headers).map_err(|status| Refused {
         status,
         why: "browser_origin",
     })?;
-    let candidate = bearer(headers, &PREFLIGHT.authorization_scheme);
+    let candidate = bearer(headers, scheme);
     let ingress = ingress.lock().expect("ingress lock");
-    match (candidate, &ingress.token) {
+    match (candidate, ingress.tokens.as_ref().map(token)) {
         (Some(candidate), Some(token)) if same_secret(candidate, token) => Ok(ingress.stamp),
         _ => Err(Refused {
             status: StatusCode::UNAUTHORIZED,
@@ -78,7 +111,7 @@ pub(super) fn hook_caller(ingress: &IngressSlot, headers: &HeaderMap) -> Result<
 
 /// Only native clients can call either route: a request from a browser page is refused before
 /// its credential is looked at.
-pub(super) fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
+fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
     if headers.contains_key(header::ORIGIN) {
         Err(StatusCode::FORBIDDEN)
     } else {
@@ -86,7 +119,7 @@ pub(super) fn refuse_browser(headers: &HeaderMap) -> Result<(), StatusCode> {
     }
 }
 
-pub(super) fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
+fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -95,7 +128,7 @@ pub(super) fn bearer<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str
         .strip_prefix(' ')
 }
 
-pub(super) fn same_secret(candidate: &str, expected: &str) -> bool {
+fn same_secret(candidate: &str, expected: &str) -> bool {
     candidate.len() == expected.len()
         && candidate
             .bytes()

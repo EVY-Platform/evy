@@ -35,7 +35,10 @@ impl Rig {
         adapter.skip_check_attach();
         adapter.set_steering(steering);
         let (log, logs) = LogSink::channel();
-        let started = adapter.start(log, HookEndpoint::new("", "")).await.unwrap();
+        let started = adapter
+            .start(log, HookEndpoint::new("", "").into())
+            .await
+            .unwrap();
         let cwd = dir.path().to_str().unwrap();
         let session = started.conn.new_session(cwd).await.unwrap();
         Rig {

@@ -29,11 +29,12 @@ use crate::host_rank::HostRank;
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::runtime::RuntimeAdapter;
 #[cfg(feature = "test-support")]
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints, ToolEndpoint};
 use crate::runtime::hermes::HermesAdapter;
 use crate::runtime::pi::PiAdapter;
 use crate::store::Store;
 use crate::sync::SyncConfig;
+#[cfg(feature = "test-support")]
 use crate::tools::ToolServer;
 
 #[expect(
@@ -110,12 +111,8 @@ impl EngineParts {
     }
 
     /// The real parts, for the owner whose process this is.
-    pub(super) fn real(
-        config: &HostConfig,
-        tools: &ToolServer,
-        store: &Arc<Store>,
-    ) -> Result<Self> {
-        let mut parts = Self::without_tools(config, tools, store)?;
+    pub(super) fn real(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
+        let mut parts = Self::without_tools(config, store)?;
         let owner = HostEnvironment::from_process();
         let server = OllamaConfig::for_host(&config.settings, &config.layout());
         let server = server.local_install_values();
@@ -126,28 +123,19 @@ impl EngineParts {
 
     /// The real parts, for a host that manages no tools: a live test shares its
     /// programs with others.
-    pub(super) fn without_tools(
-        config: &HostConfig,
-        tools: &ToolServer,
-        store: &Arc<Store>,
-    ) -> Result<Self> {
-        Self::for_owner(config, tools, store, &HostEnvironment::from_process())
+    pub(super) fn without_tools(config: &HostConfig, store: &Arc<Store>) -> Result<Self> {
+        Self::for_owner(config, store, &HostEnvironment::from_process())
     }
 
     /// [`Self::without_tools`], whose adapters run the runtimes installed for `owner`.
     pub(super) fn for_owner(
         config: &HostConfig,
-        tools: &ToolServer,
         store: &Arc<Store>,
         owner: &HostEnvironment,
     ) -> Result<Self> {
-        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-            PiAdapter::for_owner(config, owner.clone()).with_tools(tools.endpoint(RuntimeKind::Pi)),
-        );
-        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-            HermesAdapter::for_owner(config, owner.clone())
-                .with_tools(tools.endpoint(RuntimeKind::Hermes)),
-        );
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::for_owner(config, owner.clone()));
+        let hermes: Arc<dyn RuntimeAdapter> =
+            Arc::new(HermesAdapter::for_owner(config, owner.clone()));
         let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
         let model = OllamaManager::for_host(config, owner, store.clone())?;
         let sync = SyncConfig::from_host_config(config);
@@ -203,11 +191,7 @@ pub struct Projected {
 pub struct Observed {
     /// The engine's own store: reads see its state and writes reach its commit feed.
     pub store: Arc<Store>,
-    /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
-    /// the way a runtime does.
-    pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
-    /// The private permission route of the launch that runs now, to call it the way that
-    /// launch's hook does.
+    /// Where the launch that runs now reaches EVY, to call it the way that launch does.
     pub hook: HookWatch,
     projected: mpsc::UnboundedReceiver<Projected>,
     /// `None` for an engine of a starter, which gives its failures to the window.
@@ -236,32 +220,22 @@ impl Observed {
         tools: &ToolServer,
         projected: mpsc::UnboundedReceiver<Projected>,
     ) -> Observed {
-        let all = |endpoint: &dyn Fn(RuntimeKind) -> (String, String)| {
-            RuntimeKind::ALL
-                .into_iter()
-                .map(|kind| (kind, endpoint(kind)))
-                .collect()
-        };
         Observed {
             projected,
             ended: None,
             store: store.clone(),
-            tool_endpoints: all(&|kind| {
-                let endpoint = tools.endpoint(kind);
-                (endpoint.url().to_owned(), endpoint.authorization())
-            }),
             hook: HookWatch {
-                endpoint: tools.hook_watch(),
+                launch: tools.launch_watch(),
                 queued: tools.queued_watch(),
             },
         }
     }
 }
 
-/// The permission route, for the launch whose hook may call it now ([`Observed::hook`]).
+/// The two routes, for the launch that may call them now ([`Observed::hook`]).
 #[cfg(feature = "test-support")]
 pub struct HookWatch {
-    endpoint: Box<dyn Fn() -> Option<HookEndpoint> + Send + Sync>,
+    launch: Box<dyn Fn() -> Option<LaunchEndpoints> + Send + Sync>,
     queued: Box<dyn Fn() -> usize + Send + Sync>,
 }
 
@@ -269,7 +243,12 @@ pub struct HookWatch {
 impl HookWatch {
     /// `None` while no launch holds a token.
     pub fn current(&self) -> Option<HookEndpoint> {
-        (self.endpoint)()
+        (self.launch)().map(|launch| launch.hook)
+    }
+
+    /// Where that launch's model calls EVY's own tools.
+    pub fn tools(&self) -> Option<ToolEndpoint> {
+        (self.launch)()?.tools
     }
 
     /// How many calls arrived that the engine has not taken yet.

@@ -24,7 +24,7 @@ use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
@@ -598,7 +598,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         ensure!(
             !take(&mut self.knobs().fail_start),
@@ -617,7 +617,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
             .arg("--runtime")
             .arg(self.kind.as_str());
-        cmd.envs(hook.env());
+        cmd.envs(endpoints.hook.env());
         {
             let mut knobs = self.knobs();
             cmd.arg("--steering").arg(wire_name(&knobs.steering));

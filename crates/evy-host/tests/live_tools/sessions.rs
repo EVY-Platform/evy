@@ -115,7 +115,7 @@ impl<A: RuntimeAdapter> Harness<A> {
         (self.adapter.prepare(&ProgressSink::discard()).await)
             .unwrap_or_else(|e| panic!("preparing {kind}: {e:#}"));
         let started = (self.adapter)
-            .start(LogSink::stderr(), self.route.endpoint())
+            .start(LogSink::stderr(), self.route.endpoint().into())
             .await
             .unwrap_or_else(|e| panic!("starting {kind}: {e:#}"));
         assert_eq!(started.info.name, ADAPTERS.agents.of(kind));

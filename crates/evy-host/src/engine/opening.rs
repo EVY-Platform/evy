@@ -63,7 +63,7 @@ impl Engine {
     ) -> StarterEnds<EngineHandle> {
         spawn_starter(
             config,
-            |config, tools, store| Ok((EngineParts::real(config, tools, store)?, ())),
+            |config, _, store| Ok((EngineParts::real(config, store)?, ())),
             |handle, ()| handle,
         )
     }
@@ -89,8 +89,8 @@ impl Engine {
     /// that is reported through events and the snapshot. Must be called inside a tokio runtime (it
     /// spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle, StartFailure> {
-        let parts = |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
-            Ok((EngineParts::real(config, tools, store)?, ()))
+        let parts = |config: &HostConfig, _: &ToolServer, store: &Arc<Store>| {
+            Ok((EngineParts::real(config, store)?, ()))
         };
         start_inner(config, parts).map(|(handle, ())| handle)
     }
@@ -108,8 +108,8 @@ impl Engine {
         config: HostConfig,
         wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |config, tools, store| {
-            let mut parts = EngineParts::without_tools(config, tools, store)?;
+        observed(config, |config, store| {
+            let mut parts = EngineParts::without_tools(config, store)?;
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
@@ -122,8 +122,8 @@ impl Engine {
         config: HostConfig,
         owner: &deps::environment::HostEnvironment,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |config, tools, store| {
-            EngineParts::for_owner(config, tools, store, owner)
+        observed(config, |config, store| {
+            EngineParts::for_owner(config, store, owner)
         })
     }
 
@@ -140,18 +140,18 @@ impl Engine {
         config: HostConfig,
         parts: EngineParts,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |_, _, _| Ok(parts))
+        observed(config, |_, _| Ok(parts))
     }
 }
 
 #[cfg(feature = "test-support")]
 fn observed(
     config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
+    make_parts: impl FnOnce(&HostConfig, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed), StartFailure> {
     let (config, folder) = begin(config, None)?;
     let opened = open(config, folder, |config, tools, store| {
-        let parts = make_parts(config, tools, store)?;
+        let parts = make_parts(config, store)?;
         Ok(observe(parts, tools, store))
     })?;
     let mut observed = opened.extra;

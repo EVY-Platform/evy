@@ -202,8 +202,12 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Runs the programs the last `prepare` found, once. Every later start looks for them again, and
     /// fails when they are others, so that the engine prepares the runtime again.
     ///
-    /// `hook` is where this launch's hook calls, with a token for this launch alone.
-    async fn start(&self, log: LogSink, hook: endpoints::HookEndpoint) -> Result<StartedRuntime>;
+    /// `endpoints` is where this launch's hook and its tools call, with tokens for this launch alone.
+    async fn start(
+        &self,
+        log: LogSink,
+        endpoints: endpoints::LaunchEndpoints,
+    ) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
     /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
@@ -320,7 +324,7 @@ mod tests {
     ) -> (Result<StartedRuntime>, KillsGroup, String) {
         let (log, mut lines) = LogSink::channel();
         let hook = endpoints::HookEndpoint::fixture();
-        let result = adapter.start(log, hook).await;
+        let result = adapter.start(log, hook.into()).await;
         let logged: Vec<String> = std::iter::from_fn(|| lines.try_recv().ok())
             .map(|line| line.message)
             .collect();

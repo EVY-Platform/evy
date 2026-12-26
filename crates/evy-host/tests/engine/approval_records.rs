@@ -51,7 +51,6 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     let fixture = HostFixture::new();
     fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
-    let pi = RuntimeKind::Pi;
 
     // Outside a turn a check is denied before the engine hears anything.
     let (status, reply) = host.ask_hook(&WIRE["check"]).await;
@@ -70,7 +69,7 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
     assert!(denied(&reply, reason("unknown_session")), "{reply}");
     let (status, _) = host.ask_hook(&WIRE["report"]).await;
     assert_ne!(status, 200);
-    let time = host.call_tool(pi, &FX.tools.time, json!({})).await;
+    let time = host.call_tool(&FX.tools.time, json!({})).await;
     assert!(time.is_ok());
 
     host.send(Command::CancelTurn);
@@ -525,9 +524,8 @@ async fn approval_turning_browser_only_and_on_keeps_grants_revocations_and_dupli
         assert_eq!(unknown.count(), 1, "{groups:?}: {history:#?}");
 
         let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
-        let pi = RuntimeKind::Pi;
-        assert!(host.call_tool(pi, &FX.tools.time, json!({})).await.is_ok());
-        let listed = host.call_tool(pi, &FX.tools.list, json!({})).await;
+        assert!(host.call_tool(&FX.tools.time, json!({})).await.is_ok());
+        let listed = host.call_tool(&FX.tools.list, json!({})).await;
         assert_eq!(listed.unwrap(), json!([]), "{groups:?}");
         // The interrupted send's key belongs to a launch that is gone.
         assert!(hook.report(&interrupted).await.is_none(), "{groups:?}");

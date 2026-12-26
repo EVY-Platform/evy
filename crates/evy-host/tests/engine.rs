@@ -85,6 +85,8 @@ mod lifecycle;
 mod messages;
 #[path = "engine/parts.rs"]
 mod parts;
+#[path = "engine/pausing.rs"]
+mod pausing;
 #[path = "engine/peers.rs"]
 mod peers;
 #[path = "engine/schedules.rs"]
@@ -930,15 +932,10 @@ impl Host {
             .collect()
     }
 
-    /// Calls an EVY tool over MCP with `runtime`'s credential, as the runtime does. Returns
+    /// Calls an EVY tool over MCP with the running launch's credential, as the runtime does. Returns
     /// the tool's JSON result, or the error text the model would read.
-    async fn call_tool(
-        &self,
-        runtime: RuntimeKind,
-        name: &str,
-        arguments: Value,
-    ) -> Result<Value, String> {
-        let (url, authorization) = &self.observed.tool_endpoints[&runtime];
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let endpoint = (self.observed.hook.tools()).expect("a launch holds a token");
         let call = json!({
             "jsonrpc": RPC.jsonrpc,
             "id": FX.tool_request_id,
@@ -946,8 +943,8 @@ impl Host {
             "params": {"name": name, "arguments": arguments},
         });
         let response = reqwest::Client::new()
-            .post(url)
-            .header(reqwest::header::AUTHORIZATION, authorization)
+            .post(endpoint.url())
+            .header(reqwest::header::AUTHORIZATION, endpoint.authorization())
             .json(&call)
             .send()
             .await

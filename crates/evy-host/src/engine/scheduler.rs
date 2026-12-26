@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use evy_contracts::record::ConversationBody;
-use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::schedule::{
     Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone,
 };
@@ -24,6 +23,7 @@ use crate::fresh::new_id;
 use crate::host_rank::{HostRank, select_host};
 use crate::store::{Store, database_failed};
 use crate::sync::{SchedulerOffer, SyncService};
+use crate::tools::ingress::Stamp;
 use crate::tools::{Change, Tool, ToolRequest};
 
 /// A scheduled turn for the engine to admit.
@@ -405,13 +405,12 @@ impl Core {
             return;
         }
         let ToolRequest {
-            runtime,
-            generation,
+            stamp,
             tool,
             arguments,
             reply,
         } = request;
-        let result = self.call_tool(runtime, generation, tool, arguments);
+        let result = self.call_tool(stamp, tool, arguments);
         if let Err(error) = &result
             && database_failed(error)
         {
@@ -420,19 +419,14 @@ impl Core {
         channel::answer(reply, result.map_err(|error| format!("{error:#}")));
     }
 
-    fn call_tool(
-        &mut self,
-        runtime: RuntimeKind,
-        generation: u64,
-        tool: Tool,
-        arguments: Value,
-    ) -> Result<Value> {
+    fn call_tool(&mut self, stamp: Stamp, tool: Tool, arguments: Value) -> Result<Value> {
+        let running = (self.launched.as_ref()).is_some_and(|run| run.number == stamp.launch);
         let turn = self
             .turn
             .as_mut()
             .filter(|turn| {
-                turn.runtime == runtime
-                    && turn.generation == generation
+                running
+                    && Some(turn.generation) == stamp.turn
                     && !turn.cancelling
                     && self.closing.is_none()
                     && matches!(turn.phase, TurnPhase::Streaming { .. })

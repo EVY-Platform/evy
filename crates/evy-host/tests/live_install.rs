@@ -157,7 +157,9 @@ async fn the_official_installers_leave_both_runtimes_ready() {
         assert_described(&runtime.describe());
         assert_programs(&*runtime, config.install_home.as_ref().unwrap());
 
-        let started = (runtime.start(LogSink::stderr(), route.endpoint()).await)
+        let started = (runtime
+            .start(LogSink::stderr(), route.endpoint().into())
+            .await)
             .unwrap_or_else(|e| panic!("starting {kind}: {e:#}"));
         assert_eq!(started.info.name, ADAPTERS.agents.of(kind));
         let sessions = started.conn.list_sessions().await;
