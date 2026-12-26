@@ -193,6 +193,25 @@ async fn a_schedule_change_with_the_old_tool_token_is_refused_after_carrying_on(
     host.shutdown().await;
 }
 
+/// The token is right: the call was made in time, and reaches the engine too late.
+#[tokio::test]
+async fn an_own_tool_call_of_another_launch_or_another_turn_changes_nothing() {
+    let (_fixture, _model, mut host) = breakable(Opts::default()).await;
+    let (chat, _) = host.streaming(&FX.prompts.greeting).await;
+    let (create, weekly) = (&FX.tools.create, &FX.schedule_tools.weekly);
+    for (launch, turn) in [(-1, 0), (0, -1)] {
+        host.observed.hook.shift_stamp(launch, turn);
+        let refused = host.call_tool(create, weekly.clone()).await.unwrap_err();
+        assert!(refused.contains("no longer active"), "{refused}");
+        assert_eq!(host.store.schedules().unwrap(), []);
+        host.observed.hook.shift_stamp(-launch, -turn);
+    }
+    host.call_tool(create, weekly.clone()).await.unwrap();
+    assert_eq!(host.store.schedules().unwrap().len(), 1);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_opening_job_from_before_the_pause_writes_nothing() {
     let (fixture, model, mut host) = breakable(Opts::default()).await;

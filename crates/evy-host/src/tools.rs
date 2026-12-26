@@ -176,6 +176,17 @@ impl ToolServer {
         })
     }
 
+    /// Moves the launch and the turn that calls are stamped with, until the engine publishes them again.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn stamp_shift(&self) -> Box<dyn Fn(i64, i64) + Send + Sync> {
+        let ingress = self.ingress.clone();
+        Box::new(move |launch, turn| {
+            let stamp = &mut ingress.lock().expect("ingress lock").stamp;
+            stamp.launch = stamp.launch.wrapping_add_signed(launch);
+            stamp.turn = stamp.turn.map(|now| now.wrapping_add_signed(turn));
+        })
+    }
+
     /// `launch`'s tokens stop opening the routes. A later launch's stay.
     pub(crate) fn revoke_launch(&self, launch: u64) {
         let mut ingress = self.ingress.lock().expect("ingress lock");

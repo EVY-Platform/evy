@@ -248,6 +248,7 @@ impl Observed {
             hook: HookWatch {
                 launch: tools.launch_watch(),
                 queued: tools.queued_watch(),
+                shift: tools.stamp_shift(),
             },
         }
     }
@@ -258,6 +259,7 @@ impl Observed {
 pub struct HookWatch {
     launch: Box<dyn Fn() -> Option<LaunchEndpoints> + Send + Sync>,
     queued: Box<dyn Fn() -> usize + Send + Sync>,
+    shift: Box<dyn Fn(i64, i64) + Send + Sync>,
 }
 
 #[cfg(feature = "test-support")]
@@ -275,6 +277,12 @@ impl HookWatch {
     /// How many calls arrived that the engine has not taken yet.
     pub fn queued(&self) -> usize {
         (self.queued)()
+    }
+
+    /// From now on a call arrives as one of the launch and the turn that many places from those that
+    /// run, as when it waited while they ended. The opposite undoes it.
+    pub fn shift_stamp(&self, launch: i64, turn: i64) {
+        (self.shift)(launch, turn);
     }
 }
 
