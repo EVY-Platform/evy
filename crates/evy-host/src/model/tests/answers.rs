@@ -1,6 +1,7 @@
 //! What is read out of the server's own answers, recorded from a real one, and out of names and addresses.
 
 use super::*;
+use crate::model::answers::{PsStatus, same_model};
 
 #[test]
 fn parses_real_ps_output() {
