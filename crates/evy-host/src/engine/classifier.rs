@@ -47,6 +47,8 @@ use crate::engine::policy::table::Risk;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 use heads::{Head, LoadError, Scorer};
 pub(crate) use program::Classifier;
+#[cfg(feature = "test-support")]
+pub use program::Measured;
 pub use serve::run as serve_program;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -65,6 +65,9 @@ mod waiting;
 mod waiting_state;
 
 pub use checks::{CheckFault, Checked, HostChecks, PartChecks};
+/// The classifier as the engine starts it, for the test that measures it.
+#[cfg(feature = "test-support")]
+pub use classifier::Measured as MeasuredClassifier;
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;

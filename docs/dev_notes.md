@@ -334,7 +334,7 @@ The host replay puts every operation in `config/fixtures/host/permissions.json` 
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay
-cargo nextest run --release --locked -p evy-host --lib --run-ignored only --profile classifier-cost --no-capture
+cargo nextest run --release --locked -p evy-host --test classifier_cost --run-ignored only --profile classifier-cost --no-capture
 ```
 
 ## Size of the codebase

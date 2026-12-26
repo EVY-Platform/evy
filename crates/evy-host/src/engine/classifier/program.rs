@@ -60,6 +60,7 @@ impl fmt::Display for NotStarted {
 }
 
 /// The classifier in its program. Dropping it ends the program.
+#[derive(Debug)]
 pub(crate) struct Classifier {
     launch: Launch,
     timeout: Duration,
@@ -136,7 +137,33 @@ impl Score for Classifier {
     }
 }
 
+/// A classifier that a test measures through the path of every step.
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+pub struct Measured(Classifier);
+
+#[cfg(feature = "test-support")]
+impl Measured {
+    pub async fn start(program: PathBuf, library_dir: &Path) -> Result<Measured> {
+        let settings = crate::config::Settings::defaults();
+        let started = Classifier::start(settings.classifier(), program, library_dir).await;
+        (started.map(Measured)).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub async fn score(&self, vector: Vec<String>) -> Result<()> {
+        let scored = Score::score(&self.0, vector).await;
+        scored.map(drop).map_err(anyhow::Error::msg)
+    }
+
+    /// The program that answers now.
+    pub async fn pid(&self) -> Option<u32> {
+        let program = self.0.program.lock().await;
+        program.as_ref().map(|program| program.child.id())
+    }
+}
+
 /// What starts the program.
+#[derive(Debug)]
 struct Launch {
     program: PathBuf,
     library: PathBuf,
@@ -169,6 +196,7 @@ impl Launch {
 
 /// The running program. Dropped, it is over: it was killed and waited for, so none is left when the next
 /// one starts. It starts no program itself.
+#[derive(Debug)]
 struct Program {
     child: Child,
     input: ChildStdin,
