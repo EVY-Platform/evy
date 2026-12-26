@@ -48,7 +48,7 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes and the browser server: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
 
 - **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, such as your own Ollama. That can ask for an administrator's password.
-- **When.** An update waits until no reply, switch or other install runs. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards, and you can't send messages in between.
+- **When.** An update waits until no reply, switch or other install runs. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards. A message you send in between waits, and goes out once the agent is back.
 - **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update** or the next time it starts.
 - **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you.
 - **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
@@ -59,7 +59,7 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 
 ## The parts EVY needs
 
-[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, EVY takes no message: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
+[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
 
 ## Permissions
 

@@ -325,7 +325,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/supervise.rs"><code>engine/supervise.rs</code></a></td><td>The runtime's state: launches, stops and supervised restarts.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the list of my computers and of sync's allowlist.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/admission.rs"><code>engine/admission.rs</code></a></td><td>How a turn begins: its chat and turn ID. Also the messages EVY does not take.</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Session choice, streaming and commit.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn_state.rs"><code>engine/turn_state.rs</code></a></td><td>Where a turn is, how it ends and the schedule occurrence it runs.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/steer.rs"><code>engine/steer.rs</code></a></td><td>Messages about the task in hand: the reading, steering, and what the agent did with the message.</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/waiting.rs"><code>engine/waiting.rs</code></a></td><td>How a message moves through the line: in, out, and on to a turn of its own.</td></tr>
@@ -608,8 +609,10 @@ sequenceDiagram
     participant S as Store
     participant H as History worker
     UI->>E: Command SendPrompt
+    E->>S: save the message at the end of the line
+    Note over E: The message waits until nothing holds the work back
     E->>S: read chat history and session row
-    E->>E: assign the turn ID
+    E->>S: save the turn ID with the message
     E->>J: spawn with a session plan
     E-->>UI: Event TurnStarted with turn_id
     J->>A: session/new, session/load, or import then load
@@ -636,8 +639,8 @@ sequenceDiagram
     <figcaption>EVY marks the session dirty before sending the prompt. If it exits mid-reply, the next prompt uses only committed history. A successful turn saves the reply and clears the dirty flag in one transaction. The turn ID is set when the prompt is admitted. <code>TurnStarted</code>, the saved turn and <code>TurnFinished</code> all carry it. The chat view drops its streaming pair when an <code>Open</code> reply contains a saved turn with that ID. If <code>TurnFinished</code> arrives before a fresh read, the pair stays as a pending display that cannot be edited, until a read issued after the finish replaces it. <code>TurnFinished</code> and <code>StoreChanged</code> both start a refresh. Chunks, thoughts, tool updates and peer renames use cached data and never query.</figcaption>
   </figure>
 
-  <h3 id="steering">Messages sent during a turn</h3>
-  <p>Such a message goes to the end of one line for the whole host, at most <code>engine.max_waiting</code> long, and shows as <code>HostSnapshot.waiting</code>. When nothing runs, the engine starts the front message. If the turn is mine, in the same chat and on a runtime with the <a href="#features"><code>steering</code> feature</a>, the <a href="#steer-reader">local model reads</a> whether the message is about the task in hand. Only a clear <code>now</code> steers, and only while the same turn runs.</p>
+  <h3 id="steering">Messages in line</h3>
+  <p>Every message goes to the end of one line for the whole host, at most <code>engine.max_waiting</code> long, and shows as <code>HostSnapshot.waiting</code>. When no turn runs and nothing holds the work back, the engine starts the front message. While parts are checked, one has failed, the agent switches or a tool is updated, messages wait, and <code>HostSnapshot.blocked</code> says for what. If the running turn is mine, in the same chat and on a runtime with the <a href="#features"><code>steering</code> feature</a>, the <a href="#steer-reader">local model reads</a> whether the message is about the task in hand. Only a clear <code>now</code> steers, and only while the same turn runs.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>What the agent answers</th><th>What the engine does</th></tr></thead>
@@ -648,9 +651,9 @@ sequenceDiagram
     </table>
   </div>
   <p>Hermes does not have that feature, so a message sent during a Hermes task only queues, and no reading is made. While a task I started runs on a runtime without the feature, the app marks the first message waiting in that chat "Queued · Hermes can't be corrected mid-task". The app works this out from the snapshot's active turn and the features of the version found, so a message that a restart put back in line has the mark too.</p>
-  <p>Messages steer one at a time, in the order I sent them. None is sent while a permission question waits, and none answers one. A turn that ends while a message is on its way is saved once the agent has answered for it. A message EVY does not take, because the line is full or EVY is closing, switching or not ready, comes back whole as <code>PromptRefused</code>. A runtime that imports the chat gets a turn's steering messages after its request. A host on an older version keeps and passes on the <code>steering</code> field without showing it.</p>
+  <p>Messages steer one at a time, in the order I sent them. None is sent while a permission question waits, and none answers one. A turn that ends while a message is on its way is saved once the agent has answered for it. EVY refuses a message in three cases only: the line is full, the message is too long, or it cannot be saved. It then comes back whole as <code>PromptRefused</code>, to the box of its own chat. A runtime that imports the chat gets a turn's steering messages after its request. A host on an older version keeps and passes on the <code>steering</code> field without showing it.</p>
 
-  <p>The line is saved as it changes, in <code>waiting_prompts</code>, so it survives a restart. After a crash, a message whose turn was never saved goes back to the front, including one that had steered the turn. A message from before the restart is never read, so it runs as a turn of its own. Quitting or pressing Stop ends the running task for good: its messages do not come back. A new message that cannot be saved comes back as <code>PromptRefused</code>. If any other change to the line cannot be saved, the host stops.</p>
+  <p>The line is saved as it changes, in <code>waiting_prompts</code>, so it survives a restart. After a crash, a task whose turn was never saved starts again first, under the same turn ID and together with the messages that had steered it. A message from before the restart is never read, so it runs as a turn of its own. A message I withdraw while it is on its way to the agent keeps its row until the agent answers for it. Quitting or pressing Stop ends the running task for good: its messages do not come back. If a change to the line cannot be saved, the host stops; a new message then comes back first.</p>
 
   <h3>Which session the runtime uses</h3>
   <p>The model a runtime runs is the one its <a href="#profiles">profile</a> names, which I may have changed. A start returns it, and before the runtime is ready the engine compares a digest of the runtime, provider, model ID, address and context length with the value in the store. A change marks that runtime’s cached sessions dirty. So does a missing digest. A turn records that model, and the status line says so when EVY's settings name another.</p>
@@ -974,7 +977,7 @@ sequenceDiagram
     Note over E,H: Prepare. Pi keeps answering
     E->>H: prepare installs Hermes if missing and writes config
     H-->>E: prepared
-    Note over E: Drain. New prompts are refused. The active turn finishes or is cancelled
+    Note over E: Drain. New prompts wait in line. The active turn finishes or is cancelled
     Note over E,H: Start. A stop task, then a launch task
     E->>P: shut down the ACP connection, then stop
     E->>H: start
@@ -1040,7 +1043,7 @@ stateDiagram-v2
   <p>The engine asks for the latest version of every tool 1 minute after it starts and then every 6 hours (<code>tool_updates</code> in <code>config/timing.json</code>), and when I press <strong>Check now</strong> (<code>Command::CheckTools</code>). <code>newest</code> in each spec says where its makers publish it. Each newer version EVY can install is then an update in the line of tool jobs, which run one at a time. The Tools panel shows <code>HostSnapshot.tools</code>. The host decides which actions each tool offers.</p>
   <ul>
     <li><strong>Which copies.</strong> A copy where the official installer puts it is updated by that installer, whoever installed it, and an Ollama or Node.js from Homebrew by <code>brew upgrade</code>. A copy elsewhere, or one an <code>EVY_*</code> variable names, is only flagged, with the reason. A found copy still counts as found after its update.</li>
-    <li><strong>When.</strong> An update begins only while no turn, switch, start or other tool job runs. If the runtime or the model server uses the tool, it is stopped for the update and started again, however the update ended. EVY takes no messages while it is stopped.</li>
+    <li><strong>When.</strong> An update begins only while no turn, switch, start or other tool job runs. If the runtime or the model server uses the tool, it is stopped for the update and started again, however the update ended. A message sent while it is stopped waits.</li>
     <li><strong>Going back.</strong> The files an update replaces are kept aside until the new version passes its check, and put back when it does not. A host that ended in between puts them back at its next look. Where root owns the files, as Ollama's on Linux, EVY installs the earlier version again instead. Homebrew links its earlier version again.</li>
     <li><strong>After a failure.</strong> The panel shows what failed. The background check does not try that version again. The <strong>Update</strong> button does, and a newer version is tried. A closed password prompt ends the automatic updates of that tool until EVY starts again.</li>
     <li><strong>Removing.</strong> Only a copy EVY installed and does not use now, such as Hermes while Pi is selected. The model server, the browser server and Node.js always count as used. The app asks for a confirmation.</li>
@@ -1140,7 +1143,7 @@ sequenceDiagram
         <tr><td class="k">Ollama cannot be installed</td><td>The manager tries again after 1 minute, then after twice as long each time, up to an hour. After a closed password prompt it asks again only when EVY starts. It still uses a server or program that appears meanwhile.</td><td>Which program EVY installed.</td><td>The status line says what failed and when EVY tries again, or shows the command to run when this computer cannot ask for a password.</td></tr>
         <tr><td class="k">An update of a tool fails</td><td><a href="#tool-updates">Goes back</a> to the earlier version and starts what it stopped. It does not try that version again by itself.</td><td>The version that failed, and why.</td><td>The Tools panel says what failed and whether the earlier version is back.</td></tr>
         <tr><td class="k">A store cannot be read or written while EVY runs, or sync stops</td><td>Stops the engine at once and saves nothing more. A held step is refused.</td><td>What was saved before. The next start goes on from there.</td><td>The start screen. A message that no store has returns to the box.</td></tr>
-        <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> ends recorded runtime processes that are still running and recovery settles permission operations. If recovery fails, EVY does not start.</td><td>Committed changes survive. The session stays dirty after dispatch. Waiting messages stay in line, and a message whose turn was not saved goes back to the front. Open local claims become <code>Interrupted</code> on restart. When recovery succeeds, dispatched permission operations without an outcome become <code>unknown</code>.</td><td>The chat as of the last finished reply. A question that was waiting is gone.</td></tr>
+        <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> ends recorded runtime processes that are still running and recovery settles permission operations. If recovery fails, EVY does not start.</td><td>Committed changes survive. The session stays dirty after dispatch. Waiting messages stay in line, and a task whose turn was not saved starts again first. Open local claims become <code>Interrupted</code> on restart. When recovery succeeds, dispatched permission operations without an outcome become <code>unknown</code>.</td><td>The chat as of the last finished reply. A question that was waiting is gone.</td></tr>
       </tbody>
     </table>
   </div>
