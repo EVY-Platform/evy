@@ -19,6 +19,8 @@ mod approval_prompt;
 mod fixture;
 #[path = "views/harness.rs"]
 mod harness;
+#[path = "views/messages.rs"]
+mod messages;
 #[path = "views/permissions_panel.rs"]
 mod permissions_panel;
 #[path = "views/reads.rs"]

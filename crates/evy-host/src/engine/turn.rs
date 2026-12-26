@@ -63,6 +63,8 @@ pub(super) struct Turn {
     /// The latest schedule change made in this turn (tool and arguments) with its result.
     pub last_change: Option<((Change, String), serde_json::Value)>,
     pub approvals: Approvals,
+    /// Why EVY ended it, when a message in its chat says so.
+    pub told: Option<String>,
     /// The tool calls the stream showed, to find one no check allowed.
     pub calls: ToolCalls,
     /// The messages I sent about this task while it runs.
@@ -423,6 +425,7 @@ impl Core {
             tool_activity: Vec::new(),
             last_change: None,
             approvals: Approvals::default(),
+            told: None,
             calls: ToolCalls::default(),
             steering: Steering::default(),
         }
@@ -862,6 +865,7 @@ impl Core {
                 }
                 self.emit(Event::TurnFailed {
                     conversation_id,
+                    said: turn.told.as_ref() == Some(&error),
                     error,
                     cancelled,
                     returned: turn.approvals.returned,

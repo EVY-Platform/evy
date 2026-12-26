@@ -14,7 +14,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::component::{h_flex, text::TextView, v_flex};
 
 use super::ChatView;
-use super::reply::unsaved_rows;
+use super::message::{by_time, message_card};
 use super::state::Row;
 use super::waiting::waiting_mark;
 use crate::composer::content_max_width;
@@ -35,41 +35,19 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// The rows after the saved and pending turns: the active reply's, then those of the messages
-    /// I sent since.
-    fn tail_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if let Some(active) = self.visible_active() {
-            rows.extend(unsaved_rows(active, true));
-        }
+    /// Builds the rows from the turns and messages by time, with what waits for a turn below, and
+    /// splices only what changed into the scroller, so streaming text remeasures one row and the list
+    /// keeps following the end.
+    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let mut rows = by_time(self.blocks(), &self.messages);
         rows.extend(self.starting_row());
         rows.extend(self.waiting_rows());
-        rows
-    }
-
-    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let mut rows = self.turns_rows();
-        self.saved_rows = rows.len();
-        rows.extend(self.tail_rows());
-        self.replace_rows_from(0, rows, cx);
-    }
-
-    pub(super) fn rebuild_tail_rows(&mut self, cx: &mut Context<Self>) {
-        let tail = self.tail_rows();
-        self.replace_rows_from(self.saved_rows, tail, cx);
-    }
-
-    /// Replace the rows from `start` on with `tail` and splice only what changed into the
-    /// scroller, so streaming text remeasures one row and the list keeps following the tail.
-    fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
-        let (changed, count) = changed_rows(&self.rows[start..], &tail);
-        self.rows.truncate(start);
-        self.rows.extend(tail);
+        let (changed, count) = changed_rows(&self.rows, &rows);
+        self.rows = rows;
         if changed.is_empty() && count == 0 {
             return;
         }
-        let changed = start + changed.start..start + changed.end;
         self.scroller.update(cx, |s, cx| {
             assert_eq!(
                 s.item_count(),
@@ -164,6 +142,7 @@ impl ChatView {
                     el.child(reply_tag(t, runtime, None, replying))
                 })
                 .into_any_element(),
+            Row::Message(message) => message_card(t, message).into_any_element(),
             Row::Notice { text, error } => div()
                 .id(SharedString::from(format!("transcript-{ix}")))
                 .test_support()

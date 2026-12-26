@@ -3,6 +3,7 @@
 use evy_contracts::messages::{EvyMessage, MessageButton, MessageKind};
 use evy_contracts::parts::REPAIR_TEXT;
 
+use super::approval_models::{NoScore, failing_classifier, unchecked};
 use super::*;
 
 /// A notice of `text` in the chat `conversation_id`, written at `at`.
@@ -108,4 +109,87 @@ async fn a_message_with_no_conversation_starts_a_new_local_one() {
     assert_eq!(host.open(&chat).await.messages.len(), 1);
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// A host whose task in the returned chat ended since the score of a step failed as `how` says.
+async fn refused_unchecked(how: NoScore) -> (HostFixture, Host, String) {
+    let opts = Opts {
+        classifier: failing_classifier(how).0,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let reply = hook.ask("write", call("workspace_write")).await.unwrap();
+    assert!(denied(&reply.unwrap(), reason("unavailable")));
+    (fixture, host, chat)
+}
+
+#[tokio::test]
+async fn a_step_1_refusal_shows_as_a_notice_in_its_conversation() {
+    let (fixture, mut host, chat) = refused_unchecked(NoScore::Failed).await;
+    let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
+    let Event::TurnFailed { error, said, .. } = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(said, "the reply says it too");
+    let told: Vec<EvyMessage> = (host.seen.iter())
+        .filter_map(|e| match e {
+            Event::MessageChanged(message) => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    let [notice] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!((notice.kind, &notice.text), (MessageKind::Notice, &error));
+    assert!(!notice.open && notice.buttons.is_empty(), "{notice:?}");
+    assert_eq!(host.snap().messages, []);
+    // The task is saved nowhere, and what ended it is.
+    assert!(host.turn_ids(&chat).is_empty());
+    host.shutdown().await;
+    drop(host);
+    let mut host = fixture.ready().await;
+    assert_eq!(host.open(&chat).await.messages, told);
+
+    // A reply that I stop, or that is refused before it starts, says so itself.
+    fixture.fakes.pi.hold_turns().unwrap();
+    let (chat, _hook) = host.streaming(&FX.approvals.prompt).await;
+    host.send(Command::CancelTurn);
+    let ended = host.wait_event(|e| is_turn_end(e, &chat)).await;
+    assert!(matches!(ended, Event::TurnFailed { said: false, .. }));
+    assert_eq!(host.open(&chat).await.messages, []);
+    host.shutdown().await;
+}
+
+/// Not the words of what failed, which are for the log.
+#[tokio::test]
+async fn a_reason_shown_to_me_comes_from_the_fixed_list() {
+    for how in [NoScore::Silent, NoScore::Failed, NoScore::Malformed] {
+        let (_fixture, mut host, chat) = refused_unchecked(how).await;
+        host.wait_event(|e| is_turn_end(e, &chat)).await;
+        let said = host.open(&chat).await.messages;
+        assert_eq!(said.len(), 1, "{how:?}: {said:?}");
+        assert_eq!(said[0].text, unchecked("score"), "{how:?}");
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_be_saved_stops_evy() {
+    let opts = Opts {
+        classifier: failing_classifier(NoScore::Failed).0,
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (_chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let db = store_file(&fixture, StartPart::ChatStore);
+    let _fault = WriteFault::on(&db, "evy_messages", &[Write::Insert]);
+    let step = hook.ask("write", call("workspace_write"));
+    let failure = host.failure().await;
+    assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
+    assert!(failure.error.contains(faults::MESSAGE), "{failure}");
+    // EVY can close before it answers the step, which the runtime takes as a refusal.
+    if let Some(reply) = step.await.unwrap() {
+        assert!(denied(&reply, reason("unavailable")), "{reply}");
+    }
 }

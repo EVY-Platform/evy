@@ -47,6 +47,7 @@ impl Core {
             None => Event::TurnFailed {
                 conversation_id,
                 error: why,
+                said: false,
                 cancelled: false,
                 returned: None,
             },

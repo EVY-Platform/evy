@@ -662,6 +662,7 @@ fn first_snapshot(
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().context("counting the saved chats")?;
     snap.cursors = store.cursors().context("reading the sync cursors")?;
+    snap.messages = store.open_messages()?;
     Ok(snap)
 }
 

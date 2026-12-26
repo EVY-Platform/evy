@@ -296,11 +296,15 @@ pub enum Event {
     TurnFailed {
         conversation_id: String,
         error: String,
+        /// A message of EVY in the chat says `error`, so the reply does not.
+        said: bool,
         cancelled: bool,
         /// All I asked for in it, when what EVY read of it could not be used: nothing is wrong with
         /// EVY, so another wording may do.
         returned: Option<String>,
     },
+    /// EVY said something in a chat, or changed what it said.
+    MessageChanged(EvyMessage),
     /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
     /// may cover many records.
@@ -656,6 +660,8 @@ pub struct HostSnapshot {
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     pub missed_schedules: Vec<MissedSchedule>,
+    /// The open messages of every conversation, oldest first.
+    pub messages: Vec<EvyMessage>,
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
     /// watch receiver can skip updates, so each snapshot carries the whole list.
     pub pending_approvals: Vec<ApprovalView>,
@@ -707,6 +713,7 @@ impl HostSnapshot {
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
             waiting: Vec::new(),
             missed_schedules: Vec::new(),
+            messages: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
             classifier: ClassifierStatus::default(),

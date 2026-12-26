@@ -24,6 +24,22 @@ pub struct RepairText {
     pub list: PartList,
     pub states: States,
     pub messages: MessageTexts,
+    pub unchecked: Unchecked,
+}
+
+/// Why EVY ended a task: a check of one of its steps could not be made.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unchecked {
+    pub score: String,
+    pub score_in_time: String,
+    pub inputs: String,
+    pub page: String,
+    pub page_in_time: String,
+    /// With the message given back.
+    pub request: String,
+    /// `{why}`: the parts that are not ready.
+    pub blocked: String,
 }
 
 /// Around what EVY says in a conversation.

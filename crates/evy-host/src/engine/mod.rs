@@ -28,6 +28,8 @@ pub(crate) mod intent;
 mod launched;
 mod local_file;
 mod local_model;
+mod messages;
+mod messages_state;
 mod opening;
 pub(crate) mod operations;
 mod parts;

@@ -1,7 +1,7 @@
 //! Chat: header, messages, the streaming reply and the composer. Permission questions sit between the
 //! messages and the composer, and the header opens the permissions panel. This module holds the
-//! chat's state and the composer; `header`, `parts`, `transcript`, `reply`, `waiting`, `approval` and
-//! `permissions` draw the rest.
+//! chat's state and the composer; `header`, `parts`, `transcript`, `reply`, `message`, `waiting`,
+//! `approval` and `permissions` draw the rest.
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+use evy_contracts::messages::EvyMessage;
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::{
     ChunkKind, Command, Commands, ConversationHistory, ConversationTurn, Event, HistoryRequest,
     HostSnapshot, PeerStatus, PromptRefusal, WaitingPrompt,
@@ -33,6 +35,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
 mod header;
+mod message;
 mod notices;
 mod parts;
 mod permissions;
@@ -93,6 +96,8 @@ pub struct ChatView {
     /// The open chat's title from its last read (`None` until its record is saved).
     saved_title: Option<String>,
     turns: Vec<ConversationTurn>,
+    /// What EVY said in the open chat, oldest first.
+    messages: Vec<EvyMessage>,
     /// Replies of the open chat that finished before a read showed their saved copy.
     pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
@@ -116,9 +121,6 @@ pub struct ChatView {
     debug_open: bool,
     parts_list: PartsList,
     rows: Vec<Row>,
-    /// How many of `rows`, from the start, show turns that ended; the active reply's and the waiting
-    /// messages' follow.
-    saved_rows: usize,
     approvals: Approvals,
     permissions: Permissions,
     scroller: Entity<MessageScrollerState>,
@@ -159,6 +161,7 @@ impl ChatView {
             open: None,
             saved_title: None,
             turns: Vec::new(),
+            messages: Vec::new(),
             pending: Vec::new(),
             active: None,
             ended: Vec::new(),
@@ -173,7 +176,6 @@ impl ChatView {
             debug_open: false,
             parts_list: PartsList::Closed,
             rows: Vec::new(),
-            saved_rows: 0,
             approvals: Approvals::default(),
             permissions: Permissions::default(),
             scroller,
@@ -213,6 +215,10 @@ impl ChatView {
                     self.visible_waiting()
                         .next()
                         .map(|prompt| first_message_title(&prompt.text))
+                })
+                .or_else(|| {
+                    let said = !self.messages.is_empty();
+                    said.then(|| REPAIR_TEXT.messages.conversation.clone())
                 })
         });
         title.unwrap_or_else(|| "New chat".into()).into()
@@ -300,10 +306,8 @@ impl ChatView {
             }
         }
         self.follow_line(snapshot);
-        if host_changed || names_changed {
+        if host_changed || names_changed || line_changed {
             self.rebuild_rows(cx);
-        } else if line_changed {
-            self.rebuild_tail_rows(cx);
         }
         if host_changed {
             let generation = self.requests.retarget(self.open.is_some());
@@ -354,6 +358,7 @@ impl ChatView {
         }
         self.begun_here = false;
         self.turns.clear();
+        self.messages.clear();
         self.pending.clear();
         self.saved_title = None;
         self.load_error = None;
@@ -410,7 +415,7 @@ impl ChatView {
                         active.tools.push(activity.clone());
                     }
                     if self.open.as_deref() == Some(conversation_id) {
-                        self.rebuild_tail_rows(cx);
+                        self.rebuild_rows(cx);
                     }
                 }
             }
@@ -437,7 +442,7 @@ impl ChatView {
                     }
                     // A hidden chat only needs its buffer; the stored turns above did not change.
                     if self.open.as_deref() == Some(conversation_id.as_str()) {
-                        self.rebuild_tail_rows(cx);
+                        self.rebuild_rows(cx);
                     }
                 }
             }
@@ -473,11 +478,12 @@ impl ChatView {
                 conversation_id,
                 error,
                 cancelled,
+                said,
                 returned,
             } => {
                 let active = self.active.as_ref();
                 if active.is_some_and(|a| a.conversation_id == *conversation_id) {
-                    self.end_reply(error.clone(), *cancelled);
+                    self.end_reply(error.clone(), *cancelled, *said);
                 } else {
                     // Refused before it started.
                     self.notice = Some(not_sent(error));
@@ -498,6 +504,7 @@ impl ChatView {
                 turn_id,
                 message,
             } => self.steered(message_id, turn_id, message, cx),
+            Event::MessageChanged(message) => self.message_changed(message, cx),
             Event::StoreChanged => self.refresh(cx),
             Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             // The snapshot says how the part is.
@@ -544,7 +551,7 @@ impl ChatView {
             self.engine = EngineLink::Gone;
         }
         self.sync_approvals(cx);
-        self.end_reply(history::engine_gone(), false);
+        self.end_reply(history::engine_gone(), false, false);
         self.rebuild_rows(cx);
         cx.notify();
     }
@@ -631,6 +638,7 @@ impl ChatView {
         self.active.take_if(|a| saved.contains(a.turn_id.as_str()));
         self.saved_title = history.title;
         self.turns = history.turns;
+        self.messages = history.messages;
         self.load_error = None;
         self.rebuild_rows(cx);
         if std::mem::take(&mut self.scroll_on_load) {

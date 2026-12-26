@@ -103,19 +103,10 @@ pub(super) struct TurnErrors {
     pub too_many_questions: String,
 }
 
-/// How a turn ended because a check of one of its steps could not be made.
+/// Why the classifier is not working.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Unchecked {
-    pub score: String,
-    pub score_in_time: String,
-    pub inputs: String,
-    pub page: String,
-    pub page_in_time: String,
-    /// With the message given back.
-    pub request: String,
-    /// `{why}`: the parts that are not ready.
-    pub blocked: String,
     /// Why the classifier failed during a task, with `{reason}`.
     pub failed_twice: String,
     /// Why no step can be checked, for `{reason}`, and what I can do about it.

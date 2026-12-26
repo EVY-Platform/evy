@@ -267,7 +267,8 @@ impl AppView {
                 let line = line.clone();
                 self.debug.update(cx, |d, cx| d.push_log(line, cx));
             }
-            Event::StoreChanged | Event::TurnFinished { .. } => {
+            // A message can start a chat of its own.
+            Event::StoreChanged | Event::TurnFinished { .. } | Event::MessageChanged(_) => {
                 self.sidebar.update(cx, Sidebar::reload);
                 self.chat
                     .update(cx, |chat, cx| chat.apply_event(event, window, cx));

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use evy_contracts::messages::EvyMessage;
 use evy_contracts::record::SteeringMessage;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_host::api::{AuditView, ToolView};
@@ -39,6 +40,8 @@ pub enum Row {
         /// As for a stored reply.
         carries_on: bool,
     },
+    /// What EVY says or asks.
+    Message(EvyMessage),
     /// Why a reply ended (not stored).
     Notice { text: SharedString, error: bool },
 }
@@ -79,6 +82,8 @@ pub(super) struct EndedReply {
     pub(super) error: String,
     /// It was stopped: `error` is not shown.
     pub(super) cancelled: bool,
+    /// A message of EVY in the chat says `error`.
+    pub(super) said: bool,
     /// The turn that followed it in its chat, once there is one.
     pub(super) before: Option<String>,
 }

@@ -15,6 +15,7 @@ use crate::engine::Core;
 use crate::engine::audit::{AuditReason, Code};
 use crate::engine::facts::OWN_TOOLS;
 use crate::engine::health_state::Asker;
+use crate::engine::messages_state::Saying;
 use crate::engine::operations::Event as Audit;
 use crate::engine::policy::Category;
 use crate::engine::texts::TEXT;
@@ -39,7 +40,15 @@ impl Core {
         {
             turn.approvals.returned = Some(turn.said());
         }
-        self.stop_turn(&unmade.told(), Denial::Unavailable, Denial::Unavailable);
+        let told = unmade.told();
+        if let Some(turn) = self.turn.as_mut()
+            && turn.approvals.end_error.is_none()
+        {
+            turn.told = Some(told.clone());
+            let (chat, about) = (turn.conversation_id.clone(), turn.turn_id.clone());
+            self.say(Saying::notice(chat, about, told.clone()));
+        }
+        self.stop_turn(&told, Denial::Unavailable, Denial::Unavailable);
         if matches!(cause, Cause::Prerequisite(Part::Model)) {
             self.request_full_check(PartId::LocalModel, Asker::Health);
         }

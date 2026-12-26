@@ -444,6 +444,7 @@ pub(crate) fn summary(rows: &[Row]) -> Vec<String> {
                 None => format!("evy[{runtime}]: {text}"),
             },
             Row::Streaming { text, .. } => format!("streaming: {text}"),
+            Row::Message(message) => format!("message: {}", message.text),
             Row::Notice { text, .. } => format!("notice: {text}"),
         })
         .collect()

@@ -1,5 +1,6 @@
 //! The local models behind a check: the request's intent and the classifier.
 
+use evy_contracts::parts::REPAIR_TEXT;
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
@@ -235,7 +236,16 @@ async fn classifier_answers_are_matched_by_operation() {
 
 /// How the chat says a task ended because a check could not be made.
 pub(super) fn unchecked(why: &str) -> &'static str {
-    APPROVAL_TEXT["unchecked"][why].as_str().unwrap()
+    let texts = &REPAIR_TEXT.unchecked;
+    match why {
+        "score" => &texts.score,
+        "score_in_time" => &texts.score_in_time,
+        "inputs" => &texts.inputs,
+        "page" => &texts.page,
+        "page_in_time" => &texts.page_in_time,
+        "request" => &texts.request,
+        other => panic!("no text for {other}"),
+    }
 }
 
 impl Host {

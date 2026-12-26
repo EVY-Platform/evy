@@ -1,11 +1,9 @@
 //! Which check of a held step could not be made, why, and what the chat says of the task it ends.
 
-use std::borrow::Cow;
-
 use evy_contracts::fill;
+use evy_contracts::parts::REPAIR_TEXT;
 
 use crate::engine::intent::Failure;
-use crate::engine::texts::TEXT;
 
 /// The check of a held step that could not be made.
 #[derive(Clone, Debug)]
@@ -28,8 +26,8 @@ pub(super) enum Unmade {
 
 impl Unmade {
     /// What the chat says of the task that ended.
-    pub(super) fn told(self) -> Cow<'static, str> {
-        let texts = &TEXT.unchecked;
+    pub(super) fn told(self) -> String {
+        let texts = &REPAIR_TEXT.unchecked;
         let text = match self {
             Unmade::Score => &texts.score,
             Unmade::ScoreInTime => &texts.score_in_time,
@@ -37,9 +35,9 @@ impl Unmade {
             Unmade::Page => &texts.page,
             Unmade::PageInTime => &texts.page_in_time,
             Unmade::Request => &texts.request,
-            Unmade::Blocked(why) => return fill(&texts.blocked, &[("why", &why)]).into(),
+            Unmade::Blocked(why) => return fill(&texts.blocked, &[("why", &why)]),
         };
-        text.into()
+        text.clone()
     }
 }
 

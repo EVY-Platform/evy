@@ -35,7 +35,7 @@ impl ChatView {
     }
 
     /// The reply in progress ended without being saved. It stays in the chat.
-    pub(super) fn end_reply(&mut self, error: String, cancelled: bool) {
+    pub(super) fn end_reply(&mut self, error: String, cancelled: bool, said: bool) {
         let Some(reply) = self.active.take() else {
             return;
         };
@@ -47,6 +47,7 @@ impl ChatView {
             reply,
             error,
             cancelled,
+            said,
             before: None,
         });
     }
@@ -87,31 +88,33 @@ impl ChatView {
             .filter(|ended| self.open.as_deref() == Some(ended.reply.conversation_id.as_str()))
     }
 
-    /// The rows of the open chat's ended replies whose next turn `follows` accepts.
-    fn ended_rows<'a>(
+    /// The open chat's ended replies whose next turn `follows` accepts, as [`Self::blocks`] has them.
+    fn ended_blocks<'a>(
         &'a self,
         follows: impl Fn(Option<&str>) -> bool + 'a,
-    ) -> impl Iterator<Item = Row> + 'a {
+    ) -> impl Iterator<Item = (i64, Vec<Row>)> + 'a {
         self.visible_ended()
             .filter(move |ended| follows(ended.before.as_deref()))
-            .flat_map(ended_reply_rows)
+            .map(|ended| (ended.reply.started_at_ms, ended_reply_rows(ended)))
     }
 
-    /// The saved and pending turns, each under the replies that ended right before it, then the
-    /// other replies that ended.
-    pub(super) fn turns_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
+    /// The rows of each turn, with when it began: the saved and pending ones, each under the replies
+    /// that ended right before it, then the other replies that ended and the one in progress.
+    pub(super) fn blocks(&self) -> Vec<(i64, Vec<Row>)> {
+        let mut blocks = Vec::new();
         let turns = (self.turns.iter())
             .map(|turn| (turn, self.host_label(&turn.origin)))
             .chain(self.pending.iter().map(|turn| (turn, None)));
         for (turn, from) in turns {
-            rows.extend(self.ended_rows(|before| before == Some(turn.id.as_str())));
-            rows.extend(self.saved_rows_of(turn, from.as_ref()));
+            blocks.extend(self.ended_blocks(|before| before == Some(turn.id.as_str())));
+            blocks.push((turn.started_at_ms, self.saved_rows_of(turn, from.as_ref())));
         }
-        rows.extend(self.ended_rows(|before| {
+        blocks.extend(self.ended_blocks(|before| {
             !(self.turns.iter().chain(&self.pending)).any(|turn| before == Some(turn.id.as_str()))
         }));
-        rows
+        let active = self.visible_active();
+        blocks.extend(active.map(|reply| (reply.started_at_ms, unsaved_rows(reply, true))));
+        blocks
     }
 
     /// A saved (or pending) turn's rows: my message and the reply, `from` another host if set.
@@ -133,9 +136,12 @@ impl ChatView {
     }
 }
 
-/// The rows of a reply that ended without being saved, and why it did.
+/// The rows of a reply that ended without being saved, and why it did unless a message says so.
 fn ended_reply_rows(ended: &EndedReply) -> Vec<Row> {
     let mut rows = unsaved_rows(&ended.reply, false);
+    if ended.said {
+        return rows;
+    }
     rows.push(Row::Notice {
         text: if ended.cancelled {
             "I stopped this reply.".into()
@@ -149,7 +155,7 @@ fn ended_reply_rows(ended: &EndedReply) -> Vec<Row> {
 
 /// The rows of a reply that is not saved: my message and the text so far. `replying` while it is in
 /// progress.
-pub(super) fn unsaved_rows(reply: &ActiveReply, replying: bool) -> Vec<Row> {
+fn unsaved_rows(reply: &ActiveReply, replying: bool) -> Vec<Row> {
     let mut rows = vec![my_row(
         &reply.turn_id,
         &reply.user_text,
