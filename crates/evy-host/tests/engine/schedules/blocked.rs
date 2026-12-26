@@ -76,6 +76,14 @@ impl Host {
         .await;
     }
 
+    /// The open question about a missed run, once it is another than `old`.
+    async fn asked_instead_of(&mut self, old: &EvyMessage) -> EvyMessage {
+        let other = |s: &HostSnapshot| s.messages.first().is_some_and(|m| m.id != old.id);
+        let snap = self.wait_snap("another question", other).await;
+        assert_eq!(snap.messages.len(), 1);
+        snap.messages[0].clone()
+    }
+
     /// Whether this host started a scheduled run, as far as its events were read.
     fn started_a_run(&self) -> bool {
         let run = |e: &Event| {
@@ -556,6 +564,55 @@ async fn a_question_waits_for_an_answer_made_since_the_fix() {
     assert!(question.text.ends_with(none_ran), "{}", question.text);
     b.shutdown().await;
     pair.a.shutdown().await;
+}
+
+/// Each of the two questions is asked again in its own place, until I answer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_comes_and_goes_leaves_two_questions_in_the_chat() {
+    let mut pair = pair().await;
+    pair.lose_b().await;
+    pair.a.blocked_by(&pair.model_a).await;
+    let schedule = comes_due(&pair.a);
+    pair.a.fixed_by(&pair.model_a).await;
+    let chat = &schedule.conversation_id;
+    let unreached = asked(&mut pair.a).await;
+    assert!(unreached.text.contains(&FX.hosts.b), "{}", unreached.text);
+    let mut none_ran = None::<EvyMessage>;
+    for _ in 0..3 {
+        let b = pair.b_only_connects().await;
+        answers(&b, &offered(&b, "").await);
+        let here = pair.a.asked_instead_of(&unreached).await;
+        assert_eq!(none_ran.get_or_insert_with(|| here.clone()), &here);
+        b.shutdown().await;
+        assert_eq!(pair.a.asked_instead_of(&here).await, unreached);
+    }
+    let none_ran = EvyMessage {
+        open: false,
+        ..none_ran.unwrap()
+    };
+    let kept = pair.a.store.messages_of(chat).unwrap();
+    assert_eq!(kept, [unreached.clone(), none_ran]);
+
+    // Answered, it stays closed when what it says is true again.
+    pair.a.send(answer(&unreached, "skip"));
+    // All that EVY did with the first answer is in the events before it refuses the second.
+    pair.a.send(answer(&unreached, "skip"));
+    pair.a.wait_logged("came too late: skip").await;
+    let answered = pair.a.seen.len();
+    let b = pair.b_only_connects().await;
+    answers(&b, &offered(&b, "").await);
+    b.shutdown().await;
+    let gone = |s: &HostSnapshot| s.peers[0].state != PeerState::Connected;
+    pair.a.wait_snap("B is gone", gone).await;
+    // It looks at the schedules while it is blocked, and then once more.
+    pair.a.blocked_by(&pair.model_a).await;
+    let not_eligible = |s: &HostSnapshot| s.schedule_rank == ScheduleRank::NotEligible;
+    pair.a.wait_snap("A is not eligible", not_eligible).await;
+    pair.a.fixed_by(&pair.model_a).await;
+    pair.a.stands(1).await;
+    pair.a.shutdown().await;
+    let said = |e: &Event| matches!(e, Event::MessageChanged(_));
+    assert!(!pair.a.seen[answered..].iter().any(said));
 }
 
 /// It can have run it, and has not said so yet: EVY takes the question back when it next looks at the

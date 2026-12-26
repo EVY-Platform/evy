@@ -402,8 +402,20 @@ async fn an_answer_to_a_replaced_question_does_nothing() {
     let none = none.await.messages.remove(0);
     assert!(!none.text.contains("reach"), "{}", none.text);
     host.replaced(&both, &none).await;
+
+    // What the first one said is true again, so it is that one I am asked.
+    status.send_replace(vec![absent("Attic")]);
+    host.wait_snap("one is listed", |s| s.peers.len() == 1)
+        .await;
+    host.send(answer(&none, "run"));
+    let again = host.wait_snap("the first question", |s| {
+        s.messages.iter().any(|message| message.id != none.id)
+    });
+    assert_eq!(again.await.messages, std::slice::from_ref(&one));
+    let kept = host.store.messages_of(&schedule.conversation_id).unwrap();
+    assert_eq!(kept.len(), 3, "{kept:?}");
     assert_eq!(host.store.runs().unwrap(), [], "I was not asked this");
-    host.send(answer(&none, "skip"));
+    host.send(answer(&one, "skip"));
     host.wait_snap("the question is closed", |s| s.messages.is_empty())
         .await;
     host.shutdown().await;
