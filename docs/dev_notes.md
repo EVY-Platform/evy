@@ -9,7 +9,7 @@ EVY uses the Ollama this computer has. A server that already answers is used as 
 - **macOS:** EVY downloads `Ollama.app` from `ollama.com`, checks that Ollama's makers signed it, moves it to `/Applications`, sets its context size and address with `launchctl setenv` and opens it. An administrator account needs no password. On any other account, macOS asks for an administrator's name and password for the move.
 - **Linux:** EVY runs [one script](../config/install/evy-install-ollama.sh) as root through `pkexec`, so your desktop asks for your password once. The script installs `zstd` if it is missing, sets the context size and address of the `ollama` service and runs `https://ollama.com/install.sh`. Without a desktop that can ask, EVY shows the command for you to run.
 
-EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY asks again only the next time it starts. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
+EVY never sees the password. If an install fails, the status line says why and when EVY tries again. If you close the password prompt, EVY says so in a chat and asks again only when you press **Ask again**, also after you quit it. The [Tools panel](#the-tools-panel) says whether EVY installed Ollama or found it. With an `EVY_OLLAMA_URL` on another computer, EVY installs nothing.
 
 ## How EVY runs Pi and Hermes
 
@@ -48,8 +48,8 @@ To stop a runtime, EVY asks its whole process group to quit, then ends it after 
 **Tools** in the sidebar (⌘T, Ctrl+T on Linux) lists Ollama (when it runs on this computer), Node.js, Pi, `pi-acp`, Hermes and the browser server: what each is for, its version, whether EVY installed it or found it, and whether there is a newer one.
 
 - **Updates.** EVY looks for new versions a minute after it starts, then every six hours, and when you press **Check now**. It then updates every tool it can, also a copy it only found, such as your own Ollama. That can ask for an administrator's password.
-- **When.** An update waits until no reply, switch or other install runs. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards, and you can't send messages in between.
-- **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update** or the next time it starts.
+- **When.** An update EVY begins by itself waits until no reply, switch, fix or other install runs and no task waits for me. If the agent or Ollama runs from the tool, EVY stops it and starts it again afterwards. A message you send in between waits, and goes out once the agent is back.
+- **When an update fails.** EVY goes back to the version that was there and the panel says what failed. It doesn't try that version again by itself: press **Update** to try it, or wait for the next one. After a closed password prompt, EVY asks again only when you press **Update**, or **Ask again** in its message, also after you quit it.
 - **What EVY can't update.** It updates a copy that is where the official installer puts it, and an Ollama or Node.js from Homebrew. For any other copy, and for one that `EVY_OLLAMA`, `EVY_PI`, `EVY_PI_ACP` or `EVY_HERMES` names, the panel says that there is a newer version and leaves the update to you.
 - **Install and Remove.** You can install a tool that is missing and that EVY doesn't use now, such as Hermes while Pi runs. **Remove** is there only for a copy EVY installed and doesn't use now, and asks you to confirm.
 - **Google accounts.** Below the tools are the accounts EVY uses for [email, calendar and notes](#google-accounts-and-apple-notes), with buttons to connect and remove one.
@@ -60,7 +60,9 @@ The Ollama EVY installs runs as the system service `ollama`, with the context le
 
 ## The parts EVY needs
 
-[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, EVY takes no message: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
+[`config/parts.json`](../config/parts.json) lists the parts EVY needs before anything goes out to an agent, and how each is checked. EVY checks them at every start and when something about them changes, and looks at them again while it runs. Until each check has passed, a message you send waits: the status line counts the checks, and a click on it lists the parts. When a part fails, the status line gives its name and the reason. The debug panel (⌘D) says more about each one, and **Check again** there runs a part's check again. It does not bring back the part that checks each step: start EVY again for that one.
+
+**When a part fails during a task,** the task waits. EVY stops the agent and what it was running, says in the chat what is wrong, and goes on by itself once the part works again. Messages you send wait behind the task, and **Stop** still ends it. The agent goes on in the same chat. When that chat can't be loaded, or you quit EVY meanwhile, the task starts again from your message and asks for every permission again: only what you remembered still counts. EVY doesn't let the agent repeat a change it already made with the same call. If a change may or may not have happened, EVY asks you to **Repeat it** or **Skip it**, for as long as you need. A scheduled task skips it and says so. Quitting ends a scheduled task.
 
 **How long a check may take** is `checks` in [`config/timing.json`](../config/timing.json). A part that works answers far sooner, so a limit is only how long a broken part shows as being checked before EVY says it failed.
 
@@ -98,7 +100,7 @@ EVY's rules decide every step. Two helpers on this computer join them on every c
 - **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
 - **A [permission classifier](architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
 
-**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run, the task ends and your message is back in the box. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task stops. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, EVY takes no message: the status line says why and what to do. The same happens when it fails to check a step twice, and that task stops. Start EVY again then. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
+**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, EVY has your message read once more. If that fails too, the step doesn't run and EVY checks the model. If the model works, the task ends and your message is back in the box. If it doesn't, the task waits for it. A website the model fails to name is asked about once more, because the first answer after the model loads can come too late. If that fails too, the step is refused and the task ends or waits in the same way. When the model answers that it can't tell what a site is, or a step's page has no address EVY knows, saved permissions don't count: a step that needs a permission asks you, with the address, and any other goes ahead and EVY records that it couldn't tell. If the classifier can't start, for example because its library is missing, EVY takes no message: the status line says why and what to do. The same happens when it fails to check a step twice, and that task waits. Start EVY again then: the task starts again from your message. The [host replay report](../training/permissions/reports/8b53130ffcc6-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the step's check](architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](architecture.html#questions). **Stop** declines the question and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime reports the step. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
@@ -144,7 +146,7 @@ An id counts only if EVY listed it since it started, so a question names the ema
 
 **One allowed call runs once.** The runtime calls EVY's MCP server with a token that commands on this computer can read. The token alone does nothing in an account: a tool runs only against a step the hook asked about and EVY allowed in this turn, with exactly the same arguments, and uses it up. Another program with the token could still make that one identical call before the runtime does.
 
-**When Google does not answer** a send or a change, EVY does not know whether it was made. It never repeats the call, records it as unknown and tells the model to look.
+**When Google does not answer** a send or a change, EVY does not know whether it was made. It never repeats the call by itself, records it as unknown and tells the model to look. If the task then pauses, EVY asks you whether to repeat or skip it, as for any step that may have happened.
 
 **Apple's notes.** An iPhone or Mac that syncs notes with a Google account keeps them in Gmail under the label `Notes`. EVY reads them there. The email tools don't show them. Google's API can't change them, so EVY writes notes with the Mac's Notes app, through [`notes.js`](../config/google/notes.js). macOS asks once whether EVY may control Notes. There is no writing on Linux.
 
@@ -179,7 +181,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **The slow checks.** What is too slow for CI runs on your computer: [`scripts/pre-push.sh`](../scripts/pre-push.sh), the last pre-push hook, runs each of these when your branch changes something it covers, and stops the push when one fails:
 
-- Clippy, then the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
+- Clippy, and beside it the tests, doctests and screenshots with coverage and its two floors (below), the check that something runs every ignored test, and the repeats of the changed tests: after a change to the code, `config/`, `runtimes/`, `scripts/`, `training/` or `.github/`.
 - The cost of the classifier, after a change to what the classifier is made of.
 
 `scripts/pre-push.sh --live` also runs the live tests on the scripted model (below), and the repeats of the changed ones: after a change to `config/`, `runtimes/`, `.github/` or `crates/` (but not only `crates/evy-desktop/`). They take about 20 minutes, so no push runs them: run them when you want them.
@@ -201,7 +203,7 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 
 **The jobs in CI.** They run beside each other, all on Ubuntu:
 
-- **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run.
+- **EVY Formatting**, **EVY Lint**, **EVY Rules** and **EVY Rules change** always run. The last one needs two settings on GitHub, which [its workflow](../.github/workflows/rules-change.yml) names: when it ends in `startup_failure`, or a pull request waits for it forever, look there first.
 - **EVY Changes** finds what the pull request affects, with `scripts/lib/affected.sh`. The jobs below are skipped when nothing they cover changed; a push to `dev` runs them all.
 - **EVY Permission tests** type-checks the training scripts with ty, then runs them; it fails if Python discovers no tests or skips any.
 - **EVY Clippy Linux** runs Clippy.
@@ -211,13 +213,20 @@ The two hooks are separate programs (TypeScript in Pi, Python in Hermes), so bot
 - **EVY Live smoke** then runs three live tests that need no Ollama (see the live tests below).
 - **EVY CI** passes when every job of `ci.yml` passed or was skipped. It is the one a pull request has to require of them.
 
-Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin.
+Each Rust job restores a build cache of its own, saved by runs on `dev`, and the classifier library, cached by its pin. The jobs that build only the host install no Linux packages.
 
 **The macOS build** is never checked in CI, only on the owner's Mac. `scripts/check.sh` and the pre-push hook build for the computer they run on, so on a Mac they run Clippy, the tests, the doctests and the screenshots (on Metal) for macOS. To run just those:
 
 ```sh
 scripts/check.sh --only clippy tests-host tests-desktop doctests screenshots
 ```
+
+A run that has both `tests-host` and `tests-desktop` builds the whole workspace once for all its tests. With only one of
+them, as in CI, it builds only the crates that one needs.
+
+**Debug information.** The development build has the line numbers of EVY's own code, and nothing of its dependencies: backtraces
+stay readable and `target/` takes about half the space. To inspect variables in a debugger, build with
+`CARGO_PROFILE_DEV_DEBUG=2`.
 
 This command generates the screenshots locally.
 

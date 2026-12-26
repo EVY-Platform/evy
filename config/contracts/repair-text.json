@@ -8,7 +8,10 @@
     "wrong_answer": "it could not answer a plain question",
     "too_slow": "it took {took} s to answer a plain question, and EVY needs an answer within {limit} s",
     "agents_model": "its own model, {model}, does not work: {reason}",
-    "session": "it did not open a chat: {error}"
+    "session": "it did not open a chat: {error}",
+    "left_running": "a process of the last launch is still running ({ids})",
+    "no_network": "it could not be downloaded",
+    "not_stopped": "a process of the last launch may still be running ({error})"
   },
   "steps": {
     "downloading": "downloading",
@@ -33,23 +36,111 @@
     "conversation": "A message from EVY",
     "copy_details": "Copy the details"
   },
+  "fix": {
+    "working": "{trouble}. EVY is fixing it.",
+    "kinds": {
+      "install": { "doing": "Installing {name}", "did": "installed {name}", "stopped": "I stopped the install of {name}" },
+      "reinstall": { "doing": "Installing {name} again", "did": "installed {name} again", "stopped": "I stopped the install of {name}" },
+      "put_back": { "doing": "Putting back the earlier {name}", "did": "put back the earlier {name}", "stopped": "I stopped EVY from putting back the earlier {name}" },
+      "start_again": { "doing": "Starting {name} again", "did": "started {name} again", "stopped": "I stopped EVY from starting {name} again" },
+      "download_again": { "doing": "Downloading {name} again", "did": "downloaded {name} again", "stopped": "I stopped the download of {name}" },
+      "other_agent": { "doing": "Changing to the other agent", "did": "changed to the other agent", "stopped": "I stopped the change to the other agent" }
+    },
+    "checking": { "doing": "Checking {name}", "did": "checked {name}", "stopped": "I stopped the work on {name}" },
+    "going_on": "{doing}…",
+    "step": "{doing}: {step}",
+    "stopping": "Stopping…",
+    "still_running": "Stopping… This still runs: {left}",
+    "stop": "Stop",
+    "fixed": "EVY {did}. {name} works again.",
+    "works_again": "{name} works again.",
+    "on_other_agent": "{trouble}, and EVY could not fix it. EVY is running on {agent} now.",
+    "told": "EVY can’t fix this by itself. {trouble}.",
+    "tried": "What EVY tried: {tried}.",
+    "try_again": "Try again",
+    "held": {
+      "stopped": { "text": "{stopped}. EVY can’t work until {name} does.", "tool": "{stopped}. EVY can’t use it until it is installed.", "button": "Install now" },
+      "closed_prompt": { "text": "EVY needs my password to install {name}, and I didn’t enter it.", "tool": "EVY needs my password to install {name}, and I didn’t enter it.", "button": "Ask again" },
+      "no_administrator": { "text": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "tool": "EVY can’t ask for an administrator’s password here, so it can’t install {name}. I can run this myself: {command}", "button": "Try again" },
+      "network": { "text": "EVY couldn’t download {name}. It needs the internet for that.", "tool": "EVY couldn’t download {name}. It needs the internet for that.", "button": "Try again" }
+    },
+    "update_closed": "EVY needs my password to update {name}, and I didn’t enter it. The version that is there stays.",
+    "update_unavailable": "EVY can’t ask for an administrator’s password here, so it can’t update {name}. The version that is there stays. I can run this myself: {command}",
+    "record": {
+      "line": "{kind}: {how}",
+      "failed": "tried, and {reason}",
+      "not_available": "not available",
+      "skipped": "does not apply: {reason}",
+      "silent": "it said nothing for {minutes} minutes",
+      "interrupted": "EVY closed in the middle of it",
+      "needs": "what it needs stopped working",
+      "fits": "its install is not at fault",
+      "repeated": "it broke again soon after EVY fixed it"
+    }
+  },
   "unchecked": {
-    "score": "EVY tried twice to check this step and couldn’t, so the step didn’t run and EVY stopped this task. No step can be checked until I start EVY again.",
     "score_in_time": "EVY couldn’t check this step in time, so the step didn’t run and EVY stopped this task. I can try again.",
     "inputs": "EVY has no way to check a step like this one, so the step didn’t run and EVY stopped this task.",
     "page": "EVY couldn’t tell what this page is after two tries, so it didn’t act on it and stopped the task.",
     "page_in_time": "EVY couldn’t tell what this page is in time, so it didn’t act on it and stopped the task.",
     "request": "EVY couldn’t verify what I allowed, so it stopped the task before running that step. My message is back in the box.",
     "request_unanswered": "EVY asked its model what I allowed and got no answer, so it stopped the task before running that step. I can check that Ollama is running and has the model, then send my message again. It is back in the box.",
-    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it.",
-    "blocked": "The step didn’t run and EVY stopped this task. {why}."
+    "request_not_asked": "EVY reads what I allowed only with a model on this computer, at an http address, and EVY_OLLAMA_URL gives another address. So EVY did not ask the model there what I allowed, and stopped the task before running that step. My message is back in the box: I can copy it, unset EVY_OLLAMA_URL or set it to Ollama on this computer, start EVY again and send it."
+  },
+  "paused": {
+    "paused": "EVY paused this task. {why}. EVY does nothing in this task until that works, and then carries on by itself. I can also stop the task.",
+    "until_restart": "EVY paused this task. {name} is not working, and will not until I start EVY again. EVY then starts this task again from my message, and asks before each step that needs my permission. I can also stop the task.",
+    "run_until_restart": "EVY paused this scheduled run. {name} is not working, and will not until I start EVY again. The run ends when EVY closes, and is not repeated. I can also stop it now.",
+    "carries_on": "It works again. EVY is carrying on.",
+    "again": "It works again. EVY could not pick this task up where it stopped, so it is starting it again from my message. It will ask before each step that needs my permission.",
+    "unsure": "Before the pause, EVY let the agent run “{step}”. No result came back, so it may or may not have happened. Should the agent do it again?",
+    "repeat": "Repeat it",
+    "skip": "Skip it",
+    "skipped": "EVY skipped one step: it could not tell whether “{step}” had already happened."
+  },
+  "resume_prompt": {
+    "begin": "You were stopped in the middle of this task and started again. Go on with the task from where you stopped, and do not start over.",
+    "done": "These steps are done. Do not do them again:",
+    "not_started": "These steps did not run. Ask for them again if the task still needs them:",
+    "repeat": "It is not known whether these steps happened. The owner wants them done again, once:",
+    "skip": "It is not known whether these steps happened. They are not to be done again:",
+    "step": "- {step}"
+  },
+  "waiting": {
+    "queued": "Queued",
+    "getting_ready": "Waiting until EVY is ready",
+    "updating": "Waiting for the update of {tool}",
+    "switching": "Waiting for the switch to {agent}",
+    "switching_back": "Waiting until EVY is back on {agent}",
+    "closing": "Waiting until EVY is opened again",
+    "failed": "Waiting until {name} works again"
+  },
+  "no_switch": {
+    "getting_ready": "EVY is getting ready. I can switch once it is ready.",
+    "paused": "A task is paused. I can stop it, and then switch.",
+    "updating": "EVY is updating {tool}. I can switch once that is done.",
+    "switching": "EVY is switching to {agent}.",
+    "switching_back": "EVY is going back to {agent}.",
+    "closing": "EVY is closing."
+  },
+  "not_taken": {
+    "too_long": "This message is too long for EVY to check (over {limit} bytes). It is back in the box. Shorten it and send it again.",
+    "line_full": "{limit} messages are already waiting. This one is back in the box.",
+    "not_saved": "EVY could not save this message, so it did not send it. It is back in the box."
   },
   "missed_run": {
     "when": "%a %-d %b, %H:%M",
-    "one": "A scheduled run was missed while EVY was offline, on {when}: “{prompt}”.",
-    "several": "{count} scheduled runs were missed while EVY was offline, the latest on {when}: “{prompt}”. One run now makes up for all of them.",
-    "many": "Many scheduled runs were missed while EVY was offline, the first on {when}: “{prompt}”. One run now makes up for all of them.",
-    "unreached": "EVY could not reach {computers} to ask whether it ran there.",
+    "one": "A scheduled run was missed while EVY could not run it, on {when}: “{prompt}”.",
+    "several": "{count} scheduled runs were missed while EVY could not run them, the latest on {when}: “{prompt}”. One run now makes up for all of them.",
+    "many": "Many scheduled runs were missed while EVY could not run them, the first on {when}: “{prompt}”. One run now makes up for all of them.",
+    "none_ran": {
+      "one": "None of your computers ran it.",
+      "several": "None of your computers ran them."
+    },
+    "unreached": {
+      "one": "EVY could not reach {computers} to check whether it ran there. If it did, {run} runs it a second time.",
+      "several": "EVY could not reach {computers} to check whether they ran there. If the latest did, {run} runs it a second time."
+    },
     "run": "Run it now",
     "skip": "Skip"
   }

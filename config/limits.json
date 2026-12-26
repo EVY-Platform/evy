@@ -62,5 +62,8 @@
     "output_max_bytes": 1048576,
     "max_app_bytes": 1073741824
   },
+  "fixes": {
+    "repeats": 2
+  },
   "session_id_bytes": 128
 }

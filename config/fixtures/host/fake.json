@@ -8,6 +8,7 @@
     "turn_hold_file": "turns.hold",
     "session_hold_file": "sessions.hold",
     "check_hold_file": "check.hold",
+    "steer_hold_file": "steers.hold",
     "opens_file": "opens.json",
     "prompted_file": "prompted",
     "steered_file": "steered",

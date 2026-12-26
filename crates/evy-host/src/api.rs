@@ -13,7 +13,7 @@ use evy_contracts::APP_VERSION;
 use evy_contracts::accounts::GoogleAccounts;
 use evy_contracts::installs::{self, ToolAction};
 use evy_contracts::messages::EvyMessage;
-use evy_contracts::parts::{Blocked, PartId, PartStatus};
+use evy_contracts::parts::{Blocked, PartId, PartStatus, REPAIR_TEXT};
 use evy_contracts::record::{SteeringMessage, ToolActivity};
 use evy_contracts::runtime_names::{Feature, Features, ModelBinding, RuntimeKind};
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,8 @@ pub enum Command {
         message_id: String,
     },
     CancelTurn,
-    /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
+    /// Hot-swap the runtime. A no-op if it is already selected; refused while EVY gets ready, updates
+    /// a tool, runs another switch or closes, and while a task is paused: [`HostSnapshot::no_switch`].
     SwitchRuntime(RuntimeKind),
     /// Restart the current runtime and reset the supervision backoff counter.
     RestartRuntime,
@@ -333,27 +334,12 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptRefusal {
-    /// As many messages wait as the line holds (`engine.max_waiting`).
-    LineFull,
-    /// Its text is over `engine.max_message_bytes`: too long to check what it asks for.
-    TooLong,
-    Closing,
-    Switching {
-        to: RuntimeKind,
-    },
-    /// A switch failed, and the runtime from before it starts again.
-    SwitchingBack {
-        to: RuntimeKind,
-    },
-    /// A tool that the runtime or the model runs from is updated.
-    Updating,
-    /// The runtime is starting, or starting again.
-    NotReady,
-    /// The runtime stopped working, and stays so until I restart it.
-    RuntimeFailed,
-    /// The saved chat could not be read.
-    ChatUnreadable,
-    /// The message could not be saved to wait.
+    /// `limit` messages wait already (`engine.max_waiting`).
+    LineFull { limit: usize },
+    /// Its text is over `limit` bytes (`engine.max_message_bytes`): too long to check what it asks
+    /// for.
+    TooLong { limit: usize },
+    /// It could not be saved.
     NotSaved,
 }
 
@@ -649,12 +635,12 @@ pub struct HostSnapshot {
     pub switch: Option<SwitchStatus>,
     /// The turn [`Event::TurnStarted`] told of, or a scheduled one that is being prepared.
     pub active_turn: Option<ActiveTurn>,
-    /// Why EVY takes no message now. One sent all the same is refused for this reason.
-    pub refuses: Option<PromptRefusal>,
     /// The parts EVY needs now, in the order of `config/parts.json`.
     pub parts: Vec<PartStatus>,
-    /// Why nothing goes out to an agent.
+    /// Why nothing goes out to an agent. A message I send meanwhile waits.
     pub blocked: Option<Blocked>,
+    /// Why [`Command::SwitchRuntime`] is refused now, in the words I read. `None`: it is not.
+    pub no_switch: Option<String>,
     /// The messages that wait for a turn, the next one to run first.
     pub waiting: Vec<WaitingPrompt>,
     /// The open messages of every conversation, oldest first.
@@ -706,9 +692,9 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
-            refuses: Some(PromptRefusal::NotReady),
             parts: Vec::new(),
             blocked: Some(Blocked::GettingReady { parts: Vec::new() }),
+            no_switch: Some(REPAIR_TEXT.no_switch.getting_ready.clone()),
             waiting: Vec::new(),
             messages: Vec::new(),
             pending_approvals: Vec::new(),
@@ -955,9 +941,23 @@ pub struct ActiveTurn {
     pub runtime: RuntimeKind,
     pub user_text: String,
     pub started_at_ms: i64,
+    pub stage: TurnStage,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
     pub scheduled: bool,
+}
+
+/// How far a turn has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStage {
+    /// It has my message, and the agent does not yet.
+    Preparing,
+    /// The prompt went to the agent.
+    Sent,
+    /// Nothing of it runs until the part it waits for works and I answered what EVY asked about its
+    /// steps. It then goes on by itself.
+    Paused,
 }
 
 /// A message I send. While EVY is working it waits, until its turn starts or the running one takes

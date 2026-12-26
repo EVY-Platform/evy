@@ -51,6 +51,15 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// The call of `tool` in one line: what it touches, and not the text it writes.
+    pub(crate) fn words(&self, tool: &str) -> String {
+        let written = [Line::Message, Line::Description];
+        let lines = (self.lines.iter())
+            .filter(|(line, _)| !written.contains(line))
+            .map(|(line, text)| format!("{}: {text}", line.as_str()));
+        format!("{tool} {}", lines.collect::<Vec<_>>().join(", "))
+    }
+
     fn line(&mut self, line: Line, text: &str) {
         self.lines.push((line, text.to_owned()));
     }

@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_contracts::{fill, version};
 use tokio::time::Instant;
 
+use super::fixes_state::Stopper;
 use crate::deps::installs::MESSAGES;
 use crate::deps::manager::{Changed, FailedChange, Looked, ManagedTool, ToolManager, ToolUpdate};
 use crate::deps::provider::{Resolved, UpdateWay};
@@ -42,8 +44,6 @@ pub(super) struct Entry {
     /// What to tell me of anything that failed but an update, which `known` has, or a check.
     pub failure: Option<String>,
     pub check_failure: Option<String>,
-    /// I closed the password prompt of its update: EVY does not ask again by itself.
-    pub declined: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +60,24 @@ pub(super) enum Job {
 pub(super) struct Change {
     pub action: ToolAction,
     pub tool: usize,
-    /// By me, not after a check of EVY's own.
-    pub asked: bool,
+    pub by: ChangeBy,
+}
+
+/// Who asks for a [`Change`]. A later one takes the place of an earlier one in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ChangeBy {
+    /// EVY, after a check of its own.
+    Evy,
+    Me,
+    /// The fix of a part, which is told how it ended.
+    Fix,
+}
+
+impl Change {
+    /// Not after a check of EVY's own.
+    pub(super) fn asked(self) -> bool {
+        self.by != ChangeBy::Evy
+    }
 }
 
 /// What EVY says to a [`Change`].
@@ -85,6 +101,7 @@ pub(super) struct Running {
     pub stops_runtime: bool,
     /// The model server is.
     pub stops_model: bool,
+    pub stopper: Stopper,
 }
 
 /// What a task tells of the job `op`.
@@ -107,6 +124,14 @@ pub(super) enum ToolMsg {
 }
 
 impl Running {
+    /// The tool it installs for a fix.
+    pub(super) fn fixes(&self) -> Option<usize> {
+        match self.job {
+            Job::Do(change) if change.by == ChangeBy::Fix => Some(change.tool),
+            _ => None,
+        }
+    }
+
     /// EVY takes no message while it runs.
     pub(super) fn holds_prompts(&self) -> bool {
         self.stops_runtime || self.stops_model
@@ -132,7 +157,6 @@ impl Tools {
                     }),
                 failure: None,
                 check_failure: None,
-                declined: false,
             })
             .collect();
         let any = !entries.is_empty();
@@ -232,9 +256,37 @@ impl Tools {
             self.queue(Job::Do(Change {
                 action,
                 tool,
-                asked: true,
+                by: ChangeBy::Me,
             }));
         }
+    }
+
+    /// Queues the install of the tool named `name` for a fix. Whether there is such a tool.
+    pub(super) fn ask_for_fix(&mut self, name: &str) -> bool {
+        let Some(tool) = self.all().iter().position(|t| t.name == name) else {
+            return false;
+        };
+        self.queue(Job::Do(Change {
+            action: ToolAction::Install,
+            tool,
+            by: ChangeBy::Fix,
+        }));
+        true
+    }
+
+    /// Ends the install of the tool named `name` for a fix, for `why`. The one that waits is off the
+    /// queue at once: then there is nothing that ends later, and it returns `None`.
+    pub(super) fn end_for_fix(&mut self, name: &str, why: String) -> Option<Stopper> {
+        let tool = self.all().iter().position(|t| t.name == name);
+        let is_it = |job: Job| {
+            matches!(job, Job::Do(change)
+                if Some(change.tool) == tool && change.by == ChangeBy::Fix)
+        };
+        self.shown = None;
+        self.queue.retain(|job| !is_it(*job));
+        let running = self.running.as_ref().filter(|r| is_it(r.job))?;
+        running.stopper.stop(why);
+        Some(running.stopper.clone())
     }
 
     pub(super) fn check_when_due(&mut self, now: Instant, every: Duration) {
@@ -244,42 +296,42 @@ impl Tools {
         }
     }
 
-    /// Mine replaces the same job of EVY's own, which may not try what I ask for.
+    /// `job` joins the same one that runs or waits. Mine replaces EVY's own, which may not try what I ask
+    /// for, and that of a fix has to tell it how it ended.
     fn queue(&mut self, job: Job) {
-        let runs = self.running.as_ref().is_some_and(|r| r.job.same(job));
-        if runs {
-            return;
-        }
         self.shown = None;
-        match self.queue.iter_mut().find(|waiting| waiting.same(job)) {
-            Some(Job::Do(change)) => change.asked |= job.is_asked(),
+        let running = self.running.iter_mut().map(|running| &mut running.job);
+        let mut all = running.chain(&mut self.queue);
+        match all.find(|other| other.same(job)) {
+            Some(Job::Do(change)) => change.by = change.by.max(job.asked_by()),
             Some(_) => {}
             None => self.queue.push_back(job),
         }
     }
 
-    /// Queues the update that EVY makes by itself after a check found a newer version of `tool`. A
-    /// version whose update failed is not tried again.
+    /// Queues the update that EVY makes by itself after a check found a newer version of `tool`.
     pub(super) fn queue_update(&mut self, tool: usize) {
-        if self.entries[tool].may_try() {
-            self.queue(Job::Do(Change {
-                action: ToolAction::Update,
-                tool,
-                asked: false,
-            }));
-        }
+        self.queue(Job::Do(Change {
+            action: ToolAction::Update,
+            tool,
+            by: ChangeBy::Evy,
+        }));
     }
 
     /// The first job that can begin, off the queue. `settled`: nothing is starting or stopping, so
-    /// no tool is being installed. `idle`: nothing runs from a tool in the middle of its work.
-    pub(super) fn next(&mut self, settled: bool, idle: bool) -> Option<Job> {
-        if self.running.is_some() || !settled {
+    /// no tool is being installed. `idle`: nothing runs from a tool in the middle of its work. `quiet`:
+    /// nothing waits either ([`Core::quiet`](super::Core::quiet)).
+    pub(super) fn next(&mut self, settled: bool, idle: bool, quiet: bool) -> Option<Job> {
+        if self.running.is_some() {
             return None;
         }
         let looked = self.looked();
         let can_begin = |job: &Job| match job {
-            Job::Look | Job::Check => true,
-            Job::Do(change) => looked && (idle || change.action != ToolAction::Update),
+            Job::Look | Job::Check => settled,
+            // The manager makes it wait for an installer that runs.
+            Job::Do(change) if change.by == ChangeBy::Fix => looked,
+            Job::Do(change) if change.action != ToolAction::Update => settled && looked,
+            Job::Do(change) => settled && looked && idle && (quiet || change.asked()),
         };
         let at = self.queue.iter().position(can_begin)?;
         self.shown = None;
@@ -411,11 +463,9 @@ impl Entry {
         self.looked.as_ref()?.way.as_ref()
     }
 
-    /// EVY may update it by itself to the latest version.
-    pub(super) fn may_try(&self) -> bool {
-        !self.declined
-            && self.known.latest.is_some()
-            && self.known.failed_version != self.known.latest
+    /// The latest version is known, and its update did not fail.
+    pub(super) fn is_untried(&self) -> bool {
+        self.known.latest.is_some() && self.known.failed_version != self.known.latest
     }
 
     fn update(&self, version: Option<&str>) -> UpdateState {
@@ -444,8 +494,7 @@ impl Entry {
 
     /// The update to `latest` failed.
     pub(super) fn update_failed(&mut self, failed: &FailedChange, latest: &str) {
-        if failed.closed {
-            self.declined = true;
+        if failed.held.as_ref().is_some_and(HoldReason::lasts) {
             self.failure = Some(failed.message.clone());
         } else {
             self.known.failed_version = Some(latest.to_owned());
@@ -454,7 +503,6 @@ impl Entry {
     }
 
     pub(super) fn updated(&mut self) {
-        self.declined = false;
         self.known.failed_version = None;
         self.known.failure = None;
     }
@@ -469,8 +517,11 @@ impl Job {
         }
     }
 
-    pub(super) fn is_asked(self) -> bool {
-        matches!(self, Job::Do(change) if change.asked)
+    fn asked_by(self) -> ChangeBy {
+        match self {
+            Job::Do(change) => change.by,
+            Job::Look | Job::Check => ChangeBy::Evy,
+        }
     }
 }
 
@@ -489,6 +540,7 @@ mod tests {
             going_back: false,
             stops_runtime: false,
             stops_model: false,
+            stopper: Stopper::default(),
         }
     }
 
@@ -507,7 +559,7 @@ mod tests {
         };
         // Nothing is known of it before the first look, which waits and then runs.
         assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
-        assert_eq!(tools.next(true, true), Some(Job::Look));
+        assert_eq!(tools.next(true, true, true), Some(Job::Look));
         tools.begin(running(Job::Look));
         assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
         tools.found(vec![Looked {
@@ -527,7 +579,7 @@ mod tests {
         // A check that waits takes nothing away, and one that runs does.
         tools.ask_check();
         assert_eq!(shown(&mut tools), idle);
-        assert_eq!(tools.next(true, true), Some(Job::Check));
+        assert_eq!(tools.next(true, true, true), Some(Job::Check));
         tools.begin(running(Job::Check));
         assert_eq!(shown(&mut tools), (ToolActivity::Checking, vec![]));
     }

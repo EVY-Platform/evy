@@ -166,14 +166,14 @@ impl Core {
     /// Runs the account tool `action` for the live turn, off the loop.
     pub(super) fn on_account_request(&mut self, action: AccountAction, request: ToolRequest) {
         let ToolRequest {
-            runtime,
-            generation,
+            stamp,
             arguments,
             reply,
             ..
         } = request;
         let live = self.closing.is_none();
-        let turn = (self.turn.as_mut()).filter(|turn| live && turn.asks(runtime, generation));
+        let turn =
+            (self.turn.as_mut()).filter(|turn| live && turn.asks(stamp, self.launched.as_ref()));
         let Some(turn) = turn else {
             return channel::answer(reply, Err(TURN_GONE.to_owned()));
         };

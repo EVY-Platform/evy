@@ -28,8 +28,8 @@ pub enum Row {
         /// A message of mine that its turn took is below, then more of the reply.
         carries_on: bool,
     },
-    /// A reply that is not stored. `replying` is false once it stopped or failed (the partial text
-    /// stays, without the in-progress tag).
+    /// A reply that is not stored. `replying` is false while its task is paused, and once it stopped
+    /// or failed (the partial text stays, without the in-progress tag).
     Streaming {
         key: SharedString,
         text: SharedString,
@@ -50,6 +50,8 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub message_id: SharedString,
+    /// What it waits for.
+    pub mark: SharedString,
     /// Why it cannot join the reply in progress, on the first such message only.
     pub note: Option<SharedString>,
 }

@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use evy_contracts::os::Os;
+use evy_contracts::parts::Blocked;
 use evy_contracts::runtime_names::RuntimeKind;
 use evy_desktop::app_view::ShutdownState;
 use evy_desktop::settings::{AppAction, LayoutSettings, desktop};
-use evy_host::api::{Command, Event, PromptRefusal, RuntimeState};
+use evy_host::api::{Command, Event, RuntimeState};
 use evy_host::log::{LogLevel, LogLine};
 use gpui::{TestAppContext, VisualTestContext, point, px};
 use gpui_kit::base::TextSelection;
@@ -19,7 +20,7 @@ use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 
 use crate::fixture::{FX, at, me, peer};
 use crate::harness::{
-    add_conversation, add_turn, binding, click, drag_divider, element_bounds, has, open_app,
+    add_conversation, add_turn, binding, click, drag_divider, element_bounds, has, label, open_app,
     open_app_with, open_app_with_fit_probe, open_conversation, ready_snapshot, settings_with,
 };
 
@@ -612,12 +613,11 @@ fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     failed.runtime.state = RuntimeState::Failed {
         error: "exited".into(),
     };
-    failed.refuses = Some(PromptRefusal::RuntimeFailed);
+    failed.blocked = Some(Blocked::Failed { parts: Vec::new() });
     let (app, cx, fx) = open_app_with(cx, failed, settings);
 
-    let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
-    let reason = reason.unwrap().to_string();
-    assert!(reason.contains(&keys.debug_hint), "{os:?} {reason}");
+    let hint = label(cx, "composer-hint").unwrap();
+    assert!(hint.contains(&keys.debug_hint), "{os:?} {hint}");
 
     cx.simulate_keystrokes(&keys.toggle_debug_panel);
     assert!(app.read_with(cx, |a, _| a.debug_open()));

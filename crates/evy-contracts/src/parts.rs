@@ -24,8 +24,128 @@ pub struct RepairText {
     pub list: PartList,
     pub states: States,
     pub messages: MessageTexts,
+    pub fix: FixTexts,
     pub unchecked: Unchecked,
+    pub paused: PausedTexts,
+    pub resume_prompt: ResumePrompt,
+    pub waiting: WaitingTexts,
+    pub no_switch: NoSwitch,
+    pub not_taken: NotTaken,
     pub missed_run: MissedRunTexts,
+}
+
+/// What EVY says of a part it fixes. `{name}` is the part, and `{trouble}` what is wrong with each part of
+/// the message, without the last full stop.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixTexts {
+    pub working: String,
+    pub kinds: KindTexts,
+    /// While a check says whether it works.
+    pub checking: KindText,
+    /// `{doing}`, from a [`KindText`].
+    pub going_on: String,
+    /// `{doing}`, and the `{step}` its work tells of.
+    pub step: String,
+    pub stopping: String,
+    /// `{left}`: what has not ended yet.
+    pub still_running: String,
+    /// The label of the button that stops it.
+    pub stop: String,
+    /// `{did}`, from a [`KindText`].
+    pub fixed: String,
+    /// It works, and EVY did nothing for it.
+    pub works_again: String,
+    /// EVY runs on the other `{agent}`.
+    pub on_other_agent: String,
+    pub told: String,
+    /// Goes on from `told`: all that was done, as `{tried}`.
+    pub tried: String,
+    /// The label of the button that starts the list again.
+    pub try_again: String,
+    pub held: HeldTexts,
+    /// The update of a tool that works, and needs my password.
+    pub update_closed: String,
+    /// The same, with the `{command}` I can run.
+    pub update_unavailable: String,
+    pub record: FixRecordTexts,
+}
+
+/// A [`KindText`] for each [`FixKind`] that does something.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindTexts {
+    install: KindText,
+    reinstall: KindText,
+    put_back: KindText,
+    start_again: KindText,
+    download_again: KindText,
+    other_agent: KindText,
+}
+
+/// What a fix is called while it runs, after it, and when I stopped it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindText {
+    pub doing: String,
+    pub did: String,
+    pub stopped: String,
+}
+
+impl FixTexts {
+    /// The words for `kind`. Telling me does nothing itself: it has those of a check.
+    pub fn of(&self, kind: FixKind) -> &KindText {
+        match kind {
+            FixKind::Install => &self.kinds.install,
+            FixKind::Reinstall => &self.kinds.reinstall,
+            FixKind::PutBack => &self.kinds.put_back,
+            FixKind::StartAgain => &self.kinds.start_again,
+            FixKind::DownloadAgain => &self.kinds.download_again,
+            FixKind::OtherAgent => &self.kinds.other_agent,
+            FixKind::TellMe => &self.checking,
+        }
+    }
+}
+
+/// Why nothing is done until I say so, one for each [`HoldReason`](crate::messages::HoldReason).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldTexts {
+    /// `{stopped}`, from a [`KindText`].
+    pub stopped: HeldText,
+    pub closed_prompt: HeldText,
+    /// `{command}`: what I can run myself.
+    pub no_administrator: HeldText,
+    pub network: HeldText,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldText {
+    /// Of a part EVY needs.
+    pub text: String,
+    /// Of a tool only some tasks need.
+    pub tool: String,
+    /// The label of the button that ends it.
+    pub button: String,
+}
+
+/// What stands in the details, one line for each fix of the list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixRecordTexts {
+    /// The `{kind}` as the list names it, and `{how}` it went: one of the others.
+    pub line: String,
+    /// For `{reason}`.
+    pub failed: String,
+    pub not_available: String,
+    pub skipped: String,
+    /// The reasons only the runner of the fixes has.
+    pub silent: String,
+    pub interrupted: String,
+    pub needs: String,
+    pub fits: String,
+    pub repeated: String,
 }
 
 /// The question about the runs of a schedule that were missed. Each of the first three has when one was
@@ -40,18 +160,34 @@ pub struct MissedRunTexts {
     pub several: String,
     /// More than are counted, and when the first was due.
     pub many: String,
-    /// Goes on from the others: `{computers}` are not connected.
-    pub unreached: String,
+    /// Goes on from the first three: my other computers all said that they ran none.
+    pub none_ran: ByCount,
+    /// Goes on from the first three: `{computers}` are not connected, so the button `{run}` can run it a
+    /// second time.
+    pub unreached: ByCount,
     /// The label of the button that runs it once.
     pub run: String,
     pub skip: String,
+}
+
+/// The same said of one missed run and of more.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByCount {
+    pub one: String,
+    pub several: String,
+}
+
+impl ByCount {
+    pub fn of(&self, count: usize) -> &str {
+        if count == 1 { &self.one } else { &self.several }
+    }
 }
 
 /// Why EVY ended a task: a check of one of its steps could not be made.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unchecked {
-    pub score: String,
     pub score_in_time: String,
     pub inputs: String,
     pub page: String,
@@ -62,8 +198,85 @@ pub struct Unchecked {
     pub request_unanswered: String,
     /// The model's address is not this computer's, so it was not asked.
     pub request_not_asked: String,
-    /// `{why}`: the parts that are not ready.
-    pub blocked: String,
+}
+
+/// What EVY says of a task that pauses, and asks before it goes on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PausedTexts {
+    /// `{why}`: what does not work. It can work again while EVY runs.
+    pub paused: String,
+    /// Only a new start of EVY helps the part called `{name}`.
+    pub until_restart: String,
+    /// The same, for a scheduled run.
+    pub run_until_restart: String,
+    pub carries_on: String,
+    /// It starts again from my message.
+    pub again: String,
+    /// Whether to do `{step}` again, which may have happened.
+    pub unsure: String,
+    /// The labels of the two answers.
+    pub repeat: String,
+    pub skip: String,
+    /// In the report of a scheduled run, which asks me nothing: `{step}` was not repeated.
+    pub skipped: String,
+}
+
+/// What the agent is told when it goes on in its own chat: how it begins, and each list of steps there is
+/// something in, one `step` to a line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumePrompt {
+    pub begin: String,
+    pub done: String,
+    pub not_started: String,
+    pub repeat: String,
+    pub skip: String,
+    pub step: String,
+}
+
+/// What stands under a message of mine that waits.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingTexts {
+    /// For the task in hand, or the messages before it.
+    pub queued: String,
+    pub getting_ready: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    /// `{agent}`
+    pub switching_back: String,
+    pub closing: String,
+    /// `{name}`: the first part that does not work.
+    pub failed: String,
+}
+
+/// Why I cannot switch to the other agent now.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoSwitch {
+    pub getting_ready: String,
+    pub paused: String,
+    /// `{tool}`
+    pub updating: String,
+    /// `{agent}`
+    pub switching: String,
+    /// `{agent}`
+    pub switching_back: String,
+    pub closing: String,
+}
+
+/// Why EVY did not take a message, which I have back.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotTaken {
+    /// `{limit}`, in bytes.
+    pub too_long: String,
+    /// `{limit}` messages wait.
+    pub line_full: String,
+    pub not_saved: String,
 }
 
 /// Around what EVY says in a conversation.
@@ -97,6 +310,12 @@ pub struct Reasons {
     pub agents_model: String,
     /// An agent refused to open a session, with this `{error}`.
     pub session: String,
+    /// `{ids}`: what a stop left running.
+    pub left_running: String,
+    /// A download failed.
+    pub no_network: String,
+    /// `{error}`: why a stop could not tell that all of the last launch ended.
+    pub not_stopped: String,
 }
 
 /// The status line while the parts are checked.
@@ -317,4 +536,23 @@ pub enum Blocked {
     GettingReady {
         parts: Vec<PartStatus>,
     },
+}
+
+impl Blocked {
+    /// What a message of mine that it holds back waits for.
+    pub fn waiting(&self) -> String {
+        let texts = &REPAIR_TEXT.waiting;
+        let agent = |text, to: RuntimeKind| fill(text, &[("agent", to.display_name())]);
+        match self {
+            Blocked::Closing => texts.closing.clone(),
+            Blocked::SwitchingBack { to } => agent(&texts.switching_back, *to),
+            Blocked::Switching { to } => agent(&texts.switching, *to),
+            Blocked::Updating { tool } => fill(&texts.updating, &[("tool", tool)]),
+            Blocked::Failed { parts } => {
+                let name = parts.first().map_or("EVY", |part| part.name.as_str());
+                fill(&texts.failed, &[("name", name)])
+            }
+            Blocked::GettingReady { .. } => texts.getting_ready.clone(),
+        }
+    }
 }

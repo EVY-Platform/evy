@@ -5,6 +5,11 @@ use evy_host::api::{PromptRefusal, WaitingPrompt};
 use super::steer::reader;
 use super::*;
 
+#[path = "waiting/crash.rs"]
+mod crash;
+#[path = "waiting/held.rs"]
+mod held;
+
 pub(super) fn message(conversation_id: &str, text: &str) -> WaitingPrompt {
     WaitingPrompt::new(Some(conversation_id.to_owned()), text.to_owned())
 }
@@ -34,6 +39,38 @@ impl Host {
             s.waiting.iter().eq(messages.iter().copied())
         })
         .await
+    }
+
+    /// Sends `message`, which joins the end of the line because something holds it back: what that is.
+    pub(super) async fn held(&mut self, message: &WaitingPrompt) -> Blocked {
+        self.send_message(message);
+        let snap = self
+            .wait_snap("the message waits", |s| s.waiting.last() == Some(message))
+            .await;
+        snap.blocked.expect("something holds the message back")
+    }
+
+    /// [`Self::held`], for a message I then take back.
+    pub(super) async fn held_then_withdrawn(&mut self) -> Blocked {
+        let message = message(&new_id(), &FX.prompts.greeting);
+        let blocked = self.held(&message).await;
+        self.send(Command::WithdrawWaiting {
+            message_id: message.message_id.clone(),
+        });
+        self.wait_snap("the message is taken back", |s| {
+            !s.waiting.contains(&message)
+        })
+        .await;
+        blocked
+    }
+
+    /// The text of each message that came back to me.
+    pub(super) fn came_back(&self) -> Vec<&str> {
+        let back = self.seen.iter().filter_map(|event| match event {
+            Event::PromptRefused { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        back.collect()
     }
 
     /// Runs `message`, which starts next, to its end.
@@ -155,7 +192,7 @@ async fn a_message_over_the_limit_is_refused_with_its_text() {
             message_id: refused.message_id.clone(),
             conversation_id: refused.conversation_id.clone(),
             text: refused.text.clone(),
-            reason: PromptRefusal::LineFull,
+            reason: PromptRefusal::LineFull { limit: 1 },
         }
     );
     host.wait_line(&[&waiting]).await;
@@ -199,11 +236,12 @@ async fn stop_ends_the_task_and_the_next_message_starts() {
     fixture.assert_intact();
 }
 
-/// A task the agent failed, and one the agent died in: then the line waits for the restart.
+/// A task the agent failed, and one the agent died in, which goes on in its next launch. The line waits
+/// for both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_task_does_not_drop_the_line() {
     let backoff = &FX.restart_backoff;
-    for (failing, starts) in [(&FAKE.keywords.fail, 1), (&FAKE.keywords.crash, 2)] {
+    for (failing, fails) in [(&FAKE.keywords.fail, true), (&FAKE.keywords.crash, false)] {
         let fixture = HostFixture::new();
         let pi = &fixture.fakes.pi;
         let opts = backoff.opts(backoff.delay);
@@ -216,10 +254,11 @@ async fn a_failed_task_does_not_drop_the_line() {
         host.wait_line(&[&next]).await;
         pi.release_sessions().unwrap();
 
-        let failed = host.finish(&chat).await;
-        assert!(failed.error.is_some() && !failed.cancelled, "{failed:?}");
+        let ended = host.finish(&chat).await;
+        assert_eq!(ended.error.is_some(), fails, "{ended:?}");
+        assert!(!ended.cancelled, "{ended:?}");
         host.echoes_next(&next).await;
-        assert_eq!(pi.starts(), starts, "{failing}");
+        assert_eq!(pi.starts(), 2, "{failing}");
         host.shutdown().await;
         fixture.assert_intact();
     }
@@ -410,35 +449,6 @@ async fn a_waiting_row_is_removed_after_the_turn_is_saved() {
     }
 }
 
-/// The task it joined dies with the host, so it is a message of its own again, before the one that
-/// waited all along.
-#[tokio::test]
-async fn a_message_that_steered_waits_again_after_a_crash() {
-    let (fixture, mut host, chat) = working(Opts {
-        steer: reader("now").0,
-        ..Opts::default()
-    })
-    .await;
-    let elsewhere = message(&new_id(), &FX.prompts.greeting);
-    let steering = message(&chat, &FX.prompts.probe);
-    host.send_message(&elsewhere);
-    host.send_message(&steering);
-    host.wait_event(|e| matches!(e, Event::PromptSteered { .. }))
-        .await;
-    let line = [saved(&elsewhere, false), saved(&steering, true)];
-    assert_eq!(saved_line(&fixture.dir), line);
-    host.kill().await;
-    drop(host);
-
-    fixture.fakes.pi.release_turns().unwrap();
-    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    assert_eq!(host.snap().waiting, [steering.clone(), elsewhere.clone()]);
-    host.echoes_next(&steering).await;
-    host.echoes_next(&elsewhere).await;
-    host.shutdown().await;
-    fixture.assert_intact();
-}
-
 /// Both messages are in the chat of the first, and the reader takes everything it is asked about
 /// for a correction. The one I send after the restart shows that it is asked.
 #[tokio::test]
@@ -526,27 +536,32 @@ async fn a_waiting_line_that_cannot_be_saved_shows_the_start_screen() {
 
         fixture.fakes.pi.release_turns().unwrap();
         let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-        assert_eq!(host.snap().waiting, std::slice::from_ref(&next));
+        let mut waiting = host.snap().waiting;
+        assert_eq!(waiting.pop().as_ref(), Some(&next));
+        // I stopped the task in one case. In the other it was cut off, and starts again first.
+        for task in waiting {
+            assert!(matches!(write, Write::Delete), "{task:?}");
+            assert_eq!(task.text, FX.prompts.long);
+            host.echoes_next(&task).await;
+        }
         host.echoes_next(&next).await;
         host.shutdown().await;
         fixture.assert_intact();
     }
 }
 
-/// Nothing of a turn that cannot be saved is kept. The message that started it comes back to me, unless
-/// the line still has it: then the next start runs it.
+/// Nothing of a turn that cannot be saved is kept but my message, which the next start runs: one that
+/// waited for its turn like one that did not. Nothing comes back to me.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_cannot_be_saved_stops_evy() {
     for waited in [false, true] {
         let (fixture, mut host, chat) = working(Opts::default()).await;
-        let mut waiting = Vec::new();
+        let next = message(&chat, &FX.prompts.long);
         if waited {
-            let next = message(&chat, &FX.prompts.long);
             host.send_message(&next);
             host.wait_line(&[&next]).await;
             assert!(host.stop(&chat).await.cancelled);
             host.wait_started().await;
-            waiting.push(next);
         }
         let db = store_file(&fixture, StartPart::ChatStore);
         let fault = WriteFault::on(&db, "turns", &[Write::Insert]);
@@ -554,16 +569,15 @@ async fn a_turn_that_cannot_be_saved_stops_evy() {
         let failure = host.failure().await;
         assert_eq!(failure.part, StartPart::ChatStore, "{failure}");
         assert!(failure.error.contains(faults::MESSAGE), "{failure}");
-        let back = (host.seen.iter()).filter_map(|event| match event {
-            Event::PromptRefused { text, .. } => Some(text.as_str()),
-            _ => None,
-        });
-        let expected: &[&str] = if waited { &[] } else { &[&FX.prompts.long] };
-        assert_eq!(back.collect::<Vec<_>>(), expected);
+        assert_eq!(host.came_back(), [""; 0]);
         assert!(host.turn_ids(&chat).is_empty());
         drop((fault, host));
 
         let host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-        assert_eq!(host.snap().waiting, waiting);
+        let waiting = host.snap().waiting;
+        let texts: Vec<_> = waiting.iter().map(|prompt| &prompt.text).collect();
+        assert_eq!(texts, [&FX.prompts.long]);
+        // The one I stopped said the same, and is not the one that comes back.
+        assert_eq!(waiting.contains(&next), waited);
     }
 }

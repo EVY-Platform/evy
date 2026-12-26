@@ -16,9 +16,10 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_kit::component::Root;
 use tokio::sync::{mpsc, watch};
 
+use crate::fixture::me;
 use crate::harness::{
-    Harness, click, composer_text, disabled, fake_engine, has, label, open_conversation,
-    ready_snapshot,
+    Harness, add_conversation, click, composer_text, disabled, fake_engine, has, label,
+    open_conversation, ready_snapshot,
 };
 
 /// The starter's side of the window.
@@ -432,4 +433,151 @@ fn quitting_saves_the_box_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(state(cx), ShutdownState::Closing);
     assert!(matches!(engine.commands()[..], [Command::Shutdown]));
+}
+
+/// The text in the app's box.
+fn app_box(view: &Entity<StartView>, cx: &mut VisualTestContext) -> String {
+    let app = view.read_with(cx, |view, _| view.app().cloned()).unwrap();
+    composer_text(&app, cx)
+}
+
+/// Quits, with the drafts saved as the starter does. Returns what is saved.
+fn quit(cx: &mut VisualTestContext, starter: &mut Starter) -> Vec<Draft> {
+    cx.dispatch_action(Quit);
+    cx.run_until_parked();
+    let saved = starter.save_drafts().1;
+    cx.run_until_parked();
+    saved
+}
+
+#[gpui::test]
+fn each_chat_keeps_its_own_draft_across_a_quit(cx: &mut TestAppContext) {
+    let saved = {
+        let (view, cx, mut starter) = open(cx);
+        starter.open_folder(cx, Vec::new());
+        let engine = starter.start(cx);
+        add_conversation(&engine.store, me(), "c1", "Ferry plans", 1_000);
+        add_conversation(&engine.store, me(), "c2", "Groceries", 500);
+        engine.send(Event::StoreChanged);
+        cx.run_until_parked();
+        cx.simulate_input("new");
+        for (row, text) in [("conversation-c1", "ferry"), ("conversation-c2", "milk")] {
+            click(cx, row);
+            assert_eq!(app_box(&view, cx), "");
+            cx.simulate_input(text);
+        }
+        // Each is saved as I leave its chat, and the last one as I quit.
+        let left = [draft(None, None, "new"), draft(Some("c1"), None, "ferry")];
+        assert_eq!(starter.save_drafts().1, left);
+        quit(cx, &mut starter)
+    };
+    let last = draft(Some("c2"), None, "milk");
+    assert_eq!(saved.last(), Some(&last));
+    assert_eq!(saved.len(), 3);
+
+    let (view, cx, mut starter) = open(cx);
+    starter.open_folder(cx, saved.clone());
+    assert_eq!(typed(&view, cx), "milk");
+    let _engine = starter.start(cx);
+    assert_eq!(app_box(&view, cx), "milk");
+    // Its chat is not in this store: the draft lists it.
+    click(cx, "conversation-c1");
+    assert_eq!(app_box(&view, cx), "ferry");
+    click(cx, "new-chat");
+    assert_eq!(app_box(&view, cx), "new");
+    assert_eq!(starter.save_drafts().1, saved);
+
+    // An empty box is no draft.
+    cx.simulate_keystrokes("backspace backspace backspace");
+    click(cx, "conversation-c2");
+    assert_eq!(starter.save_drafts().1, saved[1..]);
+}
+
+/// The store failed, so the message comes back and the start screen shows. The folder still takes it.
+#[gpui::test]
+fn a_refused_message_survives_quitting_with_no_store_open(cx: &mut TestAppContext) {
+    let saved = {
+        let (view, cx, mut starter) = open(cx);
+        starter.open_folder(cx, Vec::new());
+        let mut engine = starter.start(cx);
+        cx.simulate_input("book it");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = engine.sent().remove(0);
+        click(cx, "new-chat");
+        cx.simulate_input("another");
+        engine.send(Event::PromptRefused {
+            message_id: sent.message_id,
+            conversation_id: sent.conversation_id.clone(),
+            text: sent.text,
+            reason: PromptRefusal::NotSaved,
+        });
+        cx.run_until_parked();
+        starter.fail(cx, failure(StartPart::ChatStore));
+        assert_eq!(typed(&view, cx), "another");
+        let saved = quit(cx, &mut starter);
+        let back = draft(Some(&sent.conversation_id), None, "book it");
+        assert_eq!(saved, [back, draft(None, None, "another")]);
+        saved
+    };
+    let (view, cx, mut starter) = open(cx);
+    starter.open_folder(cx, saved.clone());
+    starter.fail(cx, failure(StartPart::ChatStore));
+    assert_eq!(typed(&view, cx), "another");
+    let _engine = starter.start(cx);
+    let chat = saved[0].conversation.clone().unwrap();
+    click(cx, &format!("conversation-{chat}"));
+    assert_eq!(app_box(&view, cx), "book it");
+    assert_eq!(starter.save_drafts().1, saved);
+}
+
+/// It goes behind what the last run left in the chat on screen, and to no other chat.
+#[gpui::test]
+fn text_typed_while_the_stores_open_is_kept(cx: &mut TestAppContext) {
+    let (view, cx, mut starter) = open(cx);
+    cx.simulate_input("typed first");
+    let ferry = draft(Some("c1"), None, "ferry");
+    starter.open_folder(cx, vec![ferry.clone(), draft(Some("c2"), None, "milk")]);
+    cx.simulate_input(", then more");
+    let _engine = starter.start(cx);
+    let all = "milk\ntyped first, then more";
+    assert_eq!(app_box(&view, cx), all);
+    stop_typing(cx);
+    let saved = [ferry, draft(Some("c2"), None, all)];
+    assert_eq!(starter.save_drafts().1, saved);
+}
+
+#[gpui::test]
+fn an_accepted_message_removes_its_draft(cx: &mut TestAppContext) {
+    let (_view, cx, mut starter) = open(cx);
+    let other = draft(Some("c1"), None, "ferry");
+    starter.open_folder(cx, vec![other.clone(), draft(Some("c2"), None, "milk")]);
+    let mut engine = starter.start(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = engine.sent().remove(0);
+    assert_eq!(sent.conversation_id, "c2");
+    let on_its_way = draft(Some("c2"), Some(&sent.message_id), "milk");
+    assert_eq!(starter.save_drafts().1, [other.clone(), on_its_way]);
+    engine.set_snapshot(|s| s.waiting = vec![sent]);
+    cx.run_until_parked();
+    assert_eq!(starter.save_drafts().1, [other]);
+}
+
+#[gpui::test]
+fn with_no_data_folder_the_text_stays_in_the_box(cx: &mut TestAppContext) {
+    let (view, cx, mut starter) = open(cx);
+    cx.simulate_input("Book the ferry");
+    for part in [StartPart::InUse, StartPart::DataFolder] {
+        starter.fail(cx, failure(part));
+        stop_typing(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(typed(&view, cx), "Book the ferry", "{part:?}");
+        assert!(starter.save_drafts().1.is_empty(), "{part:?}");
+    }
+    starter.open_folder(cx, Vec::new());
+    let _engine = starter.start(cx);
+    assert_eq!(app_box(&view, cx), "Book the ferry");
+    let kept = [draft(None, None, "Book the ferry")];
+    assert_eq!(starter.save_drafts().1, kept);
 }

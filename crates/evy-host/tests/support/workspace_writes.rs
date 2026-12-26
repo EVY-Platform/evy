@@ -17,7 +17,8 @@ use std::fs;
 use std::path::Path;
 use support::approval_probe::PROBE;
 use support::live::{
-    Dir, host_config, permission_history, send_prompt, shut_down, wait_until_ready, workspace,
+    Dir, assert_not_held, host_config, permission_history, send_prompt, shut_down,
+    wait_until_ready, workspace,
 };
 use support::scripted_model::ModelFixture;
 
@@ -46,6 +47,7 @@ async fn finish_write(
         let mut text = String::new();
         loop {
             let snapshot = host.snapshot.borrow_and_update().clone();
+            assert_not_held(&snapshot, prompt);
             for question in snapshot.pending_approvals {
                 let Some((chat, _)) = &started else {
                     break;

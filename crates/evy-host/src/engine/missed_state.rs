@@ -27,7 +27,9 @@ pub(super) struct Wording {
     pub(super) prompt_chars: usize,
     /// As many missed runs as a scan lists: there can be more.
     pub(super) listed: usize,
-    /// The names of my other computers that are not connected, and so did not say what they ran.
+    /// I have other computers.
+    pub(super) others: bool,
+    /// The names of those that are not connected, and so did not say what they ran.
     pub(super) unreached: Vec<String>,
 }
 
@@ -58,15 +60,20 @@ impl Wording {
         let zone = time_zone(zone).with_context(|| format!("unknown IANA time zone {zone:?}"))?;
         let when = Timestamp::from_millisecond(shown.due_ms)?.to_zoned_datetime(zone);
         let when = strtime::format(&texts.when, &when)?;
-        let count = missed.len().to_string();
+        let runs = missed.len();
+        let count = runs.to_string();
         let prompt = title_from_prompt(&schedule.prompt, self.prompt_chars);
         // The prompt comes last: it is mine, and can hold what looks like a place to fill.
         let values = [("count", &*count), ("when", &when), ("prompt", &prompt)];
         let mut text = fill(text, &values);
         if !self.unreached.is_empty() {
             let computers = self.unreached.join(", ");
+            let values = [("run", &*texts.run), ("computers", &computers)];
             text.push(' ');
-            text.push_str(&fill(&texts.unreached, &[("computers", &computers)]));
+            text.push_str(&fill(texts.unreached.of(runs), &values));
+        } else if self.others {
+            text.push(' ');
+            text.push_str(texts.none_ran.of(runs));
         }
         let button = |choice: MissedChoice, label| MessageButton::answer(choice.as_str(), label);
         Ok(Some(Question {

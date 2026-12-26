@@ -27,6 +27,7 @@ pub struct Limits {
     pub page_subject: PageSubjectLimits,
     pub steer: SteerLimits,
     pub install: InstallLimits,
+    pub fixes: FixLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
     pub session_id_bytes: usize,
@@ -174,6 +175,14 @@ pub struct InstallLimits {
     pub max_app_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixLimits {
+    /// How often a part may break within `fixes.repeat_window_ms` of a fix that made it work. At this
+    /// many EVY leaves it to me.
+    pub repeats: usize,
+}
+
 impl Limits {
     /// The level available memory must fall below before a preferred host loses its preference:
     /// half the enough level, rounded down.
@@ -242,6 +251,7 @@ impl Limits {
             ("steer response limit", self.steer.max_response_bytes),
             ("install output tail", self.install.output_tail_lines),
             ("install output size", self.install.output_max_bytes),
+            ("limit of repeated breaks", self.fixes.repeats),
             ("session id length", self.session_id_bytes),
         ];
         for (what, value) in counts {

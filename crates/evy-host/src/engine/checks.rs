@@ -130,7 +130,7 @@ impl CheckFault {
             CheckFault::Model(ModelFault::Silent { address }) => {
                 fill(&texts.silent, &[("address", address)])
             }
-            CheckFault::Model(ModelFault::Late) => texts.late.clone(),
+            CheckFault::Model(ModelFault::Late | ModelFault::ServerLate) => texts.late.clone(),
             CheckFault::Session(error) => fill(&texts.session, &[("error", error)]),
             CheckFault::Model(ModelFault::Refused(error)) => {
                 fill(&texts.refused, &[("error", error)])

@@ -150,6 +150,7 @@
   },
   "chat": {
     "switcher_segment_height": 22,
+    "switcher_hint_delay_ms": 500,
     "bubble_max_width_fraction": 0.8,
     "composer_lines": { "min": 1, "max": 10 },
     "empty_title_size": 24,

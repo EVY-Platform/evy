@@ -11,7 +11,7 @@ use super::*;
 const TASK: &str = "paint the fence red";
 const CORRECTION: &str = "use the blue one instead";
 const DETAIL: &str = "and the gate too";
-const OTHER: &str = "what's the weather tomorrow";
+pub(super) const OTHER: &str = "what's the weather tomorrow";
 
 /// What the reader was asked: the task's message and the new one.
 pub(super) type Asked = Arc<Mutex<Vec<(String, String)>>>;
@@ -29,10 +29,10 @@ pub(super) fn reader(about: &'static str) -> (Option<SteerScript>, Asked) {
 }
 
 /// One question of [`held_reader`]: the new message, and where its answer goes.
-type Question = (String, oneshot::Sender<String>);
+pub(super) type Question = (String, oneshot::Sender<String>);
 
 /// A reader whose every answer the test gives.
-fn held_reader() -> (Option<SteerScript>, mpsc::UnboundedReceiver<Question>) {
+pub(super) fn held_reader() -> (Option<SteerScript>, mpsc::UnboundedReceiver<Question>) {
     let (started, questions) = mpsc::unbounded_channel();
     let script: SteerScript = Arc::new(move |_task: &str, message: &str| {
         let (reply, answer) = oneshot::channel();
@@ -42,7 +42,7 @@ fn held_reader() -> (Option<SteerScript>, mpsc::UnboundedReceiver<Question>) {
     (Some(script), questions)
 }
 
-async fn next_question(questions: &mut mpsc::UnboundedReceiver<Question>) -> Question {
+pub(super) async fn next_question(questions: &mut mpsc::UnboundedReceiver<Question>) -> Question {
     (timeout(TIMING.timeout(), questions.recv()).await)
         .expect("the reader was asked in time")
         .expect("the engine is running")
@@ -72,7 +72,7 @@ impl Working {
         };
         let fake = fake(&fixture, kind);
         fake.hold_turns().unwrap();
-        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+        let mut host = Box::pin(Host::ready(&fixture.dir, &fixture.fakes, opts)).await;
         let chat = host.begin(None, TASK).await;
         host.wait_chunk(&chat).await;
         Working {

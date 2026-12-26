@@ -151,8 +151,8 @@ fn ended_reply_rows(ended: &EndedReply) -> Vec<Row> {
     rows
 }
 
-/// The rows of a reply that is not saved: my message and the text so far. `replying` while it is in
-/// progress.
+/// The rows of a reply that is not saved: my message and the text so far. `replying` while the
+/// agent works on it.
 pub(super) fn unsaved_rows(reply: &ActiveReply, replying: bool) -> Vec<Row> {
     let mut rows = vec![my_row(
         &reply.turn_id,

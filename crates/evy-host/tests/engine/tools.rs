@@ -2,13 +2,14 @@
 //! and removes them around what it does otherwise.
 
 use evy_contracts::installs::{Source, ToolAction, ToolActivity, ToolView, UpdateState};
-use evy_host::api::{ModelState, PromptRefusal};
+use evy_host::api::ModelState;
 use evy_host::config::Settings;
 use evy_host::deps::fake::{FakeFailure, FakeTool};
 use evy_host::deps::provider::{Servers, UpdateWay};
 use evy_host::model::ModelStep;
 
 use super::start::store_file;
+use super::waiting::message;
 use super::*;
 
 const OLD: &str = "1.0.0";
@@ -59,13 +60,25 @@ impl Computer {
 
     /// A host that looked at every tool.
     pub(super) async fn start(&self) -> Host {
+        Box::pin(self.start_with(Opts::default())).await
+    }
+
+    /// [`Self::start`] with the rest of `opts`.
+    pub(super) async fn start_with(&self, opts: Opts) -> Host {
+        let mut host = self.start_broken(opts).await;
+        host.wait_ready(RuntimeKind::Pi).await;
+        host
+    }
+
+    /// [`Self::start_with`], where a part does not work.
+    pub(super) async fn start_broken(&self, opts: Opts) -> Host {
         let dir = self.host.dir.parent().unwrap();
         let opts = Opts {
             model: self.model.clone(),
             tools: Some(Arc::new(FakeTool::manager(dir, &self.tools).unwrap())),
-            ..Opts::default()
+            ..opts
         };
-        let mut host = Host::ready(&self.host.dir, &self.host.fakes, opts).await;
+        let mut host = Host::start(&self.host.dir, &self.host.fakes, opts);
         host.wait_tool("node", |node| node.program.is_some()).await;
         host
     }
@@ -99,7 +112,7 @@ impl Host {
     }
 
     /// The host as the check that `ask` brings about ends, with what follows from it begun.
-    async fn checked(&mut self, ask: impl FnOnce(&Host)) -> HostSnapshot {
+    pub(super) async fn checked(&mut self, ask: impl FnOnce(&Host)) -> HostSnapshot {
         let before = view(&self.snap(), "hermes").checked_at_ms;
         ask(self);
         self.wait_snap("the check", |s| {
@@ -109,7 +122,7 @@ impl Host {
         .await
     }
 
-    async fn updated(&mut self, name: &str) -> ToolView {
+    pub(super) async fn updated(&mut self, name: &str) -> ToolView {
         self.wait_tool(name, |t| {
             t.version.as_deref() == Some(NEW) && t.activity == ToolActivity::Idle
         })
@@ -207,9 +220,9 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
     let snap = host.snap();
     let shown = "updating Pi's ACP adapter: replacing it".to_owned();
     assert_eq!(snap.runtime.state, RuntimeState::Preparing { step: shown });
-    assert_eq!(snap.refuses, Some(PromptRefusal::Updating));
-    let why = host.refused(None, &FX.prompts.probe).await;
-    assert!(why.contains("updating Pi's ACP adapter"), "{why}");
+    let next = message(&conv, &FX.prompts.probe);
+    let tool = "Pi's ACP adapter".to_owned();
+    assert_eq!(host.held(&next).await, Blocked::Updating { tool });
     // Neither may start a runtime under the update.
     host.send(Command::RestartRuntime);
     host.wait_logged("restart refused").await;
@@ -225,7 +238,7 @@ async fn an_update_waits_for_the_turn_and_the_runtime_starts_again_on_the_new_pr
     assert_eq!(versions["pi-acp"], NEW);
     assert_eq!((fakes.pi.prepares(), fakes.pi.starts()), (2, 2));
     assert_eq!(computer.model.steps(), [], "the model was left alone");
-    host.prompt(Some(&conv), &FX.prompts.probe).await.ok();
+    host.echoes_next(&next).await;
     host.shutdown().await;
     computer.host.assert_intact();
 }
@@ -276,7 +289,7 @@ async fn a_failed_update_is_shown_and_only_i_have_it_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_closed_password_prompt_is_not_shown_again_until_i_ask_or_evy_starts_again() {
+async fn a_closed_password_prompt_is_not_shown_again_until_i_ask() {
     let computer = Computer::new();
     let node = computer.tool("node");
     node.publish(NEW);
@@ -294,10 +307,21 @@ async fn a_closed_password_prompt_is_not_shown_again_until_i_ask_or_evy_starts_a
     host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
 
+    // Nor when EVY starts again. The button of its message asks for it too.
     let mut host = computer.start().await;
-    host.first_check();
-    waits::until("the prompt", TIMING.timeout(), || node.updates() == 3).await;
-    host.failed("node").await;
+    let snap = host.checked(Host::first_check).await;
+    assert_eq!(view(&snap, "node").activity, ToolActivity::Idle);
+    assert_eq!(node.updates(), 2);
+    let message = &snap.messages[0];
+    assert_eq!(message.subject, "update:node");
+    node.fail_updates(None);
+    host.send(Command::AnswerMessage {
+        message: message.id.clone(),
+        revision: message.revision,
+        choice: "ask_again".to_owned(),
+    });
+    host.updated("node").await;
+    assert_eq!(node.updates(), 3);
     host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
 }
@@ -330,12 +354,12 @@ async fn the_model_server_is_stopped_for_its_update_and_managed_again() {
         let snap = host
             .wait_snap("the model's update", |s| s.model.state == updating)
             .await;
-        assert_eq!(snap.refuses, Some(PromptRefusal::Updating));
+        assert!(matches!(snap.blocked, Some(Blocked::Updating { .. })));
         assert_eq!(snap.runtime.state, RuntimeState::Ready, "Pi runs on");
         gate.notify_one();
         host.updated("ollama").await;
         host.wait_snap("the model", |s| {
-            s.model.state == ModelState::Ready && s.refuses.is_none()
+            s.model.state == ModelState::Ready && s.blocked.is_none()
         })
         .await;
         assert_eq!(computer.model.steps(), official);

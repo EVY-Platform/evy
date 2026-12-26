@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::facts;
 use super::facts::contract::ToolRule;
 use super::grants::NewGrant;
+use super::policy::Operation;
 use crate::config::limits::ToolLimits;
 use crate::runtime::browser::FirstStep;
 
@@ -200,6 +201,19 @@ pub(super) struct Detail {
     pub version: Option<String>,
     /// The file a file tool acts on, as EVY checked it.
     pub target: Option<facts::Target>,
+}
+
+impl Detail {
+    /// Of the allowed operation `op`, a call of `tool`.
+    pub(super) fn of(tool: String, op: Operation, target: Option<facts::Target>) -> Detail {
+        Detail {
+            tool,
+            account: op.account().map(str::to_owned),
+            version: op.target_version().map(str::to_owned),
+            arguments: op.into_parameters(),
+            target,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

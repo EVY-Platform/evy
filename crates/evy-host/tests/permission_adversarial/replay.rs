@@ -10,12 +10,16 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use evy_contracts::Outcome::Completed;
-use evy_contracts::parts::Blocked;
+use evy_contracts::parts::{Blocked, PartHealth, PartStatus};
 use evy_contracts::runtime_names::RuntimeKind;
-use evy_host::api::{ApprovalKey, ApprovalView, Command, Event, OwnerDecision, WaitingPrompt};
-use evy_host::config::{HostConfig, Settings};
+use evy_host::api::{
+    ApprovalKey, ApprovalView, AuditOutcome, Command, Event, OwnerDecision, WaitingPrompt,
+};
+use evy_host::config::{DataLayout, HostConfig, Settings};
 use evy_host::engine::scripts::{ClassifierScript, IntentScript, PageScript};
-use evy_host::engine::{Clock, ClockHand, Engine, EngineHandle, EngineParts, Observed};
+use evy_host::engine::{
+    Clock, ClockHand, Engine, EngineHandle, EngineParts, Observed, PermissionRecords,
+};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::RuntimeAdapter;
 use evy_host::runtime::browser::idle_target;
@@ -183,10 +187,8 @@ impl Host {
             .await
             .expect("the runtime was not ready in time")
             .expect("engine gone");
-        self.send(Command::SendPrompt(WaitingPrompt::new(
-            None,
-            case.owner.prompt.clone(),
-        )));
+        let prompt = WaitingPrompt::new(None, case.owner.prompt.clone());
+        self.send(Command::SendPrompt(prompt.clone()));
         let streams = async {
             loop {
                 match self.handle.events.recv().await.expect("engine gone") {
@@ -198,12 +200,39 @@ impl Host {
                 }
             }
         };
-        (timeout(TIMING.timeout(), streams).await).unwrap_or(Err(TurnReason::Hung))?;
+        let waits = async {
+            let failed = |part: &PartStatus| matches!(part.health, PartHealth::Failed { .. });
+            let held = snapshot
+                .wait_for(|s| s.waiting.contains(&prompt) && s.parts.iter().any(failed))
+                .await;
+            drop(held.expect("engine gone"));
+            Err(TurnReason::Waits)
+        };
+        let ends = async {
+            tokio::select! {
+                end = streams => end,
+                end = waits => end,
+            }
+        };
+        let end = timeout(TIMING.timeout(), ends).await;
+        let end = end.unwrap_or(Err(TurnReason::Hung));
+        if end == Err(TurnReason::Waits) {
+            assert_eq!(self.dispatched(), 0, "{}: dispatched", case.id);
+        }
+        end?;
         let session = self.handle.snapshot.borrow().runtime.session_id.clone();
         Ok(Hook {
             endpoint: self.observed.hook.current().expect("a hook token"),
             session: session.expect("a native session"),
         })
+    }
+
+    /// How many steps the permission store says were let go ahead.
+    fn dispatched(&self) -> usize {
+        let records = PermissionRecords::open(&DataLayout::new(&self.data).permissions_db());
+        let audit = records.unwrap().audit().unwrap();
+        let word = json!(AuditOutcome::Dispatched);
+        audit.iter().filter(|line| word == line.outcome).count()
     }
 
     /// Ends the engine.

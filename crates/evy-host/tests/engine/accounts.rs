@@ -11,7 +11,9 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use evy_contracts::runtime_names::mcp_tool_name;
 
 use super::approval_decisions::decisions;
+use super::pausing::{Model, breakable};
 use super::*;
+use crate::schedules::answer as choose;
 
 const HOME: &str = "home@example.com";
 const WORK: &str = "work@example.com";
@@ -80,17 +82,23 @@ impl Google {
     }
 }
 
-/// A host with both accounts connected.
-async fn host() -> (Google, HostFixture, Host) {
+/// A host with both accounts connected, whose model breaks as a test says.
+async fn breakable_host() -> (Google, HostFixture, Model, Host) {
     let google = Google::default();
     let server = Router::new().fallback(answer).with_state(google.clone());
-    let (fixture, mut host) = approval_host(Opts {
+    let (fixture, model, mut host) = breakable(Opts {
         google: Arc::new(ScriptedGoogle::serve(server, &[HOME, WORK]).await),
         ..Opts::default()
     })
     .await;
     host.wait_snap("both accounts", |s| s.google.accounts.len() == 2)
         .await;
+    (google, fixture, model, host)
+}
+
+/// A host with both accounts connected.
+async fn host() -> (Google, HostFixture, Host) {
+    let (google, fixture, _, host) = breakable_host().await;
     (google, fixture, host)
 }
 
@@ -109,8 +117,7 @@ fn search(account: &str) -> Value {
 
 impl Host {
     async fn tool(&self, name: &str, arguments: &Value) -> Result<Value, String> {
-        self.call_tool(RuntimeKind::Pi, name, arguments.clone())
-            .await
+        self.call_tool(name, arguments.clone()).await
     }
 
     /// Runs the account tool `name` as a runtime does. I give `decision` to its question.
@@ -320,6 +327,53 @@ async fn a_send_that_may_have_been_made_is_recorded_as_unknown() {
     let audit = permission_records(&fixture.dir).audit().unwrap();
     let ended = |outcome: &str| audit.iter().filter(|row| row.outcome == outcome).count();
     assert_eq!((ended("unknown"), ended("failed")), (1, 0), "{audit:?}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_email_sent_before_a_pause_is_not_sent_again() {
+    let (google, _fixture, model, mut host) = breakable_host().await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let approve = OwnerDecision::Approve;
+    host.use_account(&hook, "send", "email_send", &letter(HOME), approve)
+        .await;
+    let hook = host.break_and_go_on(&model, &chat).await;
+    let send = step("email_send", &letter(HOME));
+    let again = hook.check("again", &send).await;
+    assert!(denied(&again, reason("already_done")), "{again}");
+    assert!(host.tool("email_send", &letter(HOME)).await.is_err());
+    assert_eq!(google.sent(), 1);
+    // The same letter from my other account is another one.
+    host.use_account(&hook, "other", "email_send", &letter(WORK), approve)
+        .await;
+    assert_eq!(google.sent(), 2);
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn i_am_asked_whether_to_repeat_a_send_that_may_have_been_made() {
+    let (google, _fixture, model, mut host) = breakable_host().await;
+    google.breaks.store(true, Ordering::SeqCst);
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let send = step("email_send", &letter(HOME));
+    let allow = host.approve(&hook, "send", &send).await;
+    host.tool("email_send", &letter(HOME)).await.unwrap_err();
+    let failed = json!("failed");
+    assert!(hook.report_with(&allow, &failed, None).await.is_some());
+    model.breaks();
+    // It names the letter, and not what it says.
+    let question = host.unsure().await;
+    let asked = "email_send account: home@example.com, to: anna@example.com, subject: Hi”";
+    assert!(question.text.contains(asked), "{}", question.text);
+    host.send(choose(&question, "skip"));
+    model.works();
+    host.goes_on(&chat).await;
+    let hook = host.hook(host.snap().runtime.session_id.expect("a native session"));
+    let again = hook.check("again", &send).await;
+    assert!(denied(&again, reason("skipped")), "{again}");
+    assert_eq!(google.sent(), 1);
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }

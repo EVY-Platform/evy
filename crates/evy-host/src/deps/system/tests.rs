@@ -3,13 +3,15 @@ mod updates;
 
 use std::sync::atomic::Ordering;
 
+use evy_contracts::messages::HoldReason;
 use evy_test_support::environment;
 
 use super::computer::{Computer, FX, PROGRAM, quick};
 use super::spec::SCRIPTS;
 use super::*;
 use crate::config::Settings;
-use crate::deps::installs::{Installs, Look};
+use crate::deps::installs::{InstallHolds, Installs, Look};
+use crate::deps::manager::FailedChange;
 use crate::store::Store;
 
 const CONTEXT: &str = "OLLAMA_CONTEXT_LENGTH";
@@ -42,7 +44,8 @@ async fn ollama_is_found_before_anything_is_installed() {
         for (variable, found) in [(Some(named.clone()), &named), (None, &on_path)] {
             let tool = computer.tool_with(variable, search_path.to_vec(), quick());
             let settings = quick();
-            let look = Installs::new("Ollama", Arc::new(tool), &settings)
+            let holds = InstallHolds::default();
+            let look = Installs::new(("ollama", "Ollama"), Arc::new(tool), &settings, &holds)
                 .look(&[])
                 .await
                 .unwrap();
@@ -110,6 +113,8 @@ async fn a_download_that_stops_is_told_as_one() {
     let error = failed(&computer.tool()).await;
     assert_eq!(error.to_string(), "the download stopped");
     assert!(format!("{error:#}").contains("404"), "{error:#}");
+    let failed = FailedChange::new(error, String::new());
+    assert_eq!(failed.held, Some(HoldReason::Network));
     assert_eq!(computer.calls(), [""; 0]);
     assert!(!computer.path("work").exists());
 }

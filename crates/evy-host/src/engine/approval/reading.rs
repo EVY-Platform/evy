@@ -1,4 +1,5 @@
-//! How far EVY has read what I asked for in a turn, and the answer of one reading.
+//! How far EVY has read what I asked for in a turn, and the answer of one reading. And whether the
+//! model was asked what a site is about.
 
 use crate::engine::intent::{Candidates, Failure};
 use crate::engine::turn_state::AbortOnDrop;
@@ -54,6 +55,15 @@ impl Intent {
         self.cancel();
         Some((text, attempt))
     }
+}
+
+/// The model is asked what a site is about for the `attempt`th time, or was and failed.
+pub(super) struct Naming {
+    pub(super) attempt: u32,
+    /// Which question this is: no other of this process has the number.
+    pub(super) number: u64,
+    /// Why it failed; asked once more when nothing else keeps the model busy.
+    pub(super) failed: Option<Failure>,
 }
 
 /// What the local model answered in the turn `generation`'s reading `number`.

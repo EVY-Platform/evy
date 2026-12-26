@@ -406,7 +406,10 @@ wire_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Outcome {
         Completed => "completed",
+        /// The tool itself returned an error.
         Failed => "failed",
+        /// A timeout, an abort or an end the hook cannot tell from those: it may have happened.
+        Unknown => "unknown",
     }
 }
 
@@ -448,6 +451,12 @@ wire_enum! {
         UnknownAccount => "unknown_account",
         /// An id no earlier step listed, so EVY could not say what the step is about.
         NotListed => "not_listed",
+        /// The task paused before the step ran.
+        Paused => "paused",
+        /// The task did it before it paused.
+        AlreadyDone => "already_done",
+        /// It may have happened before the pause, and is not to be repeated.
+        Skipped => "skipped",
     }
 }
 

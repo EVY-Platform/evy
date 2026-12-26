@@ -380,7 +380,7 @@ fn the_launch_runs_the_hermes_found_with_evys_profile_folders() {
     let specs = a
         .launch_from(
             &fake_home::programs(home),
-            &HookEndpoint::fixture(),
+            &HookEndpoint::fixture().into(),
             &a.launch_now(),
         )
         .unwrap()
@@ -513,7 +513,7 @@ async fn the_staging_file_never_outlives_the_import() {
         let root = tmp.path().join(session_id);
         let a = hosted(&root, crate::config::Settings::defaults());
         let programs = seeded(&a, "", script);
-        a.write_files(&a.launch_now()).unwrap();
+        a.write_files(&a.launch_now(), None).unwrap();
         let staging = a.import_file(session_id);
         let mut import = Box::pin(a.import_with(&programs, session_id, &turns));
         if *session_id == f.ok_session_id {
@@ -571,7 +571,7 @@ async fn a_staging_file_that_cannot_be_removed_is_an_error() {
     let tmp = tempfile::tempdir().unwrap();
     let a = hosted(tmp.path(), crate::config::Settings::defaults());
     let programs = seeded(&a, "", &f.kept_script);
-    a.write_files(&a.launch_now()).unwrap();
+    a.write_files(&a.launch_now(), None).unwrap();
     let import = a.import_with(&programs, &f.kept_session_id, std::slice::from_ref(&f.turn));
     let error = format!("{:#}", import.await.unwrap_err());
     assert!(error.contains("a copy of the chat is left"), "{error}");
@@ -770,7 +770,9 @@ async fn a_copy_too_old_to_load_sessions_fails_and_names_its_version() {
         program.display()
     );
     let prepared = a.prepare(&ProgressSink::discard()).await.unwrap_err();
-    let start = a.start(LogSink::discard(), HookEndpoint::fixture()).await;
+    let start = a
+        .start(LogSink::discard(), HookEndpoint::fixture().into())
+        .await;
     for error in [prepared, start.unwrap_err()] {
         assert_eq!(error.to_string(), says);
         let unfit = error.downcast_ref::<UnfitInstall>().expect("typed");
@@ -847,7 +849,11 @@ async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
     let crashed = hosted(&root, crate::config::Settings::defaults());
     let programs = seeded(&crashed, &FX.fake_bin.gateway, "");
     let Launch { specs, .. } = crashed
-        .launch_from(&programs, &HookEndpoint::fixture(), &crashed.launch_now())
+        .launch_from(
+            &programs,
+            &HookEndpoint::fixture().into(),
+            &crashed.launch_now(),
+        )
         .unwrap();
     let mut gateway = crashed.run_gateway(&specs.gateway).unwrap();
     let group = gateway.group;
@@ -880,7 +886,9 @@ fn every_launch_runs_the_gateway_with_this_launchs_token() {
         let a = hosted(tmp.path(), settings);
         let programs = seeded(&a, "", "");
         let launch = a.launch_now();
-        let Launch { specs, .. } = a.launch_from(&programs, &hook, &launch).unwrap();
+        let Launch { specs, .. } = a
+            .launch_from(&programs, &hook.clone().into(), &launch)
+            .unwrap();
         for spec in [&specs.gateway, &specs.acp] {
             for (name, value) in hook.env() {
                 assert_eq!(spec.env_value(&name), Some(std::ffi::OsStr::new(&value)));
@@ -903,11 +911,11 @@ async fn a_plugin_that_cannot_be_written_fails_the_launch() {
     std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
     std::fs::write(&plugins, "").unwrap();
     assert!(
-        a.launch_from(&programs, &HookEndpoint::fixture(), &a.launch_now())
+        a.launch_from(&programs, &HookEndpoint::fixture().into(), &a.launch_now())
             .is_err()
     );
     assert!(
-        a.start(LogSink::discard(), HookEndpoint::fixture())
+        a.start(LogSink::discard(), HookEndpoint::fixture().into())
             .await
             .is_err()
     );
@@ -924,7 +932,9 @@ async fn a_command_mark_that_cannot_be_written_fails_the_launch() {
     std::fs::remove_dir_all(&dir).unwrap();
     // Nothing to read or remove there, so only writing the mark fails.
     std::os::unix::fs::symlink(tmp.path().join("missing"), &dir).unwrap();
-    let error = (a.start(LogSink::discard(), HookEndpoint::fixture()).await)
+    let error = (a
+        .start(LogSink::discard(), HookEndpoint::fixture().into())
+        .await)
         .err()
         .unwrap();
     assert!(
@@ -947,7 +957,7 @@ fn every_launch_carries_its_own_mark_and_the_owners_home() {
     let mut values = std::collections::BTreeSet::new();
     for _ in 0..2 {
         let launch = a
-            .launch_from(&programs, &HookEndpoint::fixture(), &groups)
+            .launch_from(&programs, &HookEndpoint::fixture().into(), &groups)
             .unwrap();
         let value = std::fs::read_to_string(&place.path).unwrap();
         let home = &FX.launch.computer_home;

@@ -5,8 +5,9 @@ use std::fmt::Display;
 
 use super::grants::StoreUnavailable;
 use super::supervise::Runtime;
+use super::turn::Turn;
 use super::{Core, Exit};
-use crate::api::{Event, PromptRefusal, StartFailure, StoreName};
+use crate::api::{Event, StartFailure, StoreName};
 use crate::config::Component;
 use crate::store::database_failed;
 
@@ -15,7 +16,9 @@ impl Core {
     /// shut down the ACP connection, `stop()` both adapters, close sync, stop the history worker,
     /// release the lock. Ollama keeps running. Returns the failure of a required part meanwhile.
     pub(super) async fn shutdown(&mut self) -> Option<StartFailure> {
-        if let Some(turn) = self.retire_turn() {
+        if self.turn.as_ref().is_some_and(Turn::paused) {
+            self.leave_paused();
+        } else if let Some(turn) = self.retire_turn() {
             self.emit(Event::TurnFailed {
                 conversation_id: turn.conversation_id,
                 error: "EVY closed before finishing this reply.".to_owned(),
@@ -77,21 +80,11 @@ impl Core {
     }
 
     /// Stops because of `failure`. Nothing more is saved: the turn and the line stay as the stores
-    /// have them, and the next start goes on from there. A message no store has goes back to me.
+    /// have them, and the next start goes on from there.
     pub(super) async fn fail(&mut self, failure: StartFailure) -> Option<StartFailure> {
         self.log
             .error(Component::Engine, format!("stopping: {failure}"));
-        if let Some(turn) = self.turn.take()
-            && !turn.from_line
-            && let Some(message_id) = turn.message_id
-        {
-            self.emit(Event::PromptRefused {
-                message_id,
-                conversation_id: turn.conversation_id,
-                text: turn.user_text,
-                reason: PromptRefusal::NotSaved,
-            });
-        }
+        self.turn = None;
         self.close().await;
         Some(failure)
     }

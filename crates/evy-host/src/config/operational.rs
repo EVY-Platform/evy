@@ -54,6 +54,8 @@ impl From<Component> for String {
 pub struct EngineSettings {
     /// Supervised restart delays; one attempt per entry, then `Failed`.
     pub restart_backoff: Vec<Duration>,
+    /// An agent that ran this long starts the count of its restarts again.
+    pub restart_settled: Duration,
     /// How long a graceful connection shutdown waits for the agent to exit after stdin closes.
     pub stop_grace: Duration,
     /// How long `Shutdown` waits for a cancelled turn to finish.
@@ -71,6 +73,18 @@ pub struct EngineSettings {
     pub page_subject: PageSubjectSettings,
     pub steer: SteerSettings,
     pub tool_updates: ToolUpdateTiming,
+    pub fixes: FixSettings,
+}
+
+/// What bounds the fixes of a part that does not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixSettings {
+    /// A fix that says nothing for this long has failed.
+    pub silent_timeout: Duration,
+    /// A part that breaks again within this time of a fix broke soon after it.
+    pub repeat_window: Duration,
+    /// This many breaks within that time end at telling me.
+    pub repeats: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +265,7 @@ impl Operational {
         Views {
             engine: EngineSettings {
                 restart_backoff: t.engine.restart_delays().unwrap_or_default(),
+                restart_settled: t.engine.restart_settled,
                 stop_grace: t.engine.stop_grace,
                 shutdown_turn_wait: t.engine.shutdown_turn_wait,
                 refresh_interval: t.engine.refresh_interval,
@@ -304,6 +319,11 @@ impl Operational {
                     limits: l.steer,
                 },
                 tool_updates: t.tool_updates,
+                fixes: FixSettings {
+                    silent_timeout: t.fixes.silent_timeout,
+                    repeat_window: t.fixes.repeat_window,
+                    repeats: l.fixes.repeats,
+                },
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,

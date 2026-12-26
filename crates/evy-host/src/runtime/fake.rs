@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use evy_contracts::installs::Source;
+use evy_contracts::messages::HoldReason;
 use evy_contracts::runtime_names::{Feature, ModelBinding, RuntimeKind};
 use evy_contracts::{fill, wire_name};
 use serde::{Deserialize, Serialize};
@@ -20,11 +21,12 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::config::{AcpSettings, ModelSettings, Settings};
+use crate::deps::InstallHolds;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Resolved;
 use crate::disk::remove_if_present;
 use crate::log::LogSink;
-use crate::runtime::endpoints::HookEndpoint;
+use crate::runtime::endpoints::{HookEndpoint, LaunchEndpoints};
 use crate::runtime::features::FoundFeatures;
 use crate::runtime::profiles;
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeDescription, StartedRuntime};
@@ -42,6 +44,17 @@ pub struct FakeImport {
     pub session_id: String,
     pub turns: Vec<HistoryTurn>,
     pub ok: bool,
+}
+
+/// A command that runs the `evy-fake-agent` binary `program`. Every test starts it with this.
+///
+/// EVY closes an agent's input and may kill it at any moment after that. A build that measures coverage
+/// writes a profile as it exits, and a kill meanwhile cuts the file short, which fails the whole report.
+/// The report leaves the agent's binary out, so its profile goes nowhere.
+pub fn agent_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.env("LLVM_PROFILE_FILE", "/dev/null");
+    command
 }
 
 /// One call to the permission route at `hook`, as a runtime's hook makes it: the status and the
@@ -85,6 +98,10 @@ pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
 
 pub fn check_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.check_hold_file)
+}
+
+pub fn steer_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.steer_hold_file)
 }
 
 pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
@@ -141,11 +158,13 @@ struct Knobs {
     release: Option<String>,
     fail_condemn: usize,
     fail_prepare: usize,
+    close_prompt: usize,
     fail_start: usize,
     program_changed: usize,
     other_protocol: usize,
     fail_import: usize,
     fail_stop: usize,
+    fail_cleanup: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
@@ -175,6 +194,8 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     condemns: AtomicUsize,
+    prompts: AtomicUsize,
+    holds: InstallHolds,
     /// The next `prepare` installs the agent again.
     condemned: AtomicBool,
     knobs: Mutex<Knobs>,
@@ -202,6 +223,8 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             condemns: AtomicUsize::new(0),
+            prompts: AtomicUsize::new(0),
+            holds: InstallHolds::default(),
             condemned: AtomicBool::new(false),
             knobs: Mutex::new(Knobs::default()),
             features: FoundFeatures::new(kind),
@@ -278,6 +301,11 @@ impl FakeAdapter {
         self.knobs().release = Some(version.to_owned());
     }
 
+    /// The agent is not installed any more.
+    pub fn take_away(&self) {
+        self.condemned.store(true, Ordering::SeqCst);
+    }
+
     fn reinstall(&self) {
         let release = self.knobs().release.clone();
         self.run_version(&release.unwrap_or_else(|| FAKE.adapter.releases[&self.kind].clone()));
@@ -291,6 +319,17 @@ impl FakeAdapter {
 
     pub fn fail_next_prepare(&self) {
         self.knobs().fail_prepare += 1;
+    }
+
+    /// The agent is gone, and I close the password prompt of its next install.
+    pub fn close_next_prompt(&self) {
+        self.take_away();
+        self.knobs().close_prompt += 1;
+    }
+
+    /// How often a `prepare` asked for my password.
+    pub fn prompts(&self) -> usize {
+        self.prompts.load(Ordering::SeqCst)
     }
 
     pub fn fail_next_starts(&self, n: usize) {
@@ -314,6 +353,11 @@ impl FakeAdapter {
     /// The next `stop` fails (after counting it and running the `on_stop` hook).
     pub fn fail_next_stop(&self) {
         self.knobs().fail_stop += 1;
+    }
+
+    /// The next `cleanup` fails.
+    pub fn fail_next_cleanup(&self) {
+        self.knobs().fail_cleanup += 1;
     }
 
     /// The next import writes an unreadable session file, so the `session/load` after it fails.
@@ -363,6 +407,22 @@ impl FakeAdapter {
 
     pub fn release_check(&self) -> Result<()> {
         remove_if_present(&check_hold_path(&self.state_dir))
+    }
+
+    /// Keep every steering message unanswered until [`FakeAdapter::release_steers`].
+    pub fn hold_steers(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(steer_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    /// Whether the agent has a steering message that [`FakeAdapter::hold_steers`] keeps unanswered.
+    pub fn holds_a_steer(&self) -> bool {
+        std::fs::metadata(steer_hold_path(&self.state_dir)).is_ok_and(|file| file.len() > 0)
+    }
+
+    pub fn release_steers(&self) -> Result<()> {
+        remove_if_present(&steer_hold_path(&self.state_dir))
     }
 
     /// What agents started from now on do with a steering message.
@@ -535,12 +595,13 @@ impl RuntimeAdapter for FakeAdapter {
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        self.prepares.fetch_add(1, Ordering::SeqCst);
         progress.report(format!("preparing {}…", self.agent_name()));
         let (fail, gate) = {
             let mut k = self.knobs();
             (take(&mut k.fail_prepare), k.prepare_gate.take())
         };
+        // It is counted once it took its gate: a test then sets the gate of the next.
+        self.prepares.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = gate {
             gate.notified().await;
         }
@@ -548,6 +609,15 @@ impl RuntimeAdapter for FakeAdapter {
             bail!("scripted prepare failure");
         }
         if self.condemned.load(Ordering::SeqCst) {
+            let program = self.kind.features_program();
+            if self.holds.reason(program).is_some() {
+                bail!("the install of {program} is held");
+            }
+            if take(&mut self.knobs().close_prompt) {
+                self.prompts.fetch_add(1, Ordering::SeqCst);
+                self.holds.hold(program, HoldReason::ClosedPrompt);
+                bail!("I closed the password prompt");
+            }
             self.reinstall();
         }
         self.features.read(&self.agent())?;
@@ -559,6 +629,10 @@ impl RuntimeAdapter for FakeAdapter {
     fn write_model(&self, model: &ModelSettings) -> Result<()> {
         self.name_model(profiles::binding(self.kind, model));
         Ok(())
+    }
+
+    fn install_holds(&self) -> InstallHolds {
+        self.holds.clone()
     }
 
     fn programs(&self) -> Vec<Resolved> {
@@ -578,7 +652,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn start(&self, log: LogSink, hook: HookEndpoint) -> Result<StartedRuntime> {
+    async fn start(&self, log: LogSink, endpoints: LaunchEndpoints) -> Result<StartedRuntime> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         ensure!(
             !take(&mut self.knobs().fail_start),
@@ -588,7 +662,7 @@ impl RuntimeAdapter for FakeAdapter {
         ensure!(!changed, super::ProgramsChanged);
         let features = self.features.read(&self.agent())?;
         super::native_tools::command_marks_in(&self.state_dir).create()?;
-        let mut cmd = tokio::process::Command::new(&self.agent_bin);
+        let mut cmd = agent_command(&self.agent_bin);
         cmd.arg("--state-dir")
             .arg(&self.state_dir)
             .arg("--name")
@@ -597,7 +671,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string())
             .arg("--runtime")
             .arg(self.kind.as_str());
-        cmd.envs(hook.env());
+        cmd.envs(endpoints.hook.env());
         {
             let mut knobs = self.knobs();
             cmd.arg("--steering").arg(wire_name(&knobs.steering));
@@ -706,8 +780,11 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(crate::runtime::process::LeftRunning(left))
     }
 
-    async fn cleanup(&self, _log: LogSink) -> Result<()> {
+    async fn cleanup(&self, _log: LogSink) -> Result<crate::runtime::process::LeftRunning> {
         self.cleanups.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if take(&mut self.knobs().fail_cleanup) {
+            bail!("scripted cleanup failure");
+        }
+        Ok(crate::runtime::process::LeftRunning::default())
     }
 }

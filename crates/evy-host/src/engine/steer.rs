@@ -3,12 +3,13 @@
 //! [`Core::read_steer`] has the local model read a message that joined the line
 //! ([`super::intent::steer`]). [`Core::steer_next`] gives the running agent the ones that are about
 //! its task, one at a time, and [`Core::on_steered`] does what the agent's answer says. Whatever
-//! does not steer runs as a turn of its own ([`super::waiting`]).
+//! does not steer runs as a turn of its own ([`super::waiting`]). While the task is paused, its messages wait
+//! to be read until it carries on ([`Core::read_put_off`]).
 //!
 //! Only a message that arrives from me during the turn is ever read. One that a restart put back in
 //! line ([`super::waiting_state::WaitingLine::open`]) is not, and so never steers.
 
-use evy_contracts::parts::PartId;
+use evy_contracts::parts::{Blocked, PartId};
 use evy_contracts::runtime_names::Feature;
 
 use super::health_state::Asker;
@@ -21,6 +22,31 @@ use crate::api::{Event, WaitingPrompt};
 use crate::config::Component;
 
 impl Core {
+    /// A message joined the line. During a pause it is read once the task carries on. What else blocks the
+    /// work can be the model that would read it, or a switch that only lets the task finish.
+    pub(super) fn may_steer(&mut self, prompt: WaitingPrompt) {
+        let blocked = self.blocked();
+        let leaving = matches!(
+            blocked,
+            Some(Blocked::Closing | Blocked::Switching { .. } | Blocked::SwitchingBack { .. })
+        );
+        if let Some(turn) = self.turn.as_mut().filter(|turn| turn.paused() && !leaving) {
+            turn.steering.put_off(prompt.message_id);
+        } else if blocked.is_none() {
+            self.read_steer(prompt);
+        }
+    }
+
+    /// The paused task carries on: the messages that were put off are read, for its new generation.
+    pub(super) fn read_put_off(&mut self) {
+        let put_off = self.turn.as_mut().map(|turn| turn.steering.take_put_off());
+        for message_id in put_off.unwrap_or_default() {
+            if let Some(prompt) = self.waiting.get(&message_id).cloned() {
+                self.read_steer(prompt);
+            }
+        }
+    }
+
     /// Reads a message that waits for the running turn, off the loop. Not when it cannot steer that
     /// turn: the task is in another chat, carries no instruction of mine or is being stopped, or its
     /// runtime cannot be steered. The reading is cancelled when the turn is retired.
@@ -123,12 +149,19 @@ impl Core {
             Steered::Taken => {
                 let handed = self.waiting.hand(&message_id, &turn.turn_id);
                 let handed = self.line_saved(handed).flatten();
-                if let Some(prompt) = withdrawn.or(handed) {
+                if let Some(prompt) = handed {
                     self.join_turn(prompt);
                 }
             }
+            Steered::Refused if withdrawn => self.drop_withdrawn(&message_id),
             Steered::Refused => {}
         }
+    }
+
+    /// The message `message_id`, which I took back on its way to the agent, is in no turn.
+    pub(super) fn drop_withdrawn(&mut self, message_id: &str) {
+        let dropped = self.waiting.withdraw(message_id);
+        self.line_saved(dropped);
     }
 
     /// The running turn has the message: it leaves the line, and what I ask for is read again.

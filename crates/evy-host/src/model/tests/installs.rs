@@ -9,8 +9,8 @@ use super::*;
 use crate::api::StartPart;
 use crate::config::InstallSettings;
 use crate::deps::elevate::Refused;
-use crate::deps::installs::InstallLock;
 use crate::deps::installs::Look;
+use crate::deps::installs::{InstallHolds, InstallLock, Installs};
 use crate::deps::manager::ToolManager;
 use crate::deps::progress::ProgressSink;
 use crate::deps::provider::Provider;
@@ -31,10 +31,17 @@ fn saved_source(dir: &Path) -> Option<Source> {
 fn server_tool(provider: Arc<dyn Provider>, dir: &Path, settings: &InstallSettings) -> ServerTool {
     let registry = deps::registry().unwrap();
     let name = registry.chosen(Purpose::ModelServer).unwrap();
+    let holds = InstallHolds::default();
     ServerTool {
         name,
         lock: InstallLock::new(dir.join("install.lock"), settings),
-        installs: Installs::new(registry.label(name).unwrap(), provider, settings),
+        installs: Installs::new(
+            (name, registry.label(name).unwrap()),
+            provider,
+            settings,
+            &holds,
+        ),
+        holds,
         store: Arc::new(store(dir)),
         failures: Arc::default(),
     }
@@ -265,8 +272,8 @@ async fn a_closed_password_prompt_is_not_shown_again() {
     assert_eq!(installs, 1);
     assert_eq!(
         message,
-        "Ollama could not be installed: the password prompt was closed. EVY will ask again the \
-         next time it starts."
+        "Ollama could not be installed: the password prompt was closed. EVY does not try again \
+         until I say so."
     );
 }
 

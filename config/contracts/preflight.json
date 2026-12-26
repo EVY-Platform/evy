@@ -32,6 +32,9 @@
     "store_unavailable": "EVY could not record this step, so it did not run.",
     "bad_arguments": "The arguments do not fit this tool, so it did not run. Compare them with its description.",
     "unknown_account": "This account is not connected to EVY, so this step did not run. google_accounts lists those that are.",
-    "not_listed": "EVY has not listed this id, so it did not run. Search or list first, then use an id from the answer."
+    "not_listed": "EVY has not listed this id, so it did not run. Search or list first, then use an id from the answer.",
+    "paused": "EVY paused this task, so this step did not run.",
+    "already_done": "This step was already done earlier in this task, so EVY did not do it again. Go on with what is left.",
+    "skipped": "EVY could not tell whether this step had already happened, and it is not to be done again, so it did not run. Go on with what is left."
   }
 }

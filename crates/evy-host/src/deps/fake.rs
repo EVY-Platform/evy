@@ -40,6 +40,9 @@ struct State {
     on_update: Option<OnUpdate>,
     newest_asked: usize,
     updates: usize,
+    installs: usize,
+    hold_install: Option<Arc<Notify>>,
+    fail_install: Option<String>,
     /// Why no look finds anything out.
     unreadable: Option<String>,
     /// The looks that may change something.
@@ -75,6 +78,9 @@ impl FakeTool {
                 on_update: None,
                 newest_asked: 0,
                 updates: 0,
+                installs: 0,
+                hold_install: None,
+                fail_install: None,
                 unreadable: None,
                 locates: 0,
             }),
@@ -164,6 +170,22 @@ impl FakeTool {
         self.state().updates
     }
 
+    /// How often an install began.
+    pub fn installs(&self) -> usize {
+        self.state().installs
+    }
+
+    /// The next install waits until the returned gate is notified.
+    pub fn hold_next_install(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.state().hold_install = Some(gate.clone());
+        gate
+    }
+
+    pub fn fail_next_install(&self, why: &str) {
+        self.state().fail_install = Some(why.to_owned());
+    }
+
     pub fn program(&self) -> Option<Resolved> {
         self.state().found.clone()
     }
@@ -198,7 +220,18 @@ impl Provider for FakeTool {
     }
 
     async fn install(&self, _needs: &[PathBuf], progress: &ProgressSink) -> Result<Resolved> {
+        let (held, fails) = {
+            let mut state = self.state();
+            state.installs += 1;
+            (state.hold_install.take(), state.fail_install.take())
+        };
         progress.report("installing it");
+        if let Some(held) = held {
+            held.notified().await;
+        }
+        if let Some(why) = fails {
+            bail!("{why}");
+        }
         let newest = self.newest().await?;
         self.put(&newest, Source::InstalledByEvy);
         Ok(self.at(&newest, Source::InstalledByEvy))

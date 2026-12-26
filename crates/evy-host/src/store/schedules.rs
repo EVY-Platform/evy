@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
 
 use super::log::{append_conversation_if_absent, append_in, append_run, finish_in};
+use super::operations::{Link, link_in};
 use super::projection::{SCHEDULE_QUERIES, STARTED};
 use super::{Store, stored};
 use crate::fresh::new_id;
@@ -134,6 +135,120 @@ fn open_in(
     )?))
 }
 
+/// Changes of schedules that are saved together ([`Store::change_schedules`]).
+pub(crate) struct ScheduleWrites<'a> {
+    tx: &'a Transaction<'a>,
+    origin: &'a str,
+    now: i64,
+    records: Vec<Record>,
+}
+
+impl ScheduleWrites<'_> {
+    pub(crate) fn schedule(&self, id: &str) -> Result<Option<Schedule>> {
+        schedule_in(self.tx, id)
+    }
+
+    pub(crate) fn create(
+        &mut self,
+        conversation: &ConversationBody,
+        recurrence: Recurrence,
+        prompt: &str,
+    ) -> Result<Schedule> {
+        let schedule = Schedule {
+            id: new_id(),
+            version: new_id(),
+            revision: 1,
+            status: ScheduleStatus::Active,
+            recurrence,
+            prompt: prompt.to_owned(),
+            conversation_id: conversation.id.clone(),
+            effective_ms: self.now,
+        };
+        let chat = append_conversation_if_absent(self.tx, self.origin, conversation)?;
+        self.records.extend(chat);
+        self.records
+            .push(append_schedule(self.tx, self.origin, &schedule)?);
+        Ok(schedule)
+    }
+
+    /// The schedule `id`, unless it was removed.
+    fn current(&self, id: &str) -> Result<Schedule> {
+        let schedule = self.schedule(id)?.context("schedule does not exist")?;
+        ensure!(
+            schedule.status != ScheduleStatus::Removed,
+            "schedule was removed"
+        );
+        Ok(schedule)
+    }
+
+    fn save_revision(&mut self, schedule: Schedule) -> Result<Schedule> {
+        let (schedule, records) = save_revision(self.tx, self.origin, schedule, self.now)?;
+        self.records.extend(records);
+        Ok(schedule)
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        id: &str,
+        recurrence: Recurrence,
+        prompt: &str,
+    ) -> Result<Schedule> {
+        let mut schedule = self.current(id)?;
+        if schedule.recurrence == recurrence && schedule.prompt == prompt {
+            return Ok(schedule);
+        }
+        schedule.recurrence = recurrence;
+        prompt.clone_into(&mut schedule.prompt);
+        self.save_revision(schedule)
+    }
+
+    pub(crate) fn set_status(&mut self, id: &str, status: ScheduleStatus) -> Result<Schedule> {
+        let mut schedule = self.schedule(id)?.context("schedule does not exist")?;
+        if status == schedule.status {
+            return Ok(schedule);
+        }
+        ensure!(
+            schedule.status != ScheduleStatus::Removed,
+            "schedule was removed"
+        );
+        schedule.status = status;
+        self.save_revision(schedule)
+    }
+
+    /// Queue one run. False when the schedule moved on.
+    pub(crate) fn request_run(&mut self, occurrence: &Occurrence, version: &str) -> Result<bool> {
+        self.open_run(occurrence, version, RunState::Requested, &[])
+    }
+
+    /// See [`Store::open_run`].
+    fn open_run(
+        &mut self,
+        occurrence: &Occurrence,
+        version: &str,
+        state: RunState,
+        superseded: &[Occurrence],
+    ) -> Result<bool> {
+        let (tx, origin, now) = (self.tx, self.origin, self.now);
+        let Some(record) = open_in(tx, origin, occurrence, version, state, now)? else {
+            return Ok(false);
+        };
+        self.records.push(record);
+        for older in superseded {
+            if run_in(tx, older)?.is_none() && eligible(tx, older, version, now)? {
+                let skipped = RunState::Skipped;
+                self.records
+                    .push(append_run(tx, origin, older, version, skipped, now)?);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Saves `step`, one of EVY's own tools, with the answer it gets.
+    pub(crate) fn save_answered(&self, step: &Link<'_>, answer: &str) -> Result<()> {
+        link_in(self.tx, step, Some(answer))
+    }
+}
+
 impl Store {
     pub fn schedule(&self, id: &str) -> Result<Option<Schedule>> {
         schedule_in(&self.lock(), id)
@@ -184,69 +299,29 @@ impl Store {
         prompt: &str,
         now: i64,
     ) -> Result<Schedule> {
-        let schedule = Schedule {
-            id: new_id(),
-            version: new_id(),
-            revision: 1,
-            status: ScheduleStatus::Active,
-            recurrence,
-            prompt: prompt.to_owned(),
-            conversation_id: conversation.id.clone(),
-            effective_ms: now,
-        };
-        let ((), _) = self.write(|tx| {
-            let mut records = Vec::new();
-            records.extend(append_conversation_if_absent(tx, origin, conversation)?);
-            records.push(append_schedule(tx, origin, &schedule)?);
-            Ok(((), records))
-        })?;
-        Ok(schedule)
+        self.change_schedules(origin, now, |writes| {
+            writes.create(conversation, recurrence, prompt)
+        })
     }
 
-    pub(crate) fn update_schedule(
+    /// Everything `change` writes is saved together, or none of it when it fails.
+    pub(crate) fn change_schedules<T>(
         &self,
         origin: &str,
-        id: &str,
-        recurrence: Recurrence,
-        prompt: &str,
         now: i64,
-    ) -> Result<Schedule> {
-        let (schedule, _) = self.write(|tx| {
-            let mut schedule = schedule_in(tx, id)?.context("schedule does not exist")?;
-            ensure!(
-                schedule.status != ScheduleStatus::Removed,
-                "schedule was removed"
-            );
-            if schedule.recurrence == recurrence && schedule.prompt == prompt {
-                return Ok((schedule, vec![]));
-            }
-            schedule.recurrence = recurrence;
-            prompt.clone_into(&mut schedule.prompt);
-            save_revision(tx, origin, schedule, now)
+        change: impl FnOnce(&mut ScheduleWrites<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let (value, _) = self.write(|tx| {
+            let mut writes = ScheduleWrites {
+                tx,
+                origin,
+                now,
+                records: Vec::new(),
+            };
+            let value = change(&mut writes)?;
+            Ok((value, writes.records))
         })?;
-        Ok(schedule)
-    }
-
-    pub(crate) fn set_schedule_status(
-        &self,
-        origin: &str,
-        id: &str,
-        status: ScheduleStatus,
-        now: i64,
-    ) -> Result<Schedule> {
-        let (schedule, _) = self.write(|tx| {
-            let mut schedule = schedule_in(tx, id)?.context("schedule does not exist")?;
-            if status == schedule.status {
-                return Ok((schedule, vec![]));
-            }
-            ensure!(
-                schedule.status != ScheduleStatus::Removed,
-                "schedule was removed"
-            );
-            schedule.status = status;
-            save_revision(tx, origin, schedule, now)
-        })?;
-        Ok(schedule)
+        Ok(value)
     }
 
     /// Queue one run. False when the schedule moved on or the occurrence already has a run.
@@ -318,20 +393,9 @@ impl Store {
         superseded: &[Occurrence],
         now: i64,
     ) -> Result<bool> {
-        let (opened, _) = self.write(|tx| {
-            let Some(record) = open_in(tx, origin, occurrence, version, state, now)? else {
-                return Ok((false, vec![]));
-            };
-            let mut records = vec![record];
-            for older in superseded {
-                if run_in(tx, older)?.is_none() && eligible(tx, older, version, now)? {
-                    let skipped = RunState::Skipped;
-                    records.push(append_run(tx, origin, older, version, skipped, now)?);
-                }
-            }
-            Ok((true, records))
-        })?;
-        Ok(opened)
+        self.change_schedules(origin, now, |writes| {
+            writes.open_run(occurrence, version, state, superseded)
+        })
     }
 
     /// Close a dispatch this host claimed: failed with `error`, or interrupted when the host
@@ -439,6 +503,27 @@ impl Store {
             h.created_at_ms,
         )
         .unwrap()
+    }
+
+    fn update_schedule(
+        &self,
+        origin: &str,
+        id: &str,
+        recurrence: Recurrence,
+        prompt: &str,
+        now: i64,
+    ) -> Result<Schedule> {
+        self.change_schedules(origin, now, |writes| writes.update(id, recurrence, prompt))
+    }
+
+    fn set_schedule_status(
+        &self,
+        origin: &str,
+        id: &str,
+        status: ScheduleStatus,
+        now: i64,
+    ) -> Result<Schedule> {
+        self.change_schedules(origin, now, |writes| writes.set_status(id, status))
     }
 }
 

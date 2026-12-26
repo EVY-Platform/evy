@@ -151,8 +151,8 @@ impl Harness {
 pub(crate) fn ready_snapshot() -> HostSnapshot {
     let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
-    s.refuses = None;
     s.blocked = None;
+    s.no_switch = None;
     s.model.state = ModelState::Ready;
     s.features = [(RuntimeKind::Pi, "0.0.36"), (RuntimeKind::Hermes, "1.1.1")]
         .map(|(kind, version)| (kind, kind.features_at(version).unwrap()))
@@ -455,6 +455,7 @@ pub(crate) fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
     move |s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
+            stage: evy_host::api::TurnStage::Sent,
             conversation_id: conversation,
             message_id: None,
             runtime: RuntimeKind::Pi,

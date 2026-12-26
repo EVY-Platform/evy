@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::accounts_state::Accounts;
 use super::data_folder::{self, Folder};
+use super::fixes_state::Fixes;
 use super::grants::PermissionStore;
 use super::health_state::Health;
 use super::history::HistoryWorker;
@@ -64,7 +65,7 @@ impl Engine {
     ) -> StarterEnds<EngineHandle> {
         spawn_starter(
             config,
-            |config, tools, store| Ok((EngineParts::real(config, tools, store)?, ())),
+            |config, _, store| Ok((EngineParts::real(config, store)?, ())),
             |handle, ()| handle,
         )
     }
@@ -90,8 +91,8 @@ impl Engine {
     /// that is reported through events and the snapshot. Must be called inside a tokio runtime (it
     /// spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle, StartFailure> {
-        let parts = |config: &HostConfig, tools: &ToolServer, store: &Arc<Store>| {
-            Ok((EngineParts::real(config, tools, store)?, ()))
+        let parts = |config: &HostConfig, _: &ToolServer, store: &Arc<Store>| {
+            Ok((EngineParts::real(config, store)?, ()))
         };
         start_inner(config, parts).map(|(handle, ())| handle)
     }
@@ -109,8 +110,8 @@ impl Engine {
         config: HostConfig,
         wrap: impl Fn(Arc<dyn RuntimeAdapter>) -> Arc<dyn RuntimeAdapter>,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |config, tools, store| {
-            let mut parts = EngineParts::without_tools(config, tools, store)?;
+        observed(config, |config, store| {
+            let mut parts = EngineParts::without_tools(config, store)?;
             parts.adapters = (parts.adapters.into_iter())
                 .map(|(kind, adapter)| (kind, wrap(adapter)))
                 .collect();
@@ -123,8 +124,8 @@ impl Engine {
         config: HostConfig,
         owner: &deps::environment::HostEnvironment,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |config, tools, store| {
-            EngineParts::for_owner(config, tools, store, owner)
+        observed(config, |config, store| {
+            EngineParts::for_owner(config, store, owner)
         })
     }
 
@@ -141,18 +142,18 @@ impl Engine {
         config: HostConfig,
         parts: EngineParts,
     ) -> Result<(EngineHandle, Observed), StartFailure> {
-        observed(config, |_, _, _| Ok(parts))
+        observed(config, |_, _| Ok(parts))
     }
 }
 
 #[cfg(feature = "test-support")]
 fn observed(
     config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> Result<EngineParts>,
+    make_parts: impl FnOnce(&HostConfig, &Arc<Store>) -> Result<EngineParts>,
 ) -> Result<(EngineHandle, Observed), StartFailure> {
     let (config, folder) = begin(config, None)?;
     let opened = open(config, folder, |config, tools, store| {
-        let parts = make_parts(config, tools, store)?;
+        let parts = make_parts(config, store)?;
         Ok(observe(parts, tools, store))
     })?;
     let mut observed = opened.extra;
@@ -513,7 +514,11 @@ fn open<T>(
     let permissions = folder.open_store(
         StoreName::Permissions,
         &permissions_db,
-        |path| Ok(PermissionStore::create_at(path, &settings.permissions)?),
+        |path| {
+            // Before there is a new one, so that no crash leaves a step that looks as if it did not start.
+            store.doubt_operations()?;
+            Ok(PermissionStore::create_at(path, &settings.permissions)?)
+        },
         |path| {
             Ok(PermissionStore::open_existing_at(
                 path,
@@ -530,7 +535,6 @@ fn open<T>(
             .map_err(&host)?;
     let (parts, extra) = make_parts(&config, &tool_server, &store).map_err(&host)?;
     let clock = parts.clock.clone();
-    let google = parts.google.clone();
     tool_server.keep_time(move || clock.now());
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
@@ -555,6 +559,7 @@ fn open<T>(
     let host_log = open_host_log(&layout.host_log())?;
     approval::recover_permissions(&permissions, &log, parts.clock.now_ms())
         .map_err(failed_at(StartPart::PermissionStore, &permissions_db))?;
+    let fixes = Fixes::open(&parts.hooks, &store, &snap.messages).map_err(&chats)?;
     let known_updates = store.tool_updates().map_err(&chats)?;
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
@@ -617,8 +622,9 @@ fn open<T>(
         context_warned: None,
         scheduler,
         tools: Tools::new(parts.tools, &known_updates, first_check),
-        accounts: Accounts::new(google),
+        accounts: Accounts::new(parts.google),
         health: Health::new(parts.checks, first_look),
+        fixes,
         tool_server,
         tool_requests,
         permission_requests,

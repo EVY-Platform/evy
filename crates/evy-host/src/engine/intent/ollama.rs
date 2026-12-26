@@ -33,7 +33,7 @@ use crate::engine::intent::contract::{
 use crate::engine::intent::steer::{STEER, SteerQuestion, SteerReader, SteerReading, SteerReply};
 use crate::engine::policy::table::PERMISSIONS;
 #[cfg(feature = "test-support")]
-use crate::model::TagsResponse;
+use crate::model::answers::TagsResponse;
 use crate::text::head;
 
 /// Whether the model can run here, without loading or pulling it.

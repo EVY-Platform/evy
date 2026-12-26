@@ -18,6 +18,7 @@
     "{\"drafts\": []}",
     "{\"stores\": {}, \"drafts\": \"none\", \"holds\": [], \"computers\": []}",
     "{\"stores\": {}, \"drafts\": [], \"holds\": [], \"computers\": [1]}",
+    "{\"stores\": {}, \"drafts\": [], \"holds\": [{\"tool\": \"pi\", \"why\": \"bored\"}], \"computers\": []}",
     "{\"stores\": {\"mail\": {\"created_at_ms\": 1}}, \"drafts\": [], \"holds\": [], \"computers\": []}"
   ]
 }

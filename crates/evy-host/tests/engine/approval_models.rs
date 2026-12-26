@@ -1,9 +1,11 @@
 //! The local models behind a check: the request's intent and the classifier.
 
-use evy_contracts::parts::REPAIR_TEXT;
+use evy_contracts::parts::{PartHealth, REPAIR_TEXT};
 use evy_host::api::ClassifierStatus;
 use evy_host::engine::fetched_library_dir;
 
+use super::pausing::breakable;
+use super::steer::reader;
 use super::waiting::message;
 use super::*;
 
@@ -235,6 +237,89 @@ async fn an_answer_to_the_first_reading_cannot_stand_for_the_second() {
     host.shutdown().await;
 }
 
+/// The step that waited for the first reading is decided on the second one, of both messages.
+#[tokio::test]
+async fn a_reading_replaced_by_a_steering_message_is_dropped_on_its_first_attempt() {
+    let (intent, mut readings) = held_intent();
+    let opts = Opts {
+        intent,
+        steer: reader("now").0,
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let both = &FX.approvals.intents["taxes_then_forbidden"];
+    let asked = &FX.approvals.intents["taxes"];
+    let (chat, hook) = host.streaming_request(asked).await;
+    let waiting = hook.ask("open", call("taxly_page"));
+    let first = next_call(&mut readings).await;
+    let more = both.text.strip_prefix(&asked.text).unwrap().trim();
+    host.send_message(&message(&chat, more));
+    let second = next_call(&mut readings).await;
+    // It would have allowed the step.
+    first.send(asked.candidates.to_string()).unwrap_err();
+    second.send(both.candidates.to_string()).unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    let deny = WIRE["replies"]["deny"]["reason"].as_str().unwrap();
+    assert!(denied(&reply, deny), "{reply}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_page_name_that_arrives_after_its_question_was_replaced_is_not_cached() {
+    let (started, mut names) = mpsc::unbounded_channel();
+    let opts = Opts {
+        pages: Some(Arc::new(move |_address, _title| {
+            let (reply, answer) = oneshot::channel::<String>();
+            started.send(reply).unwrap();
+            Box::pin(async move { answer.await.ok() })
+        })),
+        ..short_approvals()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = hook.ask("page", call("public_page"));
+    let first = next_call(&mut names).await;
+    let second = next_call(&mut names).await;
+    // Its time ran out. A page about my mail would need my permission.
+    first.send("email".to_owned()).unwrap_err();
+    second.send("travel".to_owned()).unwrap();
+    assert!(allowed(&waiting.await.unwrap().unwrap()));
+    hook.run("again", call("public_page")).await;
+    assert!(names.try_recv().is_err(), "asked again");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Each was asked before the pause and would let the step after it through.
+#[tokio::test]
+async fn answers_from_before_the_pause_are_dropped() {
+    let (intent, mut readings) = held_intent();
+    let (_fixture, model, mut host) = breakable(Opts {
+        intent,
+        ..Opts::default()
+    })
+    .await;
+    let forbids = &FX.approvals.intents["prohibited_taxes"];
+    let allows = &FX.approvals.intents["taxes"];
+    let (chat, hook) = host.streaming_request(forbids).await;
+    let refused = hook.ask("open", call("taxly_page"));
+    let old = next_call(&mut readings).await;
+    let hook = host.break_and_go_on(&model, &chat).await;
+    let reply = refused.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("paused")), "{reply}");
+
+    let waiting = hook.ask("open", call("taxly_page"));
+    let new = next_call(&mut readings).await;
+    old.send(allows.candidates.to_string()).unwrap_err();
+    new.send(forbids.candidates.to_string()).unwrap();
+    let deny = WIRE["replies"]["deny"]["reason"].as_str().unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, deny), "{reply}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_second_reading_that_cannot_end_in_time_is_not_started() {
     let (intent, mut readings) = held_intent();
@@ -443,7 +528,6 @@ async fn classifier_answers_are_matched_by_operation() {
 pub(super) fn unchecked(why: &str) -> &'static str {
     let texts = &REPAIR_TEXT.unchecked;
     match why {
-        "score" => &texts.score,
         "score_in_time" => &texts.score_in_time,
         "inputs" => &texts.inputs,
         "page" => &texts.page,
@@ -466,7 +550,7 @@ impl Host {
 
     /// The task in `chat` ended because a check of a step could not be made: every call it `held` is
     /// refused, one notice in the chat says `why`, the reply leaves it to that, and nothing ran or was
-    /// saved. `next` starts, and is stopped here; it stays in line when the classifier failed for good.
+    /// saved. `next` starts, and is stopped here.
     pub(super) async fn ended_unchecked(
         &mut self,
         fixture: &HostFixture,
@@ -495,14 +579,6 @@ impl Host {
             .operations_in(&FX.rollback.states.interrupted)
             .unwrap();
         assert_eq!(dispatched, Vec::<String>::new());
-        // Only a second failed try ends the classifier; after any other the next message runs.
-        if why == "score" {
-            let failed = |s: &HostSnapshot| matches!(s.classifier, ClassifierStatus::Failed(_));
-            self.wait_snap("the classifier failed", failed).await;
-            let snap = self.wait_line(&[&next]).await;
-            assert!(matches!(snap.blocked, Some(Blocked::Failed { .. })));
-            return;
-        }
         self.wait_started().await;
         let running = self.wait_snap("the next message runs", |s| {
             s.active_turn.is_some() && s.waiting.is_empty()
@@ -557,8 +633,8 @@ async fn no_task_starts_while_the_classifier_starts() {
         })
         .await;
     assert_eq!(snap.classifier, ClassifierStatus::Starting);
-    let why = host.refused(None, &FX.approvals.prompt).await;
-    assert!(why.contains("getting ready"), "{why}");
+    assert_eq!(Some(host.held_then_withdrawn().await), snap.blocked);
+    assert!(fixture.fakes.pi.prompted().is_empty());
     let TestClassifier::Scripted(clears) = scripted_classifier("clears") else {
         unreachable!()
     };
@@ -599,7 +675,7 @@ pub(super) fn approval_timeout() -> Duration {
 }
 
 #[tokio::test]
-async fn a_classifier_that_did_not_start_takes_no_message() {
+async fn a_message_waits_while_the_classifier_did_not_start() {
     let missing = tempfile::tempdir().unwrap();
     let scripted = std::future::ready(Err("scripted".to_owned()));
     let folder = missing.path().display().to_string();
@@ -626,11 +702,12 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
         };
         assert!(why.contains(says), "{why}");
         assert!(why.ends_with(". Start EVY again."), "{why}");
-        let refused = host.refused(None, &FX.approvals.prompt).await;
-        assert!(refused.contains(&why), "{refused}");
+        let blocked = host.held_then_withdrawn().await;
         assert!(
-            !refused.contains(".."),
-            "the reason ends the sentence once: {refused}"
+            matches!(&blocked, Blocked::Failed { parts }
+            if parts[0].id == PartId::Classifier
+                && matches!(&parts[0].health, PartHealth::Failed { reason } if *reason == why)),
+            "{blocked:?}"
         );
         assert!(fixture.fakes.pi.prompted().is_empty());
         host.shutdown().await;
@@ -639,7 +716,7 @@ async fn a_classifier_that_did_not_start_takes_no_message() {
 
 /// No answer in time, no answer at all and one the contract refuses are each no score.
 #[tokio::test]
-async fn a_classifier_timeout_is_retried_then_stops_the_task() {
+async fn a_classifier_timeout_is_retried_then_pauses_the_task() {
     for how in [NoScore::Silent, NoScore::Failed, NoScore::Malformed] {
         let (classifier, calls) = failing_classifier(how);
         let opts = Opts {
@@ -650,7 +727,7 @@ async fn a_classifier_timeout_is_retried_then_stops_the_task() {
         let (chat, hook) = host.streaming(&FX.approvals.prompt).await;
         let next = host.queue_next().await;
         let refused = hook.ask("write", call("workspace_write"));
-        host.ended_unchecked(&fixture, &chat, "score", vec![refused], next)
+        host.paused_unchecked(&fixture, &chat, vec![refused], next)
             .await;
         assert_eq!(calls.load(Ordering::SeqCst), 2, "{how:?}");
         let status = host.snap().classifier;
@@ -659,8 +736,6 @@ async fn a_classifier_timeout_is_retried_then_stops_the_task() {
                 if why.contains("failed twice") && why.ends_with("). Start EVY again.")),
             "{how:?}: {status:?}"
         );
-        // Nothing but a new start brings it back, so the chat promises no other try.
-        assert!(unchecked("score").ends_with("until I start EVY again."));
         host.shutdown().await;
     }
 }
@@ -686,7 +761,7 @@ async fn a_late_score_cannot_run_a_refused_step() {
             .send(FX.approvals.predictions["clears"].to_string())
             .unwrap_err();
     }
-    host.ended_unchecked(&fixture, &chat, "score", vec![held], next)
+    host.paused_unchecked(&fixture, &chat, vec![held], next)
         .await;
     host.shutdown().await;
 }
@@ -768,7 +843,7 @@ async fn a_held_call_with_its_score_is_not_allowed_after_the_classifier_failed()
     })
     .await;
     host.answer(&question, OwnerDecision::Approve);
-    host.ended_unchecked(&fixture, &chat, "score", vec![scored, unscored], next)
+    host.paused_unchecked(&fixture, &chat, vec![scored, unscored], next)
         .await;
     assert!(host.snap().pending_approvals.is_empty());
     host.shutdown().await;
